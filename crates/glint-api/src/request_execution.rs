@@ -3,7 +3,113 @@
 use super::*;
 
 impl Workbench {
+    pub(super) fn start_presigned_upload(
+        &mut self,
+        entry: plugins::PresignedUploadEntry,
+        cx: &mut Context<Self>,
+    ) {
+        if self.sending.is_some()
+            || self.ws_active
+            || self.show_curl_import
+            || self.directory_settings.is_some()
+            || self.workspace.requests.is_empty()
+        {
+            return;
+        }
+        let algorithm = entry.spec.checksum_algorithm;
+        let prompt = format!("选择要上传的文件 · {}", entry.title);
+        let picker = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(prompt.into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let result = async {
+                let paths = picker
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .map_err(|e| e.to_string())?;
+                let Some(path) = paths.and_then(|paths| paths.into_iter().next()) else {
+                    return Ok(None);
+                };
+                cx.background_executor()
+                    .spawn(async move { presigned_upload::inspect_file(path, algorithm) })
+                    .await
+                    .map(Some)
+            }
+            .await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(Some(meta)) => {
+                    let existing = this.body.read(cx).content();
+                    match presigned_upload::merge_request_body(
+                        &existing,
+                        &entry.spec.request_fields,
+                        &meta,
+                    ) {
+                        Ok(merged) => {
+                            this.body_format = BodyFormat::Raw;
+                            this.body
+                                .update(cx, |editor, cx| editor.set_content(merged, cx));
+                            this.presigned_upload_status = Some(presigned_upload::UploadStatus {
+                                request_id: this.workspace.requests[this.active].id.clone(),
+                                title: entry.title.clone(),
+                                file_name: meta.file_name.clone(),
+                                file_size: meta.file_size,
+                                state: presigned_upload::UploadPhase::Uploading,
+                            });
+                            this.send_with_presigned_upload(
+                                Some(presigned_upload::PendingUpload {
+                                    title: entry.title,
+                                    spec: entry.spec,
+                                    file: meta,
+                                }),
+                                cx,
+                            );
+                        }
+                        Err(error) => {
+                            this.notice = error.clone();
+                            this.toasts.update(cx, |host, cx| {
+                                host.push(
+                                    Toast::new("无法生成上传请求体")
+                                        .kind(ToastKind::Error)
+                                        .description(error)
+                                        .duration(Some(std::time::Duration::from_secs(8))),
+                                    cx,
+                                );
+                            });
+                            cx.notify();
+                        }
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    this.notice = format!("读取文件失败：{error}");
+                    this.toasts.update(cx, |host, cx| {
+                        host.push(
+                            Toast::new("无法读取待上传文件")
+                                .kind(ToastKind::Error)
+                                .description(error)
+                                .duration(Some(std::time::Duration::from_secs(8))),
+                            cx,
+                        );
+                    });
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn send(&mut self, cx: &mut Context<Self>) {
+        self.send_with_presigned_upload(None, cx);
+    }
+
+    fn send_with_presigned_upload(
+        &mut self,
+        presigned: Option<presigned_upload::PendingUpload>,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(editor) = self.shared_request_editor(self.active) {
             editor.update(cx, |editor, cx| editor.send(cx));
             return;
@@ -158,9 +264,12 @@ impl Workbench {
         self.notice = "正在发送 HTTP 请求".into();
         let index = self.active;
         let request_id = self.workspace.requests[index].id.clone();
+        let skip_tls_verification = draft.skip_tls_verification;
+        let upload_proxy = proxy.clone();
         let started = Instant::now();
         let plugin_ids = self.enabled_before_actions(&draft.plugins);
         let plugin_catalog = self.plugin_catalog.clone();
+        let plugin_settings = self.plugin_action_settings.clone();
         let plugin_variables = variables.clone();
         let refresh_draft = draft.clone();
         let refresh_request_id = request_id.clone();
@@ -253,7 +362,13 @@ impl Workbench {
                 Ok((request, variables)) => {
                     cx.background_executor()
                         .spawn(async move {
-                            plugins::apply(request, &plugin_ids, &plugin_catalog, &variables)
+                            plugins::apply_with_settings(
+                                request,
+                                &plugin_ids,
+                                &plugin_catalog,
+                                &variables,
+                                &plugin_settings,
+                            )
                         })
                         .await
                 }
@@ -299,6 +414,7 @@ impl Workbench {
                 Err(error) => Err(error),
             };
             let elapsed_ms = started.elapsed().as_millis();
+            let mut next_upload: Option<(presigned_upload::PendingUpload, presigned_upload::UploadTarget)> = None;
             let _ = this.update(cx, |this, cx| {
                 this.with_request_executor(&request_id, cx, |this, cx| {
                     let index = this.active;
@@ -376,7 +492,7 @@ impl Workbench {
                             this.workspace.responses[index] = Some(response.clone());
                             this.status = Some(response.status);
                             this.response_json = response.json.clone();
-                            this.response_data = Some(response);
+                            this.response_data = Some(response.clone());
                             this.update_response(cx);
                             this.notice = match extraction {
                                 Some(Ok(count)) if count > 0 => {
@@ -385,6 +501,92 @@ impl Workbench {
                                 Some(Err(error)) => format!("请求完成 · 后置动作失败：{error}"),
                                 _ => "请求完成".into(),
                             };
+                            if let Some(pending) = presigned.clone() {
+                                if response.status >= 400 {
+                                    let message = format!(
+                                        "获取预签名上传地址失败（HTTP {}）",
+                                        response.status
+                                    );
+                                    this.push_trace(format!("预签名上传中止：{message}"), cx);
+                                    this.presigned_upload_status =
+                                        Some(presigned_upload::UploadStatus {
+                                            request_id: request_id.clone(),
+                                            title: pending.title,
+                                            file_name: pending.file.file_name,
+                                            file_size: pending.file.file_size,
+                                            state: presigned_upload::UploadPhase::Failed(
+                                                message.clone(),
+                                            ),
+                                        });
+                                    this.notice = message;
+                                } else if let Some(json) = response.json.as_ref() {
+                                    match presigned_upload::parse_upload_target(
+                                        json,
+                                        &pending.spec.response,
+                                    ) {
+                                        Ok(target) => {
+                                            this.push_trace(
+                                                format!(
+                                                    "预签名获取成功，开始 {} 上传 · {} ({})",
+                                                    target.method,
+                                                    pending.file.file_name,
+                                                    presigned_upload::format_file_size(
+                                                        pending.file.file_size
+                                                    )
+                                                ),
+                                                cx,
+                                            );
+                                            this.notice = format!(
+                                                "正在上传文件 · {}",
+                                                pending.file.file_name
+                                            );
+                                            next_upload = Some((pending, target));
+                                        }
+                                        Err(error) => {
+                                            this.push_trace(
+                                                format!("解析预签名上传地址失败：{error}"),
+                                                cx,
+                                            );
+                                            this.presigned_upload_status =
+                                                Some(presigned_upload::UploadStatus {
+                                                    request_id: request_id.clone(),
+                                                    title: pending.title,
+                                                    file_name: pending.file.file_name,
+                                                    file_size: pending.file.file_size,
+                                                    state: presigned_upload::UploadPhase::Failed(
+                                                        error.clone(),
+                                                    ),
+                                                });
+                                            this.toasts.update(cx, |host, cx| {
+                                                host.push(
+                                                    Toast::new("无法解析预签名上传地址")
+                                                        .kind(ToastKind::Error)
+                                                        .description(error.clone())
+                                                        .duration(Some(
+                                                            std::time::Duration::from_secs(10),
+                                                        )),
+                                                    cx,
+                                                );
+                                            });
+                                            this.notice = format!("快速上传失败：{error}");
+                                        }
+                                    }
+                                } else {
+                                    let message = "第一步响应不是有效 JSON，无法提取上传地址".to_owned();
+                                    this.push_trace(format!("预签名上传中止：{message}"), cx);
+                                    this.presigned_upload_status =
+                                        Some(presigned_upload::UploadStatus {
+                                            request_id: request_id.clone(),
+                                            title: pending.title,
+                                            file_name: pending.file.file_name,
+                                            file_size: pending.file.file_size,
+                                            state: presigned_upload::UploadPhase::Failed(
+                                                message.clone(),
+                                            ),
+                                        });
+                                    this.notice = message;
+                                }
+                            }
                         }
                         Err(error) => {
                             let environment = this.workspace.requests[index].history[0]
@@ -393,6 +595,18 @@ impl Workbench {
                                 .unwrap_or_default();
                             this.request_error_toast(failure_title, &environment, &error, cx);
                             this.push_trace(format!("请求失败：{error}"), cx);
+                            if let Some(pending) = presigned.clone() {
+                                this.presigned_upload_status =
+                                    Some(presigned_upload::UploadStatus {
+                                        request_id: request_id.clone(),
+                                        title: pending.title,
+                                        file_name: pending.file.file_name,
+                                        file_size: pending.file.file_size,
+                                        state: presigned_upload::UploadPhase::Failed(
+                                            error.clone(),
+                                        ),
+                                    });
+                            }
                             this.error = Some(error);
                             if !this
                                 .response_data
@@ -413,11 +627,157 @@ impl Workbench {
                         .as_mut()
                         .unwrap()
                         .traces = this.workspace.traces[index].clone();
-                    this.trace_started = None;
-                    this.sending = None;
+                    if next_upload.is_none() {
+                        this.trace_started = None;
+                        this.sending = None;
+                    }
                     cx.notify();
                 });
             });
+            if let Some((pending, target)) = next_upload {
+                let result_label = pending.spec.result_label().to_owned();
+                let result_value = target.result_value.clone();
+                let upload_skip_tls =
+                    skip_tls_verification || (upload_proxy.enabled && upload_proxy.skip_tls_verification);
+                let upload_proxy = upload_proxy.enabled.then_some(upload_proxy);
+                let upload_result = cx
+                    .background_executor()
+                    .spawn(http::execute_file_upload(
+                        target.method,
+                        target.url,
+                        target.headers,
+                        pending.file.path.clone(),
+                        pending.file.file_size,
+                        upload_skip_tls,
+                        upload_proxy,
+                    ))
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    this.with_request_executor(&request_id, cx, |this, cx| {
+                        let index = this.active;
+                        match upload_result {
+                            Ok(response) if response.status < 400 => {
+                                let trace_msg = match &result_value {
+                                    Some(value) => format!(
+                                        "文件上传完成 · {} · {result_label} = {value}",
+                                        status_label(response.status)
+                                    ),
+                                    None => format!(
+                                        "文件上传完成 · {}",
+                                        status_label(response.status)
+                                    ),
+                                };
+                                this.push_trace(trace_msg, cx);
+                                if let Some(value) = &result_value {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
+                                }
+                                let description = match &result_value {
+                                    Some(value) => format!(
+                                        "{}（{}）\n已复制 {result_label}：{value}",
+                                        pending.file.file_name,
+                                        presigned_upload::format_file_size(pending.file.file_size)
+                                    ),
+                                    None => format!(
+                                        "{}（{}）· HTTP {}",
+                                        pending.file.file_name,
+                                        presigned_upload::format_file_size(pending.file.file_size),
+                                        response.status
+                                    ),
+                                };
+                                this.toasts.update(cx, |host, cx| {
+                                    host.push(
+                                        Toast::new("快速上传完成")
+                                            .kind(ToastKind::Success)
+                                            .description(description)
+                                            .duration(Some(std::time::Duration::from_secs(8))),
+                                        cx,
+                                    );
+                                });
+                                this.notice = match &result_value {
+                                    Some(_) => format!(
+                                        "快速上传完成 · 已复制 {result_label}"
+                                    ),
+                                    None => format!(
+                                        "快速上传完成 · {}",
+                                        pending.file.file_name
+                                    ),
+                                };
+                                this.presigned_upload_status =
+                                    Some(presigned_upload::UploadStatus {
+                                        request_id: request_id.clone(),
+                                        title: pending.title,
+                                        file_name: pending.file.file_name,
+                                        file_size: pending.file.file_size,
+                                        state: presigned_upload::UploadPhase::Succeeded {
+                                            status: response.status,
+                                            result_label,
+                                            result_value,
+                                        },
+                                    });
+                            }
+                            Ok(response) => {
+                                let detail = response.text.trim();
+                                let message = if detail.is_empty() {
+                                    format!("上传接口返回 HTTP {}", response.status)
+                                } else {
+                                    let snippet: String = detail.chars().take(180).collect();
+                                    format!("上传接口返回 HTTP {}：{snippet}", response.status)
+                                };
+                                this.push_trace(format!("文件上传失败：{message}"), cx);
+                                this.toasts.update(cx, |host, cx| {
+                                    host.push(
+                                        Toast::new("文件上传失败")
+                                            .kind(ToastKind::Error)
+                                            .description(message.clone())
+                                            .duration(Some(std::time::Duration::from_secs(10))),
+                                        cx,
+                                    );
+                                });
+                                this.notice = format!("文件上传失败 · HTTP {}", response.status);
+                                this.presigned_upload_status =
+                                    Some(presigned_upload::UploadStatus {
+                                        request_id: request_id.clone(),
+                                        title: pending.title,
+                                        file_name: pending.file.file_name,
+                                        file_size: pending.file.file_size,
+                                        state: presigned_upload::UploadPhase::Failed(message),
+                                    });
+                            }
+                            Err(error) => {
+                                this.push_trace(format!("文件上传失败：{error}"), cx);
+                                this.toasts.update(cx, |host, cx| {
+                                    host.push(
+                                        Toast::new("文件上传失败")
+                                            .kind(ToastKind::Error)
+                                            .description(error.clone())
+                                            .duration(Some(std::time::Duration::from_secs(10))),
+                                        cx,
+                                    );
+                                });
+                                this.notice = format!("文件上传失败：{error}");
+                                this.presigned_upload_status =
+                                    Some(presigned_upload::UploadStatus {
+                                        request_id: request_id.clone(),
+                                        title: pending.title,
+                                        file_name: pending.file.file_name,
+                                        file_size: pending.file.file_size,
+                                        state: presigned_upload::UploadPhase::Failed(error),
+                                    });
+                            }
+                        }
+                        if let Some(exchange) = this.workspace.requests[index]
+                            .history
+                            .first_mut()
+                            .and_then(|record| record.exchange.as_mut())
+                        {
+                            exchange.traces = this.workspace.traces[index].clone();
+                        }
+                        this.trace_started = None;
+                        this.sending = None;
+                        cx.notify();
+                    });
+                });
+            }
         }));
         self.background_tasks(cx);
         cx.notify();

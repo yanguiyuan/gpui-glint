@@ -259,6 +259,10 @@ pub struct Workbench {
     pub(super) ws_decode_generation: u64,
     pub(super) ws_output: Entity<CodeCard>,
     pub(super) sending: Option<Task<()>>,
+    pub(super) presigned_upload_status: Option<presigned_upload::UploadStatus>,
+    /// Request-local enable/disable override for `request.presigned-upload` plugins:
+    /// `(request_id, plugin_entry_key) -> enabled`. Absent entries follow `request_match`.
+    pub(super) presigned_upload_overrides: HashMap<(String, String), bool>,
     pub(super) notice: String,
     pub(super) error: Option<String>,
     pub(super) subscriptions: Vec<Subscription>,
@@ -1022,6 +1026,8 @@ impl Workbench {
                     .viewport()
             }),
             sending: None,
+            presigned_upload_status: None,
+            presigned_upload_overrides: HashMap::new(),
             notice: "HTTP / WebSocket · 请求与版本自动保存到 SQLite".into(),
             error: None,
             subscriptions,

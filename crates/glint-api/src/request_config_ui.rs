@@ -176,7 +176,36 @@ impl Workbench {
             .debug_selector(|| "request-body-format".into()),
         );
         if self.body_format == BodyFormat::Raw {
-            head = head.child(div().flex_1()).child(
+            head = head.child(div().flex_1());
+            let (request_id, method, url) = self.active_request_identity(cx);
+            let upload_plugins = plugins::presigned_uploads(
+                &self.plugin_catalog,
+                &self.disabled_plugins,
+                &self.plugin_action_settings,
+            );
+            for entry in upload_plugins {
+                if !self.presigned_upload_active(&request_id, &method, &url, &entry) {
+                    continue;
+                }
+                let title = entry.title.clone();
+                let busy = self.sending.is_some();
+                let mut button = Button::new(title)
+                    .icon(Icon::Upload)
+                    .kind(ButtonKind::Plain)
+                    .size(ButtonSize::Mini)
+                    .theme(self.theme);
+                if busy {
+                    button = button.disabled();
+                }
+                head = head.child(
+                    button
+                        .render()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.start_presigned_upload(entry.clone(), cx);
+                        })),
+                );
+            }
+            head = head.child(
                 Button::new("格式化 JSON")
                     .kind(ButtonKind::Plain)
                     .size(ButtonSize::Mini)
@@ -197,12 +226,17 @@ impl Workbench {
         // Editable code cards grow with their content. Keep their full height in
         // the configuration scroll area rather than shrinking a wrapper around
         // them, which hides the bottom of the card behind the response panel.
-        let content = div()
+        let mut content = div()
             .min_w_0()
             .flex()
             .flex_col()
             .gap_2()
             .child(head.flex_shrink_0());
+        if self.body_format == BodyFormat::Raw {
+            if let Some(banner) = self.presigned_upload_banner(cx) {
+                content = content.child(banner);
+            }
+        }
         if self.body_format == BodyFormat::UrlEncoded {
             content.child(self.form_table.clone()).child(div().text_size(px(10.)).text_color(rgb(self.theme.palette().text_muted))
                 .child("仅发送已启用字段，支持同名字段和模板变量；无需手动编码。自动使用 application/x-www-form-urlencoded，显式 Content-Type 优先。"))
@@ -299,6 +333,324 @@ impl Workbench {
         }
     }
 
+    pub(super) fn active_request_identity(&self, cx: &Context<Self>) -> (String, String, String) {
+        let request_id = self
+            .workspace
+            .requests
+            .get(self.active)
+            .map(|r| r.id.clone())
+            .unwrap_or_default();
+        let endpoint = self.endpoint.read(cx).value();
+        let method = endpoint
+            .selected
+            .as_ref()
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| "GET".into());
+        let url = endpoint.text.to_string();
+        (request_id, method, url)
+    }
+
+    pub(super) fn presigned_upload_active(
+        &self,
+        request_id: &str,
+        method: &str,
+        url: &str,
+        entry: &plugins::PresignedUploadEntry,
+    ) -> bool {
+        if let Some(&override_enabled) = self
+            .presigned_upload_overrides
+            .get(&(request_id.to_owned(), entry.key.clone()))
+        {
+            override_enabled
+        } else {
+            entry.spec.matches_request(method, url)
+        }
+    }
+
+    fn presigned_upload_banner(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let active_request_id = self
+            .workspace
+            .requests
+            .get(self.active)
+            .map(|r| r.id.as_str());
+        let upload = self
+            .presigned_upload_status
+            .as_ref()
+            .filter(|u| Some(u.request_id.as_str()) == active_request_id)?;
+        let p = self.theme.palette();
+        let size_text = presigned_upload::format_file_size(upload.file_size);
+        let mut banner = div()
+            .flex_shrink_0()
+            .px_3()
+            .py_1p5()
+            .rounded(px(6.))
+            .bg(rgb(p.panel))
+            .border_1()
+            .border_color(rgb(p.border))
+            .flex()
+            .items_center()
+            .gap_2()
+            .text_size(px(11.));
+        match &upload.state {
+            presigned_upload::UploadPhase::Uploading => {
+                banner = banner.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(rgb(p.text_muted))
+                        .child(format!(
+                            "{} · 正在上传 {}（{}）…",
+                            upload.title, upload.file_name, size_text
+                        )),
+                );
+            }
+            presigned_upload::UploadPhase::Succeeded {
+                status,
+                result_label,
+                result_value,
+            } => {
+                let summary = match result_value {
+                    Some(value) => format!(
+                        "已上传 {}（{}）· HTTP {status} · {result_label}: {value}",
+                        upload.file_name, size_text
+                    ),
+                    None => format!(
+                        "已上传 {}（{}）· HTTP {status}",
+                        upload.file_name, size_text
+                    ),
+                };
+                banner = banner.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(rgb(p.text))
+                        .child(summary),
+                );
+                if let Some(value) = result_value.clone() {
+                    let label = result_label.clone();
+                    banner = banner.child(
+                        Button::new(format!("复制 {label}"))
+                            .icon(Icon::Copy)
+                            .kind(ButtonKind::Plain)
+                            .size(ButtonSize::Mini)
+                            .theme(self.theme)
+                            .render()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
+                                this.notice = format!("已复制 {label}");
+                                cx.notify();
+                            })),
+                    );
+                }
+                banner = banner.child(
+                    IconButton::new(Icon::Close, "关闭上传提示")
+                        .theme(self.theme)
+                        .render()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.presigned_upload_status = None;
+                            cx.notify();
+                        })),
+                );
+            }
+            presigned_upload::UploadPhase::Failed(error) => {
+                banner = banner
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(rgb(0xdc2626))
+                            .child(format!("上传失败 · {} · {error}", upload.file_name)),
+                    )
+                    .child(
+                        IconButton::new(Icon::Close, "关闭上传提示")
+                            .theme(self.theme)
+                            .render()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.presigned_upload_status = None;
+                                cx.notify();
+                            })),
+                    );
+            }
+        }
+        Some(banner)
+    }
+
+    fn post_action_configuration(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let p = self.theme.palette();
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child("提取环境变量"),
+                    )
+                    .child(
+                        Tooltip::new(
+                            div()
+                                .size(px(14.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded_full()
+                                .border_1()
+                                .border_color(rgb(p.border))
+                                .text_size(px(9.))
+                                .text_color(rgb(p.text_muted))
+                                .child("?"),
+                            "响应后写入所属集合在发送时环境下的变量，不修改全局变量；集合内同名变量覆盖。例：api_token → $.data.token。多个匹配保存为 JSON 数组；任一规则失败则不写入。有效期填响应中的 JSONPath（如 $.expires_in），单位秒，留空表示不过期。",
+                        )
+                        .theme(self.theme)
+                        .render(cx)
+                        .debug_selector(|| "extractors-help".into()),
+                    ),
+            )
+            .child(self.extractors_table.clone());
+
+        let upload_plugins = plugins::presigned_uploads(
+            &self.plugin_catalog,
+            &self.disabled_plugins,
+            &self.plugin_action_settings,
+        );
+        if !upload_plugins.is_empty() {
+            let (request_id, method, url) = self.active_request_identity(cx);
+            let mut section = div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .pt_2()
+                .border_t_1()
+                .border_color(rgb(p.border))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .child("预签名上传（后置插件）"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(rgb(p.text_muted))
+                                .child("按请求规则自动识别，也可手动为当前请求开启"),
+                        ),
+                );
+            for entry in upload_plugins {
+                let matched = entry.spec.matches_request(&method, &url);
+                let active = self.presigned_upload_active(&request_id, &method, &url, &entry);
+                let subtitle = if matched {
+                    "已自动匹配当前请求 · 选文件后自动完成哈希、获取上传地址与流式 PUT 上传".to_owned()
+                } else if let Some(rule) = entry.spec.match_description() {
+                    format!("自动匹配规则：{rule} · 手动开启后即可在当前请求使用")
+                } else {
+                    "开启后即可在当前请求一键选择文件并完成预签名上传".to_owned()
+                };
+                let owner = cx.entity().downgrade();
+                let toggle_req_id = request_id.clone();
+                let toggle_key = entry.key.clone();
+                let busy = self.sending.is_some();
+                let mut row = div()
+                    .px_3()
+                    .py_2()
+                    .rounded(px(6.))
+                    .bg(rgb(p.panel))
+                    .border_1()
+                    .border_color(rgb(p.border))
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_size(px(12.))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child(entry.title.clone()),
+                                    )
+                                    .when(matched, |row| {
+                                        row.child(
+                                            div()
+                                                .px_1p5()
+                                                .py(px(1.))
+                                                .rounded(px(4.))
+                                                .bg(rgb(p.accent_tint))
+                                                .text_size(px(10.))
+                                                .text_color(rgb(p.accent))
+                                                .child("已匹配"),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(rgb(p.text_muted))
+                                    .truncate()
+                                    .child(subtitle),
+                            ),
+                    );
+                if active {
+                    let action_entry = entry.clone();
+                    let mut upload_btn = Button::new("选择文件并上传")
+                        .icon(Icon::Upload)
+                        .kind(ButtonKind::Plain)
+                        .size(ButtonSize::Mini)
+                        .theme(self.theme);
+                    if busy {
+                        upload_btn = upload_btn.disabled();
+                    }
+                    row = row.child(upload_btn.render().on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.start_presigned_upload(action_entry.clone(), cx);
+                        },
+                    )));
+                }
+                row = row.child(
+                    Switch::new("")
+                        .checked(active)
+                        .theme(self.theme)
+                        .on_change(move |checked, _, cx| {
+                            let _ = owner.update(cx, |this, cx| {
+                                this.presigned_upload_overrides
+                                    .insert((toggle_req_id.clone(), toggle_key.clone()), checked);
+                                cx.notify();
+                            });
+                        })
+                        .render(),
+                );
+                section = section.child(row);
+            }
+            if let Some(banner) = self.presigned_upload_banner(cx) {
+                section = section.child(banner);
+            }
+            panel = panel.child(section);
+        }
+        panel
+    }
+
     pub(super) fn default_configuration_height(&self, cx: &Context<Self>) -> f32 {
         if self.config == 1 && self.auth_is_oauth(cx) {
             408.
@@ -326,31 +678,7 @@ impl Workbench {
                 .child(div().text_size(px(10.)).text_color(rgb(p.text_muted)).child("将启用的 Cookie 键值合并到请求头 Cookie；同名键以此表为准，其余原始 Cookie 保留。禁用条目不参与覆盖。")),
             1=>self.authentication_configuration(cx),
             5=>self.plugin_configuration(cx),
-            6=>div().flex().flex_col().gap_3()
-                .child(
-                    div().flex().items_center().gap_1()
-                        .child(div().text_size(px(12.)).font_weight(FontWeight::MEDIUM).child("提取环境变量"))
-                        .child(
-                            Tooltip::new(
-                                div()
-                                    .size(px(14.))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .rounded_full()
-                                    .border_1()
-                                    .border_color(rgb(p.border))
-                                    .text_size(px(9.))
-                                    .text_color(rgb(p.text_muted))
-                                    .child("?"),
-                                "响应后写入所属集合在发送时环境下的变量，不修改全局变量；集合内同名变量覆盖。例：api_token → $.data.token。多个匹配保存为 JSON 数组；任一规则失败则不写入。有效期填响应中的 JSONPath（如 $.expires_in），单位秒，留空表示不过期。",
-                            )
-                            .theme(self.theme)
-                            .render(cx)
-                            .debug_selector(|| "extractors-help".into()),
-                        ),
-                )
-                .child(self.extractors_table.clone()),
+            6=>self.post_action_configuration(cx),
             3=>self.body_configuration(cx),
             _=>div().w_full().flex().flex_col()
                 .child(self.request_setting_row("跳过 TLS 证书校验",

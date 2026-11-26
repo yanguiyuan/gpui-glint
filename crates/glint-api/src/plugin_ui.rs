@@ -224,6 +224,71 @@ impl gpui::Render for ActionDrag {
 }
 
 impl Workbench {
+    /// Generic installation-level setting editor (used by presigned upload & `plugin.setting`).
+    fn custom_setting_entry(
+        &self,
+        key: &str,
+        default: &str,
+        placeholder: &str,
+        label: String,
+        validate: impl Fn(&str) -> Result<(), String> + 'static,
+        cx: &mut Context<Self>,
+    ) -> Entity<TextEntry> {
+        let mut cache = self.plugin_setting_entries.borrow_mut();
+        if let Some(cached) = cache.get(key) {
+            return cached.entry.clone();
+        }
+        let current = self
+            .plugin_action_settings
+            .get(key)
+            .cloned()
+            .unwrap_or_else(|| default.to_owned());
+        let entry = Self::entry(&current, placeholder, cx);
+        let key = key.to_owned();
+        let watched = key.clone();
+        let fallback = default.to_owned();
+        let subscriptions = vec![cx.observe(&entry, move |this, entry, cx| {
+            let typed = entry.read(cx).value().trim().to_owned();
+            let value = if typed.is_empty() || typed == fallback {
+                String::new()
+            } else {
+                typed
+            };
+            let previous = this
+                .plugin_action_settings
+                .get(&watched)
+                .cloned()
+                .unwrap_or_default();
+            if previous == value {
+                return;
+            }
+            if value.is_empty() {
+                this.plugin_action_settings.remove(&watched);
+            } else {
+                this.plugin_action_settings
+                    .insert(watched.clone(), value.clone());
+            }
+            match this.workspace.storage.set_plugin_setting(&watched, &value) {
+                Err(error) => this.notice = error,
+                Ok(()) => {
+                    if let Err(error) = validate(&value) {
+                        this.notice = format!("{label}不可用：{error}");
+                    }
+                }
+            }
+            cx.notify();
+        })];
+        let entry_clone = entry.clone();
+        cache.insert(
+            key,
+            PluginSettingEntry {
+                entry,
+                _subscriptions: subscriptions,
+            },
+        );
+        entry_clone
+    }
+
     /// One editor per installation-level setting. The entity outlives re-renders, so typing keeps
     /// focus and every keystroke is persisted after validation.
     fn header_setting_entry(
@@ -1167,6 +1232,66 @@ impl Workbench {
         (self.plugin_catalog, self.plugin_errors) = plugins::catalog();
         cx.notify();
     }
+    pub(super) fn install_local_plugin(&mut self, cx: &mut Context<Self>) {
+        let picker = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("选择本地插件目录（包含 glint-plugin.json）".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let result = async {
+                let paths = picker
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .map_err(|e| e.to_string())?;
+                let Some(path) = paths.and_then(|paths| paths.into_iter().next()) else {
+                    return Ok(None);
+                };
+                cx.background_executor()
+                    .spawn(async move { plugins::install_local_plugin(&path) })
+                    .await
+                    .map(Some)
+            }
+            .await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(Some(plugin)) => {
+                    let message = format!(
+                        "已安装本地插件：{} v{}",
+                        plugin.manifest.name, plugin.manifest.version
+                    );
+                    (this.plugin_catalog, this.plugin_errors) = plugins::catalog();
+                    this.notice = message.clone();
+                    this.toasts.update(cx, |host, cx| {
+                        host.push(
+                            Toast::new("本地插件安装成功")
+                                .kind(ToastKind::Success)
+                                .description(message)
+                                .duration(Some(std::time::Duration::from_secs(6))),
+                            cx,
+                        );
+                    });
+                    cx.notify();
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    this.notice = format!("安装本地插件失败：{error}");
+                    this.toasts.update(cx, |host, cx| {
+                        host.push(
+                            Toast::new("安装本地插件失败")
+                                .kind(ToastKind::Error)
+                                .description(error)
+                                .duration(Some(std::time::Duration::from_secs(8))),
+                            cx,
+                        );
+                    });
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn plugin_workspace(&self, cx: &mut Context<Self>) -> gpui::Div {
         let owner = cx.entity().downgrade();
         let p = self.theme.palette();
@@ -1199,16 +1324,34 @@ impl Workbench {
                             .justify_between()
                             .child(format!("已安装 · {} 个版本", self.plugin_catalog.len()))
                             .child(
-                                Button::new("刷新已安装插件")
-                                    .kind(ButtonKind::Plain)
-                                    .size(ButtonSize::Small)
-                                    .theme(self.theme)
-                                    .render()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        (this.plugin_catalog, this.plugin_errors) =
-                                            plugins::catalog();
-                                        cx.notify();
-                                    })),
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        Button::new("安装本地插件")
+                                            .icon(Icon::FolderOpen)
+                                            .kind(ButtonKind::Plain)
+                                            .size(ButtonSize::Small)
+                                            .theme(self.theme)
+                                            .render()
+                                            .debug_selector(|| "plugin-install-local".into())
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.install_local_plugin(cx);
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("刷新已安装插件")
+                                            .kind(ButtonKind::Plain)
+                                            .size(ButtonSize::Small)
+                                            .theme(self.theme)
+                                            .render()
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                (this.plugin_catalog, this.plugin_errors) =
+                                                    plugins::catalog();
+                                                cx.notify();
+                                            })),
+                                    ),
                             ),
                     )
                     .child(
@@ -1284,6 +1427,9 @@ impl Workbench {
                     if has_kind(plugins::OAUTH_PRESET) {
                         badges.push("授权预设".into());
                     }
+                    if has_kind(plugins::PRESIGNED_UPLOAD) {
+                        badges.push("快速上传".into());
+                    }
                     let toggle = Switch::new("")
                         .checked(enabled)
                         .theme(self.theme)
@@ -1311,6 +1457,8 @@ impl Workbench {
                         "向 Agent 提供可调用工具"
                     } else if has_kind(plugins::HEADER_ACTION) {
                         "在响应头右键菜单执行动作"
+                    } else if has_kind(plugins::PRESIGNED_UPLOAD) {
+                        "选择本地文件并自动完成预签名上传"
                     } else {
                         "在请求发送前执行动作"
                     };
@@ -1379,6 +1527,283 @@ impl Workbench {
                         .child(plugin_meta_item("扩展点", extensions, self.theme))
                         .child(plugin_meta_item("权限", capabilities, self.theme));
                     let mut details = div().flex().flex_col().gap_5().child(metadata);
+                    // Presigned upload actions: defaults come from manifest, overrides persist to SQLite.
+                    let upload_configs = plugins::presigned_upload_configs(plugin);
+                    if !upload_configs.is_empty() {
+                        let mut section =
+                            div().flex().flex_col().gap_3().child(plugin_section_title(
+                                "上传动作配置",
+                                "插件清单提供默认值；修改自动保存并对所有工作区生效，留空即恢复默认值。",
+                                self.theme,
+                            ));
+                        for config in &upload_configs {
+                            let items = config.spec.setting_items();
+                            let mut fields = Vec::with_capacity(items.len());
+                            let mut any_customized = false;
+                            let mut reset_targets = Vec::with_capacity(items.len());
+                            for item in items {
+                                let setting_key = presigned_upload::setting_key(
+                                    &config.identity,
+                                    &config.action_id,
+                                    item.field,
+                                );
+                                let field_name = item.field;
+                                let placeholder = if item.default.is_empty() {
+                                    item.hint
+                                } else {
+                                    item.default.as_str()
+                                };
+                                let entry = self.custom_setting_entry(
+                                    &setting_key,
+                                    &item.default,
+                                    placeholder,
+                                    item.label.to_owned(),
+                                    move |value| presigned_upload::validate_setting(field_name, value),
+                                    cx,
+                                );
+                                let typed = entry.read(cx).value().trim().to_owned();
+                                let customized = !typed.is_empty() && typed != item.default;
+                                any_customized |= customized;
+                                let error = presigned_upload::validate_setting(field_name, &typed).err();
+                                reset_targets.push((entry.clone(), item.default.clone()));
+                                let hint_el = div()
+                                    .text_size(px(11.))
+                                    .text_color(rgb(p.text_muted))
+                                    .child(item.hint)
+                                    .into_any_element();
+                                fields.push(
+                                    SettingField {
+                                        field: item.field,
+                                        label: item.label,
+                                        entry,
+                                        customized,
+                                        error,
+                                        extra: Some(hint_el),
+                                        theme: self.theme,
+                                    }
+                                    .render(&config.action_id),
+                                );
+                            }
+                            let badge = if any_customized {
+                                action_badge("已自定义", true, self.theme)
+                            } else {
+                                metadata_badge("插件默认", self.theme)
+                            };
+                            let mut head = div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_2()
+                                .pb_3()
+                                .border_b_1()
+                                .border_color(rgb(p.border))
+                                .child(
+                                    div()
+                                        .size(px(30.))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded(px(7.))
+                                        .bg(rgb(p.accent_tint))
+                                        .text_color(rgb(p.accent))
+                                        .child(Icon::Upload.render(15.)),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_size(px(13.))
+                                                .text_color(rgb(p.text))
+                                                .child(config.title.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(10.))
+                                                .text_color(rgb(p.text_muted))
+                                                .child(config.action_id.clone()),
+                                        ),
+                                )
+                                .child(badge);
+                            if any_customized {
+                                head = head.child(
+                                    Button::new("恢复默认")
+                                        .kind(ButtonKind::Plain)
+                                        .size(ButtonSize::Mini)
+                                        .theme(self.theme)
+                                        .render()
+                                        .on_click(cx.listener(move |_, _, _, cx| {
+                                            for (entry, default) in &reset_targets {
+                                                entry.update(cx, |entry, cx| {
+                                                    entry.set_value(default.clone(), cx)
+                                                });
+                                            }
+                                        })),
+                                );
+                            }
+                            let mut card = plugin_setting_card(self.theme)
+                                .p_4()
+                                .gap_4()
+                                .min_w_0()
+                                .child(head);
+                            for field in fields {
+                                card = card.child(field);
+                            }
+                            section = section.child(card);
+                        }
+                        details = details.child(section);
+                    }
+
+                    // Generic `plugin.setting` contributions declared by any plugin.
+                    let generic_settings = plugins::plugin_setting_configs(plugin);
+                    if !generic_settings.is_empty() {
+                        let mut section =
+                            div().flex().flex_col().gap_3().child(plugin_section_title(
+                                "插件配置",
+                                "插件清单提供默认值；修改自动保存，脚本可通过 setting.get 读取最新值。",
+                                self.theme,
+                            ));
+                        let mut any_customized = false;
+                        let mut reset_targets = Vec::with_capacity(generic_settings.len());
+                        let mut rows = Vec::with_capacity(generic_settings.len());
+                        for cfg in &generic_settings {
+                            let placeholder = cfg
+                                .placeholder
+                                .as_deref()
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or(cfg.default.as_str());
+                            let entry = self.custom_setting_entry(
+                                &cfg.key,
+                                &cfg.default,
+                                placeholder,
+                                cfg.title.clone(),
+                                |value| {
+                                    if value.len() > plugins::MAX_HEADER_TEMPLATE {
+                                        Err(format!(
+                                            "配置值不能超过 {} 个字符",
+                                            plugins::MAX_HEADER_TEMPLATE
+                                        ))
+                                    } else {
+                                        Ok(())
+                                    }
+                                },
+                                cx,
+                            );
+                            let typed = entry.read(cx).value().trim().to_owned();
+                            let customized = !typed.is_empty() && typed != cfg.default;
+                            any_customized |= customized;
+                            reset_targets.push((entry.clone(), cfg.default.clone()));
+                            let status = if customized {
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(rgb(self.theme.color(0x258545)))
+                                    .child("已自动保存")
+                            } else {
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(rgb(p.text_muted))
+                                    .child("使用默认值")
+                            };
+                            let mut field = div()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap_2()
+                                                .child(
+                                                    div()
+                                                        .text_size(px(12.))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(rgb(p.text))
+                                                        .child(cfg.title.clone()),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(px(10.))
+                                                        .text_color(rgb(p.text_muted))
+                                                        .child(cfg.setting_id.clone()),
+                                                ),
+                                        )
+                                        .child(status),
+                                )
+                                .child(
+                                    div()
+                                        .h(px(34.))
+                                        .px_3()
+                                        .flex()
+                                        .items_center()
+                                        .rounded(px(7.))
+                                        .border_1()
+                                        .border_color(rgb(p.border))
+                                        .bg(rgb(p.surface))
+                                        .child(entry),
+                                );
+                            if let Some(description) = &cfg.description {
+                                field = field.child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(rgb(p.text_muted))
+                                        .child(description.clone()),
+                                );
+                            }
+                            rows.push(field);
+                        }
+                        let mut head = div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .pb_3()
+                            .border_b_1()
+                            .border_color(rgb(p.border))
+                            .child(if any_customized {
+                                action_badge("已自定义", true, self.theme)
+                            } else {
+                                metadata_badge("插件默认", self.theme)
+                            });
+                        if any_customized {
+                            head = head.child(
+                                Button::new("恢复默认")
+                                    .kind(ButtonKind::Plain)
+                                    .size(ButtonSize::Mini)
+                                    .theme(self.theme)
+                                    .render()
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        for (entry, default) in &reset_targets {
+                                            entry.update(cx, |entry, cx| {
+                                                entry.set_value(default.clone(), cx)
+                                            });
+                                        }
+                                    })),
+                            );
+                        }
+                        let mut card = plugin_setting_card(self.theme)
+                            .p_4()
+                            .gap_4()
+                            .min_w_0()
+                            .child(head);
+                        for row in rows {
+                            card = card.child(row);
+                        }
+                        section = section.child(card);
+                        details = details.child(section);
+                    }
+
                     // Declarative actions are configured per installation, here.
                     let configs = plugins::header_action_configs(plugin);
                     if !configs.is_empty() {
@@ -1687,7 +2112,57 @@ impl Workbench {
                                 })),
                         );
                     }
-                    if agent_tool || plugin.origin.is_some() {
+                    let local_plugin = origin_label(plugin) == "本地";
+                    if local_plugin {
+                        let plugin_id = plugin.manifest.id.clone();
+                        let plugin_name = plugin.manifest.name.clone();
+                        actions = actions.child(
+                            Button::new("卸载本地插件")
+                                .kind(ButtonKind::Plain)
+                                .size(ButtonSize::Mini)
+                                .theme(self.theme)
+                                .render()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    match plugins::uninstall_local_plugin(&plugin_id) {
+                                        Ok(()) => {
+                                            this.selected_plugin_detail = None;
+                                            (this.plugin_catalog, this.plugin_errors) =
+                                                plugins::catalog();
+                                            let message =
+                                                format!("已卸载本地插件：{plugin_name}");
+                                            this.notice = message.clone();
+                                            this.toasts.update(cx, |host, cx| {
+                                                host.push(
+                                                    Toast::new("已卸载本地插件")
+                                                        .kind(ToastKind::Success)
+                                                        .description(message)
+                                                        .duration(Some(
+                                                            std::time::Duration::from_secs(5),
+                                                        )),
+                                                    cx,
+                                                );
+                                            });
+                                        }
+                                        Err(error) => {
+                                            this.notice = format!("卸载本地插件失败：{error}");
+                                            this.toasts.update(cx, |host, cx| {
+                                                host.push(
+                                                    Toast::new("卸载本地插件失败")
+                                                        .kind(ToastKind::Error)
+                                                        .description(error)
+                                                        .duration(Some(
+                                                            std::time::Duration::from_secs(8),
+                                                        )),
+                                                    cx,
+                                                );
+                                            });
+                                        }
+                                    }
+                                    cx.notify();
+                                })),
+                        );
+                    }
+                    if agent_tool || plugin.origin.is_some() || local_plugin {
                         card = card.child(actions);
                     }
                     body = body.child(card);

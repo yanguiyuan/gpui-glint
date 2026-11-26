@@ -581,6 +581,103 @@ pub async fn execute_stream(
     let _abort = AbortOnDrop(task.abort_handle());
     task.await.map_err(|_| "HTTP 请求已终止".to_string())?
 }
+
+/// Stream a local file directly to a presigned upload endpoint with an explicit Content-Length.
+pub async fn execute_file_upload(
+    method: Method,
+    url: Url,
+    headers: Vec<(HeaderName, HeaderValue)>,
+    file_path: std::path::PathBuf,
+    file_size: u64,
+    skip_tls_verification: bool,
+    proxy: Option<ProxySettings>,
+) -> Result<HttpResponse, String> {
+    let (runtime, clients) = HTTP
+        .get_or_init(|| {
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .map_err(|_| "无法启动 HTTP 执行器")?;
+            let client = |skip_tls_verification| {
+                streaming_client_builder(skip_tls_verification)
+                    .build()
+                    .map_err(|_| "无法初始化 HTTP 客户端")
+            };
+            Ok((runtime, [client(false)?, client(true)?]))
+        })
+        .as_ref()
+        .map_err(Clone::clone)?;
+    let client = clients[usize::from(skip_tls_verification)].clone();
+    let task = runtime.spawn(async move {
+        let client = if let Some(proxy) = &proxy {
+            proxy
+                .apply(streaming_client_builder(skip_tls_verification))?
+                .build()
+                .map_err(|_| "无法初始化代理客户端".to_owned())?
+        } else {
+            client
+        };
+        let file = std::fs::File::open(&file_path)
+            .map_err(|e| format!("无法打开待上传文件：{e}"))?;
+        let stream = futures_util::stream::unfold(file, |mut file| async move {
+            let mut buf = vec![0u8; 64 * 1024];
+            match std::io::Read::read(&mut file, &mut buf) {
+                Ok(0) => None,
+                Ok(n) => {
+                    buf.truncate(n);
+                    Some((Ok::<bytes::Bytes, std::io::Error>(bytes::Bytes::from(buf)), file))
+                }
+                Err(error) => Some((Err(error), file)),
+            }
+        });
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(300);
+        let mut builder = client
+            .request(method, url)
+            .header(reqwest::header::CONTENT_LENGTH, file_size)
+            .body(reqwest::Body::wrap_stream(stream));
+        for (name, value) in headers {
+            builder = builder.header(name, value);
+        }
+        let mut response = tokio::time::timeout_at(deadline, builder.send())
+            .await
+            .map_err(|_| "文件上传超时（300 秒）".to_owned())?
+            .map_err(network_error)?;
+        let status = response.status().as_u16();
+        let headers: Vec<(String, String)> = response
+            .headers()
+            .iter()
+            .map(|(name, value)| {
+                (
+                    name.to_string(),
+                    String::from_utf8_lossy(value.as_bytes()).into_owned(),
+                )
+            })
+            .collect();
+        let mut bytes = Vec::new();
+        while let Some(chunk) = tokio::time::timeout_at(deadline, response.chunk())
+            .await
+            .map_err(|_| "文件上传读取响应超时".to_owned())?
+            .map_err(network_error)?
+        {
+            if bytes.len() + chunk.len() > 2 * 1024 * 1024 {
+                break;
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        let json = serde_json::from_str(&text).ok();
+        Ok(HttpResponse {
+            status,
+            headers,
+            text,
+            bytes: bytes.len(),
+            json,
+        })
+    });
+    let _abort = AbortOnDrop(task.abort_handle());
+    task.await.map_err(|_| "文件上传已终止".to_string())?
+}
 fn network_error(error: reqwest::Error) -> String {
     if error.is_timeout() {
         "请求超时（连接最多 10 秒，总耗时最多 30 秒）"

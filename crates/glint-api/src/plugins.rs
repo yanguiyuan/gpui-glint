@@ -18,6 +18,93 @@ pub const AGENT_TOOL: &str = "agent.tool";
 /// Response header right-click actions: a declarative match for the menu, one isolated hook per click.
 pub const HEADER_ACTION: &str = "response.header.action";
 pub const HEADER_READ: &str = "response.read";
+/// Declarative two-step presigned file upload: local file metadata + host-managed PUT/POST upload.
+pub const PRESIGNED_UPLOAD: &str = "request.presigned-upload";
+/// Declarative plugin-level setting: manifest supplies defaults, plugin detail page edits overrides.
+pub const PLUGIN_SETTING: &str = "plugin.setting";
+const SETTING_IPC_PREFIX: &str = "\0glint-setting::";
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginSettingSpec {
+    #[serde(default)]
+    pub default: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub placeholder: Option<String>,
+}
+
+impl PluginSettingSpec {
+    pub fn parse(contribution: &gpui_glint::plugins::Contribution) -> Result<Self, PluginError> {
+        let invalid = || PluginError("Invalid plugin setting configuration".into());
+        if !contribution.hook.is_empty() {
+            return Err(invalid());
+        }
+        let spec: Self = serde_json::from_value(contribution.data.clone().ok_or_else(invalid)?)
+            .map_err(|_| invalid())?;
+        if spec.default.len() > MAX_HEADER_TEMPLATE
+            || spec.description.as_deref().is_some_and(|d| d.len() > 512)
+            || spec.placeholder.as_deref().is_some_and(|p| p.len() > 256)
+        {
+            return Err(invalid());
+        }
+        Ok(spec)
+    }
+}
+
+pub fn plugin_setting_key(identity: &str, setting_id: &str) -> String {
+    format!("plugin-setting::{identity}::{setting_id}")
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginSettingConfig {
+    pub key: String,
+    pub setting_id: String,
+    pub title: String,
+    pub default: String,
+    pub description: Option<String>,
+    pub placeholder: Option<String>,
+}
+
+pub fn plugin_setting_configs(plugin: &Plugin) -> Vec<PluginSettingConfig> {
+    let identity = plugin.identity();
+    plugin
+        .manifest
+        .contributions
+        .iter()
+        .filter(|c| c.kind == PLUGIN_SETTING)
+        .filter_map(|c| {
+            let spec = PluginSettingSpec::parse(c).ok()?;
+            Some(PluginSettingConfig {
+                key: plugin_setting_key(&identity, &c.id),
+                setting_id: c.id.clone(),
+                title: c.title.clone(),
+                default: spec.default,
+                description: spec.description,
+                placeholder: spec.placeholder,
+            })
+        })
+        .collect()
+}
+
+pub fn resolved_plugin_settings(
+    plugin: &Plugin,
+    overrides: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    plugin_setting_configs(plugin)
+        .into_iter()
+        .map(|cfg| {
+            let value = overrides
+                .get(&cfg.key)
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .unwrap_or(cfg.default);
+            (cfg.setting_id, value)
+        })
+        .collect()
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -668,6 +755,12 @@ pub fn validate_manifest(manifest: &gpui_glint::plugins::Manifest) -> Result<(),
                     .config()
                     .map_err(|_| PluginError("Invalid OAuth preset configuration".into()))?;
             }
+            PRESIGNED_UPLOAD => {
+                super::presigned_upload::PresignedUploadSpec::parse(contribution)?;
+            }
+            PLUGIN_SETTING => {
+                PluginSettingSpec::parse(contribution)?;
+            }
             _ => return Err(PluginError("Unsupported API plugin contribution".into())),
         }
     }
@@ -790,17 +883,252 @@ pub fn oauth_presets(catalog: &[Plugin]) -> Vec<PresetEntry> {
     }
     result
 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PresignedUploadEntry {
+    pub key: String,
+    pub title: String,
+    pub spec: super::presigned_upload::PresignedUploadSpec,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PresignedUploadConfig {
+    pub identity: String,
+    pub action_id: String,
+    pub title: String,
+    pub spec: super::presigned_upload::PresignedUploadSpec,
+}
+
+pub fn presigned_upload_configs(plugin: &Plugin) -> Vec<PresignedUploadConfig> {
+    let identity = plugin.identity();
+    plugin
+        .manifest
+        .contributions
+        .iter()
+        .filter(|c| c.kind == PRESIGNED_UPLOAD)
+        .filter_map(|c| {
+            let spec = super::presigned_upload::PresignedUploadSpec::parse(c).ok()?;
+            Some(PresignedUploadConfig {
+                identity: identity.clone(),
+                action_id: c.id.clone(),
+                title: c.title.clone(),
+                spec,
+            })
+        })
+        .collect()
+}
+
+/// Latest enabled presigned-upload contributions across installed plugin families,
+/// with installation-level setting overrides applied on top of manifest defaults.
+pub fn presigned_uploads(
+    catalog: &[Plugin],
+    disabled: &std::collections::HashSet<String>,
+    settings: &BTreeMap<String, String>,
+) -> Vec<PresignedUploadEntry> {
+    let mut result = vec![];
+    let is_disabled = |plugin: &Plugin| {
+        disabled.contains(&plugin.identity()) || disabled.contains(&plugin.family_identity())
+    };
+    for plugin in catalog {
+        if is_disabled(plugin) {
+            continue;
+        }
+        if catalog.iter().any(|other| {
+            !is_disabled(other)
+                && other.family_identity() == plugin.family_identity()
+                && semver::Version::parse(&other.manifest.version).ok()
+                    > semver::Version::parse(&plugin.manifest.version).ok()
+        }) {
+            continue;
+        }
+        if validate(plugin).is_err() {
+            continue;
+        }
+        let identity = plugin.identity();
+        for contribution in plugin
+            .manifest
+            .contributions
+            .iter()
+            .filter(|c| c.kind == PRESIGNED_UPLOAD)
+        {
+            if let Ok(spec) = super::presigned_upload::PresignedUploadSpec::parse(contribution) {
+                let effective = spec.with_settings(&identity, &contribution.id, settings);
+                result.push(PresignedUploadEntry {
+                    key: format!("{identity}::{}", contribution.id),
+                    title: contribution.title.clone(),
+                    spec: effective,
+                });
+            }
+        }
+    }
+    result
+}
+
+const BUNDLED_PLUGIN_IDS: [&str; 6] = [
+    "com.wps.kso1",
+    "com.wps.wps2",
+    "com.wps.oauth",
+    "com.feishu.oauth",
+    "com.wps.event-decrypt",
+    "com.glint.response-headers",
+];
+
 pub fn is_bundled(plugin: &Plugin) -> bool {
-    plugin.origin.is_none()
-        && [
-            "com.wps.kso1",
-            "com.wps.wps2",
-            "com.wps.oauth",
-            "com.feishu.oauth",
-            "com.wps.event-decrypt",
-            "com.glint.response-headers",
-        ]
-        .contains(&plugin.manifest.id.as_str())
+    plugin.origin.is_none() && BUNDLED_PLUGIN_IDS.contains(&plugin.manifest.id.as_str())
+}
+
+fn sanitize_plugin_dir_name(plugin_id: &str) -> String {
+    let sanitized: String = plugin_id
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_') {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if sanitized.is_empty() || sanitized == "." || sanitized == ".." {
+        "local-plugin".into()
+    } else {
+        sanitized
+    }
+}
+
+fn copy_plugin_dir_recursive(
+    source: &std::path::Path,
+    dest: &std::path::Path,
+    depth: usize,
+) -> Result<(), String> {
+    if depth > 8 {
+        return Err("插件目录嵌套层级过深，已中止安装".into());
+    }
+    std::fs::create_dir_all(dest).map_err(|e| format!("无法创建插件目录：{e}"))?;
+    let entries = std::fs::read_dir(source).map_err(|e| format!("无法读取插件目录：{e}"))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("读取插件文件失败：{e}"))?;
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if matches!(name_str.as_ref(), ".git" | "node_modules" | "target") {
+            continue;
+        }
+        let file_type = entry
+            .file_type()
+            .map_err(|e| format!("无法读取文件类型：{e}"))?;
+        if file_type.is_symlink() {
+            continue;
+        }
+        let src_path = entry.path();
+        let dst_path = dest.join(&name);
+        if file_type.is_dir() {
+            copy_plugin_dir_recursive(&src_path, &dst_path, depth + 1)?;
+        } else if file_type.is_file() {
+            std::fs::copy(&src_path, &dst_path)
+                .map_err(|e| format!("复制插件文件 {} 失败：{e}", name_str))?;
+        }
+    }
+    Ok(())
+}
+
+/// Install a local plugin directory (or `glint-plugin.json` file) into `plugins::directory()`.
+pub fn install_local_plugin(source: &std::path::Path) -> Result<Plugin, String> {
+    let target_root = directory()?;
+    install_local_plugin_into(source, &target_root)
+}
+
+pub(crate) fn install_local_plugin_into(
+    source: &std::path::Path,
+    target_root: &std::path::Path,
+) -> Result<Plugin, String> {
+    let source_dir = if source.is_file()
+        && source
+            .file_name()
+            .is_some_and(|name| name == "glint-plugin.json")
+    {
+        source
+            .parent()
+            .ok_or("无法确定插件所在目录")?
+            .to_path_buf()
+    } else if source.is_dir() {
+        source.to_path_buf()
+    } else {
+        return Err("请选择包含 glint-plugin.json 的插件目录".into());
+    };
+    if !source_dir.join("glint-plugin.json").is_file() {
+        return Err("所选目录中未找到 glint-plugin.json".into());
+    }
+    let plugin = Plugin::load(&source_dir)
+        .and_then(|plugin| {
+            validate(&plugin)?;
+            Ok(plugin)
+        })
+        .map_err(|e| format!("插件清单或脚本校验失败：{e}"))?;
+    if BUNDLED_PLUGIN_IDS.contains(&plugin.manifest.id.as_str()) {
+        return Err(format!("插件 ID「{}」与内置插件冲突", plugin.manifest.id));
+    }
+    std::fs::create_dir_all(target_root).map_err(|e| format!("无法创建本地插件目录：{e}"))?;
+    let dest_dir = target_root.join(sanitize_plugin_dir_name(&plugin.manifest.id));
+    let same_dir = match (
+        std::fs::canonicalize(&source_dir),
+        std::fs::canonicalize(&dest_dir),
+    ) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    };
+    if !same_dir {
+        // Remove any existing local folder hosting the same plugin ID before copying.
+        if let Ok(entries) = std::fs::read_dir(target_root) {
+            for entry in entries.flatten() {
+                if !entry.file_type().is_ok_and(|t| t.is_dir()) {
+                    continue;
+                }
+                let path = entry.path();
+                if path == dest_dir
+                    || Plugin::load(&path)
+                        .is_ok_and(|existing| existing.manifest.id == plugin.manifest.id)
+                {
+                    let _ = std::fs::remove_dir_all(&path);
+                }
+            }
+        }
+        copy_plugin_dir_recursive(&source_dir, &dest_dir, 0)?;
+    }
+    Plugin::load(&dest_dir)
+        .and_then(|loaded| {
+            validate(&loaded)?;
+            Ok(loaded)
+        })
+        .map_err(|e| format!("安装后校验插件失败：{e}"))
+}
+
+/// Remove a locally installed plugin by its manifest ID from `plugins::directory()`.
+pub fn uninstall_local_plugin(plugin_id: &str) -> Result<(), String> {
+    let target_root = directory()?;
+    uninstall_local_plugin_from(plugin_id, &target_root)
+}
+
+pub(crate) fn uninstall_local_plugin_from(
+    plugin_id: &str,
+    target_root: &std::path::Path,
+) -> Result<(), String> {
+    let mut removed = false;
+    if let Ok(entries) = std::fs::read_dir(target_root) {
+        for entry in entries.flatten() {
+            if !entry.file_type().is_ok_and(|t| t.is_dir()) {
+                continue;
+            }
+            let path = entry.path();
+            if Plugin::load(&path).is_ok_and(|plugin| plugin.manifest.id == plugin_id) {
+                std::fs::remove_dir_all(&path)
+                    .map_err(|e| format!("移除本地插件目录失败：{e}"))?;
+                removed = true;
+            }
+        }
+    }
+    if removed {
+        Ok(())
+    } else {
+        Err("未在本地插件目录中找到该插件".into())
+    }
 }
 #[cfg(test)]
 pub fn test_oauth_config() -> super::oauth::Config {
@@ -863,6 +1191,14 @@ pub fn run_job(job: Job) -> Result<Value, String> {
     let mut host = HostRegistry::default().with_crypto();
     // Per-name access is checked here, beyond the generic host-call capability gate.
     let variables = job.variables;
+    let mut plugin_settings = resolved_plugin_settings(&job.plugin, &BTreeMap::new());
+    for (k, v) in &variables {
+        if let Some(setting_id) = k.strip_prefix(SETTING_IPC_PREFIX) {
+            if plugin_settings.contains_key(setting_id) {
+                plugin_settings.insert(setting_id.to_owned(), v.clone());
+            }
+        }
+    }
     host.register("environment.get", read_capability, move |args| {
         let key = args
             .get(0)
@@ -876,6 +1212,18 @@ pub fn run_job(job: Job) -> Result<Value, String> {
             .cloned()
             .map(Value::String)
             .ok_or_else(|| PluginError("Missing environment variable".into()))
+    })
+    .map_err(|e| e.to_string())?;
+    host.register("setting.get", read_capability, move |args| {
+        let key = args
+            .get(0)
+            .and_then(Value::as_str)
+            .ok_or_else(|| PluginError("Invalid setting name".into()))?;
+        Ok(plugin_settings
+            .get(key)
+            .cloned()
+            .map(Value::String)
+            .unwrap_or(Value::Null))
     })
     .map_err(|e| e.to_string())?;
     let grants = job.plugin.manifest.capabilities.clone();
@@ -1145,10 +1493,20 @@ pub fn validate_variables(
 }
 
 pub fn apply(
+    request: super::http::PreparedRequest,
+    ids: &[super::model::BeforeAction],
+    catalog: &[Plugin],
+    variables: &super::environment::EnvironmentValues,
+) -> Result<super::http::PreparedRequest, String> {
+    apply_with_settings(request, ids, catalog, variables, &BTreeMap::new())
+}
+
+pub fn apply_with_settings(
     mut request: super::http::PreparedRequest,
     ids: &[super::model::BeforeAction],
     catalog: &[Plugin],
     variables: &super::environment::EnvironmentValues,
+    plugin_settings: &BTreeMap<String, String>,
 ) -> Result<super::http::PreparedRequest, String> {
     validate_variables(ids, catalog, variables)?;
     let mut seen = BTreeSet::new();
@@ -1172,7 +1530,10 @@ pub fn apply(
         if !approval.matches(plugin) {
             return Err("插件内容或权限已变化，请在插件页重新授权后发送".into());
         }
-        let variables = environment_inputs(approval, plugin, variables);
+        let mut variables = environment_inputs(approval, plugin, variables);
+        for (setting_id, value) in resolved_plugin_settings(plugin, plugin_settings) {
+            variables.insert(format!("{SETTING_IPC_PREFIX}{setting_id}"), value);
+        }
         let job = Job {
             plugin: plugin.clone(),
             action_id: approval.action_id.clone(),

@@ -26,6 +26,7 @@ mod pair_ui;
 mod plugin_ui;
 mod plugins;
 mod post_actions;
+mod presigned_upload;
 mod proxy_capture_ui;
 mod proxy_listener_ui;
 mod proxy_service;

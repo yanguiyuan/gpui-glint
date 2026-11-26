@@ -105,3 +105,30 @@ glint.on("agent.word-count", (args) => {
 Agent tools receive the argument object and return JSON through the isolated plugin worker. They run with zero host capabilities, including when the same plugin declares permissions for API request hooks. Changing the package content or version requires a new approval.
 
 The independent bundled `crates/glint-api/plugins/feishu-oauth` preset uses Feishu's authorization endpoint `https://accounts.feishu.cn/open-apis/authen/v1/authorize` and v3 Token endpoint `https://accounts.feishu.cn/oauth/v3/token`, body client credentials, PKCE off, space-separated scopes, and `rolling_refresh_expiry: true`. Its default `offline_access` scope requires enabling the corresponding permission in the Feishu app; add the user permissions needed for your APIs and register the callback URL. See Feishu's [authorization code](https://open.feishu.cn/document/authentication-management/access-token/obtain-oauth-code) and [v3 Token](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/authentication-management/access-token/get-user-access-token-v3) documentation.
+
+## Presigned file uploads
+
+Glint API discovers declarative `request.presigned-upload` contributions for two-step pre-signed uploads (such as S3/MinIO `upload_entry` endpoints). Like `oauth.preset`, a plugin declaring only `request.presigned-upload` needs no hooks, no capabilities, and an inert `main.js`. The host runs the local file picker, streams SHA-256 hashing, merges `file_name` / `file_size` / `checksum` into the current request's JSON body, executes step 1 through the normal request pipeline (auth, OAuth, proxy, `request.before-send` signing, post-actions), parses the returned upload target via JSONPath, and streams the file directly with `Content-Length` to the presigned URL.
+
+Install a presigned upload plugin from a local directory via **插件管理 → 安装本地插件** (or via a plugin registry). Presigned upload plugins are managed under each request's **后置动作** tab: requests matching `request_match` activate automatically (and users can manually toggle any request on or off); only active requests surface the quick-upload shortcut on the **JSON / 原始** body toolbar. On completion the extracted identifier (e.g. `storage_key`) is copied to the clipboard and shown in an inline status bar.
+
+All presigned upload fields (`request_match`, `request_fields`, `response` JSONPaths) use manifest values as defaults and can be customized per installation on the plugin detail page with live validation, SQLite persistence, and one-click reset.
+
+## Plugin settings (`plugin.setting`)
+
+Any plugin can declare configurable settings with defaults in its manifest:
+
+```json
+{
+  "id": "gateway-prefix",
+  "kind": "plugin.setting",
+  "title": "网关前缀",
+  "data": {
+    "default": "/openapi",
+    "description": "签名时需要剥离的网关路径前缀",
+    "placeholder": "/path3/path4/openapi"
+  }
+}
+```
+
+Glint API renders these settings automatically on the plugin detail page (auto-saved to SQLite, with a **恢复默认** button). Script hooks read the effective value (override or manifest default) via `glint.host.call("setting.get", "gateway-prefix")`.
