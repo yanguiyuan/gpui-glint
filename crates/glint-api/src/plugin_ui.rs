@@ -1430,6 +1430,9 @@ impl Workbench {
                     if has_kind(plugins::PRESIGNED_UPLOAD) {
                         badges.push("快速上传".into());
                     }
+                    if has_kind(plugins::COLLECTION_IMPORT) {
+                        badges.push("集合导入".into());
+                    }
                     let toggle = Switch::new("")
                         .checked(enabled)
                         .theme(self.theme)
@@ -1459,6 +1462,8 @@ impl Workbench {
                         "在响应头右键菜单执行动作"
                     } else if has_kind(plugins::PRESIGNED_UPLOAD) {
                         "选择本地文件并自动完成预签名上传"
+                    } else if has_kind(plugins::COLLECTION_IMPORT) {
+                        "从外部格式导入请求集合"
                     } else {
                         "在请求发送前执行动作"
                     };

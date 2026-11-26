@@ -1605,11 +1605,46 @@ impl CodeCard {
         }
     }
 
+    fn copy_selection_range(&self) -> Range<usize> {
+        let mut range = self.selected_range.clone();
+        if range.is_empty() || !self.json_folding || self.collapsed_json.is_empty() {
+            return range;
+        }
+        let Some(cache) = &self.viewport_cache else {
+            return range;
+        };
+        let Some(folds) = &cache.folds else {
+            return range;
+        };
+        if cache.ranges.is_empty() {
+            return range;
+        }
+        let end_line = cache
+            .ranges
+            .partition_point(|line| line.start <= range.end.saturating_sub(1))
+            .saturating_sub(1);
+        if self.collapsed_json.contains(&end_line)
+            && let Some(fold) = folds.get(&end_line)
+            && let (Some(start_line_range), Some(end_line_range)) =
+                (cache.ranges.get(end_line), cache.ranges.get(fold.end_line))
+            && range.end >= start_line_range.end
+        {
+            let trailing_newline = range.end > start_line_range.end;
+            range.end = if trailing_newline {
+                (end_line_range.end + 1).min(self.content.len())
+            } else {
+                end_line_range.end
+            };
+        }
+        range
+    }
+
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
         if !self.selected_range.is_empty() {
+            let range = self.copy_selection_range();
             let text = self.rich.as_ref().map_or_else(
-                || self.content[self.selected_range.clone()].to_string(),
-                |rich| rich.copy_text(self.selected_range.clone()),
+                || self.content[range.clone()].to_string(),
+                |rich| rich.copy_text(range.clone()),
             );
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
         }
@@ -5915,6 +5950,56 @@ mod tests {
             assert!(editor.collapsed_json.is_empty());
             assert_eq!(editor.viewport_cache.as_ref().unwrap().visible.len(), 3);
         });
+    }
+
+    #[gpui::test]
+    fn json_folding_copy_expands_collapsed_block(cx: &mut gpui::TestAppContext) {
+        cx.update(bind_code_card_keys);
+        struct Viewer(Entity<CodeCard>);
+        impl Render for Viewer {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().w(px(640.)).h(px(320.)).child(self.0.clone())
+            }
+        }
+        let source =
+            "{\n  \"rule\": {\n    \"id\": 1,\n    \"name\": \"alpha\"\n  },\n  \"ok\": true\n}";
+        let editor = cx.new(|cx| {
+            CodeCard::new(cx, "json", source)
+                .read_only(true)
+                .show_header(false)
+                .viewport()
+                .json_folding(true)
+        });
+        let (_, window) = cx.add_window_view(|_, _| Viewer(editor.clone()));
+        let fold = window.debug_bounds("json-fold-2").unwrap();
+        window.simulate_click(fold.center(), gpui::Modifiers::default());
+        window.update(|window, cx| {
+            let focus = editor.read(cx).focus_handle.clone();
+            window.focus(&focus, cx);
+        });
+        // Selecting a collapsed line through its opening `{` copies the entire folded block.
+        editor.update(window, |editor, cx| {
+            let ranges = &editor.viewport_cache.as_ref().unwrap().ranges;
+            let key_start = source.find("\"rule\"").unwrap();
+            editor.selected_range = key_start..ranges[1].end;
+            cx.notify();
+        });
+        window.simulate_keystrokes("cmd-c");
+        assert_eq!(
+            window.read_from_clipboard().unwrap().text().unwrap(),
+            "\"rule\": {\n    \"id\": 1,\n    \"name\": \"alpha\"\n  },"
+        );
+        // Selecting only `"rule"` without the `{` still copies just `"rule"`.
+        editor.update(window, |editor, cx| {
+            let key_start = source.find("\"rule\"").unwrap();
+            editor.selected_range = key_start..key_start + "\"rule\"".len();
+            cx.notify();
+        });
+        window.simulate_keystrokes("cmd-c");
+        assert_eq!(
+            window.read_from_clipboard().unwrap().text().unwrap(),
+            "\"rule\""
+        );
     }
 
     #[gpui::test]

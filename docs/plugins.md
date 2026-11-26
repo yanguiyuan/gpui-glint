@@ -132,3 +132,9 @@ Any plugin can declare configurable settings with defaults in its manifest:
 ```
 
 Glint API renders these settings automatically on the plugin detail page (auto-saved to SQLite, with a **恢复默认** button). Script hooks read the effective value (override or manifest default) via `glint.host.call("setting.get", "gateway-prefix")`.
+
+## Collection import plugins (`collection.import`)
+
+A plugin can declare a `collection.import` contribution (requiring the `collection.import` capability and a hook) to convert external formats into Glint API collections. Enabled importers appear automatically in the sidebar collection menu (`···`). The host opens the file picker, passes `{ fileName, content }` to the isolated plugin worker, validates the returned `{ name, folders, variables, requests }` payload, and creates the collection, nested folders, collection variables, and requests atomically.
+
+The bundled `crates/glint-api/plugins/postman-import` (`com.glint.postman-import`) plugin imports Postman Collection v2.0 / v2.1 JSON files, preserving nested folders, query parameters (including disabled items), headers, raw/urlencoded bodies, Bearer/Basic/API-Key auth, and collection variables. It also generically converts Postman dynamic variables (`{{$timestamp}}`, `{{$isoTimestamp}}`, `{{$guid}}`, etc.) and common `prerequest` timestamp/UUID assignments into Glint template functions (`{{timestamp()}}`, `{{timestamp_ms()}}`, `{{now()}}`, `{{uuid()}}`), converts simple `test` JSON response assignments into Glint JSONPath extractors, and summarizes any remaining custom scripts in the import notice.

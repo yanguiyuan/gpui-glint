@@ -20,6 +20,8 @@ pub const HEADER_ACTION: &str = "response.header.action";
 pub const HEADER_READ: &str = "response.read";
 /// Declarative two-step presigned file upload: local file metadata + host-managed PUT/POST upload.
 pub const PRESIGNED_UPLOAD: &str = "request.presigned-upload";
+/// Sandboxed collection importer plugin (e.g. Postman v2.x -> Glint collection).
+pub const COLLECTION_IMPORT: &str = "collection.import";
 /// Declarative plugin-level setting: manifest supplies defaults, plugin detail page edits overrides.
 pub const PLUGIN_SETTING: &str = "plugin.setting";
 const SETTING_IPC_PREFIX: &str = "\0glint-setting::";
@@ -602,7 +604,9 @@ fn output_limit(job: &Job) -> u64 {
             .iter()
             .any(|c| c.id == job.action_id && c.kind == kind)
     };
-    if kind(EVENT_DECODE) {
+    if kind(COLLECTION_IMPORT) {
+        8 * 1024 * 1024
+    } else if kind(EVENT_DECODE) {
         2 * 1024 * 1024
     } else if kind(HEADER_ACTION) {
         1024 * 1024
@@ -663,7 +667,13 @@ pub fn catalog() -> (Vec<Plugin>, Vec<String>) {
         include_str!("../plugins/response-headers/main.js"),
     )
     .expect("valid bundled response header actions");
-    let mut plugins = vec![builtin, oauth, feishu, decoder, wps2, headers];
+    // Sandboxed Postman v2.0 / v2.1 collection importer.
+    let postman = Plugin::from_source(
+        include_str!("../plugins/postman-import/glint-plugin.json"),
+        include_str!("../plugins/postman-import/main.js"),
+    )
+    .expect("valid bundled Postman importer");
+    let mut plugins = vec![builtin, oauth, feishu, decoder, wps2, headers, postman];
     let mut errors = vec![];
     if let Ok(directory) = directory() {
         if let Ok(entries) = std::fs::read_dir(directory) {
@@ -722,13 +732,19 @@ pub fn validate_manifest(manifest: &gpui_glint::plugins::Manifest) -> Result<(),
         .contributions
         .iter()
         .any(|c| c.kind == HEADER_ACTION);
+    let collection_imports = manifest
+        .contributions
+        .iter()
+        .any(|c| c.kind == COLLECTION_IMPORT);
     if (events && !manifest.capabilities.contains("event.read"))
         || (actions && !manifest.capabilities.contains("request.read"))
         || (header_actions && !manifest.capabilities.contains(HEADER_READ))
+        || (collection_imports && !manifest.capabilities.contains(COLLECTION_IMPORT))
         || (manifest.contributions.is_empty() && manifest.hooks != BTreeSet::from([HOOK.into()]))
         || (!actions
             && !events
             && !header_actions
+            && !collection_imports
             && ((!agent_tools && !manifest.hooks.is_empty()) || !manifest.capabilities.is_empty()))
     {
         return Err(PluginError("Unsupported API plugin extension".into()));
@@ -758,6 +774,9 @@ pub fn validate_manifest(manifest: &gpui_glint::plugins::Manifest) -> Result<(),
             PRESIGNED_UPLOAD => {
                 super::presigned_upload::PresignedUploadSpec::parse(contribution)?;
             }
+            COLLECTION_IMPORT => {
+                super::collection_import::CollectionImportSpec::parse(contribution)?;
+            }
             PLUGIN_SETTING => {
                 PluginSettingSpec::parse(contribution)?;
             }
@@ -765,7 +784,12 @@ pub fn validate_manifest(manifest: &gpui_glint::plugins::Manifest) -> Result<(),
         }
     }
     for c in &manifest.capabilities {
-        if c == "crypto" || c == "request.read" || c == "event.read" || c == HEADER_READ {
+        if c == "crypto"
+            || c == "request.read"
+            || c == "event.read"
+            || c == HEADER_READ
+            || c == COLLECTION_IMPORT
+        {
             continue;
         }
         if let Some(name) = c.strip_prefix("environment.read.") {
@@ -963,13 +987,91 @@ pub fn presigned_uploads(
     result
 }
 
-const BUNDLED_PLUGIN_IDS: [&str; 6] = [
+#[derive(Clone, Debug)]
+pub struct CollectionImportEntry {
+    pub key: String,
+    pub action_id: String,
+    pub title: String,
+    pub plugin: Plugin,
+    pub spec: super::collection_import::CollectionImportSpec,
+}
+
+/// Latest enabled `collection.import` contributions across installed plugin families.
+pub fn collection_importers(
+    catalog: &[Plugin],
+    disabled: &std::collections::HashSet<String>,
+) -> Vec<CollectionImportEntry> {
+    let mut result = vec![];
+    let is_disabled = |plugin: &Plugin| {
+        disabled.contains(&plugin.identity()) || disabled.contains(&plugin.family_identity())
+    };
+    for plugin in catalog {
+        if is_disabled(plugin) {
+            continue;
+        }
+        if catalog.iter().any(|other| {
+            !is_disabled(other)
+                && other.family_identity() == plugin.family_identity()
+                && semver::Version::parse(&other.manifest.version).ok()
+                    > semver::Version::parse(&plugin.manifest.version).ok()
+        }) {
+            continue;
+        }
+        if validate(plugin).is_err() {
+            continue;
+        }
+        let identity = plugin.identity();
+        for contribution in plugin
+            .manifest
+            .contributions
+            .iter()
+            .filter(|c| c.kind == COLLECTION_IMPORT)
+        {
+            if let Ok(spec) = super::collection_import::CollectionImportSpec::parse(contribution) {
+                result.push(CollectionImportEntry {
+                    key: format!("{identity}::{}", contribution.id),
+                    action_id: contribution.id.clone(),
+                    title: contribution.title.clone(),
+                    plugin: plugin.clone(),
+                    spec,
+                });
+            }
+        }
+    }
+    result
+}
+
+pub fn run_collection_import(
+    entry: &CollectionImportEntry,
+    file_name: &str,
+    content: &str,
+    plugin_settings: &BTreeMap<String, String>,
+) -> Result<super::collection_import::ImportedCollection, String> {
+    let mut variables = BTreeMap::new();
+    for (setting_id, value) in resolved_plugin_settings(&entry.plugin, plugin_settings) {
+        variables.insert(format!("{SETTING_IPC_PREFIX}{setting_id}"), value);
+    }
+    let job = Job {
+        plugin: entry.plugin.clone(),
+        action_id: entry.action_id.clone(),
+        request: json!({
+            "fileName": file_name,
+            "content": content,
+        }),
+        variables,
+    };
+    let output = isolated(&job).map_err(|error| format!("集合导入插件「{}」失败：{error}", entry.title))?;
+    super::collection_import::ImportedCollection::parse_output(output)
+}
+
+const BUNDLED_PLUGIN_IDS: [&str; 7] = [
     "com.wps.kso1",
     "com.wps.wps2",
     "com.wps.oauth",
     "com.feishu.oauth",
     "com.wps.event-decrypt",
     "com.glint.response-headers",
+    "com.glint.postman-import",
 ];
 
 pub fn is_bundled(plugin: &Plugin) -> bool {
@@ -1161,6 +1263,46 @@ pub fn run_job(job: Job) -> Result<Value, String> {
         return runtime
             .invoke(&tool.hook, &job.request)
             .map_err(|e| format!("Agent 插件工具执行失败：{e}"));
+    }
+    if let Some(import_action) = job
+        .plugin
+        .manifest
+        .contributions
+        .iter()
+        .find(|c| c.id == job.action_id && c.kind == COLLECTION_IMPORT)
+    {
+        let mut plugin_settings = resolved_plugin_settings(&job.plugin, &BTreeMap::new());
+        for (k, v) in &job.variables {
+            if let Some(setting_id) = k.strip_prefix(SETTING_IPC_PREFIX) {
+                if plugin_settings.contains_key(setting_id) {
+                    plugin_settings.insert(setting_id.to_owned(), v.clone());
+                }
+            }
+        }
+        let mut host = HostRegistry::default();
+        host.register("setting.get", COLLECTION_IMPORT, move |args| {
+            let key = args
+                .get(0)
+                .and_then(Value::as_str)
+                .ok_or_else(|| PluginError("Invalid setting name".into()))?;
+            Ok(plugin_settings
+                .get(key)
+                .cloned()
+                .map(Value::String)
+                .unwrap_or(Value::Null))
+        })
+        .map_err(|e| e.to_string())?;
+        let grants = BTreeSet::from([COLLECTION_IMPORT.to_owned()]);
+        let limits = Limits {
+            loop_iterations: 500_000,
+            recursion: 256,
+            max_payload_bytes: 8 * 1024 * 1024,
+        };
+        let mut runtime = PluginRuntime::activate(&job.plugin, host, grants, limits)
+            .map_err(|e| format!("初始化集合导入插件失败：{e}"))?;
+        return runtime
+            .invoke(&import_action.hook, &job.request)
+            .map_err(|e| format!("执行集合导入插件失败：{e}"));
     }
     let event_hook = job
         .plugin

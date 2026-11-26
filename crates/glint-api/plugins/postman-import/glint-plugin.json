@@ -1,0 +1,21 @@
+{
+  "id": "com.glint.postman-import",
+  "name": "Postman 集合导入",
+  "version": "1.0.0",
+  "api_version": 1,
+  "entry": "main.js",
+  "capabilities": ["collection.import"],
+  "hooks": ["collection.import.postman"],
+  "contributions": [
+    {
+      "id": "postman-v2",
+      "kind": "collection.import",
+      "title": "从 Postman 导入",
+      "hook": "collection.import.postman",
+      "data": {
+        "extensions": ["json"],
+        "description": "导入 Postman Collection v2.0 / v2.1 JSON 文件，保留目录、请求头、查询参数、认证与集合变量"
+      }
+    }
+  ]
+}

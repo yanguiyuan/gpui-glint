@@ -96,7 +96,7 @@ impl Workbench {
 
     pub(super) fn collection_menu(&self, cx: &mut Context<Self>) -> gpui::Div {
         let owner = cx.entity().downgrade();
-        let menu = div()
+        let mut menu = div()
             .flex()
             .flex_col()
             .occlude()
@@ -115,6 +115,20 @@ impl Workbench {
                     .debug_selector(|| "open-curl-import".into())
                     .on_click(cx.listener(|this, _, _, cx| this.open_curl_import(cx))),
             );
+        for entry in plugins::collection_importers(&self.plugin_catalog, &self.disabled_plugins) {
+            let item_id = format!("import-collection-{}", entry.key);
+            let title = entry.title.clone();
+            let action = entry.clone();
+            menu = menu.child(
+                MenuItem::new(item_id, title)
+                    .icon(Icon::Download)
+                    .theme(self.theme)
+                    .render()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.import_collection_with_plugin(action.clone(), cx);
+                    })),
+            );
+        }
         div().child(
             DropdownMenu::new(
                 "collection-actions-menu",
@@ -125,7 +139,7 @@ impl Workbench {
                 menu,
             )
             .open(self.show_collection_menu)
-            .width(160.)
+            .width(180.)
             .theme(self.theme)
             .on_open_change(move |open, window, cx| {
                 let _ = owner.update(cx, |this, cx| {
@@ -136,6 +150,213 @@ impl Workbench {
             })
             .render(),
         )
+    }
+
+    pub(super) fn import_collection_with_plugin(
+        &mut self,
+        entry: plugins::CollectionImportEntry,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_collection_menu = false;
+        self.tree_menu = None;
+        let prompt = if entry.spec.extensions.is_empty() {
+            format!("选择要导入的文件 · {}", entry.title)
+        } else {
+            let exts = entry
+                .spec
+                .extensions
+                .iter()
+                .map(|ext| format!(".{ext}"))
+                .collect::<Vec<_>>()
+                .join(" / ");
+            format!("选择要导入的文件（{exts}）· {}", entry.title)
+        };
+        let picker = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(prompt.into()),
+        });
+        let plugin_settings = self.plugin_action_settings.clone();
+        let title = entry.title.clone();
+        cx.spawn(async move |this, cx| {
+            let result = async {
+                let paths = picker
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .map_err(|e| e.to_string())?;
+                let Some(path) = paths.and_then(|paths| paths.into_iter().next()) else {
+                    return Ok(None);
+                };
+                cx.background_executor()
+                    .spawn(async move {
+                        let meta = std::fs::metadata(&path)
+                            .map_err(|e| format!("无法读取文件信息：{e}"))?;
+                        if meta.len() > 8 * 1024 * 1024 {
+                            return Err("导入文件不能超过 8 MiB".into());
+                        }
+                        let content = std::fs::read_to_string(&path)
+                            .map_err(|e| format!("读取文件失败（需为 UTF-8 文本）：{e}"))?;
+                        let file_name = path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("collection.json")
+                            .to_owned();
+                        plugins::run_collection_import(
+                            &entry,
+                            &file_name,
+                            &content,
+                            &plugin_settings,
+                        )
+                    })
+                    .await
+                    .map(Some)
+            }
+            .await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(Some(imported)) => {
+                    this.apply_imported_collection(imported, &title, cx);
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    this.notice = format!("导入集合失败：{error}");
+                    this.toasts.update(cx, |host, cx| {
+                        host.push(
+                            Toast::new("导入集合失败")
+                                .kind(ToastKind::Error)
+                                .description(error)
+                                .duration(Some(std::time::Duration::from_secs(10))),
+                            cx,
+                        );
+                    });
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn apply_imported_collection(
+        &mut self,
+        imported: collection_import::ImportedCollection,
+        source_title: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let collection_name = imported.unique_collection_name(&self.workspace.collections);
+        let mut group = match RequestGroups::create_collection(
+            &collection_name,
+            &self.workspace.collections,
+        ) {
+            Ok(group) => group,
+            Err(error) => {
+                self.notice = format!("导入集合失败：{error}");
+                cx.notify();
+                return;
+            }
+        };
+        for folder in &imported.folders {
+            collection_import::ensure_folder_path(&mut group, folder);
+        }
+        for req in &imported.requests {
+            collection_import::ensure_folder_path(&mut group, &req.folder);
+        }
+        if !imported.variables.is_empty() {
+            let env_index = self.selected_environment(cx);
+            let env_name = self.environment_name(env_index).to_owned();
+            let env = group.environments.entry(env_name).or_default();
+            for var in &imported.variables {
+                let name = var.key.trim();
+                if name.is_empty() {
+                    continue;
+                }
+                let existing_id = env.variables.iter().find(|v| v.name == name).map(|v| v.id);
+                let _ = env.save(existing_id, name, &var.value, false);
+            }
+        }
+        let collection_index = self.workspace.collections.len();
+        self.workspace.collections.push(group);
+        self.current_collection = collection_index;
+        self.current_directory.clear();
+
+        let mut first_index = None;
+        let count = imported.requests.len();
+        for req in &imported.requests {
+            let folder = collection_import::normalize_folder_path(&req.folder);
+            let draft = req.into_draft();
+            if let Ok(index) = self.workspace.create_request(
+                collection_index,
+                &folder,
+                &req.name,
+                draft,
+                Default::default(),
+            ) {
+                self.workspace.requests[index].versions[0].detail =
+                    format!("通过「{source_title}」导入");
+                self.current_versions.push(0);
+                if first_index.is_none() {
+                    first_index = Some(index);
+                }
+            }
+        }
+        if matches!(
+            self.page,
+            crate::Page::Plugins
+                | crate::Page::Environments
+                | crate::Page::Proxies
+                | crate::Page::Mcp
+        ) {
+            self.page = crate::Page::Requests;
+        }
+        if let Some(first) = first_index {
+            if first == 0 {
+                self.load(&self.workspace.requests[0].draft.clone(), cx);
+            }
+            self.choose(first, cx);
+        }
+        self.sync_groups(cx);
+        self.sync_commands(cx);
+        self.workspace.storage_dirty = true;
+        self.persist(cx);
+        let mut summary = format!("已导入集合「{collection_name}」· {count} 个请求");
+        if imported.converted_expressions > 0 {
+            summary.push_str(&format!(
+                " · 已自动转换 {} 处动态变量",
+                imported.converted_expressions
+            ));
+        }
+        if !imported.warnings.is_empty() {
+            summary.push_str(&format!(
+                " · {} 个请求含自定义脚本需手动配置前置/后置动作",
+                imported.warnings.len()
+            ));
+        }
+        let toast_desc = if imported.warnings.is_empty() {
+            summary.clone()
+        } else {
+            let preview = imported
+                .warnings
+                .iter()
+                .take(4)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("\n");
+            format!("{summary}\n{preview}")
+        };
+        self.notice = summary;
+        self.toasts.update(cx, |host, cx| {
+            host.push(
+                Toast::new("集合导入完成")
+                    .kind(ToastKind::Success)
+                    .description(toast_desc)
+                    .duration(Some(std::time::Duration::from_secs(if imported.warnings.is_empty() {
+                        6
+                    } else {
+                        10
+                    }))),
+                cx,
+            );
+        });
+        cx.notify();
     }
 
     pub(super) fn edit_collection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
