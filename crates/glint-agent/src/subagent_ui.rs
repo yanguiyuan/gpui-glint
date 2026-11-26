@@ -234,7 +234,7 @@ impl AgentWorkspace {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .child(trace.title.clone()),
+                            .child(trace_badge_title(&trace)),
                     )
                     .child(
                         div()
@@ -354,7 +354,7 @@ impl AgentWorkspace {
                     .min_w_0()
                     .truncate()
                     .font_weight(FontWeight::MEDIUM)
-                    .child(trace.title.clone()),
+                    .child(trace_badge_title(trace)),
             )
             .child(
                 div()
@@ -379,6 +379,29 @@ impl AgentWorkspace {
             .flex_col()
             .gap_4()
             .child(self.subagent_task_panel(trace, cx))
+            .when_some(
+                trace
+                    .worktree_branch
+                    .as_ref()
+                    .zip(trace.worktree_path.as_ref()),
+                |body, (branch, path)| {
+                    body.child(
+                        div()
+                            .px_3()
+                            .py_1()
+                            .rounded(px(6.))
+                            .bg(rgb(p.surface_subtle))
+                            .border_1()
+                            .border_color(rgb(p.border))
+                            .text_size(px(11.))
+                            .text_color(rgb(p.text_muted))
+                            .child(format!(
+                                "Worktree: {branch} ({})",
+                                gpui_glint::paths::display_path(path.clone())
+                            )),
+                    )
+                },
+            )
             .child(div().h(px(1.)).bg(rgb(p.border)))
             .when(!trace.todos.is_empty(), |body| {
                 body.child(
@@ -454,6 +477,14 @@ impl AgentWorkspace {
     }
 }
 
+fn trace_badge_title(trace: &Trace) -> String {
+    if let Some(agent) = &trace.external_agent {
+        format!("外部代理 ({agent}) · {}", trace.title)
+    } else {
+        format!("子代理 · {}", trace.title)
+    }
+}
+
 fn trace_caption(trace: &Trace) -> String {
     format!(
         "{} · {:.1}s",
@@ -521,7 +552,7 @@ impl Render for Summary {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .child(format!("子代理 · {}", self.trace.title)),
+                    .child(trace_badge_title(&self.trace)),
             )
             .child(
                 div()

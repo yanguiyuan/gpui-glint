@@ -138,7 +138,7 @@ impl ToolContext {
                 } else {
                     &tool["function"]["name"]
                 };
-                name != "subagent"
+                name != "subagent" && name != "external_agent_list"
             });
         }
         definitions
@@ -170,9 +170,15 @@ pub fn definitions(anthropic: bool) -> Value {
         ),
         definition(
             "subagent",
-            "Delegate a self-contained task to a subagent using the current model and a fresh conversation. Supply all necessary context in task. Waits for the result (120 second limit); at most 8 tasks per user request. Shares project files and the current approval policy. The subagent cannot create further subagents.",
-            json!({"task":string(),"partner_id":{"type":"string","description":"Optional persistent companion ID from partner_list. Delegate to that companion with its own identity and memories."},"title":{"type":"string","description":"Short task title for the subagent list, up to 28 characters."}}),
+            "Delegate a self-contained task to a built-in subagent or a configured external agent (set external_agent to an ID from external_agent_list). Supply all necessary context in task. Optionally set worktree=true to isolate changes in a dedicated Git worktree branch, and timeout_seconds (1..3600) for external agents. Multiple subagent calls in one turn run concurrently. Subagents cannot create further subagents.",
+            json!({"task":string(),"partner_id":{"type":"string","description":"Optional persistent companion ID from partner_list. Delegate to that companion with its own identity and memories."},"external_agent":{"type":"string","description":"Optional configured external agent ID (from external_agent_list). Cannot be combined with partner_id."},"worktree":{"type":"boolean","description":"Optional: create an isolated Git worktree branch for this subagent task."},"timeout_seconds":{"type":"integer","minimum":1,"maximum":3600},"title":{"type":"string","description":"Short task title for the subagent list, up to 28 characters."}}),
             &["task"],
+        ),
+        definition(
+            "external_agent_list",
+            "List enabled external coding agents (IDs, protocols, descriptions and timeouts) available for delegation via subagent({external_agent}).",
+            json!({}),
+            &[],
         ),
         definition(
             "mcp_config_read",
@@ -518,6 +524,7 @@ pub fn execute(
                         | "todo_read"
                         | "todo_write"
                         | "partner_list"
+                        | "external_agent_list"
                         | "skill_list"
                         | "skill_read"
                         | "wps_chats_list"
@@ -738,6 +745,15 @@ async fn execute_inner(call: &ToolCall, context: &ToolContext) -> Result<String,
             crate::subagent::Delegation::Child => Err("子代理不允许继续派生子代理".into()),
             crate::subagent::Delegation::Unavailable => Err("当前请求不支持子代理".into()),
         };
+    }
+    if call.name == "external_agent_list" {
+        if !matches!(context.delegation, crate::subagent::Delegation::Root(_)) {
+            return Err("子代理不允许查询或派生外部代理".into());
+        }
+        let catalog = crate::external_agent::ExternalAgentCatalog::load(
+            &crate::external_agent::config_path(&context.memory.anchor),
+        )?;
+        return Ok(catalog.summary_json().to_string());
     }
     if call.name == "mcp_config_read" {
         return context.registry.remote.read_config();

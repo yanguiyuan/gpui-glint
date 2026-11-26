@@ -686,24 +686,44 @@ async fn complete(
             argument_repairs += 1;
         }
         let repair_limit = argument_repairs > 2;
-        for call in reply.tool_calls {
-            let rejected = repair_limit || reply.argument_errors.contains_key(&call.id);
-            let record = if repair_limit {
-                crate::tools::rejected(
-                    call,
-                    "未执行：工具参数连续修正失败，已停止本轮调用。此前成功的操作不会重复执行。"
-                        .into(),
-                )
-            } else if let Some(error) = reply.argument_errors.remove(&call.id) {
-                crate::tools::rejected(call, error)
-            } else {
-                crate::tools::execute(call, context).await
-            };
-            if rejected {
-                let _ = context
-                    .events
-                    .try_send(crate::tools::ToolEvent::Completed(record.clone()));
+        let parallel_subagents = !repair_limit
+            && reply.tool_calls.len() > 1
+            && reply.tool_calls.iter().all(|call| {
+                call.name == "subagent" && !reply.argument_errors.contains_key(&call.id)
+            });
+        let executed_records = if parallel_subagents {
+            futures_util::future::join_all(
+                reply
+                    .tool_calls
+                    .into_iter()
+                    .map(|call| crate::tools::execute(call, context)),
+            )
+            .await
+        } else {
+            let mut out = Vec::with_capacity(reply.tool_calls.len());
+            for call in reply.tool_calls {
+                let rejected = repair_limit || reply.argument_errors.contains_key(&call.id);
+                let record = if repair_limit {
+                    crate::tools::rejected(
+                        call,
+                        "未执行：工具参数连续修正失败，已停止本轮调用。此前成功的操作不会重复执行。"
+                            .into(),
+                    )
+                } else if let Some(error) = reply.argument_errors.remove(&call.id) {
+                    crate::tools::rejected(call, error)
+                } else {
+                    crate::tools::execute(call, context).await
+                };
+                if rejected {
+                    let _ = context
+                        .events
+                        .try_send(crate::tools::ToolEvent::Completed(record.clone()));
+                }
+                out.push(record);
             }
+            out
+        };
+        for record in executed_records {
             if config.protocol == Protocol::Anthropic {
                 anthropic_results.push(json!({"type":"tool_result","tool_use_id":record.call.id,"content":record.result,"is_error":!record.success}));
             } else {

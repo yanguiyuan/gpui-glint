@@ -100,6 +100,7 @@ impl AgentWorkspace {
         self.channels.set_theme(theme, cx);
         self.skills_ui.set_theme(theme, cx);
         self.mcp_ui.set_theme(theme, cx);
+        self.external_agent_ui.set_theme(theme, cx);
         self.sync_skill_context(cx);
         cx.notify();
     }

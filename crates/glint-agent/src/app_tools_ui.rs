@@ -706,6 +706,34 @@ fn tool_presentation_with_body(record: &tools::ToolRecord, include_body: bool) -
                 .unwrap_or("")
                 .into(),
         ),
+        "external_agent_list" => (
+            Icon::Workflow,
+            if running {
+                "正在列出外部代理"
+            } else if success {
+                "已查询外部代理"
+            } else {
+                "查询外部代理失败"
+            },
+            String::new(),
+        ),
+        name if name.starts_with("external:") => {
+            let mut parts = name.splitn(3, ':');
+            let _ = parts.next();
+            let agent = parts.next().unwrap_or("外部代理");
+            let tool = parts.next().unwrap_or(name);
+            (
+                Icon::Workflow,
+                if running {
+                    "外部代理执行中"
+                } else if success {
+                    "外部代理已调用"
+                } else {
+                    "外部代理调用失败"
+                },
+                format!("{agent} · {tool}"),
+            )
+        }
         _ => (
             Icon::Workflow,
             if running {

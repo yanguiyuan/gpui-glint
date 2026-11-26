@@ -123,7 +123,11 @@ impl Entry<'_> {
             ),
             Payload::Agent(agent) => (
                 Icon::Workflow,
-                format!("子代理 · {}", agent.title),
+                if let Some(name) = &agent.external_agent {
+                    format!("外部代理 ({name}) · {}", agent.title)
+                } else {
+                    format!("子代理 · {}", agent.title)
+                },
                 preview(&agent.task),
             ),
         };
@@ -865,6 +869,9 @@ mod tests {
         let child = failed("inner");
         parent.nested_tools = vec![child.clone()].into();
         let agent = subagent::Trace {
+            external_agent: None,
+            worktree_path: None,
+            worktree_branch: None,
             partner_id: None,
             todos: vec![],
             id: Uuid::new_v4(),
