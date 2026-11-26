@@ -126,6 +126,7 @@ pub enum Section {
     Memory,
     Skills,
     Mcp,
+    ExternalAgents,
     Tools,
     Provider,
 }
@@ -141,6 +142,7 @@ impl Section {
             Self::Memory => "记忆",
             Self::Skills => "技能",
             Self::Mcp => "MCP",
+            Self::ExternalAgents => "外部 Agent",
             Self::Tools => "工具",
             Self::Provider => "供应商",
         }
@@ -1220,6 +1222,9 @@ impl AgentWorkspace {
         if self.provider_settings.section == Section::Mcp {
             return self.mcp_page(cx);
         }
+        if self.provider_settings.section == Section::ExternalAgents {
+            return self.external_agents_page(cx);
+        }
         if self.provider_settings.section == Section::Tools {
             return self.tools_page(cx);
         }
@@ -1878,6 +1883,7 @@ impl AgentWorkspace {
             (Section::Memory, Icon::Database),
             (Section::Skills, Icon::Workflow),
             (Section::Mcp, Icon::Workflow),
+            (Section::ExternalAgents, Icon::Workflow),
             (Section::Tools, Icon::Puzzle),
             (Section::Shortcuts, Icon::Code),
         ] {
@@ -1906,6 +1912,9 @@ impl AgentWorkspace {
                         this.provider_settings.section = section;
                         if section == Section::Mcp {
                             this.reload_mcp(cx);
+                        }
+                        if section == Section::ExternalAgents {
+                            this.reload_external_agents(cx);
                         }
                         if section == Section::Skills {
                             this.reload_skills(cx);

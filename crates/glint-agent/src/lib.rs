@@ -21,6 +21,8 @@ mod command_runner;
 mod commit_message;
 mod db_tool_ui;
 mod executable;
+mod external_agent;
+mod external_agent_ui;
 mod panel_repositories;
 mod vault_environment;
 pub use code_mode::worker_main as run_code_mode_worker;
@@ -229,6 +231,7 @@ pub struct AgentWorkspace {
     memory_ui: memory_ui::State,
     skills_ui: skills_ui::State,
     mcp_ui: mcp_ui::State,
+    external_agent_ui: external_agent_ui::State,
     project_context: project_context::State,
     memory_task: Option<Task<()>>,
     memory_last_probe: Option<std::time::Instant>,
@@ -828,6 +831,7 @@ impl AgentWorkspace {
             memory_ui,
             skills_ui: skills_ui::State::new(theme, cx),
             mcp_ui: mcp_ui::State::new(theme, cx),
+            external_agent_ui: external_agent_ui::State::new(theme, cx),
             project_context: Default::default(),
             recall_runner,
             memory_task: None,
@@ -1490,6 +1494,14 @@ impl AgentWorkspace {
             if !group_member && let Some(context) = skills.prompt(&text) {
                 messages.insert(1, serde_json::json!({"role":"system","content":context}));
             }
+            if !group_member
+                && let Ok(catalog) = external_agent::ExternalAgentCatalog::load(
+                    &external_agent::config_path(&self.path),
+                )
+                && let Some(prompt) = catalog.prompt_instructions()
+            {
+                messages.insert(1, serde_json::json!({"role":"system","content":prompt}));
+            }
             messages.push(
                 serde_json::json!({"role":"user","content":provider::user_content(&text, &images, config.protocol)}),
             );
@@ -2015,6 +2027,7 @@ impl AgentWorkspace {
                         this.partners_ui.set_theme(this.theme, cx);
                         this.skills_ui.set_theme(this.theme, cx);
                         this.mcp_ui.set_theme(this.theme, cx);
+                        this.external_agent_ui.set_theme(this.theme, cx);
                         this.sync_skill_context(cx);
                         cx.notify();
                     })),

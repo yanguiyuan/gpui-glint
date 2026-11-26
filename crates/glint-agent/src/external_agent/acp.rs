@@ -1,0 +1,1877 @@
+//! Pure-Rust ACP (Agent Client Protocol) client over NDJSON JSON-RPC 2.0 stdio.
+use super::{ExternalAgentConfig, ProbeInfo};
+use crate::{
+    generation::{ContentBlock, GenerationStats, close_unfinished_tools},
+    tools::{AccessMode, ToolCall, ToolEvent, ToolRecord},
+};
+use serde_json::{Value, json};
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, Instant},
+};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},
+    sync::{mpsc, oneshot},
+};
+
+const MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
+const MAX_STDERR_TAIL_BYTES: usize = 8 * 1024;
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
+const CANCEL_GRACE: Duration = Duration::from_millis(500);
+
+struct ProcessGroupGuard {
+    pid: u32,
+}
+
+impl ProcessGroupGuard {
+    fn terminate(&self) {
+        #[cfg(unix)]
+        unsafe {
+            libc::kill(-(self.pid as i32), libc::SIGKILL);
+        }
+        #[cfg(windows)]
+        {
+            let _ = crate::child_process::command("taskkill")
+                .args(["/PID", &self.pid.to_string(), "/T", "/F"])
+                .output();
+        }
+    }
+}
+
+impl Drop for ProcessGroupGuard {
+    fn drop(&mut self) {
+        self.terminate();
+    }
+}
+
+struct IncomingRequest {
+    id: Value,
+    method: String,
+    params: Value,
+}
+
+struct IncomingNotification {
+    method: String,
+    params: Value,
+}
+
+#[derive(Clone)]
+struct AcpTransport {
+    outgoing: mpsc::UnboundedSender<String>,
+    pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>>,
+    next_id: Arc<AtomicU64>,
+    stderr_tail: Arc<Mutex<String>>,
+}
+
+impl AcpTransport {
+    fn spawn<R, W>(
+        reader: R,
+        mut writer: W,
+        stderr_tail: Arc<Mutex<String>>,
+    ) -> (
+        Self,
+        mpsc::UnboundedReceiver<IncomingRequest>,
+        mpsc::UnboundedReceiver<IncomingNotification>,
+        tokio::task::JoinHandle<()>,
+        tokio::task::JoinHandle<()>,
+    )
+    where
+        R: AsyncRead + Unpin + Send + 'static,
+        W: AsyncWrite + Unpin + Send + 'static,
+    {
+        let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
+        let (req_tx, req_rx) = mpsc::unbounded_channel::<IncomingRequest>();
+        let (notif_tx, notif_rx) = mpsc::unbounded_channel::<IncomingNotification>();
+        let pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>> =
+            Default::default();
+
+        let writer_task = tokio::spawn(async move {
+            while let Some(line) = out_rx.recv().await {
+                if writer.write_all(line.as_bytes()).await.is_err() {
+                    break;
+                }
+                if writer.write_all(b"\n").await.is_err() {
+                    break;
+                }
+                if writer.flush().await.is_err() {
+                    break;
+                }
+            }
+        });
+
+        let pending_reader = pending.clone();
+        let stderr_reader = stderr_tail.clone();
+        let reader_task = tokio::spawn(async move {
+            let mut buffered = BufReader::new(reader);
+            let mut line_bytes = Vec::with_capacity(4096);
+            let close_reason = loop {
+                line_bytes.clear();
+                match read_bounded_line(&mut buffered, &mut line_bytes, MAX_LINE_BYTES).await {
+                    Ok(0) => break "外部代理进程已关闭输出流".to_owned(),
+                    Ok(_) => {
+                        let line = String::from_utf8_lossy(&line_bytes);
+                        let trimmed = line.trim();
+                        if trimmed.is_empty() {
+                            continue;
+                        }
+                        let Ok(message) = serde_json::from_str::<Value>(trimmed) else {
+                            append_tail(&stderr_reader, trimmed);
+                            continue;
+                        };
+                        let method = message.get("method").and_then(Value::as_str);
+                        let id = message.get("id").filter(|v| !v.is_null()).cloned();
+                        match (id, method) {
+                            (Some(id), None) => {
+                                if let Some(numeric_id) = json_rpc_numeric_id(&id) {
+                                    let sender = pending_reader
+                                        .lock()
+                                        .ok()
+                                        .and_then(|mut map| map.remove(&numeric_id));
+                                    if let Some(sender) = sender {
+                                        let outcome = if let Some(error) = message.get("error") {
+                                            Err(format_rpc_error(error))
+                                        } else {
+                                            Ok(message.get("result").cloned().unwrap_or(Value::Null))
+                                        };
+                                        let _ = sender.send(outcome);
+                                    }
+                                }
+                            }
+                            (Some(id), Some(method)) => {
+                                let params =
+                                    message.get("params").cloned().unwrap_or_else(|| json!({}));
+                                let _ = req_tx.send(IncomingRequest {
+                                    id,
+                                    method: method.to_owned(),
+                                    params,
+                                });
+                            }
+                            (None, Some(method)) => {
+                                let params =
+                                    message.get("params").cloned().unwrap_or_else(|| json!({}));
+                                let _ = notif_tx.send(IncomingNotification {
+                                    method: method.to_owned(),
+                                    params,
+                                });
+                            }
+                            (None, None) => {}
+                        }
+                    }
+                    Err(error) => break error,
+                }
+            };
+            let suffix = stderr_reader
+                .lock()
+                .ok()
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+                .map(|s| format!("（stderr: {s}）"))
+                .unwrap_or_default();
+            let reason = format!("{close_reason}{suffix}");
+            if let Ok(mut map) = pending_reader.lock() {
+                for (_, sender) in map.drain() {
+                    let _ = sender.send(Err(reason.clone()));
+                }
+            }
+        });
+
+        (
+            Self {
+                outgoing: out_tx,
+                pending,
+                next_id: Arc::new(AtomicU64::new(1)),
+                stderr_tail,
+            },
+            req_rx,
+            notif_rx,
+            reader_task,
+            writer_task,
+        )
+    }
+
+    async fn request(&self, method: &str, params: Value) -> Result<Value, String> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = oneshot::channel();
+        self.pending
+            .lock()
+            .map_err(|_| "ACP 请求状态锁定失败")?
+            .insert(id, tx);
+        let payload = json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params,
+        });
+        let encoded = serde_json::to_string(&payload).map_err(|e| e.to_string())?;
+        if self.outgoing.send(encoded).is_err() {
+            let _ = self.pending.lock().map(|mut map| map.remove(&id));
+            return Err(self.eof_error("无法写入 ACP 请求"));
+        }
+        rx.await
+            .map_err(|_| self.eof_error("ACP 连接已中断"))?
+    }
+
+    fn notify(&self, method: &str, params: Value) -> Result<(), String> {
+        let payload = json!({
+            "jsonrpc": "2.0",
+            "method": method,
+            "params": params,
+        });
+        let encoded = serde_json::to_string(&payload).map_err(|e| e.to_string())?;
+        self.outgoing
+            .send(encoded)
+            .map_err(|_| self.eof_error("无法发送 ACP 通知"))
+    }
+
+    fn respond_result(&self, id: Value, result: Value) {
+        let payload = json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": result,
+        });
+        if let Ok(encoded) = serde_json::to_string(&payload) {
+            let _ = self.outgoing.send(encoded);
+        }
+    }
+
+    fn respond_error(&self, id: Value, code: i64, message: &str) {
+        let payload = json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": {
+                "code": code,
+                "message": message,
+            },
+        });
+        if let Ok(encoded) = serde_json::to_string(&payload) {
+            let _ = self.outgoing.send(encoded);
+        }
+    }
+
+    fn eof_error(&self, prefix: &str) -> String {
+        let tail = self
+            .stderr_tail
+            .lock()
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+        match tail {
+            Some(tail) => format!("{prefix}（stderr: {tail}）"),
+            None => prefix.to_owned(),
+        }
+    }
+}
+
+async fn read_bounded_line<R: AsyncRead + Unpin>(
+    reader: &mut BufReader<R>,
+    buf: &mut Vec<u8>,
+    limit: usize,
+) -> Result<usize, String> {
+    loop {
+        let available = reader
+            .fill_buf()
+            .await
+            .map_err(|e| format!("读取 ACP 输出失败：{e}"))?;
+        if available.is_empty() {
+            return Ok(buf.len());
+        }
+        if let Some(pos) = available.iter().position(|&b| b == b'\n') {
+            let take = pos + 1;
+            if buf.len().saturating_add(take) > limit {
+                return Err("ACP 单行消息超过 16 MiB 限制".into());
+            }
+            buf.extend_from_slice(&available[..take]);
+            reader.consume(take);
+            return Ok(buf.len());
+        }
+        let len = available.len();
+        if buf.len().saturating_add(len) > limit {
+            return Err("ACP 单行消息超过 16 MiB 限制".into());
+        }
+        buf.extend_from_slice(available);
+        reader.consume(len);
+    }
+}
+
+fn json_rpc_numeric_id(value: &Value) -> Option<u64> {
+    value
+        .as_u64()
+        .or_else(|| value.as_str().and_then(|s| s.parse::<u64>().ok()))
+}
+
+fn format_rpc_error(error: &Value) -> String {
+    let code = error.get("code").and_then(Value::as_i64);
+    let message = error
+        .get("message")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("ACP 返回错误");
+    match code {
+        Some(code) => format!("ACP 错误 ({code}): {message}"),
+        None => format!("ACP 错误: {message}"),
+    }
+}
+
+fn append_tail(tail: &Arc<Mutex<String>>, text: &str) {
+    if text.trim().is_empty() {
+        return;
+    }
+    if let Ok(mut guard) = tail.lock() {
+        if !guard.is_empty() {
+            guard.push('\n');
+        }
+        guard.push_str(text);
+        if guard.len() > MAX_STDERR_TAIL_BYTES {
+            let mut cut = guard.len() - MAX_STDERR_TAIL_BYTES;
+            while cut < guard.len() && !guard.is_char_boundary(cut) {
+                cut += 1;
+            }
+            guard.drain(..cut);
+        }
+    }
+}
+
+fn spawn_child(
+    config: &ExternalAgentConfig,
+    cwd: Option<&Path>,
+) -> Result<
+    (
+        tokio::process::Child,
+        Option<ProcessGroupGuard>,
+        tokio::process::ChildStdout,
+        tokio::process::ChildStdin,
+        Arc<Mutex<String>>,
+    ),
+    String,
+> {
+    let mut command = crate::child_process::async_command(&config.command);
+    command
+        .args(&config.args)
+        .envs(&config.env)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    command.process_group(0);
+    if let Some(dir) = cwd.filter(|p| !crate::ssh_project::is_remote(p) && p.is_dir()) {
+        command.current_dir(dir);
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|e| format!("无法启动外部代理 `{}`：{e}", config.command))?;
+    let guard = child.id().map(|pid| ProcessGroupGuard { pid });
+    let stdout = child.stdout.take().ok_or("外部代理缺少 stdout 管道")?;
+    let stdin = child.stdin.take().ok_or("外部代理缺少 stdin 管道")?;
+    let stderr = child.stderr.take();
+    let stderr_tail = Arc::new(Mutex::new(String::new()));
+    if let Some(stderr) = stderr {
+        let tail = stderr_tail.clone();
+        tokio::spawn(async move {
+            let mut reader = BufReader::new(stderr);
+            let mut buf = Vec::new();
+            while let Ok(n) = read_bounded_line(&mut reader, &mut buf, 64 * 1024).await {
+                if n == 0 {
+                    break;
+                }
+                let line = String::from_utf8_lossy(&buf);
+                append_tail(&tail, line.trim_end());
+                buf.clear();
+            }
+        });
+    }
+    Ok((child, guard, stdout, stdin, stderr_tail))
+}
+
+fn summarize_capabilities(init: &Value) -> Vec<String> {
+    let mut caps = Vec::new();
+    let Some(obj) = init.get("agentCapabilities").and_then(Value::as_object) else {
+        return caps;
+    };
+    for (key, value) in obj {
+        match value {
+            Value::Bool(true) => caps.push(key.clone()),
+            Value::Object(nested) => {
+                for (sub, sub_val) in nested {
+                    if sub_val == &Value::Bool(true) {
+                        caps.push(format!("{key}.{sub}"));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    caps.sort();
+    caps
+}
+
+fn parse_initialize_info(init: &Value) -> ProbeInfo {
+    let protocol_version = init
+        .get("protocolVersion")
+        .and_then(Value::as_u64)
+        .unwrap_or(1);
+    let agent_info = init.get("agentInfo");
+    let agent_name = agent_info
+        .and_then(|v| v.get("name"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let agent_version = agent_info
+        .and_then(|v| v.get("version"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let auth_methods = init
+        .get("authMethods")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|item| item.get("id").and_then(Value::as_str).map(str::to_owned))
+        .collect();
+    ProbeInfo {
+        protocol_version,
+        agent_name,
+        agent_version,
+        capabilities: summarize_capabilities(init),
+        auth_methods,
+    }
+}
+
+async fn send_initialize(transport: &AcpTransport) -> Result<Value, String> {
+    tokio::time::timeout(
+        HANDSHAKE_TIMEOUT,
+        transport.request(
+            "initialize",
+            json!({
+                "protocolVersion": 1,
+                "clientCapabilities": {},
+                "clientInfo": {
+                    "name": "glint-agent",
+                    "version": env!("CARGO_PKG_VERSION"),
+                }
+            }),
+        ),
+    )
+    .await
+    .map_err(|_| "外部代理 initialize 握手超时".to_owned())?
+}
+
+async fn send_authenticate(transport: &AcpTransport, method_id: &str) -> Result<(), String> {
+    tokio::time::timeout(
+        HANDSHAKE_TIMEOUT,
+        transport.request("authenticate", json!({ "methodId": method_id })),
+    )
+    .await
+    .map_err(|_| "外部代理 authenticate 超时".to_owned())??;
+    Ok(())
+}
+
+fn looks_like_auth_error(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    lower.contains("auth")
+        || lower.contains("login")
+        || lower.contains("unauthenticated")
+        || error.contains("-32000")
+}
+
+/// Strictly passive probe: sends only `initialize`, never `session/new`.
+pub async fn probe(config: &ExternalAgentConfig, cwd: Option<&Path>) -> Result<ProbeInfo, String> {
+    let (mut child, _guard, stdout, stdin, stderr_tail) = spawn_child(config, cwd)?;
+    let result = probe_over_streams(stdout, stdin, stderr_tail).await;
+    let _ = child.kill().await;
+    result
+}
+
+pub(crate) async fn probe_over_streams<R, W>(
+    reader: R,
+    writer: W,
+    stderr_tail: Arc<Mutex<String>>,
+) -> Result<ProbeInfo, String>
+where
+    R: AsyncRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    let (transport, _req_rx, _notif_rx, reader_task, writer_task) =
+        AcpTransport::spawn(reader, writer, stderr_tail);
+    let init = send_initialize(&transport).await;
+    reader_task.abort();
+    writer_task.abort();
+    init.map(|value| parse_initialize_info(&value))
+}
+
+pub async fn run_task(
+    agent_id: &str,
+    config: &ExternalAgentConfig,
+    task: &str,
+    cwd: &Path,
+    access: Arc<Mutex<AccessMode>>,
+    events: async_channel::Sender<ToolEvent>,
+    timeout: Duration,
+) -> Result<crate::generation::Completion, String> {
+    let (mut child, _guard, stdout, stdin, stderr_tail) = spawn_child(config, Some(cwd))?;
+    let result = run_task_over_streams(
+        agent_id,
+        task,
+        cwd,
+        config.auth_method.as_deref(),
+        access,
+        events,
+        timeout,
+        stdout,
+        stdin,
+        stderr_tail,
+    )
+    .await;
+    let _ = child.kill().await;
+    result
+}
+
+struct TrackedToolCall {
+    call: ToolCall,
+    started_at: Instant,
+    last_output: Option<String>,
+    completed: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn run_task_over_streams<R, W>(
+    agent_id: &str,
+    task: &str,
+    cwd: &Path,
+    auth_method: Option<&str>,
+    access: Arc<Mutex<AccessMode>>,
+    events: async_channel::Sender<ToolEvent>,
+    timeout_duration: Duration,
+    reader: R,
+    writer: W,
+    stderr_tail: Arc<Mutex<String>>,
+) -> Result<crate::generation::Completion, String>
+where
+    R: AsyncRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    let started = Instant::now();
+    let (transport, mut req_rx, mut notif_rx, reader_task, writer_task) =
+        AcpTransport::spawn(reader, writer, stderr_tail);
+
+    let result = async {
+        let init = send_initialize(&transport).await?;
+        let configured_auth = auth_method.map(str::trim).filter(|s| !s.is_empty());
+        if let Some(method_id) = configured_auth {
+            send_authenticate(&transport, method_id).await?;
+        }
+        let open_session = || async {
+            tokio::time::timeout(
+                HANDSHAKE_TIMEOUT,
+                transport.request(
+                    "session/new",
+                    json!({
+                        "cwd": cwd.to_string_lossy(),
+                        "mcpServers": [],
+                    }),
+                ),
+            )
+            .await
+            .map_err(|_| "外部代理 session/new 超时".to_owned())?
+        };
+        let session_resp = match open_session().await {
+            Ok(resp) => resp,
+            Err(err) if configured_auth.is_none() && looks_like_auth_error(&err) => {
+                let info = parse_initialize_info(&init);
+                let fallback = info
+                    .auth_methods
+                    .iter()
+                    .find(|m| m.as_str() == "oauth-personal")
+                    .or_else(|| info.auth_methods.first())
+                    .cloned();
+                if let Some(method_id) = fallback {
+                    send_authenticate(&transport, &method_id).await?;
+                    open_session().await?
+                } else {
+                    return Err(err);
+                }
+            }
+            Err(err) => return Err(err),
+        };
+
+        let session_id = session_resp
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .ok_or("外部代理未返回有效的 sessionId")?
+            .to_owned();
+
+        let prompt_fut = transport.request(
+            "session/prompt",
+            json!({
+                "sessionId": session_id,
+                "prompt": [{ "type": "text", "text": task }],
+            }),
+        );
+        tokio::pin!(prompt_fut);
+
+        let timeout = tokio::time::sleep(timeout_duration);
+        tokio::pin!(timeout);
+
+        let (wait_tx, mut wait_rx) = mpsc::unbounded_channel::<bool>();
+        let mut active_waits: usize = 0;
+        let mut waiting_since: Option<tokio::time::Instant> = None;
+
+        let mut blocks: Vec<ContentBlock> = Vec::new();
+        let mut tracked_tools: HashMap<String, TrackedToolCall> = HashMap::new();
+        let mut tool_order: Vec<String> = Vec::new();
+        let mut tool_records: Vec<ToolRecord> = Vec::new();
+
+        let prompt_result = loop {
+            tokio::select! {
+                biased;
+                Some(delta) = wait_rx.recv() => {
+                    if delta {
+                        if active_waits == 0 {
+                            waiting_since = Some(tokio::time::Instant::now());
+                        }
+                        active_waits += 1;
+                    } else if active_waits > 0 {
+                        active_waits -= 1;
+                        if active_waits == 0
+                            && let Some(since) = waiting_since.take()
+                        {
+                            let deadline = timeout.deadline() + since.elapsed();
+                            timeout.as_mut().reset(deadline);
+                        }
+                    }
+                }
+                Some(req) = req_rx.recv() => {
+                    let transport = transport.clone();
+                    let access = access.clone();
+                    let events = events.clone();
+                    let wait_tx = wait_tx.clone();
+                    let agent_id = agent_id.to_owned();
+                    tokio::spawn(async move {
+                        handle_incoming_request(req, &agent_id, &transport, &access, &events, &wait_tx).await;
+                    });
+                }
+                Some(notif) = notif_rx.recv() => {
+                    if notif.method == "session/update" {
+                        handle_session_update(
+                            agent_id,
+                            &notif.params,
+                            &mut blocks,
+                            &mut tracked_tools,
+                            &mut tool_order,
+                            &mut tool_records,
+                            &events,
+                        );
+                    }
+                }
+                _ = &mut timeout, if waiting_since.is_none() => {
+                    let _ = transport.notify("session/cancel", json!({ "sessionId": session_id }));
+                    let _ = tokio::time::timeout(CANCEL_GRACE, &mut prompt_fut).await;
+                    return Err("外部代理执行超时，已取消".into());
+                }
+                res = &mut prompt_fut => {
+                    break res?;
+                }
+            }
+        };
+
+        // Drain any already-buffered notifications emitted just before prompt completion.
+        while let Ok(notif) = notif_rx.try_recv() {
+            if notif.method == "session/update" {
+                handle_session_update(
+                    agent_id,
+                    &notif.params,
+                    &mut blocks,
+                    &mut tracked_tools,
+                    &mut tool_order,
+                    &mut tool_records,
+                    &events,
+                );
+            }
+        }
+
+        if prompt_result.get("stopReason").and_then(Value::as_str) == Some("cancelled") {
+            return Err("外部代理任务已取消".into());
+        }
+
+        // Ensure any tool calls that remained open at prompt end are finalized.
+        let has_unfinished = tracked_tools.values().any(|t| !t.completed);
+        if has_unfinished {
+            close_unfinished_tools(&mut blocks, &mut tool_records, "外部代理已结束本轮响应");
+            let _ = events.try_send(ToolEvent::Transcript(blocks.clone()));
+        }
+
+        let text = collect_reply_text(&blocks, &tool_records);
+        let reasoning = blocks
+            .iter()
+            .filter_map(|b| match b {
+                ContentBlock::Thinking(t) => Some(t.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n");
+
+        Ok(crate::generation::Completion {
+            steering_boundary: None,
+            blocks,
+            text,
+            stats: GenerationStats {
+                elapsed_ms: started.elapsed().as_millis() as u64,
+                ..Default::default()
+            },
+            tool_calls: Vec::new(),
+            argument_errors: HashMap::new(),
+            tool_records,
+            raw_content: prompt_result,
+            reasoning,
+        })
+    }
+    .await;
+
+    reader_task.abort();
+    writer_task.abort();
+    result
+}
+
+async fn handle_incoming_request(
+    req: IncomingRequest,
+    agent_id: &str,
+    transport: &AcpTransport,
+    access: &Arc<Mutex<AccessMode>>,
+    events: &async_channel::Sender<ToolEvent>,
+    wait_tx: &mpsc::UnboundedSender<bool>,
+) {
+    if req.method != "session/request_permission" {
+        transport.respond_error(
+            req.id,
+            -32601,
+            "Method not supported by Glint ACP client",
+        );
+        return;
+    }
+
+    let options = req
+        .params
+        .get("options")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let tool_call = req.params.get("toolCall").unwrap_or(&Value::Null);
+    if tool_call
+        .get("toolCallId")
+        .and_then(Value::as_str)
+        .is_some_and(|id| id.starts_with("interaction_"))
+        && !options.is_empty()
+    {
+        handle_interaction_question(req.id, tool_call, &options, transport, events, wait_tx).await;
+        return;
+    }
+
+    let allow_option_id = pick_option_id(&options, &["allow_once", "allow_always"], "allow")
+        .or_else(|| {
+            options
+                .first()
+                .and_then(|o| o.get("optionId"))
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        });
+    let reject_option_id = pick_option_id(&options, &["reject_once", "reject_always"], "reject");
+
+    let mode = access
+        .lock()
+        .map(|g| *g)
+        .unwrap_or(AccessMode::Ask);
+
+    let approved = if mode == AccessMode::Ask {
+        let tool_call = req.params.get("toolCall").unwrap_or(&Value::Null);
+        let title = tool_call
+            .get("title")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("请求执行操作");
+        let kind = tool_call
+            .get("kind")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("permission");
+        let call = ToolCall {
+            id: format!("acp-perm-{}", req.id),
+            name: format!("external:{agent_id}:{kind}"),
+            arguments: json!({
+                "agent": agent_id,
+                "title": title,
+                "kind": kind,
+                "input": tool_call.get("rawInput").cloned().unwrap_or(Value::Null),
+                "locations": tool_call.get("locations").cloned().unwrap_or(Value::Null),
+            }),
+        };
+        let (respond, response) = oneshot::channel();
+        let _ = wait_tx.send(true);
+        let sent = events
+            .send(ToolEvent::Approval {
+                agent_id: None,
+                call,
+                respond,
+            })
+            .await;
+        let decision = if sent.is_ok() {
+            response.await.unwrap_or(false)
+        } else {
+            false
+        };
+        let _ = wait_tx.send(false);
+        let _ = events.try_send(ToolEvent::ApprovalResolved);
+        decision
+    } else {
+        true
+    };
+
+    let outcome = if approved {
+        match allow_option_id {
+            Some(option_id) => json!({ "outcome": { "outcome": "selected", "optionId": option_id } }),
+            None => json!({ "outcome": { "outcome": "cancelled" } }),
+        }
+    } else {
+        match reject_option_id {
+            Some(option_id) => json!({ "outcome": { "outcome": "selected", "optionId": option_id } }),
+            None => json!({ "outcome": { "outcome": "cancelled" } }),
+        }
+    };
+    transport.respond_result(req.id, outcome);
+}
+
+async fn handle_interaction_question(
+    req_id: Value,
+    tool_call: &Value,
+    options: &[Value],
+    transport: &AcpTransport,
+    events: &async_channel::Sender<ToolEvent>,
+    wait_tx: &mpsc::UnboundedSender<bool>,
+) {
+    let raw_question = tool_call
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("请选择一个选项");
+    let question = truncate_utf8_bytes(raw_question, 8000);
+
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    let mut ui_labels: Vec<String> = Vec::new();
+    let mut seen_labels = HashSet::new();
+    for opt in options {
+        let Some(opt_id) = opt
+            .get("optionId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let label = opt
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(opt_id);
+        let label = truncate_utf8_bytes(label, 1000);
+        pairs.push((opt_id.to_owned(), label.clone()));
+        if ui_labels.len() < 6 && seen_labels.insert(label.clone()) {
+            ui_labels.push(label);
+        }
+    }
+    if pairs.is_empty() {
+        transport.respond_result(req_id, json!({ "outcome": { "outcome": "cancelled" } }));
+        return;
+    }
+
+    let qid = uuid::Uuid::new_v4();
+    let (respond, response) = oneshot::channel();
+    let _ = wait_tx.send(true);
+    let sent = events
+        .send(ToolEvent::Question(crate::ask_question::Request {
+            id: qid,
+            agent_id: None,
+            question,
+            options: ui_labels,
+            respond,
+        }))
+        .await;
+    let answer = if sent.is_ok() {
+        response.await.ok().flatten()
+    } else {
+        None
+    };
+    let _ = wait_tx.send(false);
+    let _ = events.try_send(ToolEvent::QuestionResolved(qid));
+
+    let matched = answer.as_deref().and_then(|ans| {
+        let trimmed = ans.trim();
+        pairs
+            .iter()
+            .find(|(id, label)| label == trimmed || id == trimmed)
+            .or_else(|| {
+                let lower = trimmed.to_ascii_lowercase();
+                pairs.iter().find(|(id, label)| {
+                    label.to_ascii_lowercase() == lower || id.to_ascii_lowercase() == lower
+                })
+            })
+            .map(|(id, _)| id.clone())
+    });
+
+    let outcome = match matched {
+        Some(option_id) => json!({ "outcome": { "outcome": "selected", "optionId": option_id } }),
+        None => json!({ "outcome": { "outcome": "cancelled" } }),
+    };
+    transport.respond_result(req_id, outcome);
+}
+
+fn truncate_utf8_bytes(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_owned();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_owned()
+}
+
+fn pick_option_id(options: &[Value], preferred_kinds: &[&str], prefix: &str) -> Option<String> {
+    for kind in preferred_kinds {
+        if let Some(id) = options.iter().find_map(|o| {
+            (o.get("kind").and_then(Value::as_str) == Some(*kind))
+                .then(|| o.get("optionId").and_then(Value::as_str))
+                .flatten()
+        }) {
+            return Some(id.to_owned());
+        }
+    }
+    options.iter().find_map(|o| {
+        o.get("kind")
+            .and_then(Value::as_str)
+            .is_some_and(|k| k.starts_with(prefix))
+            .then(|| o.get("optionId").and_then(Value::as_str))
+            .flatten()
+            .map(str::to_owned)
+    })
+}
+
+fn handle_session_update(
+    agent_id: &str,
+    params: &Value,
+    blocks: &mut Vec<ContentBlock>,
+    tracked_tools: &mut HashMap<String, TrackedToolCall>,
+    tool_order: &mut Vec<String>,
+    tool_records: &mut Vec<ToolRecord>,
+    events: &async_channel::Sender<ToolEvent>,
+) {
+    let update = params.get("update").unwrap_or(params);
+    let Some(kind) = update.get("sessionUpdate").and_then(Value::as_str) else {
+        return;
+    };
+    match kind {
+        "agent_message_chunk" | "agent_message" => {
+            if let Some(text) = extract_content_text(update.get("content"))
+                && !text.is_empty()
+            {
+                if let Some(ContentBlock::Text(existing)) = blocks.last_mut() {
+                    existing.push_str(&text);
+                } else {
+                    blocks.push(ContentBlock::Text(text));
+                }
+                let _ = events.try_send(ToolEvent::Transcript(blocks.clone()));
+            }
+        }
+        "agent_thought_chunk" | "agent_thought" => {
+            if let Some(text) = extract_content_text(update.get("content"))
+                && !text.is_empty()
+            {
+                if let Some(ContentBlock::Thinking(existing)) = blocks.last_mut() {
+                    existing.push_str(&text);
+                } else {
+                    blocks.push(ContentBlock::Thinking(text));
+                }
+                let _ = events.try_send(ToolEvent::Transcript(blocks.clone()));
+            }
+        }
+        "tool_call" | "tool_call_update" => {
+            let Some(call_id) = update
+                .get("toolCallId")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+            else {
+                return;
+            };
+            let title = update
+                .get("title")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let tool_kind = update
+                .get("kind")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let status = update.get("status").and_then(Value::as_str);
+
+            let first_seen = !tracked_tools.contains_key(&call_id);
+            if first_seen {
+                let suffix = tool_kind.or(title).unwrap_or("tool");
+                let args = build_tool_arguments(update, title, tool_kind);
+                let call = ToolCall {
+                    id: call_id.clone(),
+                    name: format!("external:{agent_id}:{suffix}"),
+                    arguments: args,
+                };
+                tracked_tools.insert(
+                    call_id.clone(),
+                    TrackedToolCall {
+                        call: call.clone(),
+                        started_at: Instant::now(),
+                        last_output: None,
+                        completed: false,
+                    },
+                );
+                tool_order.push(call_id.clone());
+                blocks.push(ContentBlock::ToolCall(call.clone()));
+                let _ = events.try_send(ToolEvent::Started(call));
+                let _ = events.try_send(ToolEvent::Transcript(blocks.clone()));
+            } else if let Some(entry) = tracked_tools.get_mut(&call_id) {
+                if let Some(raw_input) = update.get("rawInput").filter(|v| !v.is_null()) {
+                    entry.call.arguments = raw_input.clone();
+                }
+            }
+
+            let preview = extract_tool_output_text(update);
+            if let Some(entry) = tracked_tools.get_mut(&call_id) {
+                if let Some(text) = &preview
+                    && !text.is_empty()
+                    && entry.last_output.as_deref() != Some(text.as_str())
+                {
+                    entry.last_output = Some(text.clone());
+                    let _ = events.try_send(ToolEvent::Output {
+                        call_id: call_id.clone(),
+                        output: text.clone(),
+                    });
+                }
+
+                if matches!(status, Some("completed" | "failed")) && !entry.completed {
+                    let success = status == Some("completed");
+                    entry.completed = true;
+                    let result = entry
+                        .last_output
+                        .clone()
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| {
+                            if success {
+                                "已完成".into()
+                            } else {
+                                "执行失败".into()
+                            }
+                        });
+                    let record = ToolRecord {
+                        nested_tools: Default::default(),
+                        change: None,
+                        subagent: None,
+                        call: entry.call.clone(),
+                        result,
+                        success,
+                        elapsed_ms: entry.started_at.elapsed().as_millis() as u64,
+                        live_output: None,
+                    };
+                    if let Some(existing) = tool_records
+                        .iter_mut()
+                        .find(|r| r.call.id == record.call.id)
+                    {
+                        *existing = record.clone();
+                    } else {
+                        tool_records.push(record.clone());
+                    }
+                    upsert_tool_result_block(blocks, record.clone());
+                    let _ = events.try_send(ToolEvent::Completed(record));
+                    let _ = events.try_send(ToolEvent::Transcript(blocks.clone()));
+                }
+            }
+        }
+        "plan" | "plan_update" => {
+            if let Some(todos) = parse_plan_entries(update.get("entries")) {
+                let _ = events.try_send(ToolEvent::TodoUpdated(todos));
+            }
+        }
+        _ => {}
+    }
+}
+
+fn build_tool_arguments(update: &Value, title: Option<&str>, kind: Option<&str>) -> Value {
+    if let Some(raw_input) = update.get("rawInput").filter(|v| !v.is_null()) {
+        return raw_input.clone();
+    }
+    let mut map = serde_json::Map::new();
+    if let Some(title) = title {
+        map.insert("title".into(), json!(title));
+    }
+    if let Some(kind) = kind {
+        map.insert("kind".into(), json!(kind));
+    }
+    if let Some(locations) = update.get("locations").filter(|v| !v.is_null()) {
+        map.insert("locations".into(), locations.clone());
+    }
+    Value::Object(map)
+}
+
+fn upsert_tool_result_block(blocks: &mut Vec<ContentBlock>, record: ToolRecord) {
+    if let Some(existing) = blocks
+        .iter_mut()
+        .find(|b| matches!(b, ContentBlock::ToolResult(r) if r.call.id == record.call.id))
+    {
+        *existing = ContentBlock::ToolResult(record);
+    } else {
+        blocks.push(ContentBlock::ToolResult(record));
+    }
+}
+
+fn extract_content_text(value: Option<&Value>) -> Option<String> {
+    let value = value?;
+    if let Some(s) = value.as_str() {
+        return Some(s.to_owned());
+    }
+    if let Some(arr) = value.as_array() {
+        let joined: Vec<String> = arr
+            .iter()
+            .filter_map(|item| extract_content_text(Some(item)))
+            .filter(|s| !s.is_empty())
+            .collect();
+        return (!joined.is_empty()).then(|| joined.join("\n"));
+    }
+    let obj = value.as_object()?;
+    match obj.get("type").and_then(Value::as_str) {
+        Some("text") => obj.get("text").and_then(Value::as_str).map(str::to_owned),
+        Some("resource") => obj
+            .get("resource")
+            .and_then(|r| r.get("text"))
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        Some("resource_link") => obj
+            .get("uri")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        _ => obj.get("text").and_then(Value::as_str).map(str::to_owned),
+    }
+}
+
+fn extract_tool_output_text(update: &Value) -> Option<String> {
+    if let Some(raw_output) = update.get("rawOutput").filter(|v| !v.is_null()) {
+        if let Some(text) = raw_output.as_str() {
+            return Some(text.to_owned());
+        }
+        return Some(raw_output.to_string());
+    }
+    let content = update.get("content")?.as_array()?;
+    let mut parts = Vec::new();
+    for entry in content {
+        match entry.get("type").and_then(Value::as_str) {
+            Some("content") => {
+                if let Some(text) = extract_content_text(entry.get("content"))
+                    && !text.is_empty()
+                {
+                    parts.push(text);
+                }
+            }
+            Some("diff") => {
+                if let Some(path) = entry.get("path").and_then(Value::as_str) {
+                    parts.push(format!("diff: {path}"));
+                }
+            }
+            Some("terminal") => {
+                if let Some(id) = entry.get("terminalId").and_then(Value::as_str) {
+                    parts.push(format!("terminal: {id}"));
+                }
+            }
+            _ => {
+                if let Some(text) = extract_content_text(Some(entry))
+                    && !text.is_empty()
+                {
+                    parts.push(text);
+                }
+            }
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("\n"))
+}
+
+fn parse_plan_entries(entries: Option<&Value>) -> Option<Vec<crate::todo::Item>> {
+    let entries = entries?.as_array()?;
+    let mut items = Vec::new();
+    let mut has_in_progress = false;
+    for entry in entries.iter().take(30) {
+        let Some(content) = entry
+            .get("content")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let status = match entry.get("status").and_then(Value::as_str) {
+            Some("completed") => crate::todo::Status::Completed,
+            Some("in_progress" | "inProgress") if !has_in_progress => {
+                has_in_progress = true;
+                crate::todo::Status::InProgress
+            }
+            Some("in_progress" | "inProgress") => crate::todo::Status::Pending,
+            _ => crate::todo::Status::Pending,
+        };
+        items.push(crate::todo::Item {
+            content: content.chars().take(500).collect(),
+            status,
+        });
+    }
+    Some(items)
+}
+
+fn collect_reply_text(blocks: &[ContentBlock], tool_records: &[ToolRecord]) -> String {
+    let text = blocks
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::Text(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    if !text.trim().is_empty() {
+        return text;
+    }
+    let done: HashSet<&str> = tool_records
+        .iter()
+        .filter(|r| r.success)
+        .map(|r| r.call.name.as_str())
+        .collect();
+    if done.is_empty() {
+        String::new()
+    } else {
+        format!("外部代理已完成 {} 个工具调用。", tool_records.len())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    fn duplex_pair() -> (
+        tokio::io::ReadHalf<tokio::io::DuplexStream>,
+        tokio::io::WriteHalf<tokio::io::DuplexStream>,
+        tokio::io::ReadHalf<tokio::io::DuplexStream>,
+        tokio::io::WriteHalf<tokio::io::DuplexStream>,
+    ) {
+        let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+        let (c_read, c_write) = tokio::io::split(client_io);
+        let (s_read, s_write) = tokio::io::split(server_io);
+        (c_read, c_write, s_read, s_write)
+    }
+
+    async fn read_msg(reader: &mut BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>) -> Value {
+        let mut line = String::new();
+        let n = reader.read_line(&mut line).await.unwrap();
+        assert!(n > 0, "unexpected EOF waiting for client message");
+        serde_json::from_str(line.trim()).unwrap()
+    }
+
+    async fn send_msg(
+        writer: &mut tokio::io::WriteHalf<tokio::io::DuplexStream>,
+        msg: Value,
+    ) {
+        let line = format!("{}\n", serde_json::to_string(&msg).unwrap());
+        writer.write_all(line.as_bytes()).await.unwrap();
+        writer.flush().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn passive_probe_sends_only_initialize_and_parses_capabilities() {
+        let (c_read, c_write, s_read, mut s_write) = duplex_pair();
+        let server = tokio::spawn(async move {
+            let mut reader = BufReader::new(s_read);
+            let init = read_msg(&mut reader).await;
+            assert_eq!(init["method"], "initialize");
+            send_msg(
+                &mut s_write,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": init["id"],
+                    "result": {
+                        "protocolVersion": 1,
+                        "agentInfo": { "name": "MockACP", "version": "1.2.3" },
+                        "authMethods": [
+                            { "id": "oauth-personal", "name": "Log in with Google" },
+                            { "id": "gemini-api-key", "name": "Gemini API key" }
+                        ],
+                        "agentCapabilities": {
+                            "loadSession": true,
+                            "promptCapabilities": { "image": true, "audio": false }
+                        }
+                    }
+                }),
+            )
+            .await;
+            let mut extra = String::new();
+            assert_eq!(reader.read_line(&mut extra).await.unwrap(), 0);
+        });
+
+        let info = probe_over_streams(c_read, c_write, Default::default())
+            .await
+            .unwrap();
+        server.await.unwrap();
+        assert_eq!(info.protocol_version, 1);
+        assert_eq!(info.agent_name.as_deref(), Some("MockACP"));
+        assert_eq!(info.agent_version.as_deref(), Some("1.2.3"));
+        assert_eq!(
+            info.capabilities,
+            vec!["loadSession".to_owned(), "promptCapabilities.image".to_owned()]
+        );
+        assert_eq!(
+            info.auth_methods,
+            vec!["oauth-personal".to_owned(), "gemini-api-key".to_owned()]
+        );
+    }
+
+    #[tokio::test]
+    async fn streaming_thoughts_text_tools_plan_and_unknown_rpc_are_mapped() {
+        let (c_read, c_write, s_read, mut s_write) = duplex_pair();
+        let (events_tx, events_rx) = async_channel::unbounded();
+        let access = Arc::new(Mutex::new(AccessMode::Ask));
+        let dir = tempfile::tempdir().unwrap();
+
+        let server = tokio::spawn(async move {
+            let mut reader = BufReader::new(s_read);
+            let init = read_msg(&mut reader).await;
+            send_msg(
+                &mut s_write,
+                json!({"jsonrpc": "2.0", "id": init["id"], "result": {"protocolVersion": 1}}),
+            )
+            .await;
+            let new_sess = read_msg(&mut reader).await;
+            assert_eq!(new_sess["method"], "session/new");
+            send_msg(
+                &mut s_write,
+                json!({"jsonrpc": "2.0", "id": new_sess["id"], "result": {"sessionId": "s-1"}}),
+            )
+            .await;
+            let prompt = read_msg(&mut reader).await;
+            assert_eq!(prompt["method"], "session/prompt");
+
+            // Send an unsupported client RPC method and verify graceful -32601 response.
+            send_msg(
+                &mut s_write,
+                json!({"jsonrpc": "2.0", "id": "srv-9", "method": "terminal/create", "params": {}}),
+            )
+            .await;
+            let err_resp = read_msg(&mut reader).await;
+            assert_eq!(err_resp["id"], "srv-9");
+            assert_eq!(err_resp["error"]["code"], -32601);
+
+            send_msg(
+                &mut s_write,
+                json!({
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": {
+                        "sessionId": "s-1",
+                        "update": {
+                            "sessionUpdate": "agent_thought_chunk",
+                            "content": { "type": "text", "text": "先分析" }
+                        }
+                    }
+                }),
+            )
+            .await;
+            send_msg(
+                &mut s_write,
+                json!({
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": {
+                        "sessionId": "s-1",
+                        "update": {
+                            "sessionUpdate": "plan",
+                            "entries": [
+                                { "content": "读取代码", "status": "completed" },
+                                { "content": "运行测试", "status": "in_progress" }
+                            ]
+                        }
+                    }
+                }),
+            )
+            .await;
+            send_msg(
+                &mut s_write,
+                json!({
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": {
+                        "sessionId": "s-1",
+                        "update": {
+                            "sessionUpdate": "tool_call",
+                            "toolCallId": "tc-1",
+                            "title": "cargo test",
+                            "kind": "execute",
+                            "status": "in_progress",
+                            "rawInput": { "cmd": "cargo test" }
+                        }
+                    }
+                }),
+            )
+            .await;
+            send_msg(
+                &mut s_write,
+                json!({
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": {
+                        "sessionId": "s-1",
+                        "update": {
+                            "sessionUpdate": "tool_call_update",
+                            "toolCallId": "tc-1",
+                            "status": "completed",
+                            "rawOutput": "all 5 passed"
+                        }
+                    }
+                }),
+            )
+            .await;
+            send_msg(
+                &mut s_write,
+                json!({
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": {
+                        "sessionId": "s-1",
+                        "update": {
+                            "sessionUpdate": "agent_message_chunk",
+                            "content": { "type": "text", "text": "已完成。" }
+                        }
+                    }
+                }),
+            )
+            .await;
+            send_msg(
+                &mut s_write,
+                json!({"jsonrpc": "2.0", "id": prompt["id"], "result": {"stopReason": "end_turn"}}),
+            )
+            .await;
+        });
+
+        let completion = run_task_over_streams(
+            "claude",
+            "检查测试",
+            dir.path(),
+            None,
+            access,
+            events_tx,
+            Duration::from_secs(10),
+            c_read,
+            c_write,
+            Default::default(),
+        )
+        .await
+        .unwrap();
+        server.await.unwrap();
+
+        assert_eq!(completion.text, "已完成。");
+        assert_eq!(completion.reasoning, "先分析");
+        assert_eq!(completion.tool_records.len(), 1);
+        assert!(completion.tool_records[0].success);
+        assert_eq!(completion.tool_records[0].result, "all 5 passed");
+        assert_eq!(completion.tool_records[0].call.name, "external:claude:execute");
+
+        let mut saw_todos = false;
+        while let Ok(ev) = events_rx.try_recv() {
+            if let ToolEvent::TodoUpdated(items) = ev {
+                saw_todos = true;
+                assert_eq!(items.len(), 2);
+                assert_eq!(items[0].status, crate::todo::Status::Completed);
+                assert_eq!(items[1].status, crate::todo::Status::InProgress);
+            }
+        }
+        assert!(saw_todos);
+    }
+
+    #[tokio::test]
+    async fn permission_requests_follow_access_mode_and_pause_timeout() {
+        for (mode, user_decision, expected_option) in [
+            (AccessMode::Ask, Some(true), "allow-1"),
+            (AccessMode::Ask, Some(false), "reject-1"),
+            (AccessMode::AutoApprove, None, "allow-1"),
+        ] {
+            let (c_read, c_write, s_read, mut s_write) = duplex_pair();
+            let (events_tx, events_rx) = async_channel::unbounded();
+            let access = Arc::new(Mutex::new(mode));
+            let dir = tempfile::tempdir().unwrap();
+
+            let server = tokio::spawn(async move {
+                let mut reader = BufReader::new(s_read);
+                let init = read_msg(&mut reader).await;
+                send_msg(
+                    &mut s_write,
+                    json!({"jsonrpc": "2.0", "id": init["id"], "result": {"protocolVersion": 1}}),
+                )
+                .await;
+                let new_sess = read_msg(&mut reader).await;
+                send_msg(
+                    &mut s_write,
+                    json!({"jsonrpc": "2.0", "id": new_sess["id"], "result": {"sessionId": "s-1"}}),
+                )
+                .await;
+                let prompt = read_msg(&mut reader).await;
+
+                send_msg(
+                    &mut s_write,
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": 77,
+                        "method": "session/request_permission",
+                        "params": {
+                            "sessionId": "s-1",
+                            "toolCall": { "toolCallId": "t1", "title": "写入 main.rs", "kind": "edit" },
+                            "options": [
+                                { "optionId": "allow-1", "name": "Allow once", "kind": "allow_once" },
+                                { "optionId": "reject-1", "name": "Reject", "kind": "reject_once" }
+                            ]
+                        }
+                    }),
+                )
+                .await;
+                let perm_resp = read_msg(&mut reader).await;
+                assert_eq!(perm_resp["id"], 77);
+                assert_eq!(perm_resp["result"]["outcome"]["outcome"], "selected");
+                assert_eq!(perm_resp["result"]["outcome"]["optionId"], expected_option);
+
+                send_msg(
+                    &mut s_write,
+                    json!({
+                        "jsonrpc": "2.0",
+                        "method": "session/update",
+                        "params": {
+                            "update": {
+                                "sessionUpdate": "agent_message_chunk",
+                                "content": { "type": "text", "text": "done" }
+                            }
+                        }
+                    }),
+                )
+                .await;
+                send_msg(
+                    &mut s_write,
+                    json!({"jsonrpc": "2.0", "id": prompt["id"], "result": {"stopReason": "end_turn"}}),
+                )
+                .await;
+            });
+
+            let responder = tokio::spawn(async move {
+                let mut saw_approval = false;
+                while let Ok(ev) = events_rx.recv().await {
+                    if let ToolEvent::Approval { respond, .. } = ev {
+                        saw_approval = true;
+                        // Sleep longer than the 80ms prompt timeout to prove timeout pauses during approval.
+                        tokio::time::sleep(Duration::from_millis(120)).await;
+                        let _ = respond.send(user_decision.unwrap());
+                    }
+                }
+                saw_approval
+            });
+
+            let completion = run_task_over_streams(
+                "codex",
+                "edit",
+                dir.path(),
+                None,
+                access,
+                events_tx,
+                Duration::from_millis(80),
+                c_read,
+                c_write,
+                Default::default(),
+            )
+            .await
+            .unwrap();
+            server.await.unwrap();
+            let saw_approval = responder.await.unwrap();
+            assert_eq!(saw_approval, mode == AccessMode::Ask);
+            assert_eq!(completion.text, "done");
+        }
+    }
+
+    #[tokio::test]
+    async fn timeout_sends_session_cancel_notification() {
+        let (c_read, c_write, s_read, mut s_write) = duplex_pair();
+        let (events_tx, _events_rx) = async_channel::unbounded();
+        let access = Arc::new(Mutex::new(AccessMode::AutoApprove));
+        let dir = tempfile::tempdir().unwrap();
+
+        let server = tokio::spawn(async move {
+            let mut reader = BufReader::new(s_read);
+            let init = read_msg(&mut reader).await;
+            send_msg(
+                &mut s_write,
+                json!({"jsonrpc": "2.0", "id": init["id"], "result": {"protocolVersion": 1}}),
+            )
+            .await;
+            let new_sess = read_msg(&mut reader).await;
+            send_msg(
+                &mut s_write,
+                json!({"jsonrpc": "2.0", "id": new_sess["id"], "result": {"sessionId": "s-cancel"}}),
+            )
+            .await;
+            let _prompt = read_msg(&mut reader).await;
+            let cancel = read_msg(&mut reader).await;
+            assert_eq!(cancel["method"], "session/cancel");
+            assert_eq!(cancel["params"]["sessionId"], "s-cancel");
+        });
+
+        let err = run_task_over_streams(
+            "opencode",
+            "slow task",
+            dir.path(),
+            None,
+            access,
+            events_tx,
+            Duration::from_millis(50),
+            c_read,
+            c_write,
+            Default::default(),
+        )
+        .await
+        .unwrap_err();
+        server.await.unwrap();
+        assert!(err.contains("超时"));
+    }
+
+    #[tokio::test]
+    async fn authenticate_runs_eagerly_when_configured_and_retries_on_auth_error() {
+        for configured in [Some("oauth-personal"), None] {
+            let (c_read, c_write, s_read, mut s_write) = duplex_pair();
+            let (events_tx, _events_rx) = async_channel::unbounded();
+            let access = Arc::new(Mutex::new(AccessMode::AutoApprove));
+            let dir = tempfile::tempdir().unwrap();
+
+            let server = tokio::spawn(async move {
+                let mut reader = BufReader::new(s_read);
+                let init = read_msg(&mut reader).await;
+                send_msg(
+                    &mut s_write,
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": init["id"],
+                        "result": {
+                            "protocolVersion": 2,
+                            "authMethods": [{ "id": "oauth-personal", "name": "Google" }]
+                        }
+                    }),
+                )
+                .await;
+
+                if configured.is_some() {
+                    let auth = read_msg(&mut reader).await;
+                    assert_eq!(auth["method"], "authenticate");
+                    assert_eq!(auth["params"]["methodId"], "oauth-personal");
+                    send_msg(
+                        &mut s_write,
+                        json!({"jsonrpc": "2.0", "id": auth["id"], "result": {}}),
+                    )
+                    .await;
+                    let ns = read_msg(&mut reader).await;
+                    assert_eq!(ns["method"], "session/new");
+                    send_msg(
+                        &mut s_write,
+                        json!({"jsonrpc": "2.0", "id": ns["id"], "result": {"sessionId": "s-auth"}}),
+                    )
+                    .await;
+                } else {
+                    let ns1 = read_msg(&mut reader).await;
+                    assert_eq!(ns1["method"], "session/new");
+                    send_msg(
+                        &mut s_write,
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": ns1["id"],
+                            "error": { "code": -32000, "message": "Authentication required" }
+                        }),
+                    )
+                    .await;
+                    let auth = read_msg(&mut reader).await;
+                    assert_eq!(auth["method"], "authenticate");
+                    assert_eq!(auth["params"]["methodId"], "oauth-personal");
+                    send_msg(
+                        &mut s_write,
+                        json!({"jsonrpc": "2.0", "id": auth["id"], "result": {}}),
+                    )
+                    .await;
+                    let ns2 = read_msg(&mut reader).await;
+                    assert_eq!(ns2["method"], "session/new");
+                    send_msg(
+                        &mut s_write,
+                        json!({"jsonrpc": "2.0", "id": ns2["id"], "result": {"sessionId": "s-auth"}}),
+                    )
+                    .await;
+                }
+
+                let pr = read_msg(&mut reader).await;
+                send_msg(
+                    &mut s_write,
+                    json!({
+                        "jsonrpc": "2.0",
+                        "method": "session/update",
+                        "params": {
+                            "update": {
+                                "sessionUpdate": "agent_message_chunk",
+                                "content": { "type": "text", "text": "authed-ok" }
+                            }
+                        }
+                    }),
+                )
+                .await;
+                send_msg(
+                    &mut s_write,
+                    json!({"jsonrpc": "2.0", "id": pr["id"], "result": {"stopReason": "end_turn"}}),
+                )
+                .await;
+            });
+
+            let completion = run_task_over_streams(
+                "antigravity",
+                "hi",
+                dir.path(),
+                configured,
+                access,
+                events_tx,
+                Duration::from_secs(10),
+                c_read,
+                c_write,
+                Default::default(),
+            )
+            .await
+            .unwrap();
+            server.await.unwrap();
+            assert_eq!(completion.text, "authed-ok");
+        }
+    }
+
+    #[tokio::test]
+    async fn antigravity_interaction_permission_routes_to_question_in_full_access() {
+        let (c_read, c_write, s_read, mut s_write) = duplex_pair();
+        let (events_tx, events_rx) = async_channel::unbounded();
+        let access = Arc::new(Mutex::new(AccessMode::FullAccess));
+        let dir = tempfile::tempdir().unwrap();
+
+        let server = tokio::spawn(async move {
+            let mut reader = BufReader::new(s_read);
+            let init = read_msg(&mut reader).await;
+            send_msg(
+                &mut s_write,
+                json!({"jsonrpc": "2.0", "id": init["id"], "result": {"protocolVersion": 2}}),
+            )
+            .await;
+            let ns = read_msg(&mut reader).await;
+            send_msg(
+                &mut s_write,
+                json!({"jsonrpc": "2.0", "id": ns["id"], "result": {"sessionId": "s-q"}}),
+            )
+            .await;
+            let pr = read_msg(&mut reader).await;
+
+            send_msg(
+                &mut s_write,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 91,
+                    "method": "session/request_permission",
+                    "params": {
+                        "sessionId": "s-q",
+                        "toolCall": { "toolCallId": "interaction_123", "title": "选择重构策略？" },
+                        "options": [
+                            { "optionId": "opt_a", "name": "方案 A", "kind": "allow_once" },
+                            { "optionId": "opt_b", "name": "方案 B", "kind": "allow_once" }
+                        ]
+                    }
+                }),
+            )
+            .await;
+            let resp = read_msg(&mut reader).await;
+            assert_eq!(resp["id"], 91);
+            assert_eq!(resp["result"]["outcome"]["outcome"], "selected");
+            assert_eq!(resp["result"]["outcome"]["optionId"], "opt_b");
+
+            send_msg(
+                &mut s_write,
+                json!({
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": {
+                        "update": {
+                            "sessionUpdate": "agent_message_chunk",
+                            "content": { "type": "text", "text": "chosen-b" }
+                        }
+                    }
+                }),
+            )
+            .await;
+            send_msg(
+                &mut s_write,
+                json!({"jsonrpc": "2.0", "id": pr["id"], "result": {"stopReason": "end_turn"}}),
+            )
+            .await;
+        });
+
+        let responder = tokio::spawn(async move {
+            let mut saw_question = false;
+            while let Ok(ev) = events_rx.recv().await {
+                match ev {
+                    ToolEvent::Approval { .. } => panic!("interaction_ must not emit Approval"),
+                    ToolEvent::Question(req) => {
+                        saw_question = true;
+                        assert_eq!(req.question, "选择重构策略？");
+                        assert_eq!(req.options, vec!["方案 A".to_owned(), "方案 B".to_owned()]);
+                        req.respond.send(Some("方案 B".into())).unwrap();
+                    }
+                    _ => {}
+                }
+            }
+            saw_question
+        });
+
+        let completion = run_task_over_streams(
+            "antigravity",
+            "ask",
+            dir.path(),
+            None,
+            access,
+            events_tx,
+            Duration::from_secs(10),
+            c_read,
+            c_write,
+            Default::default(),
+        )
+        .await
+        .unwrap();
+        server.await.unwrap();
+        assert!(responder.await.unwrap());
+        assert_eq!(completion.text, "chosen-b");
+    }
+
+    #[tokio::test]
+    #[ignore = "requires local agy CLI installed"]
+    async fn local_agy_acp_passive_probe() {
+        let cfg = ExternalAgentConfig {
+            command: "agy".into(),
+            args: vec!["acp".into()],
+            ..Default::default()
+        };
+        let info = probe(&cfg, None).await.unwrap();
+        assert!(info.protocol_version >= 1);
+        assert!(info.agent_name.is_some());
+    }
+}

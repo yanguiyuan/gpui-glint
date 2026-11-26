@@ -59,6 +59,12 @@ impl Status {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Trace {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_path: Option<std::path::PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_branch: Option<String>,
     #[serde(default)]
     pub partner_id: Option<uuid::Uuid>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -258,20 +264,38 @@ impl Runner {
                 task: String,
                 title: Option<String>,
                 partner_id: Option<uuid::Uuid>,
+                external_agent: Option<String>,
+                worktree: Option<bool>,
+                timeout_seconds: Option<u64>,
             }
             let args: Args = serde_json::from_value(call.arguments.clone())
                 .map_err(|_| "subagent 参数无效，需要 task")?;
             if args.task.trim().is_empty() || args.task.len() > 64 * 1024 {
                 return Err("子任务必须为非空文本，且不超过 64KB".into());
             }
+            if args.external_agent.is_some() && args.partner_id.is_some() {
+                return Err("外部代理任务不能同时指定 partner_id".into());
+            }
+            if let Some(secs) = args.timeout_seconds
+                && !(1..=3600).contains(&secs)
+            {
+                return Err("timeout_seconds 必须为 1–3600 秒".into());
+            }
+            if let Some(agent_id) = args.external_agent.as_deref() {
+                crate::external_agent::validate_agent_id(agent_id)?;
+            }
             if self.calls.fetch_add(1, Ordering::Relaxed) >= 8 {
                 return Err("每次用户请求最多执行 8 个子任务".into());
             }
+            let trace_id = uuid::Uuid::new_v4();
             let mut recording = Recording {
                 trace: Trace {
+                    external_agent: args.external_agent.clone(),
+                    worktree_path: None,
+                    worktree_branch: None,
                     partner_id: args.partner_id,
                     todos: Vec::new(),
-                    id: uuid::Uuid::new_v4(),
+                    id: trace_id,
                     call_id: call.id.clone(),
                     title: args
                         .title
@@ -297,18 +321,127 @@ impl Runner {
                 events: context.events.clone(),
             };
             recording.publish();
-            let result = self
-                .complete_child(&args.task, args.partner_id, context, &mut recording)
-                .await;
+
+            let result: Result<crate::generation::Completion, String> = async {
+                let mut worktree_info: Option<(std::path::PathBuf, String)> = None;
+                if args.worktree == Some(true) {
+                    let root = context
+                        .root
+                        .as_deref()
+                        .ok_or("请先打开本地 Git 项目，再启用 worktree 隔离")?;
+                    if crate::ssh_project::is_remote(root) {
+                        return Err("SSH 远程项目暂不支持自动创建 worktree".into());
+                    }
+                    let branch = format!("glint-agent/{}", &trace_id.to_string()[..8]);
+                    let selection = crate::git_project::create_worktree(root, &branch).await?;
+                    let path = match selection {
+                        crate::git_project::BranchSelection::Worktree(path) => path,
+                        crate::git_project::BranchSelection::Switched => {
+                            return Err("创建隔离 worktree 失败".into());
+                        }
+                    };
+                    recording.trace.worktree_path = Some(path.clone());
+                    recording.trace.worktree_branch = Some(branch.clone());
+                    recording.publish();
+                    worktree_info = Some((path, branch));
+                }
+
+                if let Some(agent_id) = args.external_agent.as_deref() {
+                    if context
+                        .root
+                        .as_deref()
+                        .is_some_and(crate::ssh_project::is_remote)
+                    {
+                        return Err("暂不支持在 SSH 远程项目中运行本地外部代理".into());
+                    }
+                    let cwd = worktree_info
+                        .as_ref()
+                        .map(|(path, _)| path.clone())
+                        .or_else(|| context.root.clone())
+                        .ok_or("请先打开本地项目，再委派任务给外部代理")?;
+                    let catalog = crate::external_agent::ExternalAgentCatalog::load(
+                        &crate::external_agent::config_path(&context.memory.anchor),
+                    )?;
+                    let config = catalog
+                        .agents
+                        .get(agent_id)
+                        .ok_or_else(|| format!("未找到外部代理 `{agent_id}`"))?
+                        .clone();
+                    if !config.enabled {
+                        return Err(format!("外部代理 `{agent_id}` 当前已禁用"));
+                    }
+                    let timeout = Duration::from_secs(
+                        args.timeout_seconds.unwrap_or(config.timeout_seconds),
+                    );
+                    let mut prompt = args.task.clone();
+                    if let Some(space) = &context.agentspace {
+                        prompt = format!("{}\n\n---\n\n{}", space.instructions(), prompt);
+                    }
+                    self.complete_external_child(
+                        agent_id,
+                        &config,
+                        &prompt,
+                        &cwd,
+                        timeout,
+                        context,
+                        &mut recording,
+                    )
+                    .await
+                } else {
+                    self.complete_child(
+                        &args.task,
+                        args.partner_id,
+                        worktree_info.as_ref().map(|(path, _)| path.as_path()),
+                        context,
+                        &mut recording,
+                    )
+                    .await
+                }
+            }
+            .await;
+
             recording.finish(&result);
-            result.map(|completion| completion.text)
+            let worktree_suffix = recording
+                .trace
+                .worktree_path
+                .as_ref()
+                .zip(recording.trace.worktree_branch.as_ref())
+                .map(|(path, branch)| format!("\n\n[Worktree: {} (branch: {branch})]", path.display()));
+            result.map(|completion| match worktree_suffix {
+                Some(suffix) => format!("{}{suffix}", completion.text),
+                None => completion.text,
+            })
         })
+    }
+
+    async fn complete_external_child(
+        &self,
+        agent_id: &str,
+        config: &crate::external_agent::ExternalAgentConfig,
+        prompt: &str,
+        cwd: &std::path::Path,
+        timeout: Duration,
+        context: &ToolContext,
+        recording: &mut Recording,
+    ) -> Result<crate::generation::Completion, String> {
+        let (events, receiver) = async_channel::unbounded();
+        let fut = crate::external_agent::acp::run_task(
+            agent_id,
+            config,
+            prompt,
+            cwd,
+            context.access.clone(),
+            events,
+            timeout,
+        );
+        relay_child_events(fut, receiver, None, context, recording).await
     }
 
     async fn complete_child(
         &self,
         task: &str,
         partner_id: Option<uuid::Uuid>,
+        worktree_root: Option<&std::path::Path>,
         context: &ToolContext,
         recording: &mut Recording,
     ) -> Result<crate::generation::Completion, String> {
@@ -319,6 +452,9 @@ impl Runner {
         child.recall = None;
         child.steering = None;
         child.todos = Default::default();
+        if let Some(worktree_root) = worktree_root {
+            child.root = Some(worktree_root.to_path_buf());
+        }
         let mut messages = self.instructions.clone();
         if let Some(partner) = partner_id {
             // A peer sees only its own identity, not the parent's resident memories.
@@ -345,47 +481,84 @@ impl Runner {
             Some(child),
         )?;
         let response = request.response();
-        let timeout = tokio::time::sleep(Duration::from_secs(120));
-        tokio::pin!(timeout);
-        let mut waiting_since = None;
-        tokio::pin!(response);
-        let mut events_open = true;
-        loop {
-            tokio::select! {
-                biased;
-                event = receiver.recv(), if events_open => {
-                    let Ok(event) = event else {
-                        events_open = false;
-                        continue;
-                    };
-                    recording.observe(&event);
-                    match event {
-                        ToolEvent::Approval { call, respond, .. } => {
-                            context.events.send(ToolEvent::Approval { call, respond, agent_id: Some(recording.trace.id) }).await.map_err(|_| "界面已关闭")?;
-                        }
-                        ToolEvent::Question(mut question) => {
+        relay_child_events(
+            response,
+            receiver,
+            Some(Duration::from_secs(120)),
+            context,
+            recording,
+        )
+        .await
+    }
+}
+
+async fn relay_child_events<F>(
+    future: F,
+    receiver: async_channel::Receiver<ToolEvent>,
+    timeout_limit: Option<Duration>,
+    context: &ToolContext,
+    recording: &mut Recording,
+) -> Result<crate::generation::Completion, String>
+where
+    F: Future<Output = Result<crate::generation::Completion, String>>,
+{
+    let timeout = tokio::time::sleep(timeout_limit.unwrap_or(Duration::from_secs(86400)));
+    tokio::pin!(timeout);
+    let mut waiting_since = None;
+    tokio::pin!(future);
+    let mut events_open = true;
+    loop {
+        tokio::select! {
+            biased;
+            event = receiver.recv(), if events_open => {
+                let Ok(event) = event else {
+                    events_open = false;
+                    continue;
+                };
+                recording.observe(&event);
+                match event {
+                    ToolEvent::Approval { call, respond, .. } => {
+                        if waiting_since.is_none() {
                             waiting_since = Some(tokio::time::Instant::now());
-                            question.agent_id = Some(recording.trace.id);
-                            context.events.send(ToolEvent::Question(question)).await.map_err(|_| "界面已关闭")?;
                         }
-                        ToolEvent::QuestionResolved(id) => {
-                            if let Some(since) = waiting_since.take() {
-                                let deadline = timeout.deadline() + since.elapsed();
-                                timeout.as_mut().reset(deadline);
-                            }
-                            let _ = context.events.send(ToolEvent::QuestionResolved(id)).await;
+                        context.events.send(ToolEvent::Approval { call, respond, agent_id: Some(recording.trace.id) }).await.map_err(|_| "界面已关闭")?;
+                    }
+                    ToolEvent::ApprovalResolved => {
+                        if let Some(since) = waiting_since.take() {
+                            let deadline = timeout.deadline() + since.elapsed();
+                            timeout.as_mut().reset(deadline);
                         }
-                        _ => {}
+                        let _ = context.events.send(ToolEvent::ApprovalResolved).await;
                     }
-                }
-                _ = &mut timeout, if waiting_since.is_none() => return Err("子代理执行超时，已取消".into()),
-                result = &mut response => {
-                    let completion = result?;
-                    if completion.text.trim().is_empty() {
-                        return Err("子代理未返回文本结果".into());
+                    ToolEvent::Question(mut question) => {
+                        if waiting_since.is_none() {
+                            waiting_since = Some(tokio::time::Instant::now());
+                        }
+                        question.agent_id = Some(recording.trace.id);
+                        context.events.send(ToolEvent::Question(question)).await.map_err(|_| "界面已关闭")?;
                     }
-                    return Ok(completion);
+                    ToolEvent::QuestionResolved(id) => {
+                        if let Some(since) = waiting_since.take() {
+                            let deadline = timeout.deadline() + since.elapsed();
+                            timeout.as_mut().reset(deadline);
+                        }
+                        let _ = context.events.send(ToolEvent::QuestionResolved(id)).await;
+                    }
+                    _ => {}
                 }
+            }
+            _ = &mut timeout, if timeout_limit.is_some() && waiting_since.is_none() => {
+                return Err("子代理执行超时，已取消".into());
+            }
+            result = &mut future => {
+                while let Ok(event) = receiver.try_recv() {
+                    recording.observe(&event);
+                }
+                let completion = result?;
+                if completion.text.trim().is_empty() {
+                    return Err("子代理未返回文本结果".into());
+                }
+                return Ok(completion);
             }
         }
     }
@@ -660,6 +833,9 @@ mod tests {
         let id = uuid::Uuid::new_v4();
         let mut recording = Recording {
             trace: Trace {
+                external_agent: None,
+                worktree_path: None,
+                worktree_branch: None,
                 partner_id: None,
                 todos: Vec::new(),
                 id,
@@ -761,5 +937,301 @@ mod tests {
         assert_eq!(trace.title, "等待验证");
         assert_eq!(trace.call_id, "cancel-parent");
         assert!(trace.error.is_some());
+    }
+
+    #[tokio::test]
+    async fn external_agent_validation_and_ssh_boundaries_are_enforced() {
+        let directory = tempfile::tempdir().unwrap();
+        let runner = Runner::new(
+            provider::Config::default(),
+            "k".into(),
+            provider::Thinking::Default,
+            &[],
+        );
+        let (events, _rx) = async_channel::unbounded();
+        let mut ctx = context(directory.path(), events);
+
+        // 1. Cannot combine external_agent and partner_id.
+        let both = runner
+            .run(
+                &ToolCall {
+                    id: "c1".into(),
+                    name: "subagent".into(),
+                    arguments: json!({
+                        "task": "hello",
+                        "external_agent": "claude",
+                        "partner_id": uuid::Uuid::new_v4()
+                    }),
+                },
+                &ctx,
+            )
+            .await
+            .unwrap_err();
+        assert!(both.contains("partner_id"));
+
+        // 2. Unknown external_agent returns clear error.
+        let missing = runner
+            .run(
+                &ToolCall {
+                    id: "c2".into(),
+                    name: "subagent".into(),
+                    arguments: json!({"task": "hello", "external_agent": "missing-agent"}),
+                },
+                &ctx,
+            )
+            .await
+            .unwrap_err();
+        assert!(missing.contains("未找到外部代理"));
+
+        // 3. Disabled external_agent is rejected.
+        let mut catalog = crate::external_agent::ExternalAgentCatalog::default();
+        catalog.agents.insert(
+            "claude".into(),
+            crate::external_agent::ExternalAgentConfig {
+                command: "claude-agent-acp".into(),
+                enabled: false,
+                ..Default::default()
+            },
+        );
+        catalog
+            .save(&crate::external_agent::config_path(&ctx.memory.anchor))
+            .unwrap();
+        let disabled = runner
+            .run(
+                &ToolCall {
+                    id: "c3".into(),
+                    name: "subagent".into(),
+                    arguments: json!({"task": "hello", "external_agent": "claude"}),
+                },
+                &ctx,
+            )
+            .await
+            .unwrap_err();
+        assert!(disabled.contains("已禁用"));
+
+        // 4. SSH project rejects local external agent and worktree creation.
+        ctx.root = Some(std::path::PathBuf::from("ssh://user@example.com/repo"));
+        let remote = runner
+            .run(
+                &ToolCall {
+                    id: "c4".into(),
+                    name: "subagent".into(),
+                    arguments: json!({"task": "hello", "external_agent": "claude"}),
+                },
+                &ctx,
+            )
+            .await
+            .unwrap_err();
+        assert!(remote.contains("SSH"));
+    }
+
+    #[tokio::test]
+    async fn worktree_isolation_creates_dedicated_worktree_for_subagent() {
+        let directory = tempfile::tempdir().unwrap();
+        let repo_dir = directory.path().join("repo");
+        std::fs::create_dir_all(&repo_dir).unwrap();
+        let run_git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&repo_dir)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        run_git(&["init"]);
+        run_git(&["config", "user.email", "test@example.com"]);
+        run_git(&["config", "user.name", "Test"]);
+        std::fs::write(repo_dir.join("README.md"), "hello\n").unwrap();
+        run_git(&["add", "README.md"]);
+        run_git(&["commit", "-m", "init"]);
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let config = provider::Config {
+            model: "test-model".into(),
+            base_url: format!("http://{}/v1", listener.local_addr().unwrap()),
+            ..Default::default()
+        };
+        let server = std::thread::spawn(move || {
+            let start = std::time::Instant::now();
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && start.elapsed() < Duration::from_secs(5) => {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(e) => panic!("{e}"),
+                }
+            };
+            let mut bytes = Vec::new();
+            while !bytes.ends_with(b"\r\n\r\n") {
+                let mut byte = [0];
+                stream.read_exact(&mut byte).unwrap();
+                bytes.push(byte[0]);
+            }
+            let headers = String::from_utf8(bytes).unwrap().to_lowercase();
+            let length: usize = headers
+                .lines()
+                .find_map(|line| line.strip_prefix("content-length: "))
+                .unwrap()
+                .parse()
+                .unwrap();
+            let mut body_bytes = vec![0; length];
+            stream.read_exact(&mut body_bytes).unwrap();
+            let body = json!({"choices":[{"message":{"content":"isolated-ok"}}]}).to_string();
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        });
+
+        let (events, _rx) = async_channel::unbounded();
+        let mut ctx = context(directory.path(), events);
+        ctx.root = Some(repo_dir.clone());
+        let runner = Runner::new(config, "k".into(), provider::Thinking::Default, &[]);
+        let reply = runner
+            .run(
+                &ToolCall {
+                    id: "wt-1".into(),
+                    name: "subagent".into(),
+                    arguments: json!({"task": "check repo", "worktree": true, "title": "隔离检查"}),
+                },
+                &ctx,
+            )
+            .await
+            .unwrap();
+        server.join().unwrap_or(());
+
+        assert!(reply.contains("isolated-ok"));
+        assert!(reply.contains("[Worktree:"));
+        let trace = ctx.subagents.lock().unwrap()[0].clone();
+        assert_eq!(trace.status, Status::Completed);
+        let wt_path = trace.worktree_path.as_ref().unwrap();
+        assert!(wt_path.exists());
+        assert!(trace.worktree_branch.as_deref().unwrap().starts_with("glint-agent/"));
+    }
+
+    #[tokio::test]
+    async fn relay_child_events_forwards_external_acp_events_and_approvals() {
+        let dir = tempfile::tempdir().unwrap();
+        let (parent_tx, parent_rx) = async_channel::unbounded();
+        let ctx = context(dir.path(), parent_tx);
+
+        let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+        let (c_read, c_write) = tokio::io::split(client_io);
+        let (s_read, mut s_write) = tokio::io::split(server_io);
+
+        let server = tokio::spawn(async move {
+            let mut reader = tokio::io::BufReader::new(s_read);
+            let mut line = String::new();
+            let mut read_next = async || {
+                line.clear();
+                tokio::io::AsyncBufReadExt::read_line(&mut reader, &mut line)
+                    .await
+                    .unwrap();
+                serde_json::from_str::<Value>(line.trim()).unwrap()
+            };
+            let send = async |w: &mut tokio::io::WriteHalf<tokio::io::DuplexStream>, v: Value| {
+                let s = format!("{}\n", serde_json::to_string(&v).unwrap());
+                tokio::io::AsyncWriteExt::write_all(w, s.as_bytes())
+                    .await
+                    .unwrap();
+                tokio::io::AsyncWriteExt::flush(w).await.unwrap();
+            };
+            let init = read_next().await;
+            send(&mut s_write, json!({"jsonrpc":"2.0","id":init["id"],"result":{"protocolVersion":1}})).await;
+            let ns = read_next().await;
+            send(&mut s_write, json!({"jsonrpc":"2.0","id":ns["id"],"result":{"sessionId":"s1"}})).await;
+            let pr = read_next().await;
+            send(
+                &mut s_write,
+                json!({
+                    "jsonrpc":"2.0","id":5,"method":"session/request_permission",
+                    "params":{
+                        "sessionId":"s1",
+                        "toolCall":{"toolCallId":"t1","title":"run cargo","kind":"execute"},
+                        "options":[{"optionId":"allow","kind":"allow_once"},{"optionId":"deny","kind":"reject_once"}]
+                    }
+                }),
+            )
+            .await;
+            let perm = read_next().await;
+            assert_eq!(perm["result"]["outcome"]["optionId"], "allow");
+            send(
+                &mut s_write,
+                json!({"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ext-done"}}}}),
+            )
+            .await;
+            send(&mut s_write, json!({"jsonrpc":"2.0","id":pr["id"],"result":{"stopReason":"end_turn"}})).await;
+        });
+
+        let trace_id = uuid::Uuid::new_v4();
+        let mut recording = Recording {
+            trace: Trace {
+                external_agent: Some("codex".into()),
+                worktree_path: None,
+                worktree_branch: None,
+                partner_id: None,
+                todos: Vec::new(),
+                id: trace_id,
+                call_id: "ext-call-1".into(),
+                title: "Codex 任务".into(),
+                task: "run".into(),
+                status: Status::Running,
+                blocks: Vec::new(),
+                tools: Vec::new(),
+                thinking_ms: Default::default(),
+                stats: None,
+                elapsed_ms: 0,
+                error: None,
+            },
+            timings: Default::default(),
+            started: std::time::Instant::now(),
+            registry: ctx.subagents.clone(),
+            events: ctx.events.clone(),
+        };
+        recording.publish();
+
+        let (child_tx, child_rx) = async_channel::unbounded();
+        let fut = crate::external_agent::acp::run_task_over_streams(
+            "codex",
+            "run",
+            dir.path(),
+            None,
+            ctx.access.clone(),
+            child_tx,
+            Duration::from_secs(10),
+            c_read,
+            c_write,
+            Default::default(),
+        );
+        let approver = tokio::spawn(async move {
+            while let Ok(ev) = parent_rx.recv().await {
+                if let ToolEvent::Approval {
+                    agent_id,
+                    respond,
+                    ..
+                } = ev
+                {
+                    assert_eq!(agent_id, Some(trace_id));
+                    respond.send(true).unwrap();
+                    break;
+                }
+            }
+        });
+
+        let completion = relay_child_events(fut, child_rx, None, &ctx, &mut recording)
+            .await
+            .unwrap();
+        let text = completion.text.clone();
+        recording.finish(&Ok(completion));
+        approver.await.unwrap();
+        server.await.unwrap();
+        assert_eq!(text, "ext-done");
+        let saved = ctx.subagents.lock().unwrap()[0].clone();
+        assert_eq!(saved.external_agent.as_deref(), Some("codex"));
+        assert_eq!(saved.status, Status::Completed);
     }
 }
