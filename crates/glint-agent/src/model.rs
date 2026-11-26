@@ -134,6 +134,10 @@ pub struct Session {
     pub partner_id: Option<Uuid>,
     #[serde(default)]
     pub partner_goal: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_session_id: Option<String>,
     #[serde(default)]
     pub wake_mode: Option<crate::schedules::WakeMode>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -164,6 +168,8 @@ impl Session {
             channel_group_member: false,
             partner_id: None,
             partner_goal: None,
+            external_agent: None,
+            external_session_id: None,
             wake_mode: None,
             todos: Vec::new(),
             project: None,
@@ -208,6 +214,7 @@ impl Session {
         }
         prefix.context = None;
         prefix.todos.clear();
+        prefix.external_session_id = None;
         Ok(prefix)
     }
 
@@ -273,6 +280,8 @@ pub struct History {
     pub commit_message: crate::commit_message::Settings,
     #[serde(default)]
     pub preferred_partner: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_external_agent: Option<String>,
     #[serde(default)]
     pub access_mode: crate::tools::AccessMode,
     #[serde(default)]
@@ -309,6 +318,7 @@ impl Default for History {
             compaction_settings: Default::default(),
             commit_message: Default::default(),
             preferred_partner: None,
+            active_external_agent: None,
             access_mode: crate::tools::AccessMode::default(),
             disabled_tools: Default::default(),
             agentspace: None,
@@ -441,6 +451,11 @@ impl History {
                 self.projects.push(project.clone());
             }
         }
+        let target_external = if self.preferred_partner.is_none() {
+            self.active_external_agent.clone()
+        } else {
+            None
+        };
         // Reuse an empty conversation rather than accumulate blank records.
         if let Some(session) = self.sessions.iter().find(|s| {
             s.messages.is_empty()
@@ -448,12 +463,14 @@ impl History {
                 && s.draft_images.is_empty()
                 && s.project == project
                 && s.partner_id == self.preferred_partner
+                && s.external_agent == target_external
         }) {
             self.active = session.id;
         } else {
             let mut session = Session::new();
             session.project = project;
             session.partner_id = self.preferred_partner;
+            session.external_agent = target_external;
             self.active = session.id;
             self.sessions.insert(0, session);
         }

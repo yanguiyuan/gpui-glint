@@ -4,7 +4,7 @@ use crate::external_agent::{ExternalAgentCatalog, ExternalAgentConfig, ProbeInfo
 use std::collections::BTreeMap;
 
 pub struct State {
-    catalog: ExternalAgentCatalog,
+    pub(super) catalog: ExternalAgentCatalog,
     selected: Option<String>,
     name: Entity<TextEntry>,
     command: Entity<TextEntry>,
@@ -153,6 +153,7 @@ impl AgentWorkspace {
             }
             Err(error) => self.external_agent_ui.notice = Some(error),
         }
+        self.sync_provider(cx);
         cx.notify();
     }
 
@@ -252,6 +253,8 @@ impl AgentWorkspace {
     }
 
     fn save_external_agent(&mut self, remove: bool, cx: &mut Context<Self>) {
+        let previous_selected = self.external_agent_ui.selected.clone();
+        let mut evicted_id: Option<String> = None;
         let result = (|| {
             let path = crate::external_agent::config_path(&self.path);
             let mut catalog = ExternalAgentCatalog::load(&path)?;
@@ -262,6 +265,7 @@ impl AgentWorkspace {
                     .selected
                     .as_deref()
                     .ok_or("请先选择要删除的外部代理")?;
+                evicted_id = Some(target.to_owned());
                 catalog.agents.remove(target);
             } else {
                 let (id, config) = self.external_agent_ui.form_entry(cx)?;
@@ -273,6 +277,7 @@ impl AgentWorkspace {
                 if let Some(old) = &self.external_agent_ui.selected {
                     catalog.agents.remove(old);
                 }
+                evicted_id = Some(id.clone());
                 catalog.agents.insert(id.clone(), config);
                 saved_name = Some(id);
             }
@@ -284,10 +289,17 @@ impl AgentWorkspace {
         self.external_agent_ui.notice = Some(match result {
             Ok(()) => {
                 self.external_agent_ui.invalidate();
+                if let Some(old) = previous_selected.as_deref() {
+                    crate::external_agent::acp::evict_agent(old);
+                }
+                if let Some(cur) = evicted_id.as_deref() {
+                    crate::external_agent::acp::evict_agent(cur);
+                }
                 if remove {
                     self.select_external_agent(None, cx);
                 }
-                "已保存，下次对话请求生效。".into()
+                self.sync_provider(cx);
+                "已保存，可在输入框模型菜单选择直连对话，或由主 Agent 按需委派。".into()
             }
             Err(error) => error,
         });
@@ -753,7 +765,7 @@ impl AgentWorkspace {
                                 .child("外部 Agent"),
                         )
                         .child(caption(
-                            "接入本机已登录的 Antigravity / Claude Code / Codex / OpenCode 等 ACP 编码代理，由主 Agent 按需并行委派或创建隔离 Worktree 协同工作。",
+                            "接入本机已登录的 Antigravity / Claude Code / Codex / OpenCode 等 ACP 编码代理；支持在输入框模型菜单直接对话，或由主 Agent 按需并行委派与 Worktree 协同。",
                         )),
                 )
                 .child(

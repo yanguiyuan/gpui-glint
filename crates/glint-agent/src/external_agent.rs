@@ -176,6 +176,10 @@ impl ExternalAgentCatalog {
             .collect()
     }
 
+    pub fn get_enabled(&self, id: &str) -> Option<&ExternalAgentConfig> {
+        self.agents.get(id).filter(|config| config.enabled)
+    }
+
     /// Public summary omitting environment variables and disabled agents.
     pub fn summary_json(&self) -> Value {
         Value::Array(

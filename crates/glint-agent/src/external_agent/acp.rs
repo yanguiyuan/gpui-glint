@@ -7,9 +7,9 @@ use crate::{
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicU64, Ordering},
     },
     time::{Duration, Instant},
@@ -23,6 +23,14 @@ const MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_STDERR_TAIL_BYTES: usize = 8 * 1024;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 const CANCEL_GRACE: Duration = Duration::from_millis(500);
+const MAX_WARM_SESSIONS: usize = 4;
+const HANDOFF_BUDGET_BYTES: usize = 12_000;
+
+static SESSION_POOL: OnceLock<Mutex<Vec<(uuid::Uuid, LiveAcpSession)>>> = OnceLock::new();
+
+fn session_pool() -> &'static Mutex<Vec<(uuid::Uuid, LiveAcpSession)>> {
+    SESSION_POOL.get_or_init(Default::default)
+}
 
 struct ProcessGroupGuard {
     pid: u32,
@@ -502,6 +510,259 @@ where
     init.map(|value| parse_initialize_info(&value))
 }
 
+struct LiveAcpSession {
+    _child: Option<tokio::process::Child>,
+    _guard: Option<ProcessGroupGuard>,
+    transport: AcpTransport,
+    req_rx: mpsc::UnboundedReceiver<IncomingRequest>,
+    notif_rx: mpsc::UnboundedReceiver<IncomingNotification>,
+    reader_task: tokio::task::JoinHandle<()>,
+    writer_task: tokio::task::JoinHandle<()>,
+    session_id: String,
+    agent_id: String,
+    cwd: PathBuf,
+    config: ExternalAgentConfig,
+}
+
+impl LiveAcpSession {
+    fn is_alive(&self) -> bool {
+        !self.reader_task.is_finished() && !self.writer_task.is_finished()
+    }
+
+    async fn run_turn(
+        &mut self,
+        prompt: &str,
+        access: &Arc<Mutex<AccessMode>>,
+        events: &async_channel::Sender<ToolEvent>,
+        timeout_duration: Duration,
+    ) -> Result<crate::generation::Completion, String> {
+        execute_prompt_turn(
+            &self.agent_id,
+            &self.session_id,
+            prompt,
+            &self.transport,
+            &mut self.req_rx,
+            &mut self.notif_rx,
+            access,
+            events,
+            timeout_duration,
+        )
+        .await
+    }
+}
+
+impl Drop for LiveAcpSession {
+    fn drop(&mut self) {
+        self.reader_task.abort();
+        self.writer_task.abort();
+    }
+}
+
+fn drop_off_ui_thread(sessions: Vec<LiveAcpSession>) {
+    if sessions.is_empty() {
+        return;
+    }
+    std::thread::spawn(move || drop(sessions));
+}
+
+pub fn evict_session(glint_session_id: uuid::Uuid) {
+    let mut removed = Vec::new();
+    if let Ok(mut pool) = session_pool().lock() {
+        let mut i = 0;
+        while i < pool.len() {
+            if pool[i].0 == glint_session_id {
+                removed.push(pool.remove(i).1);
+            } else {
+                i += 1;
+            }
+        }
+    }
+    drop_off_ui_thread(removed);
+}
+
+pub fn evict_agent(agent_id: &str) {
+    let mut removed = Vec::new();
+    if let Ok(mut pool) = session_pool().lock() {
+        let mut i = 0;
+        while i < pool.len() {
+            if pool[i].1.agent_id == agent_id {
+                removed.push(pool.remove(i).1);
+            } else {
+                i += 1;
+            }
+        }
+    }
+    drop_off_ui_thread(removed);
+}
+
+fn take_pooled_session(
+    glint_session_id: uuid::Uuid,
+    agent_id: &str,
+    cwd: &Path,
+    config: &ExternalAgentConfig,
+) -> Option<LiveAcpSession> {
+    let mut stale = Vec::new();
+    let found = if let Ok(mut pool) = session_pool().lock() {
+        let pos = pool.iter().rposition(|(id, _)| *id == glint_session_id);
+        if let Some(idx) = pos {
+            let (_, live) = pool.remove(idx);
+            if live.is_alive()
+                && live.agent_id == agent_id
+                && live.cwd == cwd
+                && &live.config == config
+            {
+                Some(live)
+            } else {
+                stale.push(live);
+                None
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    drop_off_ui_thread(stale);
+    found
+}
+
+fn store_pooled_session(glint_session_id: uuid::Uuid, live: LiveAcpSession) {
+    let mut evicted = Vec::new();
+    if let Ok(mut pool) = session_pool().lock() {
+        let mut i = 0;
+        while i < pool.len() {
+            if pool[i].0 == glint_session_id {
+                evicted.push(pool.remove(i).1);
+            } else {
+                i += 1;
+            }
+        }
+        while pool.len() >= MAX_WARM_SESSIONS {
+            evicted.push(pool.remove(0).1);
+        }
+        pool.push((glint_session_id, live));
+    }
+    drop_off_ui_thread(evicted);
+}
+
+fn format_handoff_entry(msg: &crate::model::Message) -> Option<String> {
+    let label = match msg.role {
+        crate::model::Role::User => "用户",
+        crate::model::Role::Agent => "助手",
+        crate::model::Role::Notice => return None,
+    };
+    let trimmed = msg.text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let truncated = truncate_utf8_bytes(trimmed, 4000);
+    let suffix = if truncated.len() < trimmed.len() {
+        "…"
+    } else {
+        ""
+    };
+    Some(format!("{label}: {truncated}{suffix}"))
+}
+
+pub(crate) fn build_handoff_prompt(
+    history: &[crate::model::Message],
+    latest_prompt: &str,
+) -> String {
+    let entries: Vec<String> = history.iter().filter_map(format_handoff_entry).collect();
+    if entries.is_empty() {
+        return latest_prompt.to_owned();
+    }
+
+    let total_bytes: usize = entries.iter().map(|e| e.len() + 2).sum();
+    let context = if total_bytes <= HANDOFF_BUDGET_BYTES {
+        entries.join("\n\n")
+    } else if entries.len() == 1 {
+        let clipped = truncate_utf8_bytes(&entries[0], HANDOFF_BUDGET_BYTES);
+        format!("{clipped}…")
+    } else {
+        let marker = "...（早期对话已省略）...";
+        let first = truncate_utf8_bytes(&entries[0], HANDOFF_BUDGET_BYTES / 3);
+        let reserved = first.len() + marker.len() + 4;
+        let mut remaining = HANDOFF_BUDGET_BYTES.saturating_sub(reserved);
+        let mut tail = Vec::new();
+        for entry in entries[1..].iter().rev() {
+            let cost = entry.len() + 2;
+            if cost <= remaining {
+                tail.push(entry.clone());
+                remaining -= cost;
+            } else if tail.is_empty() && remaining > 32 {
+                tail.push(format!("{}…", truncate_utf8_bytes(entry, remaining)));
+                break;
+            } else {
+                break;
+            }
+        }
+        tail.reverse();
+        if tail.is_empty() {
+            first
+        } else {
+            format!("{first}\n\n{marker}\n\n{}", tail.join("\n\n"))
+        }
+    };
+
+    format!("以下是本会话此前的历史对话摘要（供延续上下文参考）：\n\n{context}\n\n[最新用户请求]\n{latest_prompt}")
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn run_session_turn(
+    glint_session_id: uuid::Uuid,
+    agent_id: &str,
+    config: ExternalAgentConfig,
+    prompt: &str,
+    history: Vec<crate::model::Message>,
+    prev_external_session_id: Option<String>,
+    cwd: PathBuf,
+    access: Arc<Mutex<AccessMode>>,
+    events: async_channel::Sender<ToolEvent>,
+    timeout_duration: Duration,
+) -> Result<crate::generation::Completion, String> {
+    if let Some(mut live) = take_pooled_session(glint_session_id, agent_id, &cwd, &config) {
+        let outcome = live.run_turn(prompt, &access, &events, timeout_duration).await;
+        if let Ok(mut completion) = outcome {
+            completion.external_session_id = Some(live.session_id.clone());
+            store_pooled_session(glint_session_id, live);
+            return Ok(completion);
+        }
+        drop_off_ui_thread(vec![live]);
+        return outcome;
+    }
+
+    let (child, guard, stdout, stdin, stderr_tail) = spawn_child(&config, Some(&cwd))?;
+    let (mut live, resumed) = start_session_over_streams(
+        Some(child),
+        guard,
+        agent_id,
+        config,
+        &cwd,
+        prev_external_session_id.as_deref(),
+        stdout,
+        stdin,
+        stderr_tail,
+    )
+    .await?;
+
+    let effective_prompt = if resumed {
+        prompt.to_owned()
+    } else {
+        build_handoff_prompt(&history, prompt)
+    };
+    let outcome = live
+        .run_turn(&effective_prompt, &access, &events, timeout_duration)
+        .await;
+    if let Ok(mut completion) = outcome {
+        completion.external_session_id = Some(live.session_id.clone());
+        store_pooled_session(glint_session_id, live);
+        return Ok(completion);
+    }
+    drop_off_ui_thread(vec![live]);
+    outcome
+}
+
 pub async fn run_task(
     agent_id: &str,
     config: &ExternalAgentConfig,
@@ -536,6 +797,204 @@ struct TrackedToolCall {
     completed: bool,
 }
 
+fn capability_enabled(init: &Value, path: &[&str]) -> bool {
+    let mut cur = init.get("agentCapabilities");
+    for seg in path {
+        cur = cur.and_then(|v| v.get(*seg));
+    }
+    matches!(cur, Some(v) if !v.is_null() && v != &Value::Bool(false))
+}
+
+async fn request_with_auth_retry(
+    transport: &AcpTransport,
+    init: &Value,
+    configured_auth: Option<&str>,
+    method: &str,
+    params: Value,
+) -> Result<Value, String> {
+    let call = || async {
+        tokio::time::timeout(HANDSHAKE_TIMEOUT, transport.request(method, params.clone()))
+            .await
+            .map_err(|_| format!("外部代理 {method} 超时"))?
+    };
+    match call().await {
+        Ok(resp) => Ok(resp),
+        Err(err) if configured_auth.is_none() && looks_like_auth_error(&err) => {
+            let info = parse_initialize_info(init);
+            let fallback = info
+                .auth_methods
+                .iter()
+                .find(|m| m.as_str() == "oauth-personal")
+                .or_else(|| info.auth_methods.first())
+                .cloned();
+            if let Some(method_id) = fallback {
+                send_authenticate(transport, &method_id).await?;
+                call().await
+            } else {
+                Err(err)
+            }
+        }
+        Err(err) => Err(err),
+    }
+}
+
+async fn establish_session(
+    transport: &AcpTransport,
+    notif_rx: &mut mpsc::UnboundedReceiver<IncomingNotification>,
+    init: &Value,
+    cwd: &Path,
+    configured_auth: Option<&str>,
+    prev_session_id: Option<&str>,
+) -> Result<(String, bool), String> {
+    let cwd_str = cwd.to_string_lossy().into_owned();
+
+    if let Some(prev_id) = prev_session_id.map(str::trim).filter(|s| !s.is_empty()) {
+        if capability_enabled(init, &["sessionCapabilities", "resume"]) {
+            if let Ok(resp) = request_with_auth_retry(
+                transport,
+                init,
+                configured_auth,
+                "session/resume",
+                json!({ "sessionId": prev_id, "cwd": cwd_str, "mcpServers": [] }),
+            )
+            .await
+            {
+                let sid = resp
+                    .get("sessionId")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(prev_id)
+                    .to_owned();
+                return Ok((sid, true));
+            }
+        } else if init
+            .get("agentCapabilities")
+            .and_then(|c| c.get("loadSession"))
+            .and_then(Value::as_bool)
+            == Some(true)
+        {
+            let load_fut = request_with_auth_retry(
+                transport,
+                init,
+                configured_auth,
+                "session/load",
+                json!({ "sessionId": prev_id, "cwd": cwd_str, "mcpServers": [] }),
+            );
+            tokio::pin!(load_fut);
+            let loaded = loop {
+                tokio::select! {
+                    _ = notif_rx.recv() => {}
+                    res = &mut load_fut => break res,
+                }
+            };
+            while notif_rx.try_recv().is_ok() {}
+            if let Ok(resp) = loaded {
+                let sid = resp
+                    .get("sessionId")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(prev_id)
+                    .to_owned();
+                return Ok((sid, true));
+            }
+        }
+    }
+
+    let session_resp = request_with_auth_retry(
+        transport,
+        init,
+        configured_auth,
+        "session/new",
+        json!({
+            "cwd": cwd_str,
+            "mcpServers": [],
+        }),
+    )
+    .await?;
+    let session_id = session_resp
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or("外部代理未返回有效的 sessionId")?
+        .to_owned();
+    Ok((session_id, false))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn start_session_over_streams<R, W>(
+    child: Option<tokio::process::Child>,
+    guard: Option<ProcessGroupGuard>,
+    agent_id: &str,
+    config: ExternalAgentConfig,
+    cwd: &Path,
+    prev_session_id: Option<&str>,
+    reader: R,
+    writer: W,
+    stderr_tail: Arc<Mutex<String>>,
+) -> Result<(LiveAcpSession, bool), String>
+where
+    R: AsyncRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    let (transport, req_rx, mut notif_rx, reader_task, writer_task) =
+        AcpTransport::spawn(reader, writer, stderr_tail);
+    let init = match send_initialize(&transport).await {
+        Ok(init) => init,
+        Err(err) => {
+            reader_task.abort();
+            writer_task.abort();
+            return Err(err);
+        }
+    };
+    let configured_auth = config
+        .auth_method
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(method_id) = configured_auth
+        && let Err(err) = send_authenticate(&transport, method_id).await
+    {
+        reader_task.abort();
+        writer_task.abort();
+        return Err(err);
+    }
+
+    let (session_id, resumed) = match establish_session(
+        &transport,
+        &mut notif_rx,
+        &init,
+        cwd,
+        configured_auth,
+        prev_session_id,
+    )
+    .await
+    {
+        Ok(res) => res,
+        Err(err) => {
+            reader_task.abort();
+            writer_task.abort();
+            return Err(err);
+        }
+    };
+
+    Ok((
+        LiveAcpSession {
+            _child: child,
+            _guard: guard,
+            transport,
+            req_rx,
+            notif_rx,
+            reader_task,
+            writer_task,
+            session_id,
+            agent_id: agent_id.to_owned(),
+            cwd: cwd.to_path_buf(),
+            config,
+        },
+        resumed,
+    ))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn run_task_over_streams<R, W>(
     agent_id: &str,
@@ -553,7 +1012,6 @@ where
     R: AsyncRead + Unpin + Send + 'static,
     W: AsyncWrite + Unpin + Send + 'static,
 {
-    let started = Instant::now();
     let (transport, mut req_rx, mut notif_rx, reader_task, writer_task) =
         AcpTransport::spawn(reader, writer, stderr_tail);
 
@@ -563,177 +1021,168 @@ where
         if let Some(method_id) = configured_auth {
             send_authenticate(&transport, method_id).await?;
         }
-        let open_session = || async {
-            tokio::time::timeout(
-                HANDSHAKE_TIMEOUT,
-                transport.request(
-                    "session/new",
-                    json!({
-                        "cwd": cwd.to_string_lossy(),
-                        "mcpServers": [],
-                    }),
-                ),
-            )
-            .await
-            .map_err(|_| "外部代理 session/new 超时".to_owned())?
-        };
-        let session_resp = match open_session().await {
-            Ok(resp) => resp,
-            Err(err) if configured_auth.is_none() && looks_like_auth_error(&err) => {
-                let info = parse_initialize_info(&init);
-                let fallback = info
-                    .auth_methods
-                    .iter()
-                    .find(|m| m.as_str() == "oauth-personal")
-                    .or_else(|| info.auth_methods.first())
-                    .cloned();
-                if let Some(method_id) = fallback {
-                    send_authenticate(&transport, &method_id).await?;
-                    open_session().await?
-                } else {
-                    return Err(err);
-                }
-            }
-            Err(err) => return Err(err),
-        };
-
-        let session_id = session_resp
-            .get("sessionId")
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-            .ok_or("外部代理未返回有效的 sessionId")?
-            .to_owned();
-
-        let prompt_fut = transport.request(
-            "session/prompt",
-            json!({
-                "sessionId": session_id,
-                "prompt": [{ "type": "text", "text": task }],
-            }),
-        );
-        tokio::pin!(prompt_fut);
-
-        let timeout = tokio::time::sleep(timeout_duration);
-        tokio::pin!(timeout);
-
-        let (wait_tx, mut wait_rx) = mpsc::unbounded_channel::<bool>();
-        let mut active_waits: usize = 0;
-        let mut waiting_since: Option<tokio::time::Instant> = None;
-
-        let mut blocks: Vec<ContentBlock> = Vec::new();
-        let mut tracked_tools: HashMap<String, TrackedToolCall> = HashMap::new();
-        let mut tool_order: Vec<String> = Vec::new();
-        let mut tool_records: Vec<ToolRecord> = Vec::new();
-
-        let prompt_result = loop {
-            tokio::select! {
-                biased;
-                Some(delta) = wait_rx.recv() => {
-                    if delta {
-                        if active_waits == 0 {
-                            waiting_since = Some(tokio::time::Instant::now());
-                        }
-                        active_waits += 1;
-                    } else if active_waits > 0 {
-                        active_waits -= 1;
-                        if active_waits == 0
-                            && let Some(since) = waiting_since.take()
-                        {
-                            let deadline = timeout.deadline() + since.elapsed();
-                            timeout.as_mut().reset(deadline);
-                        }
-                    }
-                }
-                Some(req) = req_rx.recv() => {
-                    let transport = transport.clone();
-                    let access = access.clone();
-                    let events = events.clone();
-                    let wait_tx = wait_tx.clone();
-                    let agent_id = agent_id.to_owned();
-                    tokio::spawn(async move {
-                        handle_incoming_request(req, &agent_id, &transport, &access, &events, &wait_tx).await;
-                    });
-                }
-                Some(notif) = notif_rx.recv() => {
-                    if notif.method == "session/update" {
-                        handle_session_update(
-                            agent_id,
-                            &notif.params,
-                            &mut blocks,
-                            &mut tracked_tools,
-                            &mut tool_order,
-                            &mut tool_records,
-                            &events,
-                        );
-                    }
-                }
-                _ = &mut timeout, if waiting_since.is_none() => {
-                    let _ = transport.notify("session/cancel", json!({ "sessionId": session_id }));
-                    let _ = tokio::time::timeout(CANCEL_GRACE, &mut prompt_fut).await;
-                    return Err("外部代理执行超时，已取消".into());
-                }
-                res = &mut prompt_fut => {
-                    break res?;
-                }
-            }
-        };
-
-        // Drain any already-buffered notifications emitted just before prompt completion.
-        while let Ok(notif) = notif_rx.try_recv() {
-            if notif.method == "session/update" {
-                handle_session_update(
-                    agent_id,
-                    &notif.params,
-                    &mut blocks,
-                    &mut tracked_tools,
-                    &mut tool_order,
-                    &mut tool_records,
-                    &events,
-                );
-            }
-        }
-
-        if prompt_result.get("stopReason").and_then(Value::as_str) == Some("cancelled") {
-            return Err("外部代理任务已取消".into());
-        }
-
-        // Ensure any tool calls that remained open at prompt end are finalized.
-        let has_unfinished = tracked_tools.values().any(|t| !t.completed);
-        if has_unfinished {
-            close_unfinished_tools(&mut blocks, &mut tool_records, "外部代理已结束本轮响应");
-            let _ = events.try_send(ToolEvent::Transcript(blocks.clone()));
-        }
-
-        let text = collect_reply_text(&blocks, &tool_records);
-        let reasoning = blocks
-            .iter()
-            .filter_map(|b| match b {
-                ContentBlock::Thinking(t) => Some(t.as_str()),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-            .join("\n\n");
-
-        Ok(crate::generation::Completion {
-            steering_boundary: None,
-            blocks,
-            text,
-            stats: GenerationStats {
-                elapsed_ms: started.elapsed().as_millis() as u64,
-                ..Default::default()
-            },
-            tool_calls: Vec::new(),
-            argument_errors: HashMap::new(),
-            tool_records,
-            raw_content: prompt_result,
-            reasoning,
-        })
+        let (session_id, _) =
+            establish_session(&transport, &mut notif_rx, &init, cwd, configured_auth, None).await?;
+        execute_prompt_turn(
+            agent_id,
+            &session_id,
+            task,
+            &transport,
+            &mut req_rx,
+            &mut notif_rx,
+            &access,
+            &events,
+            timeout_duration,
+        )
+        .await
     }
     .await;
 
     reader_task.abort();
     writer_task.abort();
     result
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_prompt_turn(
+    agent_id: &str,
+    session_id: &str,
+    prompt: &str,
+    transport: &AcpTransport,
+    req_rx: &mut mpsc::UnboundedReceiver<IncomingRequest>,
+    notif_rx: &mut mpsc::UnboundedReceiver<IncomingNotification>,
+    access: &Arc<Mutex<AccessMode>>,
+    events: &async_channel::Sender<ToolEvent>,
+    timeout_duration: Duration,
+) -> Result<crate::generation::Completion, String> {
+    let started = Instant::now();
+    while notif_rx.try_recv().is_ok() {}
+
+    let prompt_fut = transport.request(
+        "session/prompt",
+        json!({
+            "sessionId": session_id,
+            "prompt": [{ "type": "text", "text": prompt }],
+        }),
+    );
+    tokio::pin!(prompt_fut);
+
+    let timeout = tokio::time::sleep(timeout_duration);
+    tokio::pin!(timeout);
+
+    let (wait_tx, mut wait_rx) = mpsc::unbounded_channel::<bool>();
+    let mut active_waits: usize = 0;
+    let mut waiting_since: Option<tokio::time::Instant> = None;
+
+    let mut blocks: Vec<ContentBlock> = Vec::new();
+    let mut tracked_tools: HashMap<String, TrackedToolCall> = HashMap::new();
+    let mut tool_order: Vec<String> = Vec::new();
+    let mut tool_records: Vec<ToolRecord> = Vec::new();
+
+    let prompt_result = loop {
+        tokio::select! {
+            biased;
+            Some(delta) = wait_rx.recv() => {
+                if delta {
+                    if active_waits == 0 {
+                        waiting_since = Some(tokio::time::Instant::now());
+                    }
+                    active_waits += 1;
+                } else if active_waits > 0 {
+                    active_waits -= 1;
+                    if active_waits == 0
+                        && let Some(since) = waiting_since.take()
+                    {
+                        let deadline = timeout.deadline() + since.elapsed();
+                        timeout.as_mut().reset(deadline);
+                    }
+                }
+            }
+            Some(req) = req_rx.recv() => {
+                let transport = transport.clone();
+                let access = access.clone();
+                let events = events.clone();
+                let wait_tx = wait_tx.clone();
+                let agent_id = agent_id.to_owned();
+                tokio::spawn(async move {
+                    handle_incoming_request(req, &agent_id, &transport, &access, &events, &wait_tx).await;
+                });
+            }
+            Some(notif) = notif_rx.recv() => {
+                if notif.method == "session/update" {
+                    handle_session_update(
+                        agent_id,
+                        &notif.params,
+                        &mut blocks,
+                        &mut tracked_tools,
+                        &mut tool_order,
+                        &mut tool_records,
+                        events,
+                    );
+                }
+            }
+            _ = &mut timeout, if waiting_since.is_none() => {
+                let _ = transport.notify("session/cancel", json!({ "sessionId": session_id }));
+                let _ = tokio::time::timeout(CANCEL_GRACE, &mut prompt_fut).await;
+                return Err("外部代理执行超时，已取消".into());
+            }
+            res = &mut prompt_fut => {
+                break res?;
+            }
+        }
+    };
+
+    // Drain any already-buffered notifications emitted just before prompt completion.
+    while let Ok(notif) = notif_rx.try_recv() {
+        if notif.method == "session/update" {
+            handle_session_update(
+                agent_id,
+                &notif.params,
+                &mut blocks,
+                &mut tracked_tools,
+                &mut tool_order,
+                &mut tool_records,
+                events,
+            );
+        }
+    }
+
+    if prompt_result.get("stopReason").and_then(Value::as_str) == Some("cancelled") {
+        return Err("外部代理任务已取消".into());
+    }
+
+    // Ensure any tool calls that remained open at prompt end are finalized.
+    let has_unfinished = tracked_tools.values().any(|t| !t.completed);
+    if has_unfinished {
+        close_unfinished_tools(&mut blocks, &mut tool_records, "外部代理已结束本轮响应");
+        let _ = events.try_send(ToolEvent::Transcript(blocks.clone()));
+    }
+
+    let text = collect_reply_text(&blocks, &tool_records);
+    let reasoning = blocks
+        .iter()
+        .filter_map(|b| match b {
+            ContentBlock::Thinking(t) => Some(t.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+
+    Ok(crate::generation::Completion {
+        steering_boundary: None,
+        blocks,
+        text,
+        stats: GenerationStats {
+            elapsed_ms: started.elapsed().as_millis() as u64,
+            ..Default::default()
+        },
+        tool_calls: Vec::new(),
+        argument_errors: HashMap::new(),
+        tool_records,
+        raw_content: prompt_result,
+        reasoning,
+        external_session_id: Some(session_id.to_owned()),
+    })
 }
 
 async fn handle_incoming_request(
@@ -1860,6 +2309,335 @@ mod tests {
         server.await.unwrap();
         assert!(responder.await.unwrap());
         assert_eq!(completion.text, "chosen-b");
+    }
+
+    #[tokio::test]
+    async fn multi_turn_session_reuses_stream_without_reinitializing() {
+        let (c_read, c_write, s_read, mut s_write) = duplex_pair();
+        let (events_tx, _events_rx) = async_channel::unbounded();
+        let access = Arc::new(Mutex::new(AccessMode::AutoApprove));
+        let dir = tempfile::tempdir().unwrap();
+
+        let server = tokio::spawn(async move {
+            let mut reader = BufReader::new(s_read);
+            let init = read_msg(&mut reader).await;
+            assert_eq!(init["method"], "initialize");
+            send_msg(
+                &mut s_write,
+                json!({"jsonrpc": "2.0", "id": init["id"], "result": {"protocolVersion": 1}}),
+            )
+            .await;
+            let ns = read_msg(&mut reader).await;
+            assert_eq!(ns["method"], "session/new");
+            send_msg(
+                &mut s_write,
+                json!({"jsonrpc": "2.0", "id": ns["id"], "result": {"sessionId": "warm-1"}}),
+            )
+            .await;
+
+            for expected in ["第一轮问题", "第二轮追问"] {
+                let pr = read_msg(&mut reader).await;
+                assert_eq!(pr["method"], "session/prompt");
+                assert_eq!(pr["params"]["sessionId"], "warm-1");
+                assert_eq!(pr["params"]["prompt"][0]["text"], expected);
+                send_msg(
+                    &mut s_write,
+                    json!({
+                        "jsonrpc": "2.0",
+                        "method": "session/update",
+                        "params": {
+                            "update": {
+                                "sessionUpdate": "agent_message_chunk",
+                                "content": { "type": "text", "text": format!("回复:{expected}") }
+                            }
+                        }
+                    }),
+                )
+                .await;
+                send_msg(
+                    &mut s_write,
+                    json!({"jsonrpc": "2.0", "id": pr["id"], "result": {"stopReason": "end_turn"}}),
+                )
+                .await;
+            }
+        });
+
+        let (mut live, resumed) = start_session_over_streams(
+            None,
+            None,
+            "antigravity",
+            ExternalAgentConfig::default(),
+            dir.path(),
+            None,
+            c_read,
+            c_write,
+            Default::default(),
+        )
+        .await
+        .unwrap();
+        assert!(!resumed);
+
+        let c1 = live
+            .run_turn("第一轮问题", &access, &events_tx, Duration::from_secs(10))
+            .await
+            .unwrap();
+        assert_eq!(c1.text, "回复:第一轮问题");
+        assert_eq!(c1.external_session_id.as_deref(), Some("warm-1"));
+
+        let c2 = live
+            .run_turn("第二轮追问", &access, &events_tx, Duration::from_secs(10))
+            .await
+            .unwrap();
+        assert_eq!(c2.text, "回复:第二轮追问");
+        assert_eq!(c2.external_session_id.as_deref(), Some("warm-1"));
+        drop(live);
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn resume_and_load_replay_filtering_work_with_clean_fallback() {
+        // Case 1: sessionCapabilities.resume succeeds without calling session/new.
+        {
+            let (c_read, c_write, s_read, mut s_write) = duplex_pair();
+            let dir = tempfile::tempdir().unwrap();
+            let server = tokio::spawn(async move {
+                let mut reader = BufReader::new(s_read);
+                let init = read_msg(&mut reader).await;
+                send_msg(
+                    &mut s_write,
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": init["id"],
+                        "result": {
+                            "protocolVersion": 1,
+                            "agentCapabilities": {
+                                "sessionCapabilities": { "resume": {} }
+                            }
+                        }
+                    }),
+                )
+                .await;
+                let res = read_msg(&mut reader).await;
+                assert_eq!(res["method"], "session/resume");
+                assert_eq!(res["params"]["sessionId"], "old-sid");
+                send_msg(
+                    &mut s_write,
+                    json!({"jsonrpc": "2.0", "id": res["id"], "result": {}}),
+                )
+                .await;
+            });
+            let (live, resumed) = start_session_over_streams(
+                None,
+                None,
+                "antigravity",
+                ExternalAgentConfig::default(),
+                dir.path(),
+                Some("old-sid"),
+                c_read,
+                c_write,
+                Default::default(),
+            )
+            .await
+            .unwrap();
+            assert!(resumed);
+            assert_eq!(live.session_id, "old-sid");
+            drop(live);
+            server.await.unwrap();
+        }
+
+        // Case 2: session/load drains replayed history updates silently, then live turn runs cleanly.
+        {
+            let (c_read, c_write, s_read, mut s_write) = duplex_pair();
+            let (events_tx, events_rx) = async_channel::unbounded();
+            let access = Arc::new(Mutex::new(AccessMode::AutoApprove));
+            let dir = tempfile::tempdir().unwrap();
+            let server = tokio::spawn(async move {
+                let mut reader = BufReader::new(s_read);
+                let init = read_msg(&mut reader).await;
+                send_msg(
+                    &mut s_write,
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": init["id"],
+                        "result": {
+                            "protocolVersion": 1,
+                            "agentCapabilities": { "loadSession": true }
+                        }
+                    }),
+                )
+                .await;
+                let load = read_msg(&mut reader).await;
+                assert_eq!(load["method"], "session/load");
+                send_msg(
+                    &mut s_write,
+                    json!({
+                        "jsonrpc": "2.0",
+                        "method": "session/update",
+                        "params": {
+                            "update": {
+                                "sessionUpdate": "agent_message_chunk",
+                                "content": { "type": "text", "text": "历史回放内容" }
+                            }
+                        }
+                    }),
+                )
+                .await;
+                send_msg(
+                    &mut s_write,
+                    json!({"jsonrpc": "2.0", "id": load["id"], "result": {}}),
+                )
+                .await;
+                let pr = read_msg(&mut reader).await;
+                send_msg(
+                    &mut s_write,
+                    json!({
+                        "jsonrpc": "2.0",
+                        "method": "session/update",
+                        "params": {
+                            "update": {
+                                "sessionUpdate": "agent_message_chunk",
+                                "content": { "type": "text", "text": "新回复" }
+                            }
+                        }
+                    }),
+                )
+                .await;
+                send_msg(
+                    &mut s_write,
+                    json!({"jsonrpc": "2.0", "id": pr["id"], "result": {"stopReason": "end_turn"}}),
+                )
+                .await;
+            });
+            let (mut live, resumed) = start_session_over_streams(
+                None,
+                None,
+                "codex",
+                ExternalAgentConfig::default(),
+                dir.path(),
+                Some("load-sid"),
+                c_read,
+                c_write,
+                Default::default(),
+            )
+            .await
+            .unwrap();
+            assert!(resumed);
+            let comp = live
+                .run_turn("继续", &access, &events_tx, Duration::from_secs(10))
+                .await
+                .unwrap();
+            assert_eq!(comp.text, "新回复");
+            while let Ok(ev) = events_rx.try_recv() {
+                if let ToolEvent::Transcript(blocks) = ev {
+                    let s: String = blocks
+                        .iter()
+                        .filter_map(|b| match b {
+                            ContentBlock::Text(t) => Some(t.as_str()),
+                            _ => None,
+                        })
+                        .collect();
+                    assert!(!s.contains("历史回放内容"));
+                }
+            }
+            drop(live);
+            server.await.unwrap();
+        }
+
+        // Case 3: session/resume failure falls back to session/new with resumed == false.
+        {
+            let (c_read, c_write, s_read, mut s_write) = duplex_pair();
+            let dir = tempfile::tempdir().unwrap();
+            let server = tokio::spawn(async move {
+                let mut reader = BufReader::new(s_read);
+                let init = read_msg(&mut reader).await;
+                send_msg(
+                    &mut s_write,
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": init["id"],
+                        "result": {
+                            "protocolVersion": 1,
+                            "agentCapabilities": {
+                                "sessionCapabilities": { "resume": true }
+                            }
+                        }
+                    }),
+                )
+                .await;
+                let res = read_msg(&mut reader).await;
+                assert_eq!(res["method"], "session/resume");
+                send_msg(
+                    &mut s_write,
+                    json!({"jsonrpc": "2.0", "id": res["id"], "error": {"code": -32001, "message": "not found"}}),
+                )
+                .await;
+                let ns = read_msg(&mut reader).await;
+                assert_eq!(ns["method"], "session/new");
+                send_msg(
+                    &mut s_write,
+                    json!({"jsonrpc": "2.0", "id": ns["id"], "result": {"sessionId": "fresh-sid"}}),
+                )
+                .await;
+            });
+            let (live, resumed) = start_session_over_streams(
+                None,
+                None,
+                "antigravity",
+                ExternalAgentConfig::default(),
+                dir.path(),
+                Some("missing-sid"),
+                c_read,
+                c_write,
+                Default::default(),
+            )
+            .await
+            .unwrap();
+            assert!(!resumed);
+            assert_eq!(live.session_id, "fresh-sid");
+            drop(live);
+            server.await.unwrap();
+        }
+    }
+
+    #[test]
+    fn handoff_prompt_handles_empty_and_budget_truncation() {
+        assert_eq!(build_handoff_prompt(&[], "你好"), "你好");
+
+        let mut msgs = Vec::new();
+        let make = |role, text: String| crate::model::Message {
+            compacted_at: None,
+            display: None,
+            quick_replies: vec![],
+            thinking_ms: Default::default(),
+            blocks: vec![],
+            tools: vec![],
+            stats: None,
+            memory_recall: None,
+            images: vec![],
+            role,
+            text,
+            time: chrono::Local::now(),
+        };
+        msgs.push(make(crate::model::Role::User, "最初目标：重构登录模块".into()));
+        msgs.push(make(crate::model::Role::Notice, "系统通知应忽略".into()));
+        msgs.push(make(crate::model::Role::Agent, "收到，已分析文件".into()));
+        let small = build_handoff_prompt(&msgs, "请继续");
+        assert!(small.contains("用户: 最初目标：重构登录模块"));
+        assert!(small.contains("助手: 收到，已分析文件"));
+        assert!(!small.contains("系统通知应忽略"));
+        assert!(small.ends_with("[最新用户请求]\n请继续"));
+
+        for i in 0..12 {
+            msgs.push(make(
+                crate::model::Role::Agent,
+                format!("第{i}轮中文输出：{}", "测试内容。".repeat(300)),
+            ));
+        }
+        let big = build_handoff_prompt(&msgs, "最终追问");
+        assert!(big.contains("用户: 最初目标：重构登录模块"));
+        assert!(big.contains("早期对话已省略"));
+        assert!(big.contains("第11轮中文输出"));
+        assert!(big.len() <= HANDOFF_BUDGET_BYTES + 200);
     }
 
     #[tokio::test]

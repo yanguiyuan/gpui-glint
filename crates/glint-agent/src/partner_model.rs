@@ -12,7 +12,23 @@ pub struct Selection {
 }
 
 impl AgentWorkspace {
+    pub(crate) fn session_external_agent(&self, session: Uuid) -> Option<String> {
+        self.history
+            .sessions
+            .iter()
+            .find(|s| s.id == session)
+            .filter(|s| s.partner_id.is_none())
+            .and_then(|s| s.external_agent.clone())
+    }
+
     pub(crate) fn active_model_enabled(&self) -> bool {
+        if let Some(agent_id) = self.session_external_agent(self.history.active) {
+            return self
+                .external_agent_ui
+                .catalog
+                .get_enabled(&agent_id)
+                .is_some();
+        }
         self.session_model(self.history.active, self.provider.clone())
             .is_ok_and(|c| c.enabled)
     }
@@ -57,7 +73,11 @@ impl AgentWorkspace {
             .unwrap_or(self.thinking)
     }
     pub(super) fn partner_model_options(&self) -> Vec<SelectOption> {
-        let chip = model_chip(&self.catalog);
+        let chip = model_chip(
+            &self.catalog,
+            &crate::external_agent::ExternalAgentCatalog::default(),
+            None,
+        );
         std::iter::once(SelectOption::new("inherit", "跟随普通 Agent 模型"))
             .chain(
                 chip.options

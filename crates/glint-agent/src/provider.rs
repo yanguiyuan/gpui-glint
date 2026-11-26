@@ -499,6 +499,15 @@ impl Request {
         Self::start_with_tools(config, key, messages, thinking, None)
     }
 
+    pub fn from_future<F>(future: F) -> Result<Self, String>
+    where
+        F: std::future::Future<Output = Result<crate::generation::Completion, String>>
+            + Send
+            + 'static,
+    {
+        Ok(Self(runtime()?.spawn(future)))
+    }
+
     pub fn start_with_tools(
         config: Config,
         key: String,
