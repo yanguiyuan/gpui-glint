@@ -203,6 +203,7 @@ pub struct Completion {
     pub tool_records: Vec<crate::tools::ToolRecord>,
     pub raw_content: Value,
     pub reasoning: String,
+    pub external_session_id: Option<String>,
 }
 
 #[derive(Default)]
@@ -559,6 +560,7 @@ impl StreamCompletion {
             reasoning: self.reasoning,
             tool_records: vec![],
             steering_boundary: None,
+            external_session_id: None,
         })
     }
 }

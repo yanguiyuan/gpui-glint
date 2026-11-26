@@ -51,6 +51,11 @@ pub fn state(config: &provider::Config, session: &model::Session) -> ComposerCon
 
 impl AgentWorkspace {
     pub fn sync_context_usage(&self, cx: &mut Context<Self>) {
+        if self.session_external_agent(self.history.active).is_some() {
+            self.composer
+                .update(cx, |composer, cx| composer.set_context_state(None, cx));
+            return;
+        }
         let config = self.session_model(self.history.active, self.provider.clone());
         let state = config
             .as_ref()
@@ -61,6 +66,9 @@ impl AgentWorkspace {
     }
 
     pub fn refresh_context_models(&mut self, cx: &mut Context<Self>) {
+        if self.session_external_agent(self.history.active).is_some() {
+            return;
+        }
         let Ok(config) = self.session_model(self.history.active, self.provider.clone()) else {
             return;
         };
