@@ -217,6 +217,7 @@ pub struct DocumentEditor {
     reveal_block: Option<u64>,
     search_query: SharedString,
     title: Option<SharedString>,
+    title_editable: bool,
     title_input: Entity<super::TextEntry>,
     _title_subscription: Subscription,
     focus: gpui::FocusHandle,
@@ -296,6 +297,7 @@ impl DocumentEditor {
             pending_leaf: None,
             source_mode: None,
             preview: false,
+            title_editable: true,
             link_root: None,
             rounded_corners: true,
             status_bar_visible: true,
@@ -501,9 +503,20 @@ impl DocumentEditor {
         }
         cx.notify();
     }
-    /// Focuses the document title input when a title bar is shown.
+    /// Controls whether the document title bar can be edited to rename the file.
+    pub fn title_editable(mut self, editable: bool) -> Self {
+        self.title_editable = editable;
+        self
+    }
+
+    /// Focuses the document editor body.
+    pub fn focus(&self, window: &mut Window, cx: &mut gpui::App) {
+        window.focus(&self.focus, cx);
+    }
+
+    /// Focuses the document title input when an editable title bar is shown.
     pub fn focus_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.title.is_some() && !self.preview {
+        if self.title.is_some() && self.title_editable && !self.preview {
             window.focus(&self.title_input.focus_handle(cx), cx);
         }
     }
@@ -589,24 +602,50 @@ impl DocumentEditor {
         }
         let previous = std::mem::take(&mut self.blocks);
         let references = self.render_references.clone();
+        let next_sources = md::split(markdown.as_ref());
+        let prefix = previous
+            .iter()
+            .zip(&next_sources)
+            .take_while(|(old, new)| old.markdown == **new)
+            .count();
+        let max_suffix = previous
+            .len()
+            .min(next_sources.len())
+            .saturating_sub(prefix);
+        let suffix = (0..max_suffix)
+            .take_while(|offset| {
+                previous[previous.len() - 1 - offset].markdown
+                    == next_sources[next_sources.len() - 1 - offset]
+            })
+            .count();
         let mut changed = HashSet::new();
-        self.blocks = md::split(markdown.as_ref())
+        let mut old_index_by_id = HashMap::new();
+        for (idx, block) in previous.iter().enumerate() {
+            old_index_by_id.insert(block.id, idx);
+        }
+        let next_len = next_sources.len();
+        let prev_mid_end = previous.len() - suffix;
+        self.blocks = next_sources
             .into_iter()
             .enumerate()
             .map(|(index, markdown)| {
-                let id = if let Some(old) = previous.get(index) {
-                    old.id
+                let id = if index < prefix {
+                    previous[index].id
+                } else if index >= next_len - suffix {
+                    let tail_offset = next_len - index;
+                    previous[previous.len() - tail_offset].id
+                } else if index < prev_mid_end {
+                    let id = previous[index].id;
+                    if previous[index].markdown != markdown {
+                        changed.insert(id);
+                    }
+                    id
                 } else {
                     let id = self.next_id;
                     self.next_id += 1;
+                    changed.insert(id);
                     id
                 };
-                if previous
-                    .get(index)
-                    .is_none_or(|old| old.markdown != markdown)
-                {
-                    changed.insert(id);
-                }
                 DocumentBlock { id, markdown }
             })
             .collect();
@@ -622,18 +661,23 @@ impl DocumentEditor {
         }) {
             self.clear_selection(cx);
         }
-        for (index, block) in self.blocks.iter().enumerate() {
+        for block in &self.blocks {
             if !changed.contains(&block.id) {
                 continue;
             }
             let Some(view) = self.views.get_mut(&block.id) else {
                 continue;
             };
+            let Some(&old_index) = old_index_by_id.get(&block.id) else {
+                self.views.remove(&block.id);
+                continue;
+            };
+            let old_block = &previous[old_index];
             let kind = block.kind();
-            let same_kind = previous.get(index).is_some_and(|old| old.kind() == kind);
+            let same_kind = old_block.kind() == kind;
             if same_kind
                 && kind == DocumentBlockKind::Code
-                && md::code(&previous[index].markdown).0 == md::code(&block.markdown).0
+                && md::code(&old_block.markdown).0 == md::code(&block.markdown).0
                 && view.mermaid.is_none()
             {
                 let (_, source) = md::code(&block.markdown);
@@ -645,16 +689,145 @@ impl DocumentEditor {
                     DocumentBlockKind::Paragraph
                         | DocumentBlockKind::Heading(_)
                         | DocumentBlockKind::List
+                        | DocumentBlockKind::Quote
                 )
             {
-                let leaves = block_leaves(&block.markdown);
-                if leaves.len() == view.inline.len() {
+                let block_id = block.id;
+                let mut leaves = block_leaves(&block.markdown);
+                if block.markdown.is_empty() {
+                    leaves.push(rich_text::Leaf {
+                        range: 0..0,
+                        source: String::new(),
+                    });
+                }
+                view.source.update(cx, |editor, cx| {
+                    editor.sync_content(block.markdown.clone(), cx)
+                });
+                let existing = leaves.len().min(view.inline.len());
+                for (editor, leaf) in view.inline[..existing].iter().zip(&leaves[..existing]) {
+                    let text = format!("{}\n\n{}", leaf.source, self.render_references);
+                    editor.update(cx, |editor, cx| editor.sync_rich_text(&text, cx));
+                }
+                if leaves.len() > view.inline.len() {
+                    let split = (leaves.len() == 1
+                        && matches!(
+                            kind,
+                            DocumentBlockKind::Paragraph | DocumentBlockKind::Heading(_)
+                        ))
+                        || kind == DocumentBlockKind::List;
+                    let references = &self.render_references;
+                    let search_query = self.search_query.clone();
+                    for (index, leaf) in leaves.into_iter().enumerate().skip(existing) {
+                        let text = format!("{}\n\n{}", leaf.source, references);
+                        let editor = cx.new(|cx| {
+                            let mut editor = CodeCard::new(cx, "text", "")
+                                .theme(self.theme)
+                                .rich_text(&text)
+                                .link_root(self.link_root.clone())
+                                .document_managed(true)
+                                .block_editing(split);
+                            if !search_query.is_empty() {
+                                editor.set_search_query(search_query.clone(), cx);
+                            }
+                            editor
+                        });
+                        view._subscriptions
+                            .push(cx.subscribe(&editor, move |this, _, event, cx| {
+                                this.inline_event(block_id, index, event, cx)
+                            }));
+                        view.inline.push(editor);
+                    }
+                } else if leaves.len() < view.inline.len() {
+                    view.inline.truncate(leaves.len());
+                    view._subscriptions.truncate(1 + leaves.len());
+                }
+            } else if same_kind && kind == DocumentBlockKind::Table {
+                let block_id = block.id;
+                let old_table = md::table(&old_block.markdown);
+                let new_table = md::table(&block.markdown);
+                let cols = new_table.cells.first().map_or(0, Vec::len);
+                let old_cols = old_table.cells.first().map_or(0, Vec::len);
+                let same_columns = cols > 0
+                    && cols == old_cols
+                    && old_table.alignment == new_table.alignment
+                    && new_table.cells.iter().all(|row| row.len() == cols)
+                    && view.cell_editors.len() >= cols
+                    && view.cell_editors.len().is_multiple_of(cols);
+                if same_columns && let Some(table_entity) = view.table.clone() {
                     view.source.update(cx, |editor, cx| {
                         editor.sync_content(block.markdown.clone(), cx)
                     });
-                    for (editor, leaf) in view.inline.iter().zip(leaves) {
-                        let text = format!("{}\n\n{}", leaf.source, self.render_references);
-                        editor.update(cx, |editor, cx| editor.sync_rich_text(&text, cx));
+                    let old_body_rows = (view.cell_editors.len() / cols).saturating_sub(1);
+                    let new_body_rows = new_table.cells.len().saturating_sub(1);
+                    let shared_cells = cols + old_body_rows.min(new_body_rows) * cols;
+                    for ((editor, old_cell), new_cell) in view.cell_editors[..shared_cells]
+                        .iter()
+                        .zip(old_table.cells.iter().flatten())
+                        .zip(new_table.cells.iter().flatten())
+                    {
+                        if old_cell != new_cell || references != self.render_references {
+                            editor.update(cx, |editor, cx| editor.sync_rich_text(new_cell, cx));
+                        }
+                    }
+                    if new_body_rows != old_body_rows {
+                        if new_body_rows > old_body_rows {
+                            let search_query = self.search_query.clone();
+                            for (row, cells) in new_table
+                                .cells
+                                .iter()
+                                .skip(1)
+                                .enumerate()
+                                .skip(old_body_rows)
+                            {
+                                for (col, value) in cells.iter().enumerate() {
+                                    let cell = cx.new(|cx| {
+                                        let mut editor = CodeCard::new(cx, "text", "")
+                                            .theme(self.theme)
+                                            .rich_text(value)
+                                            .document_managed(true);
+                                        if !search_query.is_empty() {
+                                            editor.set_search_query(search_query.clone(), cx);
+                                        }
+                                        editor
+                                    });
+                                    let sub = cx.subscribe(&cell, move |this, _, event, cx| {
+                                        match event {
+                                            CodeCardEvent::Changed(value) => {
+                                                this.cell_changed(block_id, row + 1, col, value, cx)
+                                            }
+                                            CodeCardEvent::Focused
+                                            | CodeCardEvent::FormatApplied
+                                            | CodeCardEvent::LinkActivated(_) => {
+                                                this.source_event(block_id, event, cx)
+                                            }
+                                            CodeCardEvent::UndoRequested => this.undo(cx),
+                                            CodeCardEvent::RedoRequested => this.redo(cx),
+                                            CodeCardEvent::SelectionStarted { .. } => {
+                                                this.source_event(block_id, event, cx)
+                                            }
+                                            _ => {}
+                                        }
+                                    });
+                                    view._subscriptions.push(sub);
+                                    view.cell_editors.push(cell);
+                                }
+                            }
+                        } else {
+                            let keep = cols + new_body_rows * cols;
+                            view.cell_editors.truncate(keep);
+                            view._subscriptions.truncate(1 + keep);
+                        }
+                        let rows = view.cell_editors[cols..]
+                            .chunks(cols)
+                            .enumerate()
+                            .map(|(row, editors)| {
+                                TableRow::new(
+                                    format!("{block_id}-row-{row}"),
+                                    editors.iter().cloned().map(TableCell::editor),
+                                )
+                            })
+                            .collect::<Vec<_>>();
+                        table_entity.update(cx, |table, cx| table.set_rows(rows, cx));
                     }
                 } else {
                     self.views.remove(&block.id);
@@ -1079,11 +1252,18 @@ impl DocumentEditor {
         }
         let ids: HashSet<_> = self.blocks.iter().map(|block| block.id).collect();
         self.views.retain(|id, _| ids.contains(id));
-        self.layout_measure_passes = 2;
+        let order_changed = !self
+            .blocks
+            .iter()
+            .map(|block| block.id)
+            .eq(self.render_order.iter().copied());
         self.render_order = self.blocks.iter().map(|block| block.id).collect();
         let markdown = self.markdown();
         let references = md::references(&markdown);
         let references_changed = references != self.render_references;
+        if order_changed || references_changed {
+            self.layout_measure_passes = 2;
+        }
         self.character_count = markdown.chars().filter(|ch| !ch.is_whitespace()).count();
         self.render_blocks.retain(|id, _| ids.contains(id));
         for block in &self.blocks {
@@ -2996,7 +3176,7 @@ impl DocumentEditor {
                 .font_weight(FontWeight::BOLD)
                 .text_size(px(28.))
                 .text_color(rgb(self.theme.palette().text));
-            if self.preview {
+            if self.preview || !self.title_editable {
                 let title: SharedString = if title.is_empty() {
                     "未命名文档".into()
                 } else {
@@ -4213,6 +4393,107 @@ mod tests {
         window.run_until_parked();
         doc.read_with(window, |doc, _| {
             assert_eq!(doc.markdown(), "```json\n{\"ok\":true}\n```");
+        });
+    }
+
+    #[gpui::test]
+    fn sync_preview_markdown_keeps_table_quote_and_suffix_views_mounted(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let initial = "# 标题\n\n> 引用一段话\n\n| 列一 | 列二 |\n| --- | --- |\n| A | B |\n\n结尾段落";
+        let (doc, window) = cx.add_window_view(|_, cx| {
+            super::DocumentEditor::new(cx, initial).scrollable_preview()
+        });
+        window.simulate_resize(gpui::size(gpui::px(800.), gpui::px(600.)));
+        window.run_until_parked();
+        let (quote_id, table_id, tail_id, quote_inline_id, table_entity_id, tail_inline_id) = doc
+            .read_with(window, |doc, _| {
+                let q = doc.blocks[1].id;
+                let t = doc.blocks[2].id;
+                let e = doc.blocks[3].id;
+                (
+                    q,
+                    t,
+                    e,
+                    doc.views[&q].inline[0].entity_id(),
+                    doc.views[&t].table.as_ref().unwrap().entity_id(),
+                    doc.views[&e].inline[0].entity_id(),
+                )
+            });
+
+        let edited_cell = "# 标题\n\n> 引用两段话\n\n| 列一 | 列二 |\n| --- | --- |\n| A2 | B |\n\n结尾段落";
+        doc.update(window, |doc, cx| doc.sync_preview_markdown(edited_cell, cx));
+        window.run_until_parked();
+        doc.read_with(window, |doc, _| {
+            assert_eq!(doc.blocks[1].id, quote_id);
+            assert_eq!(doc.blocks[2].id, table_id);
+            assert_eq!(doc.blocks[3].id, tail_id);
+            assert_eq!(doc.views[&quote_id].inline[0].entity_id(), quote_inline_id);
+            assert_eq!(
+                doc.views[&table_id].table.as_ref().unwrap().entity_id(),
+                table_entity_id
+            );
+            assert_eq!(doc.views[&tail_id].inline[0].entity_id(), tail_inline_id);
+        });
+
+        let inserted = "# 标题\n\n插入新段落\n\n> 引用两段话\n\n| 列一 | 列二 |\n| --- | --- |\n| A2 | B |\n\n结尾段落";
+        doc.update(window, |doc, cx| doc.sync_preview_markdown(inserted, cx));
+        window.run_until_parked();
+        doc.read_with(window, |doc, _| {
+            assert_eq!(doc.blocks.len(), 5);
+            assert_eq!(doc.blocks[2].id, quote_id);
+            assert_eq!(doc.blocks[3].id, table_id);
+            assert_eq!(doc.blocks[4].id, tail_id);
+            assert_eq!(
+                doc.views[&table_id].table.as_ref().unwrap().entity_id(),
+                table_entity_id
+            );
+            assert_eq!(doc.views[&tail_id].inline[0].entity_id(), tail_inline_id);
+        });
+    }
+
+    #[gpui::test]
+    fn sync_preview_markdown_appends_list_items_and_table_rows_incrementally(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let initial = "- 第一项\n\n| 列一 | 列二 |\n| --- | --- |\n| R1C1 | R1C2 |";
+        let (doc, window) = cx.add_window_view(|_, cx| {
+            super::DocumentEditor::new(cx, initial).scrollable_preview()
+        });
+        window.simulate_resize(gpui::size(gpui::px(800.), gpui::px(600.)));
+        window.run_until_parked();
+        let (list_id, table_id, first_item_id, table_entity_id, header_cell_id, row1_cell_id) = doc
+            .read_with(window, |doc, _| {
+                let l = doc.blocks[0].id;
+                let t = doc.blocks[1].id;
+                (
+                    l,
+                    t,
+                    doc.views[&l].inline[0].entity_id(),
+                    doc.views[&t].table.as_ref().unwrap().entity_id(),
+                    doc.views[&t].cell_editors[0].entity_id(),
+                    doc.views[&t].cell_editors[2].entity_id(),
+                )
+            });
+
+        let streamed =
+            "- 第一项\n- 第二项\n\n| 列一 | 列二 |\n| --- | --- |\n| R1C1 | R1C2 |\n| R2C1 | R2C2 |";
+        doc.update(window, |doc, cx| doc.sync_preview_markdown(streamed, cx));
+        window.run_until_parked();
+        doc.read_with(window, |doc, cx| {
+            assert_eq!(doc.blocks[0].id, list_id);
+            assert_eq!(doc.blocks[1].id, table_id);
+            assert_eq!(doc.views[&list_id].inline.len(), 2);
+            assert_eq!(doc.views[&list_id].inline[0].entity_id(), first_item_id);
+            assert_eq!(
+                doc.views[&table_id].table.as_ref().unwrap().entity_id(),
+                table_entity_id
+            );
+            assert_eq!(doc.views[&table_id].cell_editors.len(), 6);
+            assert_eq!(doc.views[&table_id].cell_editors[0].entity_id(), header_cell_id);
+            assert_eq!(doc.views[&table_id].cell_editors[2].entity_id(), row1_cell_id);
+            assert_eq!(doc.views[&table_id].cell_editors[4].read(cx).content(), "R2C1");
+            assert_eq!(doc.views[&table_id].cell_editors[5].read(cx).content(), "R2C2");
         });
     }
 }

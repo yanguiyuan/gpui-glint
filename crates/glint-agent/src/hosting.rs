@@ -112,6 +112,31 @@ impl AgentWorkspace {
     pub fn active_session_busy(&self) -> bool {
         self.active_run().busy()
     }
+
+    pub fn attach_document_context(
+        &mut self,
+        title: &str,
+        markdown: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.navigate(Page::Chat, window, cx);
+        let trimmed = title.trim();
+        let name = if trimmed.is_empty() {
+            "未命名文档.md".to_owned()
+        } else if trimmed.ends_with(".md") || trimmed.ends_with(".markdown") {
+            trimmed.to_owned()
+        } else {
+            format!("{trimmed}.md")
+        };
+        let reference = gpui_glint::components::ComposerReference::pasted_text(name, markdown);
+        self.composer
+            .update(cx, |composer, cx| composer.add_reference(reference, cx));
+        self.capture_draft(cx);
+        self.save_draft(cx);
+        window.focus(&self.composer.focus_handle(cx), cx);
+        cx.notify();
+    }
 }
 
 #[cfg(test)]
@@ -185,5 +210,34 @@ mod tests {
                 page == Page::Chat
             );
         }
+    }
+
+    #[gpui::test]
+    fn attach_document_context_switches_to_chat_and_attaches_reference(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(
+            directory.path().join("providers.json"),
+            r#"{"providers":[],"active":null,"active_model":""}"#,
+        )
+        .unwrap();
+        let (host, window) = cx.add_window_view(|_, cx| {
+            AgentWorkspace::with_path_vault(directory.path().join("sessions.json"), None, cx)
+        });
+        window.update(|window, cx| {
+            host.update(cx, |host, cx| {
+                host.navigate(Page::Settings, window, cx);
+                host.attach_document_context("设计方案", "# 架构\n\n内容", window, cx);
+            });
+        });
+        window.run_until_parked();
+        host.read_with(window, |host, cx| {
+            assert_eq!(host.page(), Page::Chat);
+            let refs = host.composer.read(cx).references(cx);
+            assert_eq!(refs.len(), 1);
+            assert_eq!(refs[0].path, "设计方案.md");
+            assert_eq!(refs[0].excerpt.as_deref(), Some("# 架构\n\n内容"));
+        });
     }
 }

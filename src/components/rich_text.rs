@@ -32,12 +32,12 @@ pub(super) enum Format {
     Code,
     Link(String),
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Mark {
     range: Range<usize>,
     format: Format,
 }
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct RichText {
     pub text: String,
     marks: Vec<Mark>,

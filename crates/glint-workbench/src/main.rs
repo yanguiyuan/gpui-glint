@@ -97,6 +97,22 @@ impl Workbench {
             api.set_host_background_tasks(true);
         });
         agent.update(cx, |agent, _| agent.set_host_background_tasks(true));
+        let workbench = cx.entity().downgrade();
+        let agent_handle = agent.clone();
+        markdown.update(cx, |markdown, _| {
+            markdown.set_send_to_agent(std::rc::Rc::new(move |title, content, window, cx| {
+                let _ = workbench.update(cx, |this, cx| {
+                    this.dispatch(
+                        Action::Navigate(Route::Agent(glint_agent::Page::Chat)),
+                        window,
+                        cx,
+                    );
+                });
+                agent_handle.update(cx, |agent, cx| {
+                    agent.attach_document_context(&title, &content, window, cx);
+                });
+            }));
+        });
         let task_owner = cx.entity().downgrade();
         *task_menu.borrow_mut() =
             Some(cx.new(|cx| {

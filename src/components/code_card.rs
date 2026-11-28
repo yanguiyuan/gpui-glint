@@ -708,6 +708,9 @@ impl CodeCard {
     /// Update a streamed preview without replacing its entity or scroll state.
     pub(super) fn sync_rich_text(&mut self, markdown: &str, cx: &mut Context<Self>) {
         let rich = RichText::parse(markdown);
+        if self.rich.as_ref() == Some(&rich) && self.content.as_ref() == rich.text {
+            return;
+        }
         self.content = rich.text.clone().into();
         let clamp = |offset: usize| {
             let mut offset = offset.min(self.content.len());
@@ -1051,7 +1054,11 @@ impl CodeCard {
     }
     /// Replace from document history without emitting a new edit event.
     pub fn sync_content(&mut self, value: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.content = value.into();
+        let value = value.into();
+        if self.content == value {
+            return;
+        }
+        self.content = value;
         self.active_search_match = None;
         self.pending_reveal = None;
         self.selected_lines = None;
