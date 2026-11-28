@@ -289,7 +289,11 @@ impl Session {
             .await
             .map_err(|_| "无法打开项目目录")?;
         let root_uri = file_uri(&root).ok_or("无法读取项目路径")?;
-        let mut command = crate::child_process::async_command(kind.binary());
+        let binary = match kind {
+            Server::Go => kind.binary().into(),
+            Server::Rust => resolve_rust_analyzer().await?,
+        };
+        let mut command = crate::child_process::async_command(binary);
         if kind == Server::Go {
             command.arg("serve");
         }
@@ -570,6 +574,44 @@ fn watch(
     })?;
     watcher.watch(&root, RecursiveMode::Recursive)?;
     Ok(watcher)
+}
+
+/// The rustup `rust-analyzer` shim fails when the project's pinned toolchain lacks the
+/// component, so fall back to any installed toolchain that ships the binary.
+async fn resolve_rust_analyzer() -> Result<PathBuf, String> {
+    let works = |path: PathBuf| async move {
+        let status = crate::child_process::async_command(&path)
+            .arg("--version")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .await;
+        status.is_ok_and(|status| status.success()).then_some(path)
+    };
+    if let Some(path) = works(PathBuf::from("rust-analyzer")).await {
+        return Ok(path);
+    }
+    let home = std::env::var_os("RUSTUP_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".rustup")));
+    if let Some(home) = home
+        && let Ok(mut toolchains) = tokio::fs::read_dir(home.join("toolchains")).await
+    {
+        let mut candidates = vec![];
+        while let Ok(Some(entry)) = toolchains.next_entry().await {
+            candidates.push(entry.path().join("bin").join("rust-analyzer"));
+        }
+        candidates.sort();
+        for candidate in candidates {
+            if candidate.is_file()
+                && let Some(path) = works(candidate).await
+            {
+                return Ok(path);
+            }
+        }
+    }
+    Err("未找到可用的 rust-analyzer，请运行 rustup component add rust-analyzer".into())
 }
 
 fn file_uri(path: &Path) -> Option<Url> {
