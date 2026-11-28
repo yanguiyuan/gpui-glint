@@ -107,16 +107,18 @@ pub fn menu_separator(theme: ThemePreset) -> gpui::Div {
         .bg(rgb(p.border).opacity(0.65))
 }
 
-/// Translucent macOS-style floating context menu container.
+/// Floating context menu container matching the theme's popover surface.
 pub fn context_menu_surface(
     id: impl Into<ElementId>,
     theme: ThemePreset,
     width: f32,
 ) -> gpui::Stateful<gpui::Div> {
-    let (bg, border) = if theme.is_dark() {
-        (0x26282deb, 0xffffff1c)
+    let dark = theme.is_dark();
+    let p = theme.palette();
+    let (bg, border) = if dark {
+        (rgba(theme.menu_material()), rgba(theme.glass_line()))
     } else {
-        (0xf8f9fbeb, 0x00000018)
+        (rgb(p.surface), rgb(p.border))
     };
     div()
         .id(id)
@@ -124,8 +126,9 @@ pub fn context_menu_surface(
         .p(px(5.))
         .rounded(px(12.))
         .border_1()
-        .border_color(rgba(border))
-        .bg(rgba(bg))
+        .border_color(border)
+        .bg(bg)
+        .when(dark, |menu| menu.backdrop_blur(px(48.)))
         .shadow_xl()
         .occlude()
 }

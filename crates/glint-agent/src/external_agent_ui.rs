@@ -27,6 +27,7 @@ pub struct State {
     generation: u64,
     confirm_delete: bool,
     show_path: bool,
+    show_advanced: bool,
 }
 
 impl State {
@@ -63,6 +64,7 @@ impl State {
             generation: 0,
             confirm_delete: false,
             show_path: false,
+            show_advanced: false,
         }
     }
 
@@ -163,7 +165,8 @@ impl AgentWorkspace {
                     .external_agent_ui
                     .selected
                     .clone()
-                    .filter(|id| self.external_agent_ui.catalog.agents.contains_key(id));
+                    .filter(|id| self.external_agent_ui.catalog.agents.contains_key(id))
+                    .or_else(|| self.external_agent_ui.catalog.agents.keys().next().cloned());
                 self.select_external_agent(selected, cx);
             }
             Err(error) => self.external_agent_ui.notice = Some(error),
@@ -333,7 +336,8 @@ impl AgentWorkspace {
                     crate::external_agent::acp::evict_agent(cur);
                 }
                 if remove {
-                    self.select_external_agent(None, cx);
+                    let next = self.external_agent_ui.catalog.agents.keys().next().cloned();
+                    self.select_external_agent(next, cx);
                 }
                 self.sync_provider(cx);
                 "已保存，可在输入框模型菜单选择直连对话，或由主 Agent 按需委派。".into()
@@ -458,8 +462,10 @@ impl AgentWorkspace {
     }
 
     pub fn external_agents_page(&self, cx: &mut Context<Self>) -> gpui::Div {
+        use gpui::ColorExt as _;
         use gpui_glint::components::Switch;
         let p = self.theme.palette();
+        let dark = self.theme.is_dark();
         let theme = self.theme;
         let state = &self.external_agent_ui;
         let agents = &state.catalog.agents;
@@ -477,12 +483,17 @@ impl AgentWorkspace {
                 .text_color(rgb(p.text_muted))
                 .child(text.to_owned())
         };
-        let field = |label: &str, hint: &str, input: &Entity<TextEntry>| {
+        let input_bg = if dark {
+            rgb(p.surface_subtle)
+        } else {
+            rgb(p.surface)
+        };
+        let field = |label: &str, hint: &str, input: &Entity<TextEntry>, mono: bool| {
             div()
                 .w_full()
                 .flex()
                 .flex_col()
-                .gap_2()
+                .gap(px(5.))
                 .child(
                     div()
                         .text_size(px(12.))
@@ -493,29 +504,37 @@ impl AgentWorkspace {
                     div()
                         .w_full()
                         .min_w_0()
-                        .h(px(38.))
+                        .h(px(34.))
                         .px_3()
                         .flex()
                         .items_center()
-                        .bg(rgb(p.surface_subtle))
-                        .rounded(px(7.))
+                        .bg(input_bg)
+                        .rounded(px(8.))
                         .border_1()
                         .border_color(rgb(p.border))
+                        .when(mono, |s| s.font_family("monospace"))
                         .child(input.clone()),
                 )
-                .when(!hint.is_empty(), |s| s.child(caption(hint)))
+                .when(!hint.is_empty(), |s| {
+                    s.child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(rgb(p.text_muted))
+                            .child(hint.to_owned()),
+                    )
+                })
         };
 
         let mut list = div()
-            .w(px(196.))
+            .w(px(208.))
             .flex_shrink_0()
             .flex()
             .flex_col()
             .gap_1()
             .child(
                 div()
-                    .h(px(36.))
-                    .mb_3()
+                    .h(px(30.))
+                    .mb_2()
                     .px_2()
                     .flex()
                     .items_center()
@@ -535,15 +554,29 @@ impl AgentWorkspace {
         for (index, (id, config)) in agents.iter().enumerate() {
             let selected = state.selected.as_ref() == Some(id);
             let id_click = id.clone();
+            let status_text = if !config.enabled {
+                "已停用".to_owned()
+            } else if !config.models.is_empty() {
+                format!("已启用 · {} 个模型", config.models.len())
+            } else {
+                format!("已启用 · {}", config.protocol.label())
+            };
             list = list.child(
                 div()
                     .id(("external-agent-item", index))
                     .w_full()
-                    .p_3()
+                    .px_3()
+                    .py(px(9.))
                     .flex()
                     .gap_3()
                     .items_center()
                     .rounded(px(9.))
+                    .border_1()
+                    .border_color(if selected {
+                        rgb(p.border)
+                    } else {
+                        gpui::rgba(0x00000000)
+                    })
                     .cursor_pointer()
                     .when(selected, |s| s.bg(rgb(p.surface_subtle)))
                     .hover(|s| s.bg(rgb(p.surface_subtle)))
@@ -560,7 +593,7 @@ impl AgentWorkspace {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .gap_1()
+                            .gap(px(2.))
                             .child(
                                 div()
                                     .text_size(px(13.))
@@ -568,7 +601,13 @@ impl AgentWorkspace {
                                     .truncate()
                                     .child(id.clone()),
                             )
-                            .child(caption(config.protocol.label())),
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(rgb(p.text_muted))
+                                    .truncate()
+                                    .child(status_text),
+                            ),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.select_external_agent(Some(id_click.clone()), cx)
@@ -579,7 +618,7 @@ impl AgentWorkspace {
             list = list.child(
                 div()
                     .px_3()
-                    .py_6()
+                    .py_5()
                     .flex()
                     .flex_col()
                     .gap_2()
@@ -587,86 +626,219 @@ impl AgentWorkspace {
                     .child(caption("接入本地 ACP 编码代理，由主 Agent 编排协同或隔离执行。")),
             );
         }
+        let creating = state.selected.is_none();
         list = list.child(
-            div().mt_3().child(
-                quiet("＋ 添加代理")
+            div().mt_2().child(
+                div()
+                    .id("external-agent-add")
                     .w_full()
+                    .h(px(34.))
+                    .rounded(px(9.))
+                    .border_1()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap_1()
+                    .text_size(px(12.))
+                    .cursor_pointer()
+                    .when(creating, |s| {
+                        s.bg(rgb(p.accent_tint))
+                            .border_color(rgb(p.accent).opacity(0.45))
+                            .text_color(rgb(p.accent))
+                            .font_weight(FontWeight::MEDIUM)
+                    })
+                    .when(!creating, |s| {
+                        s.bg(if dark { rgb(p.panel) } else { rgb(p.surface) })
+                            .border_color(rgb(p.border))
+                            .text_color(rgb(p.text))
+                            .hover(|s| s.bg(rgb(p.surface_subtle)))
+                    })
+                    .child("＋ 添加代理")
                     .on_click(cx.listener(|this, _, _, cx| this.select_external_agent(None, cx))),
             ),
         );
 
+        let active_name = state.name.read(cx).value().trim().to_owned();
+        let preset_button = |id: &'static str, label: &'static str| {
+            Button::new(label)
+                .kind(if active_name == id {
+                    ButtonKind::Tinted
+                } else {
+                    ButtonKind::Glass
+                })
+                .size(ButtonSize::Small)
+                .theme(theme)
+                .render()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.apply_external_agent_preset(id, cx)
+                }))
+        };
         let presets = div()
+            .debug_selector(|| "external-agent-presets".into())
+            .px_5()
+            .py_3()
+            .border_b_1()
+            .border_color(rgb(p.border))
+            .bg(if dark {
+                rgb(p.surface_subtle).opacity(0.35)
+            } else {
+                rgb(p.surface_subtle).opacity(0.4)
+            })
             .flex()
             .flex_wrap()
             .items_center()
             .gap_2()
-            .child(caption("快速预设："))
             .child(
-                quiet("Antigravity (ACP)").on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.apply_external_agent_preset("antigravity", cx)
-                    }),
-                ),
+                div()
+                    .text_size(px(12.))
+                    .text_color(rgb(p.text_muted))
+                    .child("快速预设"),
             )
-            .child(
-                quiet("Claude Code (ACP)").on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.apply_external_agent_preset("claude-code", cx)
-                    }),
-                ),
-            )
-            .child(
-                quiet("Codex (ACP)")
-                    .on_click(cx.listener(|this, _, _, cx| this.apply_external_agent_preset("codex", cx))),
-            )
-            .child(
-                quiet("OpenCode (ACP)").on_click(
-                    cx.listener(|this, _, _, cx| this.apply_external_agent_preset("opencode", cx)),
-                ),
-            );
+            .child(preset_button("antigravity", "Antigravity"))
+            .child(preset_button("claude-code", "Claude Code"))
+            .child(preset_button("codex", "Codex"))
+            .child(preset_button("opencode", "OpenCode"));
+
+        let mut configured = Vec::new();
+        let env_val = state.env.read(cx).value().trim().to_owned();
+        if !env_val.is_empty() && env_val != "{}" {
+            configured.push("环境变量");
+        }
+        if !state.auth_method.read(cx).value().trim().is_empty() {
+            configured.push("认证方式");
+        }
+        if !state.description.read(cx).value().trim().is_empty() {
+            configured.push("能力描述");
+        }
+        let timeout_val = state.timeout.read(cx).value().trim().to_owned();
+        if !timeout_val.is_empty() && timeout_val != "300" {
+            configured.push("超时");
+        }
+        let advanced_summary = if configured.is_empty() {
+            "环境变量 · 认证方式 · 能力描述 · 超时".to_owned()
+        } else {
+            format!("已配置：{}", configured.join(" · "))
+        };
 
         let switch_weak = cx.entity().downgrade();
         let form = div()
-            .p_5()
+            .px_5()
+            .py_4()
             .flex()
             .flex_col()
-            .gap_5()
-            .child(presets)
-            .child(field(
-                "代理 ID",
-                "主 Agent 通过该 ID 委派任务，例如 claude-code、codex",
-                &state.name,
-            ))
-            .child(field(
-                "启动命令",
-                "ACP 可执行文件名或绝对路径（Windows 建议填 .cmd/.exe 绝对路径）",
-                &state.command,
-            ))
+            .gap_4()
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap_3()
+                    .child(div().w(px(190.)).flex_shrink_0().child(field(
+                        "代理 ID",
+                        "主 Agent 委派标识",
+                        &state.name,
+                        true,
+                    )))
+                    .child(div().flex_1().min_w_0().child(field(
+                        "启动命令",
+                        "可执行文件名或绝对路径",
+                        &state.command,
+                        true,
+                    ))),
+            )
             .child(field(
                 "启动参数",
                 "JSON 字符串数组，例如 [\"acp\"]",
                 &state.args,
+                true,
             ))
-            .child(field(
-                "环境变量",
-                "JSON 字符串对象；以明文保存在本机，不会注入主模型提示词。",
-                &state.env,
-            ))
-            .child(field(
-                "认证方式（可选）",
-                "ACP authenticate methodId（Antigravity 默认可用 oauth-personal / gemini-api-key）",
-                &state.auth_method,
-            ))
-            .child(field(
-                "能力描述",
-                "说明该外部代理适合的任务类型（例如：架构审查、大型重构、独立测试）",
-                &state.description,
-            ))
-            .child(field(
-                "默认超时（秒）",
-                "范围 1–3600 秒，等待人工批准期间暂停计时。",
-                &state.timeout,
-            ));
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .id("external-agent-advanced-toggle")
+                            .debug_selector(|| "external-agent-advanced-toggle".into())
+                            .px_3()
+                            .py_2()
+                            .rounded(px(8.))
+                            .bg(if dark {
+                                rgb(p.surface_subtle).opacity(0.4)
+                            } else {
+                                rgb(p.surface_subtle).opacity(0.45)
+                            })
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(p.surface_subtle)))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(Icon::disclosure(11., state.show_advanced))
+                                    .child("高级设置"),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(11.))
+                                    .text_color(rgb(p.text_muted))
+                                    .child(advanced_summary),
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.external_agent_ui.show_advanced =
+                                    !this.external_agent_ui.show_advanced;
+                                cx.notify();
+                            })),
+                    )
+                    .when(state.show_advanced, |s| {
+                        s.child(
+                            div()
+                                .debug_selector(|| "external-agent-advanced-fields".into())
+                                .flex()
+                                .flex_col()
+                                .gap_3()
+                                .pt_1()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_start()
+                                        .gap_3()
+                                        .child(div().flex_1().min_w_0().child(field(
+                                            "认证方式（可选）",
+                                            "如 oauth-personal / gemini-api-key，留空自动协商",
+                                            &state.auth_method,
+                                            true,
+                                        )))
+                                        .child(div().w(px(150.)).flex_shrink_0().child(field(
+                                            "默认超时（秒）",
+                                            "1–3600，审批期间暂停",
+                                            &state.timeout,
+                                            true,
+                                        ))),
+                                )
+                                .child(field(
+                                    "环境变量",
+                                    "JSON 字符串对象；以明文保存在本机，不会注入主模型提示词",
+                                    &state.env,
+                                    true,
+                                ))
+                                .child(field(
+                                    "能力描述",
+                                    "说明该外部代理适合的任务类型（例如：架构审查、大型重构）",
+                                    &state.description,
+                                    false,
+                                )),
+                        )
+                    }),
+            );
 
         let mut card = div()
             .flex_1()
@@ -702,13 +874,14 @@ impl AgentWorkspace {
                             )
                             .child(caption("通过标准 ACP (stdio NDJSON) 作为异构子代理协同执行任务")),
                     )
-                    .child(Icon::Workflow.render(20.).text_color(rgb(p.text_muted))),
+                    .child(Icon::External.render(18.).text_color(rgb(p.text_muted))),
             )
+            .when(creating, |card| card.child(presets))
             .child(form)
             .child(
                 div()
                     .mx_5()
-                    .py_4()
+                    .py_3()
                     .border_t_1()
                     .border_color(rgb(p.border))
                     .flex()
@@ -718,7 +891,7 @@ impl AgentWorkspace {
                         div()
                             .flex()
                             .flex_col()
-                            .gap_1()
+                            .gap(px(2.))
                             .child(div().text_size(px(13.)).child("允许主 Agent 委派"))
                             .child(caption("启用后，将在下次请求对主 Agent 公开该代理能力")),
                     )
@@ -738,7 +911,7 @@ impl AgentWorkspace {
             .child(
                 div()
                     .px_5()
-                    .py_4()
+                    .py_3()
                     .border_t_1()
                     .border_color(rgb(p.border))
                     .flex()
@@ -822,7 +995,7 @@ impl AgentWorkspace {
             .min_w_0()
             .flex()
             .flex_col()
-            .gap_4()
+            .gap_3()
             .child(card)
             .child(caption(
                 "测试连接仅发送 ACP initialize 握手；实际任务仍遵守当前对话的权限模式与审批弹窗（外部代理自身沙箱规则同时生效）。",
@@ -902,7 +1075,7 @@ impl AgentWorkspace {
             div()
                 .flex()
                 .flex_col()
-                .gap_6()
+                .gap_5()
                 .child(
                     div()
                         .flex()
@@ -923,7 +1096,7 @@ impl AgentWorkspace {
                         .w_full()
                         .flex()
                         .items_start()
-                        .gap_6()
+                        .gap_5()
                         .child(list)
                         .child(detail),
                 )

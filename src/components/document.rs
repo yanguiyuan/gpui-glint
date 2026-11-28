@@ -452,6 +452,11 @@ impl DocumentEditor {
         self.rounded_corners = rounded;
         self
     }
+    /// Controls whether the document table of contents starts collapsed.
+    pub fn toc_collapsed(mut self, collapsed: bool) -> Self {
+        self.toc_collapsed = collapsed;
+        self
+    }
     /// Controls the block-count and keyboard-hint bar below the document.
     pub fn status_bar_visible(mut self, visible: bool) -> Self {
         self.status_bar_visible = visible;
@@ -495,6 +500,12 @@ impl DocumentEditor {
                 .update(cx, |input, cx| input.set_value(title, cx));
         }
         cx.notify();
+    }
+    /// Focuses the document title input when a title bar is shown.
+    pub fn focus_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.title.is_some() && !self.preview {
+            window.focus(&self.title_input.focus_handle(cx), cx);
+        }
     }
     pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
         if self.theme == theme && self.applied_theme == theme {
@@ -2896,6 +2907,7 @@ impl DocumentEditor {
                     .child(
                         div()
                             .id("document-collapse-toc")
+                            .debug_selector(|| "document-collapse-toc".into())
                             .size(px(24.))
                             .flex()
                             .items_center()
@@ -2975,8 +2987,9 @@ impl DocumentEditor {
         if let Some(title) = &self.title {
             let mut heading = div()
                 .w_full()
-                .max_w(px(740.))
+                .max_w(px(820.))
                 .mx_auto()
+                .when(!self.embedded_preview, |h| h.pl(px(54.)).pr_5())
                 .mb_4()
                 .h(px(48.))
                 .flex_shrink_0()
@@ -3000,6 +3013,7 @@ impl DocumentEditor {
             .iter()
             .map(|block| self.render_blocks[&block.id].clone())
             .collect();
+        let mut has_headings = false;
         let mut toc_items = Vec::new();
         self.rendered_blocks.clear();
         let viewport = self.scroll.bounds();
@@ -3015,10 +3029,11 @@ impl DocumentEditor {
             let id = block.id;
             let kind = block.kind();
             let active = self.active == Some(id) && !self.preview;
-            if let DocumentBlockKind::Heading(level) = kind
-                && !self.toc_collapsed
-            {
-                toc_items.push((id, level, index, block.label.clone()));
+            if let DocumentBlockKind::Heading(level) = kind {
+                has_headings = true;
+                if !self.toc_collapsed {
+                    toc_items.push((id, level, index, block.label.clone()));
+                }
             }
             let bounds = self.scroll.bounds_for_item(index + title_offset);
             let nearby = bounds.is_none_or(|bounds| {
@@ -3270,9 +3285,11 @@ impl DocumentEditor {
             paper.child(
                 div()
                     .id("append-document-block")
-                    .max_w(px(740.))
+                    .max_w(px(820.))
                     .w_full()
                     .mx_auto()
+                    .pl(px(54.))
+                    .pr_5()
                     .py_3()
                     .text_color(rgb(theme.color(0xaeaeb2)))
                     .text_size(px(12.))
@@ -3345,12 +3362,13 @@ impl DocumentEditor {
                     .min_w_0()
                     .flex()
                     .relative()
-                    .when(!self.toc_collapsed, |row| row.child(toc))
+                    .when(!self.toc_collapsed && has_headings, |row| row.child(toc))
                     .child(paper)
-                    .when(self.toc_collapsed, |row| {
+                    .when(self.toc_collapsed && has_headings, |row| {
                         row.child(
                             div()
                                 .id("document-expand-toc")
+                                .debug_selector(|| "document-expand-toc".into())
                                 .absolute()
                                 .top(px(8.))
                                 .left(px(8.))
@@ -3371,6 +3389,11 @@ impl DocumentEditor {
                     }),
             )
             .when(self.status_bar_visible, |editor| {
+                let status = self
+                    .status_message
+                    .as_ref()
+                    .filter(|msg| !msg.is_empty())
+                    .cloned();
                 editor.child(
                     div()
                         .h(px(28.))
@@ -3378,14 +3401,12 @@ impl DocumentEditor {
                         .px_4()
                         .flex()
                         .items_center()
+                        .gap_2()
                         .text_size(px(10.))
                         .text_color(rgb(theme.color(0x8e8e93)))
-                        .child(format!(
-                            "{} 个块 · Enter 拆块 · Shift Enter 换行 · ⌘ Enter 下一块",
-                            self.blocks.len()
-                        ))
+                        .child(format!("{} 个块", self.blocks.len()))
                         .child(div().flex_1())
-                        .when_some(self.status_message.clone(), |bar, message| {
+                        .when_some(status, |bar, message| {
                             bar.child(
                                 div()
                                     .min_w_0()
@@ -3393,6 +3414,7 @@ impl DocumentEditor {
                                     .text_ellipsis()
                                     .child(message),
                             )
+                            .child("·")
                         })
                         .child(format!("{} 字符 · UTF-8 · Markdown", self.character_count)),
                 )

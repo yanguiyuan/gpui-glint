@@ -224,6 +224,11 @@ pub fn rename(path: &Path, name: &str) -> io::Result<PathBuf> {
     Ok(target)
 }
 
+pub fn delete(path: &Path) -> io::Result<()> {
+    clear_recovery(path);
+    fs::remove_file(path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -331,6 +336,18 @@ mod tests {
         assert!(save(&path, &saved, &source).is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), "external");
         clear_recovery(&path);
+        assert!(read_recovery(&path).unwrap().is_none());
+    }
+
+    #[test]
+    fn delete_removes_document_and_recovery_record() {
+        let root = Library::new();
+        let path = create(&root.0, "待删除", "hello").unwrap();
+        write_recovery(&path, "hello", "draft").unwrap();
+        assert!(path.exists());
+        assert!(read_recovery(&path).unwrap().is_some());
+        delete(&path).unwrap();
+        assert!(!path.exists());
         assert!(read_recovery(&path).unwrap().is_none());
     }
 }

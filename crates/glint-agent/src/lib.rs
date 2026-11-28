@@ -1063,7 +1063,12 @@ impl AgentWorkspace {
             catalog_changed = true;
         }
         if catalog_changed {
-            let _ = self.external_agent_ui.catalog.save(&path);
+            let catalog = self.external_agent_ui.catalog.clone();
+            cx.background_executor()
+                .spawn(async move {
+                    let _ = catalog.save(&path);
+                })
+                .detach();
         }
         if self.external_agent_ui.selected.as_deref() == Some(agent_id) {
             self.external_agent_ui.models = models;

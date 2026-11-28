@@ -467,6 +467,7 @@ pub struct Composer {
     menu_chips: Vec<ComposerChip>,
     hidden_menu_chips: std::collections::HashSet<SharedString>,
     chip_values: HashMap<SharedString, SharedString>,
+    chip_menu_widths: std::cell::RefCell<HashMap<SharedString, (u64, f32)>>,
     open_chip: Option<SharedString>,
     context_usage: Option<ComposerContextState>,
     queue: Vec<QueueEntry>,
@@ -586,6 +587,7 @@ impl Composer {
             menu_chips: Vec::new(),
             hidden_menu_chips: Default::default(),
             chip_values: HashMap::new(),
+            chip_menu_widths: Default::default(),
             open_chip: None,
             context_usage: None,
             queue: Vec::new(),
@@ -2052,47 +2054,79 @@ impl Composer {
         let p = theme.palette();
         let dark = theme.is_dark();
         let style = window.text_style();
-        let label_width = chip
-            .options
-            .iter()
-            .map(|option| {
-                let run = gpui::TextRun {
-                    len: option.label.len(),
-                    font: style.font(),
-                    color: style.color,
-                    letter_spacing: None,
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                };
-                let w = f32::from(
-                    window
-                        .text_system()
-                        .shape_line(option.label.clone(), px(13.), &[run], None)
-                        .width,
-                );
-                if let Some(group) = &option.group {
-                    let run_g = gpui::TextRun {
-                        len: group.len(),
-                        font: style.font(),
+        let font = style.font();
+        let options_hash = {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            font.hash(&mut hasher);
+            chip.options.len().hash(&mut hasher);
+            for option in &chip.options {
+                option.label.hash(&mut hasher);
+                option.group.hash(&mut hasher);
+            }
+            hasher.finish()
+        };
+        let cached_width = self
+            .chip_menu_widths
+            .borrow()
+            .get(&chip.id)
+            .and_then(|(hash, width)| (*hash == options_hash).then_some(*width));
+        let label_width = if let Some(width) = cached_width {
+            width
+        } else {
+            let mut last_group: Option<&SharedString> = None;
+            let width = chip
+                .options
+                .iter()
+                .map(|option| {
+                    let run = gpui::TextRun {
+                        len: option.label.len(),
+                        font: font.clone(),
                         color: style.color,
                         letter_spacing: None,
                         background_color: None,
                         underline: None,
                         strikethrough: None,
                     };
-                    let wg = f32::from(
+                    let w = f32::from(
                         window
                             .text_system()
-                            .shape_line(group.clone(), px(11.), &[run_g], None)
+                            .shape_line(option.label.clone(), px(13.), &[run], None)
                             .width,
                     );
-                    w.max(wg)
-                } else {
-                    w
-                }
-            })
-            .fold(0_f32, f32::max);
+                    if let Some(group) = &option.group {
+                        if last_group != Some(group) {
+                            last_group = Some(group);
+                            let run_g = gpui::TextRun {
+                                len: group.len(),
+                                font: font.clone(),
+                                color: style.color,
+                                letter_spacing: None,
+                                background_color: None,
+                                underline: None,
+                                strikethrough: None,
+                            };
+                            let wg = f32::from(
+                                window
+                                    .text_system()
+                                    .shape_line(group.clone(), px(11.), &[run_g], None)
+                                    .width,
+                            );
+                            w.max(wg)
+                        } else {
+                            w
+                        }
+                    } else {
+                        last_group = None;
+                        w
+                    }
+                })
+                .fold(0_f32, f32::max);
+            self.chip_menu_widths
+                .borrow_mut()
+                .insert(chip.id.clone(), (options_hash, width));
+            width
+        };
         let avatar_width = if chip.option_avatars.is_empty() {
             0.
         } else {
@@ -2423,7 +2457,7 @@ impl Composer {
         let (surface_bg, surface_border) = if dark {
             (rgba(theme.menu_material()), rgba(theme.glass_line()))
         } else {
-            (rgba(0xf8f9fbed), rgba(0x00000018))
+            (rgb(p.surface), rgb(p.border))
         };
         let hover_bg = if dark {
             rgba(0xffffff12)
@@ -2605,6 +2639,7 @@ impl Composer {
             .border_1()
             .border_color(surface_border)
             .bg(surface_bg)
+            .when(dark, |panel| panel.backdrop_blur(px(48.)))
             .shadow_xl()
             .occlude()
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
@@ -2651,7 +2686,7 @@ impl Composer {
                     .flex_col()
                     .child(list)
                     .child(
-                        super::ScrollFade::new(if dark { p.panel } else { 0xf8f9fb })
+                        super::ScrollFade::new(if dark { p.panel } else { p.surface })
                             .from_scroll(&self.context_scroll)
                             .height(14.)
                             .render(),

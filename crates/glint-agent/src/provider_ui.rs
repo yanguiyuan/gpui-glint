@@ -1979,9 +1979,9 @@ impl AgentWorkspace {
             (Section::Layout, Icon::Sidebar),
             (Section::Storage, Icon::Folder),
             (Section::Memory, Icon::Database),
-            (Section::Skills, Icon::Workflow),
+            (Section::Skills, Icon::Sparkles),
             (Section::Mcp, Icon::Workflow),
-            (Section::ExternalAgents, Icon::Workflow),
+            (Section::ExternalAgents, Icon::External),
             (Section::Tools, Icon::Puzzle),
             (Section::Shortcuts, Icon::Code),
         ] {
@@ -2187,10 +2187,10 @@ impl AgentWorkspace {
                 .id("settings-content")
                 .size_full()
                 .overflow_y_scroll()
-                .px(px(56.))
-                .pt(px(72.))
-                .pb(px(64.))
-                .child(div().w_full().max_w(px(820.)).mx_auto().child(page)),
+                .px(px(48.))
+                .pt(px(48.))
+                .pb(px(56.))
+                .child(div().w_full().max_w(px(900.)).mx_auto().child(page)),
         )
     }
 

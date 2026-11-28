@@ -6,9 +6,10 @@ use gpui::{
 use gpui_glint::{
     components::{
         AppLayout, Button, ButtonKind, ButtonSize, CodeCard, CodeCardEvent, DocumentEditor,
-        DocumentEvent, DropdownGroup, DropdownItem, GroupedDropdown, Icon, IconButton,
+        DocumentEvent, DropdownGroup, DropdownItem, GroupedDropdown, Icon, IconButton, MenuItem,
         SearchInput, SegmentOption, SegmentedControl, ShellRenderer, TextEntry, Toast, ToastHost,
         ToastKind, Tooltip, WorkspaceSlots, bind_document_editor_keys, bind_text_entry_keys,
+        context_menu_surface, menu_separator,
     },
     theme::ThemePreset,
 };
@@ -44,6 +45,11 @@ struct OpenDoc {
     _subscriptions: Vec<Subscription>,
 }
 
+struct SidebarMenu {
+    path: PathBuf,
+    position: gpui::Point<gpui::Pixels>,
+}
+
 pub struct MarkdownWorkspace {
     pub focus: gpui::FocusHandle,
     shell: Option<ShellRenderer>,
@@ -51,6 +57,7 @@ pub struct MarkdownWorkspace {
     root: PathBuf,
     recent: Vec<PathBuf>,
     sidebar_filter: usize,
+    sidebar_menu: Option<SidebarMenu>,
     documents: Vec<OpenDoc>,
     active: Option<u64>,
     next_id: u64,
@@ -145,6 +152,7 @@ impl MarkdownWorkspace {
             more_menu,
             recent: Vec::new(),
             sidebar_filter: 0,
+            sidebar_menu: None,
             documents: Vec::new(),
             active: None,
             next_id: 1,
@@ -283,6 +291,7 @@ impl MarkdownWorkspace {
                 DocumentEditor::new(cx, &markdown)
                     .theme(self.theme)
                     .rounded_corners(false)
+                    .toc_collapsed(true)
                     .title(storage::title(&path), cx)
             });
             let source =
@@ -554,7 +563,7 @@ impl MarkdownWorkspace {
     }
 
     fn create_document(&mut self, cx: &mut Context<Self>) {
-        match storage::create(&self.root, "未命名文档", "# 未命名文档\n\n") {
+        match storage::create(&self.root, "未命名文档", "") {
             Ok(path) => {
                 self.open_path(path, cx);
             }
@@ -563,6 +572,164 @@ impl MarkdownWorkspace {
                 cx.notify();
             }
         }
+    }
+
+    fn delete_document(&mut self, path: &Path, cx: &mut Context<Self>) {
+        if !path.starts_with(&self.root) {
+            self.remove_from_recent(path, cx);
+            return;
+        }
+        if let Err(error) = storage::delete(path) {
+            let message = format!("删除失败：{error}");
+            self.notice = message.clone();
+            self.toasts.update(cx, |host, cx| {
+                host.push(
+                    Toast::new("删除失败")
+                        .kind(ToastKind::Error)
+                        .description(error.to_string()),
+                    cx,
+                );
+            });
+            cx.notify();
+            return;
+        }
+        if let Some(index) = self.documents.iter().position(|d| d.path == path) {
+            let removed = self.documents.remove(index);
+            if self.active == Some(removed.id) {
+                self.active = self
+                    .documents
+                    .get(index.min(self.documents.len().saturating_sub(1)))
+                    .map(|d| d.id);
+            }
+        }
+        self.recent.retain(|p| p != path);
+        self.refresh_search(cx);
+        self.persist_session();
+        self.notice = "已删除文档".into();
+        self.toasts.update(cx, |host, cx| {
+            host.push(Toast::new("已删除文档").kind(ToastKind::Success), cx);
+        });
+        cx.notify();
+    }
+
+    fn remove_from_recent(&mut self, path: &Path, cx: &mut Context<Self>) {
+        if let Some(id) = self.documents.iter().find(|d| d.path == path).map(|d| d.id) {
+            self.close_document(id, cx);
+        }
+        self.recent.retain(|p| p != path);
+        self.refresh_search(cx);
+        self.persist_session();
+        self.notice = "已从最近列表移除".into();
+        cx.notify();
+    }
+
+    fn rename_document_at(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_path(path, cx);
+        if let Some(doc) = self
+            .documents
+            .iter_mut()
+            .find(|d| Some(d.id) == self.active)
+        {
+            doc.source_mode = false;
+            doc.editor
+                .update(cx, |editor, cx| editor.focus_title(window, cx));
+        }
+        cx.notify();
+    }
+
+    fn sidebar_context_menu(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let state = self.sidebar_menu.as_ref()?;
+        let path = state.path.clone();
+        let is_workspace = path.starts_with(&self.root);
+        let reveal_label = if cfg!(target_os = "macos") {
+            "在访达中显示"
+        } else if cfg!(target_os = "windows") {
+            "在文件资源管理器中显示"
+        } else {
+            "在文件管理器中显示"
+        };
+        let open_path = path.clone();
+        let rename_path = path.clone();
+        let reveal_path = path.clone();
+        let remove_path = path.clone();
+        let menu = context_menu_surface("markdown-sidebar-menu", self.theme, 196.)
+            .debug_selector(|| "markdown-sidebar-menu".into())
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.sidebar_menu = None;
+                cx.notify();
+            }))
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                MenuItem::new("sidebar-menu-open", "打开")
+                    .icon(Icon::Text)
+                    .theme(self.theme)
+                    .render()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.sidebar_menu = None;
+                        this.open_path(open_path.clone(), cx);
+                    })),
+            )
+            .when(is_workspace, |menu| {
+                menu.child(
+                    MenuItem::new("sidebar-menu-rename", "重命名")
+                        .icon(Icon::Pencil)
+                        .theme(self.theme)
+                        .render()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.sidebar_menu = None;
+                            this.rename_document_at(rename_path.clone(), window, cx);
+                        })),
+                )
+            })
+            .child(menu_separator(self.theme))
+            .child(
+                MenuItem::new("sidebar-menu-reveal", reveal_label)
+                    .icon(Icon::FolderOpen)
+                    .theme(self.theme)
+                    .render()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.sidebar_menu = None;
+                        cx.reveal_path(&reveal_path);
+                        cx.notify();
+                    })),
+            )
+            .child(menu_separator(self.theme))
+            .child(if is_workspace {
+                MenuItem::new("sidebar-menu-delete", "删除文档")
+                    .icon(Icon::Trash)
+                    .theme(self.theme)
+                    .render()
+                    .debug_selector(|| "sidebar-menu-delete".into())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.sidebar_menu = None;
+                        this.delete_document(&remove_path, cx);
+                    }))
+            } else {
+                MenuItem::new("sidebar-menu-remove", "从列表移除")
+                    .icon(Icon::Close)
+                    .theme(self.theme)
+                    .render()
+                    .debug_selector(|| "sidebar-menu-remove".into())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.sidebar_menu = None;
+                        this.remove_from_recent(&remove_path, cx);
+                    }))
+            });
+        Some(
+            gpui::deferred(
+                gpui::anchored()
+                    .position(state.position)
+                    .snap_to_window_with_margin(px(8.))
+                    .child(menu),
+            )
+            .with_priority(80)
+            .into_any_element(),
+        )
     }
 
     fn close_document(&mut self, id: u64, cx: &mut Context<Self>) {
@@ -938,9 +1105,14 @@ impl Render for MarkdownWorkspace {
             matches += 1;
             let selected = open_doc.is_some_and(|d| Some(d.id) == self.active);
             let path = path.clone();
+            let right_path = path.clone();
             list = list.child(
                 div()
                     .id(("library-document", matches))
+                    .debug_selector({
+                        let title = name.clone();
+                        move || format!("library-document:{title}")
+                    })
                     .w_full()
                     .px_3()
                     .py_2()
@@ -963,6 +1135,17 @@ impl Render for MarkdownWorkspace {
                             rgb(p.surface_subtle)
                         })
                     })
+                    .on_mouse_down(
+                        gpui::MouseButton::Right,
+                        cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.sidebar_menu = Some(SidebarMenu {
+                                path: right_path.clone(),
+                                position: event.position,
+                            });
+                            cx.notify();
+                        }),
+                    )
                     .on_click(cx.listener(move |this, _, _, cx| this.open_path(path.clone(), cx)))
                     .child(Icon::Text.render(14.))
                     .child(div().min_w_0().text_ellipsis().child(name)),
@@ -1063,12 +1246,6 @@ impl Render for MarkdownWorkspace {
                     .theme(self.theme)
                     .render()
                     .on_click(cx.listener(|this, _, _, cx| this.import_documents(cx))),
-            )
-            .child(
-                div()
-                    .text_size(px(10.))
-                    .text_color(rgb(p.text_muted))
-                    .child("导入副本 · 自动保存 · 无需联网"),
             );
 
         let mut content = div().relative().size_full().min_w_0();
@@ -1089,8 +1266,6 @@ impl Render for MarkdownWorkspace {
                 content = content.child(
                     div()
                         .size_full()
-                        .border_1()
-                        .border_color(rgb(p.border))
                         .overflow_hidden()
                         .child(doc.editor.clone()),
                 );
@@ -1210,6 +1385,7 @@ impl Render for MarkdownWorkspace {
             .on_mouse_down(
                 gpui::MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
+                    this.sidebar_menu = None;
                     this.more_menu.update(cx, |menu, cx| {
                         menu.close();
                         cx.notify();
@@ -1218,6 +1394,7 @@ impl Render for MarkdownWorkspace {
             )
             .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" {
+                    this.sidebar_menu = None;
                     this.more_menu.update(cx, |menu, cx| {
                         menu.close();
                         cx.notify();
@@ -1258,6 +1435,7 @@ impl Render for MarkdownWorkspace {
                     .into_any_element()
             })
             .child(self.toasts.clone())
+            .children(self.sidebar_context_menu(cx))
     }
 }
 
@@ -1365,5 +1543,83 @@ mod tests {
             window.debug_bounds("markdown-doc-search-bar").is_none(),
             "escape must close the document search bar"
         );
+    }
+
+    #[gpui::test]
+    fn toc_starts_collapsed_and_expands_on_click(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        storage::create(dir.path(), "目录测试", "# 标题\n\n正文\n").unwrap();
+        let (_workspace, window) =
+            cx.add_window_view(|_, cx| MarkdownWorkspace::new(dir.path().to_path_buf(), cx));
+        window.simulate_resize(size(px(1200.), px(800.)));
+        window.run_until_parked();
+        let expand = window
+            .debug_bounds("document-expand-toc")
+            .expect("TOC expand toggle must be visible by default");
+        assert!(
+            window.debug_bounds("document-collapse-toc").is_none(),
+            "TOC sidebar must start collapsed"
+        );
+        window.simulate_click(expand.center(), Default::default());
+        window.run_until_parked();
+        assert!(
+            window.debug_bounds("document-collapse-toc").is_some(),
+            "clicking expand toggle must open the TOC sidebar"
+        );
+        assert!(window.debug_bounds("document-expand-toc").is_none());
+    }
+
+    #[gpui::test]
+    fn new_document_starts_with_empty_body_and_hides_toc_without_headings(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let (workspace, window) =
+            cx.add_window_view(|_, cx| MarkdownWorkspace::new(dir.path().to_path_buf(), cx));
+        window.simulate_resize(size(px(1200.), px(800.)));
+        window.run_until_parked();
+        workspace.update(window, |ws, cx| ws.create_document(cx));
+        window.run_until_parked();
+        workspace.read_with(window, |ws, cx| {
+            let doc = ws
+                .documents
+                .iter()
+                .find(|d| Some(d.id) == ws.active)
+                .expect("created document must be active");
+            assert_eq!(doc.editor.read(cx).markdown(), "");
+        });
+        assert!(
+            window.debug_bounds("document-expand-toc").is_none(),
+            "TOC toggle must be hidden when document has no headings"
+        );
+    }
+
+    #[gpui::test]
+    fn sidebar_context_menu_deletes_workspace_document(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = storage::create(dir.path(), "旧文档", "正文\n").unwrap();
+        let (workspace, window) =
+            cx.add_window_view(|_, cx| MarkdownWorkspace::new(dir.path().to_path_buf(), cx));
+        window.simulate_resize(size(px(1200.), px(800.)));
+        window.run_until_parked();
+        let row = window
+            .debug_bounds("library-document:旧文档")
+            .expect("sidebar item must render");
+        window.simulate_mouse_down(
+            row.center(),
+            gpui::MouseButton::Right,
+            Default::default(),
+        );
+        window.run_until_parked();
+        let delete_item = window
+            .debug_bounds("sidebar-menu-delete")
+            .expect("context menu must offer delete");
+        window.simulate_click(delete_item.center(), Default::default());
+        window.run_until_parked();
+        assert!(!path.exists(), "workspace file must be deleted from disk");
+        workspace.read_with(window, |ws, _| {
+            assert!(!ws.recent.contains(&path));
+            assert!(!ws.documents.iter().any(|d| d.path == path));
+        });
     }
 }
