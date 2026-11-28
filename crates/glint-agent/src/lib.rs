@@ -3123,7 +3123,9 @@ impl AgentWorkspace {
                 .flex_col()
                 .child(messages)
                 .when_some(sticky_working_label, |wrap, label| {
+                    use gpui::AnimationExt as _;
                     let scroll = self.scroll.clone();
+                    let dark = self.theme.is_dark();
                     wrap.child(
                         div()
                             .id("sticky-working-header")
@@ -3133,14 +3135,20 @@ impl AgentWorkspace {
                             .left_0()
                             .right_0()
                             .px_6()
-                            .py_2()
-                            .bg(gpui::rgba(if self.theme.is_dark() {
-                                0x14161be6
-                            } else {
-                                0xf7f8fae6
-                            }))
+                            .py(px(8.))
+                            .occlude()
                             .border_b_1()
-                            .border_color(rgb(p.border))
+                            .border_color(if dark {
+                                gpui::rgba(self.theme.glass_line())
+                            } else {
+                                rgb(p.border)
+                            })
+                            .bg(if dark {
+                                gpui::rgba(self.theme.menu_material())
+                            } else {
+                                rgb(p.workspace)
+                            })
+                            .when(dark, |bar| bar.backdrop_blur(px(36.)))
                             .flex()
                             .justify_center()
                             .cursor_pointer()
@@ -3151,25 +3159,93 @@ impl AgentWorkspace {
                                 div()
                                     .w_full()
                                     .max_w(px(800.))
+                                    .px_3()
+                                    .py(px(6.))
+                                    .rounded(px(9.))
+                                    .border_1()
+                                    .border_color(if dark {
+                                        gpui::rgba(self.theme.glass_line())
+                                    } else {
+                                        rgb(p.border)
+                                    })
+                                    .bg(if dark {
+                                        gpui::rgba(0xffffff08)
+                                    } else {
+                                        rgb(p.surface)
+                                    })
+                                    .shadow_sm()
+                                    .hover(move |s| {
+                                        s.bg(if dark {
+                                            gpui::rgba(0xffffff12)
+                                        } else {
+                                            rgb(p.panel)
+                                        })
+                                    })
                                     .flex()
                                     .items_center()
-                                    .gap_2()
-                                    .text_size(px(12.))
-                                    .text_color(rgb(p.text_muted))
+                                    .justify_between()
+                                    .gap_3()
                                     .child(
                                         div()
+                                            .flex_1()
                                             .min_w_0()
-                                            .overflow_hidden()
-                                            .whitespace_nowrap()
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
                                             .child(
-                                                ShimmerText::new("agent-sticky-working", label)
-                                                    .theme(self.theme),
+                                                Icon::Spinner
+                                                    .render(13.)
+                                                    .flex_shrink_0()
+                                                    .text_color(rgb(p.accent))
+                                                    .with_animation(
+                                                        "agent-sticky-working-spinner",
+                                                        gpui::Animation::new(
+                                                            std::time::Duration::from_millis(900),
+                                                        )
+                                                        .repeat(),
+                                                        |spinner, delta| {
+                                                            spinner.with_transformation(
+                                                                gpui::Transformation::rotate(
+                                                                    gpui::radians(
+                                                                        std::f32::consts::TAU
+                                                                            * delta,
+                                                                    ),
+                                                                ),
+                                                            )
+                                                        },
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .overflow_hidden()
+                                                    .whitespace_nowrap()
+                                                    .text_size(px(12.))
+                                                    .text_color(rgb(p.text_muted))
+                                                    .child(
+                                                        ShimmerText::new(
+                                                            "agent-sticky-working",
+                                                            label,
+                                                        )
+                                                        .theme(self.theme),
+                                                    ),
                                             ),
                                     )
                                     .child(
-                                        Icon::ChevronDown
-                                            .render(12.)
-                                            .text_color(rgb(p.text_muted)),
+                                        div()
+                                            .flex_shrink_0()
+                                            .flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .text_size(px(11.))
+                                            .text_color(rgb(p.text_muted))
+                                            .child("回到顶部")
+                                            .child(
+                                                Icon::ArrowUp
+                                                    .render(11.)
+                                                    .text_color(rgb(p.text_muted)),
+                                            ),
                                     ),
                             ),
                     )
