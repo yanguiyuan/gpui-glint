@@ -3,7 +3,7 @@ use super::*;
 use crate::edits_ui::{ConflictResolved, ConflictView};
 use crate::file_preview::{Loaded, Target};
 use crate::git_ui::CommitDiff;
-use crate::go_definition::{GoDefinitions, ProcessState};
+use crate::go_definition::{GoDefinitions, ProcessState, Server};
 use crate::project_changes::{ChangeSnapshot, ProjectChanges, StageSelection};
 use crate::shortcuts::DefinitionModifier;
 use gpui::{Animation, AnimationExt, EventEmitter};
@@ -116,6 +116,7 @@ pub(super) struct ProjectFiles {
     /// The workspace that owns provider and prompt settings for the wand.
     owner: Option<gpui::WeakEntity<AgentWorkspace>>,
     go_definitions: Option<GoDefinitions>,
+    rust_definitions: Option<GoDefinitions>,
     definition_modifier: DefinitionModifier,
     definition_hover: Option<DefinitionHover>,
     definition_task: Option<Task<()>>,
@@ -188,6 +189,7 @@ impl ProjectFiles {
             commit_notice: None,
             owner: None,
             go_definitions: None,
+            rust_definitions: None,
             definition_modifier: Default::default(),
             definition_hover: None,
             definition_task: None,
@@ -1072,6 +1074,7 @@ impl ProjectFiles {
         self.clear_definition_hover(cx);
         self.definition_error = None;
         self.go_definitions = None;
+        self.rust_definitions = None;
         self.warm_go_definitions();
         self.directories.clear();
         let path = if ssh_project::is_remote(&root) {
@@ -1156,9 +1159,17 @@ impl ProjectFiles {
     fn go_definitions(&mut self, first_file: PathBuf) -> Result<&GoDefinitions, String> {
         if self.go_definitions.is_none() {
             let root = self.root.clone().ok_or("项目目录不可用")?;
-            self.go_definitions = Some(GoDefinitions::start(root, first_file)?);
+            self.go_definitions = Some(GoDefinitions::start(Server::Go, root, first_file)?);
         }
         Ok(self.go_definitions.as_ref().unwrap())
+    }
+
+    fn rust_definitions(&mut self, first_file: PathBuf) -> Result<&GoDefinitions, String> {
+        if self.rust_definitions.is_none() {
+            let root = self.root.clone().ok_or("项目目录不可用")?;
+            self.rust_definitions = Some(GoDefinitions::start(Server::Rust, root, first_file)?);
+        }
+        Ok(self.rust_definitions.as_ref().unwrap())
     }
 
     fn warm_go_definitions(&mut self) {
@@ -1169,12 +1180,50 @@ impl ProjectFiles {
             && let Some(index) = self.active
             && let document = &self.documents[index]
             && matches!(document.view, DocumentView::File(_))
-            && Path::new(&document.path)
-                .extension()
-                .is_some_and(|ext| ext == "go")
+            && let Some(server) = Server::for_path(Path::new(&document.path))
         {
-            let _ = self.go_definitions(PathBuf::from(&document.path));
+            let path = PathBuf::from(&document.path);
+            let _ = match server {
+                Server::Go => self.go_definitions(path).map(|_| ()),
+                Server::Rust => self.rust_definitions(path).map(|_| ()),
+            };
         }
+    }
+
+    /// Go uses gopls; every other language falls back to declaration search.
+    fn definition_lookup(
+        &mut self,
+        path: String,
+        source: SharedString,
+        range: Range<usize>,
+    ) -> Result<provider::Job<(String, usize)>, String> {
+        if Path::new(&path).extension().is_some_and(|ext| ext == "go") {
+            return self
+                .go_definitions(PathBuf::from(&path))
+                .and_then(|session| session.lookup(path, source, range.start));
+        }
+        let root = self.root.clone().ok_or("项目目录不可用")?;
+        let ident = source[range.clone()].to_owned();
+        // rust-analyzer is authoritative; declaration search covers a missing server.
+        let language_server = if Path::new(&path).extension().is_some_and(|ext| ext == "rs") {
+            self.rust_definitions(PathBuf::from(&path))
+                .and_then(|session| session.lookup(path.clone(), source, range.start))
+                .ok()
+        } else {
+            None
+        };
+        provider::Job::start(async move {
+            if let Some(job) = language_server
+                && let Ok(target) = job.result().await
+            {
+                return Ok(target);
+            }
+            tokio::task::spawn_blocking(move || {
+                symbol_definition::find(&root, Path::new(&path), &ident)
+            })
+            .await
+            .map_err(|_| "查找定义已中断".to_owned())?
+        })
     }
 
     fn go_symbol_at(&self, position: gpui::Point<gpui::Pixels>, cx: &App) -> Option<GoSymbol> {
@@ -1251,14 +1300,13 @@ impl ProjectFiles {
             source,
             range,
         } = symbol;
-        let offset = range.start;
+        let range_for_lookup = range.clone();
         let task = cx.spawn(async move |weak, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(75))
                 .await;
             let job = weak.update(cx, |this, _| {
-                this.go_definitions(PathBuf::from(&path))
-                    .and_then(|session| session.lookup(path, source, offset))
+                this.definition_lookup(path, source, range_for_lookup)
             });
             let Ok(Ok(job)) = job else { return };
             if let Ok(target) = job.result().await {
@@ -1309,10 +1357,7 @@ impl ProjectFiles {
             range,
             ..
         } = symbol;
-        match self
-            .go_definitions(PathBuf::from(&path))
-            .and_then(|session| session.lookup(path, source, range.start))
-        {
+        match self.definition_lookup(path, source, range) {
             Ok(job) => {
                 self.definition_task = Some(cx.spawn(async move |weak, cx| {
                     let result = job.result().await;
@@ -1418,6 +1463,10 @@ impl ProjectFiles {
         };
         let work = cx.background_executor().spawn(read(target));
         let document_view = view.downgrade();
+        let blame_root = self
+            .root
+            .clone()
+            .filter(|root| !ssh_project::is_remote(root));
         let task = cx.spawn(async move |_, cx| {
             let result = work.await;
             let _ = document_view.update(cx, |view, cx| match result {
@@ -1427,7 +1476,25 @@ impl ProjectFiles {
                         .and_then(|s| s.to_str())
                         .unwrap_or("text")
                         .to_owned();
+                    let blame_target = (!path.is_empty()).then(|| (path.clone(), content.clone()));
                     view.set_file(path, parent, language, content, cx);
+                    if let Some((path, content)) = blame_target
+                        && let Some(root) = blame_root.clone()
+                        && let Ok(job) = provider::Job::start(async move {
+                            git_project::blame(&root, &path).await
+                        })
+                    {
+                        let weak = cx.weak_entity();
+                        cx.spawn(async move |_, cx| {
+                            if let Ok(notes) = job.result().await {
+                                let notes = notes.into_iter().map(Into::into).collect();
+                                let _ = weak.update(cx, |view, cx| {
+                                    view.set_line_annotations(&content, notes, cx)
+                                });
+                            }
+                        })
+                        .detach();
+                    }
                 }
                 Ok((path, parent, Loaded::Image(bytes))) => view.set_image(
                     path,
@@ -1745,7 +1812,7 @@ impl Render for ProjectFiles {
                     let status = self
                         .definition_error
                         .as_deref()
-                        .or(self.definition_task.as_ref().map(|_| "正在查找 Go 定义…"));
+                        .or(self.definition_task.as_ref().map(|_| "正在查找定义…"));
                     tabs.trailing(
                         div()
                             .flex()

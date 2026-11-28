@@ -24,6 +24,8 @@ pub use git_graph::{
 mod dropdown;
 mod icon;
 mod inputs;
+mod code_format;
+mod selection_expand;
 mod json_folding;
 mod layout;
 mod plugin_card;

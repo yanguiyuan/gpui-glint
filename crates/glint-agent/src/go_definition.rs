@@ -1,4 +1,4 @@
-//! A project-scoped gopls session for the read-only file preview.
+//! Project-scoped language-server sessions (gopls, rust-analyzer) for the file preview.
 use gpui::SharedString;
 use notify::{EventKind, RecursiveMode, Watcher};
 use reqwest::Url;
@@ -21,6 +21,62 @@ use tokio::{
 const TIMEOUT: Duration = Duration::from_secs(60);
 type Definition = Result<(String, usize), String>;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Server {
+    Go,
+    Rust,
+}
+
+impl Server {
+    pub fn for_path(path: &Path) -> Option<Self> {
+        match path.extension()?.to_str()? {
+            "go" => Some(Self::Go),
+            "rs" => Some(Self::Rust),
+            _ => None,
+        }
+    }
+
+    pub fn binary(self) -> &'static str {
+        match self {
+            Self::Go => "gopls",
+            Self::Rust => "rust-analyzer",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Go => "Go",
+            Self::Rust => "Rust",
+        }
+    }
+
+    fn language_id(self) -> &'static str {
+        match self {
+            Self::Go => "go",
+            Self::Rust => "rust",
+        }
+    }
+
+    fn is_source(self, name: &str) -> bool {
+        match self {
+            Self::Go => {
+                name.ends_with(".go")
+                    || matches!(
+                        name,
+                        "go.mod" | "go.sum" | "go.work" | "go.work.sum" | "modules.txt"
+                    )
+            }
+            Self::Rust => {
+                name.ends_with(".rs")
+                    || matches!(
+                        name,
+                        "Cargo.toml" | "Cargo.lock" | "rust-toolchain" | "rust-toolchain.toml"
+                    )
+            }
+        }
+    }
+}
+
 struct Lookup {
     uri: Url,
     source: SharedString,
@@ -30,6 +86,7 @@ struct Lookup {
 }
 
 pub(super) struct GoDefinitions {
+    server: Server,
     lookups: mpsc::Sender<Lookup>,
     worker: JoinHandle<()>,
     status: watch::Receiver<ProcessState>,
@@ -44,12 +101,13 @@ pub(super) enum ProcessState {
 }
 
 impl GoDefinitions {
-    pub fn start(root: PathBuf, first_file: PathBuf) -> Result<Self, String> {
+    pub fn start(server: Server, root: PathBuf, first_file: PathBuf) -> Result<Self, String> {
         let (lookups, receiver) = mpsc::channel(4);
         let (status_sender, status) = watch::channel(ProcessState::Starting);
         let worker =
-            crate::provider::runtime()?.spawn(run(root, first_file, receiver, status_sender));
+            crate::provider::runtime()?.spawn(run(server, root, first_file, receiver, status_sender));
         Ok(Self {
+            server,
             lookups,
             worker,
             status,
@@ -67,13 +125,14 @@ impl GoDefinitions {
         offset: usize,
     ) -> Result<crate::provider::Job<(String, usize)>, String> {
         let lookups = self.lookups.clone();
+        let label = self.server.label();
         crate::provider::Job::start(async move {
             let path = Path::new(&path);
             if tokio::fs::read(path).await.as_deref().ok() != Some(source.as_bytes()) {
                 return Err("文件内容已变化，请重新打开文件后再试".into());
             }
-            let uri = file_uri(path).ok_or("无法读取 Go 文件路径")?;
-            let before = source.get(..offset).ok_or("无法读取 Go 符号位置")?;
+            let uri = file_uri(path).ok_or("无法读取文件路径")?;
+            let before = source.get(..offset).ok_or("无法读取符号位置")?;
             let line = before.bytes().filter(|byte| *byte == b'\n').count();
             let character = before
                 .rsplit('\n')
@@ -92,11 +151,11 @@ impl GoDefinitions {
                         reply,
                     })
                     .await
-                    .map_err(|_| "Go 定义查询已中断")?;
-                result.await.map_err(|_| "Go 定义查询已中断")?
+                    .map_err(|_| "定义查询已中断")?;
+                result.await.map_err(|_| "定义查询已中断")?
             })
             .await
-            .map_err(|_| "查找 Go 定义超时")?
+            .map_err(|_| format!("查找 {label} 定义超时"))?
         })
     }
 }
@@ -108,13 +167,14 @@ impl Drop for GoDefinitions {
 }
 
 async fn run(
+    server_kind: Server,
     root: PathBuf,
     first_file: PathBuf,
     mut lookups: mpsc::Receiver<Lookup>,
     status: watch::Sender<ProcessState>,
 ) {
     let initial = async {
-        let mut server = Session::start(&root).await?;
+        let mut server = Session::start(&root, server_kind).await?;
         let file = root.join(first_file);
         if tokio::fs::metadata(&file)
             .await
@@ -125,8 +185,8 @@ async fn run(
         {
             tokio::time::timeout(TIMEOUT, server.open_document(&uri, &source.into()))
                 .await
-                .map_err(|_| "打开 Go 文件超时")?
-                .map_err(|error| format!("gopls 连接中断：{error}"))?;
+                .map_err(|_| "打开文件超时")?
+                .map_err(|error| format!("{} 连接中断：{error}", server_kind.binary()))?;
         }
         Ok(server)
     }
@@ -139,7 +199,7 @@ async fn run(
                 lookup = lookups.recv() => lookup,
                 message = server.messages.recv() => {
                     if let Err(error) = server.handle_message(message).await {
-                        status.send_replace(ProcessState::Failed(format!("gopls 连接中断：{error}")));
+                        status.send_replace(ProcessState::Failed(format!("{} 连接中断：{error}", server_kind.binary())));
                         session = None;
                     }
                     continue;
@@ -158,14 +218,14 @@ async fn run(
             Some(Err(error)) => Err(error),
             _ => {
                 status.send_replace(ProcessState::Starting);
-                let result = Session::start(&root).await;
+                let result = Session::start(&root, server_kind).await;
                 report_start(&result, &status);
                 result
             }
         };
         let result = match active {
             Ok(mut server) => {
-                match tokio::time::timeout(TIMEOUT, server.definition(&lookup)).await {
+                match tokio::time::timeout(TIMEOUT, server.definition_ready(&lookup)).await {
                     Ok(Ok(response)) => {
                         if server.watcher.is_some() {
                             session = Some(Ok(server));
@@ -175,12 +235,12 @@ async fn run(
                         parse_definition(response).await
                     }
                     Ok(Err(error)) => {
-                        let error = format!("gopls 连接中断：{error}");
+                        let error = format!("{} 连接中断：{error}", server_kind.binary());
                         status.send_replace(ProcessState::Failed(error.clone()));
                         Err(error)
                     }
                     Err(_) => {
-                        let error = "查找 Go 定义超时".to_owned();
+                        let error = format!("查找 {} 定义超时", server_kind.label());
                         status.send_replace(ProcessState::Failed(error.clone()));
                         Err(error)
                     }
@@ -206,6 +266,7 @@ fn report_start(result: &Result<Session, String>, status: &watch::Sender<Process
 type Changes = Arc<Mutex<Option<HashMap<PathBuf, u8>>>>;
 
 struct Session {
+    kind: Server,
     child: Child,
     reader: JoinHandle<()>,
     input: ChildStdin,
@@ -223,13 +284,16 @@ impl Drop for Session {
 }
 
 impl Session {
-    async fn start(root: &Path) -> Result<Self, String> {
+    async fn start(root: &Path, kind: Server) -> Result<Self, String> {
         let root = tokio::fs::canonicalize(root)
             .await
-            .map_err(|_| "无法打开 Go 项目目录")?;
-        let root_uri = file_uri(&root).ok_or("无法读取 Go 项目路径")?;
-        let mut child = crate::child_process::async_command("gopls")
-            .arg("serve")
+            .map_err(|_| "无法打开项目目录")?;
+        let root_uri = file_uri(&root).ok_or("无法读取项目路径")?;
+        let mut command = crate::child_process::async_command(kind.binary());
+        if kind == Server::Go {
+            command.arg("serve");
+        }
+        let mut child = command
             .current_dir(&root)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -238,19 +302,20 @@ impl Session {
             .spawn()
             .map_err(|error| {
                 if error.kind() == io::ErrorKind::NotFound {
-                    "请安装 gopls 并将它加入 PATH".into()
+                    format!("请安装 {} 并将它加入 PATH", kind.binary())
                 } else {
-                    format!("无法启动 gopls：{error}")
+                    format!("无法启动 {}：{error}", kind.binary())
                 }
             })?;
-        let input = child.stdin.take().expect("piped gopls stdin");
-        let output = child.stdout.take().expect("piped gopls stdout");
+        let input = child.stdin.take().expect("piped language server stdin");
+        let output = child.stdout.take().expect("piped language server stdout");
         let (sender, messages) = mpsc::channel(16);
         let reader = tokio::spawn(read_messages(output, sender));
         let changes = Changes::default();
         *changes.lock().unwrap() = Some(HashMap::new());
-        let watcher = watch(&root, changes.clone()).ok();
+        let watcher = watch(&root, changes.clone(), kind).ok();
         let mut session = Self {
+            kind,
             child,
             reader,
             input,
@@ -268,15 +333,15 @@ impl Session {
                     "processId": std::process::id(),
                 "rootUri": root_uri.as_str(),
                     "capabilities": {},
-                    "initializationOptions": { "diagnosticsTrigger": "Save" },
+                    "initializationOptions": if kind == Server::Go { json!({ "diagnosticsTrigger": "Save" }) } else { json!({}) },
                 }),
             ),
         )
         .await
-        .map_err(|_| "gopls 初始化超时")?
-        .map_err(|error| format!("无法初始化 gopls：{error}"))?;
+        .map_err(|_| format!("{} 初始化超时", kind.binary()))?
+        .map_err(|error| format!("无法初始化 {}：{error}", kind.binary()))?;
         if let Some(message) = result.pointer("/error/message").and_then(Value::as_str) {
-            return Err(format!("无法初始化 gopls：{message}"));
+            return Err(format!("无法初始化 {}：{message}", kind.binary()));
         }
         session
             .notify("initialized", json!({}))
@@ -287,6 +352,24 @@ impl Session {
 
     fn changes_lost(&self) -> bool {
         self.changes.lock().unwrap().is_none()
+    }
+
+    /// rust-analyzer answers with nothing (or "content modified") while it is still
+    /// loading the workspace, so retry until it is ready.
+    async fn definition_ready(&mut self, lookup: &Lookup) -> io::Result<Value> {
+        let mut attempts = 0;
+        loop {
+            let response = self.definition(lookup).await?;
+            let loading = self.kind == Server::Rust
+                && (response["result"].is_null()
+                    || response["result"].as_array().is_some_and(Vec::is_empty)
+                    || response.pointer("/error/code").and_then(Value::as_i64) == Some(-32801));
+            attempts += 1;
+            if !loading || attempts >= 60 {
+                return Ok(response);
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
     }
 
     async fn definition(&mut self, lookup: &Lookup) -> io::Result<Value> {
@@ -338,7 +421,7 @@ impl Session {
                 .await?;
             }
             self.notify("textDocument/didOpen", json!({
-                "textDocument": { "uri": uri.as_str(), "languageId": "go", "version": 1, "text": source.as_ref() }
+                "textDocument": { "uri": uri.as_str(), "languageId": self.kind.language_id(), "version": 1, "text": source.as_ref() }
             })).await?;
             self.document = Some((uri.clone(), source.clone()));
         }
@@ -428,7 +511,11 @@ async fn read_message(output: &mut BufReader<ChildStdout>) -> io::Result<Value> 
     Ok(serde_json::from_slice(&body)?)
 }
 
-fn watch(root: &Path, changes: Changes) -> notify::Result<notify::RecommendedWatcher> {
+fn watch(
+    root: &Path,
+    changes: Changes,
+    server: Server,
+) -> notify::Result<notify::RecommendedWatcher> {
     let root = root.to_owned();
     let watched_root = root.clone();
     let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
@@ -455,7 +542,10 @@ fn watch(root: &Path, changes: Changes) -> notify::Result<notify::RecommendedWat
                 .strip_prefix(&watched_root)
                 .unwrap_or(&path)
                 .components()
-                .any(|part| part.as_os_str() == ".git")
+                .any(|part| {
+                    part.as_os_str() == ".git"
+                        || (server == Server::Rust && part.as_os_str() == "target")
+                })
             {
                 continue;
             }
@@ -463,12 +553,7 @@ fn watch(root: &Path, changes: Changes) -> notify::Result<notify::RecommendedWat
                 .file_name()
                 .and_then(|name| name.to_str())
                 .unwrap_or("");
-            let is_go = name.ends_with(".go")
-                || matches!(
-                    name,
-                    "go.mod" | "go.sum" | "go.work" | "go.work.sum" | "modules.txt"
-                );
-            if is_go || (kind != 2 && path.extension().is_none()) {
+            if server.is_source(name) || (kind != 2 && path.extension().is_none()) {
                 files
                     .entry(path)
                     .and_modify(|previous| {
@@ -498,7 +583,7 @@ async fn parse_definition(message: Value) -> Definition {
     if let Some(error) = error {
         return Err(
             if error.contains("no identifier") || error.contains("no object") {
-                "未找到 Go 符号定义".into()
+                "未找到符号定义".into()
             } else {
                 error.into()
             },
@@ -506,18 +591,21 @@ async fn parse_definition(message: Value) -> Definition {
     }
     let result = &message["result"];
     let location = result.get(0).unwrap_or(result);
-    let uri = location["uri"].as_str().ok_or("未找到 Go 符号定义")?;
+    let uri = location["uri"]
+        .as_str()
+        .or(location["targetUri"].as_str()).ok_or("未找到符号定义")?;
     let line = location
         .pointer("/range/start/line")
+        .or(location.pointer("/targetSelectionRange/start/line"))
         .and_then(Value::as_u64)
-        .ok_or("无法解析 gopls 返回的定义位置")?;
+        .ok_or("无法解析语言服务器返回的定义位置")?;
     let path = Url::parse(uri)
         .ok()
         .and_then(|uri| uri.to_file_path().ok())
-        .ok_or("gopls 返回了无法预览的路径")?;
+        .ok_or("语言服务器返回了无法预览的路径")?;
     let path = tokio::fs::canonicalize(path)
         .await
-        .map_err(|_| "无法打开 Go 定义所在文件")?;
+        .map_err(|_| "无法打开定义所在文件")?;
     Ok((path.to_string_lossy().into_owned(), line as usize + 1))
 }
 
@@ -538,7 +626,7 @@ mod tests {
         std::fs::write(&router, call).unwrap();
         std::fs::write(&handler, declaration).unwrap();
 
-        let client = GoDefinitions::start(root, router.clone()).unwrap();
+        let client = GoDefinitions::start(Server::Go, root, router.clone()).unwrap();
         let lookup = || {
             client
                 .lookup(

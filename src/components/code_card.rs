@@ -48,6 +48,8 @@ actions!(
         RichBold,
         RichItalic,
         QuoteSelection,
+        ExpandSelection,
+        ShrinkSelection,
     ]
 );
 
@@ -56,6 +58,8 @@ pub fn bind_code_card_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("cmd-shift-l", QuoteSelection, Some("GlassCodeCard")),
         KeyBinding::new("ctrl-shift-l", QuoteSelection, Some("GlassCodeCard")),
+        KeyBinding::new("alt-shift-up", ExpandSelection, Some("GlassCodeCard")),
+        KeyBinding::new("alt-shift-down", ShrinkSelection, Some("GlassCodeCard")),
         KeyBinding::new("cmd-b", RichBold, Some("GlassCodeCard")),
         KeyBinding::new("cmd-i", RichItalic, Some("GlassCodeCard")),
         KeyBinding::new("backspace", Backspace, Some("GlassCodeCard")),
@@ -244,6 +248,9 @@ pub struct CodeCard {
     language: SharedString,
     language_menu_open: bool,
     read_only: bool,
+    format_action: bool,
+    line_annotations: Option<(SharedString, Rc<Vec<SharedString>>)>,
+    selection_history: Vec<Range<usize>>,
     preview_links: bool,
     quote_context: bool,
     quote_label: SharedString,
@@ -633,6 +640,9 @@ impl CodeCard {
             language: language.into(),
             language_menu_open: false,
             read_only: false,
+            format_action: false,
+            line_annotations: None,
+            selection_history: Vec::new(),
             preview_links: false,
             quote_context: false,
             quote_label: "引用选中内容".into(),
@@ -885,6 +895,15 @@ impl CodeCard {
                         })),
                 )
             })
+            .when(self.can_format(), |menu| {
+                menu.child(
+                    super::MenuItem::new("code-card-format", "格式化")
+                        .theme(theme)
+                        .render()
+                        .debug_selector(|| "code-card-format".into())
+                        .on_click(cx.listener(|this, _, _, cx| this.format_document(cx))),
+                )
+            })
             .child(super::menu_separator(theme))
             .child(
                 super::MenuItem::new("code-card-select-all", "全选")
@@ -1070,6 +1089,44 @@ impl CodeCard {
     }
     pub fn content(&self) -> &str {
         &self.content
+    }
+
+    /// Offer a "格式化" context-menu action when the language has a formatter.
+    pub fn format_action(mut self, enabled: bool) -> Self {
+        self.format_action = enabled;
+        self
+    }
+
+    /// Per-line notes (e.g. git blame) shown while a line is hovered. They only
+    /// apply while the content still equals `content`, as edits shift lines.
+    pub fn set_line_annotations(
+        &mut self,
+        content: &str,
+        lines: Vec<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        self.line_annotations = Some((content.to_owned().into(), Rc::new(lines)));
+        cx.notify();
+    }
+
+    fn can_format(&self) -> bool {
+        self.format_action && !self.read_only && super::code_format::supported(&self.language)
+    }
+
+    fn format_document(&mut self, cx: &mut Context<Self>) {
+        self.context_menu = None;
+        let cursor = self.selected_range.end;
+        if let Some(formatted) = super::code_format::format(&self.language, &self.content) {
+            self.set_content(formatted, cx);
+            let cursor = cursor.min(self.content.len());
+            let cursor = (0..=cursor)
+                .rev()
+                .find(|i| self.content.is_char_boundary(*i))
+                .unwrap_or(0);
+            self.selected_range = cursor..cursor;
+            cx.emit(CodeCardEvent::FormatApplied);
+        }
+        cx.notify();
     }
 
     pub fn read_only(mut self, value: bool) -> Self {
@@ -1263,6 +1320,14 @@ impl CodeCard {
 
     fn is_json(&self) -> bool {
         self.language.eq_ignore_ascii_case("json")
+    }
+
+    /// JSON folds by structure, Markdown by heading, other source by indentation.
+    fn is_foldable(&self) -> bool {
+        !matches!(
+            self.language.to_ascii_lowercase().as_str(),
+            "" | "text" | "txt" | "plain" | "plaintext"
+        )
     }
 
     fn remember(&mut self) {
@@ -1562,6 +1627,34 @@ impl CodeCard {
         self.select_to(self.next_boundary(self.cursor_offset()), cx);
     }
 
+    fn expand_selection(&mut self, _: &ExpandSelection, _: &mut Window, cx: &mut Context<Self>) {
+        let current = self.selected_range.clone();
+        let next = super::selection_expand::expand(&self.content, current.clone());
+        if next != current {
+            self.selection_history.push(current);
+            self.selected_range = next;
+            self.selection_reversed = false;
+            self.reveal_cursor = true;
+            cx.notify();
+        }
+    }
+
+    fn shrink_selection(&mut self, _: &ShrinkSelection, _: &mut Window, cx: &mut Context<Self>) {
+        while let Some(previous) = self.selection_history.pop() {
+            let current = &self.selected_range;
+            if previous.end <= self.content.len()
+                && current.start <= previous.start
+                && previous.end <= current.end
+                && previous != *current
+            {
+                self.selected_range = previous;
+                self.reveal_cursor = true;
+                cx.notify();
+                return;
+            }
+        }
+    }
+
     fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
         self.move_to(0, cx);
         self.select_to(self.content.len(), cx);
@@ -1709,8 +1802,14 @@ impl CodeCard {
             let end = self.content[offset..]
                 .find('\n')
                 .map_or(self.content.len(), |index| offset + index);
-            let range = super::text_entry::word_range_at(&self.content[start..end], offset - start);
-            self.selected_range = start + range.start..start + range.end;
+            self.selected_range = if event.click_count >= 3 {
+                // Triple click selects the whole line, including its line break.
+                start..(end + 1).min(self.content.len())
+            } else {
+                let range =
+                    super::text_entry::word_range_at(&self.content[start..end], offset - start);
+                start + range.start..start + range.end
+            };
             self.selection_reversed = false;
             self.is_selecting = false;
             self.reveal_cursor = true;
@@ -1989,7 +2088,7 @@ impl CodeColors {
         number: 0x7a4ea3,
         type_name: 0x92683c,
         comment: 0x787882,
-        selection: 0xd9e9fc,
+        selection: 0xb4d3fa,
     };
     pub const DARK: Self = Self {
         surface: 0x1b1d23,
@@ -2001,7 +2100,7 @@ impl CodeColors {
         number: 0xc8a0ea,
         type_name: 0xdfba85,
         comment: 0x9898a3,
-        selection: 0x193654,
+        selection: 0x2c5d94,
     };
 }
 
@@ -3267,7 +3366,7 @@ impl CodeCard {
                                 .map_or(px(0.), |cache| {
                                     let gutter = viewport_gutter_width(cache.ranges.len())
                                         + if entity.read(cx).json_folding
-                                            && entity.read(cx).is_json()
+                                            && entity.read(cx).is_foldable()
                                         {
                                             px(16.)
                                         } else {
@@ -3445,7 +3544,7 @@ impl CodeCard {
                         (
                             cache.width,
                             viewport_gutter_width(cache.ranges.len())
-                                + if self.json_folding && self.is_json() {
+                                + if self.json_folding && self.is_foldable() {
                                     px(16.)
                                 } else {
                                     px(0.)
@@ -3555,17 +3654,23 @@ impl CodeCard {
         ranges: &[Range<usize>],
         scroll_top: f32,
         line_height: f32,
+        visible: Option<&[usize]>,
     ) -> Vec<usize> {
         if scroll_top <= 0.5 || ranges.is_empty() || line_height <= 0. {
             return Vec::new();
         }
         let max_line = ranges.len() - 1;
-        let base_probe = ((scroll_top / line_height).floor() as usize).min(max_line);
+        // Folded blocks hide rows, so a scroll row maps to a later source line.
+        let source_line = |row: usize| match visible {
+            Some(rows) if !rows.is_empty() => rows[row.min(rows.len() - 1)].min(max_line),
+            _ => row.min(max_line),
+        };
+        let base_probe = source_line((scroll_top / line_height).floor() as usize);
         let mut scopes = Self::sticky_scope_lines(content, ranges, base_probe);
         while !scopes.is_empty() {
-            let probe = (((scroll_top + scopes.len() as f32 * line_height) / line_height).floor()
-                as usize)
-                .min(max_line);
+            let probe = source_line(
+                ((scroll_top + scopes.len() as f32 * line_height) / line_height).floor() as usize,
+            );
             let next = Self::sticky_scope_lines(content, ranges, probe);
             let prev_len = scopes.len();
             scopes.retain(|line| next.contains(line));
@@ -3846,6 +3951,14 @@ impl CodeCard {
                 .viewport_cache
                 .as_ref()
                 .is_none_or(|cache| self.read_only && cache.key.content != key.content);
+            if self
+                .viewport_cache
+                .as_ref()
+                .is_some_and(|cache| cache.key.content != key.content)
+            {
+                // Line numbers shifted; stale folds would hide the wrong lines.
+                self.collapsed_json.clear();
+            }
             let mut offset = 0;
             let ranges = self
                 .content
@@ -3874,10 +3987,26 @@ impl CodeCard {
             }
         }
         self.last_lines.clear();
-        let folding = self.json_folding && self.is_json();
+        let folding = self.json_folding && self.is_foldable();
+        let annotations = self
+            .line_annotations
+            .as_ref()
+            .filter(|(content, _)| *content == self.content)
+            .map(|(_, lines)| lines.clone());
+        let is_json = self.is_json();
+        let is_markdown = matches!(
+            self.language.to_ascii_lowercase().as_str(),
+            "md" | "markdown"
+        );
         let cache = self.viewport_cache.as_mut().unwrap();
         if folding && cache.folds.is_none() {
-            cache.folds = Some(super::json_folding::folds(&self.content));
+            cache.folds = Some(if is_json {
+                super::json_folding::folds(&self.content)
+            } else if is_markdown {
+                super::json_folding::markdown_folds(&self.content)
+            } else {
+                super::json_folding::indent_folds(&self.content)
+            });
         }
         let pending_reveal = self.pending_reveal.take().map(|hit| {
             let index = cache
@@ -3960,7 +4089,7 @@ impl CodeCard {
                 gpui::ScrollStrategy::Top,
             );
         }
-        let sticky_overlay = if !folding {
+        let sticky_overlay = {
             let cache = self.viewport_cache.as_ref().unwrap();
             let base = &self.viewport_scroll.0.borrow().base_handle;
             let max_y = f32::from(base.max_offset().y).max(0.0);
@@ -3970,6 +4099,7 @@ impl CodeCard {
                 &cache.ranges,
                 scroll_top,
                 LINE_HEIGHT,
+                folding.then_some(cache.visible.as_slice()),
             );
             self.render_sticky_scopes(
                 &scopes,
@@ -3987,8 +4117,6 @@ impl CodeCard {
                 window,
                 cx,
             )
-        } else {
-            None
         };
         let inline_conflicts = if self.conflict_highlights {
             let cache = self.viewport_cache.as_ref().unwrap();
@@ -4141,9 +4269,10 @@ impl CodeCard {
                             .w_full()
                             .h(px(LINE_HEIGHT))
                             .flex()
+                            .group(format!("code-row-{index}"))
                             .when_some(row_bg, |row, bg_color| row.bg(bg_color))
                             .when(row_bg.is_none() && selected, |row| {
-                                row.bg(rgb(colors.selection).opacity(0.65))
+                                row.bg(rgb(colors.key).opacity(0.09))
                             });
                         if let Some((h, s, m, _, _, _)) = &conflict_role {
                             if index == *s + 1 {
@@ -4317,7 +4446,7 @@ impl CodeCard {
                                         .h_full()
                                         .flex()
                                         .items_center()
-                                        .child(CodeLine {
+                                        .child(div().flex_shrink_0().child(CodeLine {
                                             input: input.clone(),
                                             start,
                                             width: line.width,
@@ -4331,13 +4460,35 @@ impl CodeCard {
                                                     (from < to).then_some(from..to)
                                                 })
                                                 .collect(),
-                                        })
+                                        }))
                                         .children(summary.map(|summary| {
                                             div()
+                                                .flex_shrink_0()
                                                 .whitespace_nowrap()
                                                 .text_color(rgb(colors.comment))
                                                 .child(summary)
                                         }))
+                                        .children(
+                                            annotations
+                                                .as_ref()
+                                                .and_then(|lines| lines.get(index))
+                                                .filter(|note| !note.is_empty())
+                                                .map(|note| {
+                                                    div()
+                                                        .ml(px(32.))
+                                                        .flex_shrink_0()
+                                                        .whitespace_nowrap()
+                                                        .text_size(px(11.))
+                                                        .italic()
+                                                        .text_color(rgb(colors.comment).opacity(0.8))
+                                                        .invisible()
+                                                        .group_hover(
+                                                            format!("code-row-{index}"),
+                                                            |style| style.visible(),
+                                                        )
+                                                        .child(note.clone())
+                                                }),
+                                        )
                                         .children(reference_tooltips),
                                 ),
                             )
@@ -4367,6 +4518,8 @@ impl CodeCard {
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .when(self.hovered_preview_link, |source| source.cursor_pointer())
             .on_action(cx.listener(Self::select_all))
+            .on_action(cx.listener(Self::expand_selection))
+            .on_action(cx.listener(Self::shrink_selection))
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::quote_selection))
             .when(!self.read_only, |card| self.attach_editing_actions(card, cx))
@@ -4789,7 +4942,7 @@ impl Render for CodeCard {
             };
             // Keep the caret row subtler than a text selection in both themes.
             let background = if selected {
-                rgb(colors.selection).opacity(0.65)
+                rgb(colors.key).opacity(0.09)
             } else {
                 rgb(background).opacity(if current && !self.prose { 0.35 } else { 1. })
             };
@@ -5254,6 +5407,7 @@ impl Render for CodeCard {
                 &ranges,
                 scroll_top,
                 f32::from(line_height),
+                None,
             );
             let sticky_overlay = if scopes.is_empty() {
                 None
@@ -6766,8 +6920,8 @@ impl Workbench {
                 start = idx + 1;
             }
         }
-        assert!(CodeCard::sticky_scopes_for_scroll(source, &ranges, 0.0, 20.0).is_empty());
-        let scopes = CodeCard::sticky_scopes_for_scroll(source, &ranges, 20.0 * 5.2, 20.0);
+        assert!(CodeCard::sticky_scopes_for_scroll(source, &ranges, 0.0, 20.0, None).is_empty());
+        let scopes = CodeCard::sticky_scopes_for_scroll(source, &ranges, 20.0 * 5.2, 20.0, None);
         assert_eq!(scopes, vec![0, 1, 2, 3, 4]);
     }
 

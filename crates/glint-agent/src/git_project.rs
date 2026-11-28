@@ -131,6 +131,71 @@ fn text(output: Output) -> Result<String, String> {
     }
 }
 
+/// One hover note per line of `path` (author, age, commit summary) from `git blame`.
+pub(super) async fn blame(root: &Path, path: &str) -> Result<Vec<String>, String> {
+    let source = text(run(root, &["blame", "--porcelain", "--", path]).await?)?;
+    Ok(parse_blame(&source, now_seconds()))
+}
+
+fn now_seconds() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+fn relative_age(seconds: i64) -> String {
+    let (unit, size) = match seconds.max(0) {
+        s if s < 3600 => ("分钟", 60),
+        s if s < 86_400 => ("小时", 3600),
+        s if s < 86_400 * 30 => ("天", 86_400),
+        s if s < 86_400 * 365 => ("个月", 86_400 * 30),
+        _ => ("年", 86_400 * 365),
+    };
+    let count = seconds.max(0) / size;
+    if unit == "分钟" && count == 0 {
+        "刚刚".to_owned()
+    } else {
+        format!("{count} {unit}前")
+    }
+}
+
+fn parse_blame(source: &str, now: i64) -> Vec<String> {
+    use std::collections::HashMap;
+    let mut notes = HashMap::<String, String>::new();
+    let mut lines = vec![];
+    let mut current = String::new();
+    let (mut author, mut time, mut summary) = (String::new(), 0i64, String::new());
+    for line in source.lines() {
+        if let Some(content) = line.strip_prefix('\t') {
+            let _ = content;
+            if !notes.contains_key(&current) {
+                let note = if current.bytes().all(|b| b == b'0') {
+                    "未提交的更改".to_owned()
+                } else {
+                    format!(
+                        "{author} · {} · {summary}",
+                        relative_age(now - time)
+                    )
+                };
+                notes.insert(current.clone(), note);
+            }
+            lines.push(notes[&current].clone());
+        } else if let Some(value) = line.strip_prefix("author ") {
+            author = value.to_owned();
+        } else if let Some(value) = line.strip_prefix("author-time ") {
+            time = value.parse().unwrap_or(0);
+        } else if let Some(value) = line.strip_prefix("summary ") {
+            summary = value.to_owned();
+        } else if let Some(sha) = line.split(' ').next()
+            && sha.len() >= 40
+            && sha.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            current = sha.to_owned();
+        }
+    }
+    lines
+}
+
 pub(super) async fn current_head(root: &Path) -> Result<Option<String>, String> {
     let symbolic = run(root, &["symbolic-ref", "--quiet", "HEAD"]).await?;
     match symbolic.status.code() {

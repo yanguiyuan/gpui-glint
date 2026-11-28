@@ -1,14 +1,24 @@
 //! Workspace-local shortcuts take effect immediately without app-global rebinding.
 use super::*;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DefinitionModifier {
-    #[default]
     Control,
     Shift,
     Alt,
     Platform,
+}
+
+impl Default for DefinitionModifier {
+    /// macOS turns Ctrl+click into a secondary click, so ⌘ is the usable default there.
+    fn default() -> Self {
+        if cfg!(target_os = "macos") {
+            Self::Platform
+        } else {
+            Self::Control
+        }
+    }
 }
 
 impl DefinitionModifier {
@@ -325,7 +335,7 @@ mod tests {
         assert_eq!(history.terminal_shortcut, default_terminal_shortcut());
         assert_eq!(history.diff_shortcut, default_diff_shortcut());
         assert_eq!(history.preview_shortcut, default_preview_shortcut());
-        assert_eq!(history.definition_modifier, DefinitionModifier::Control);
+        assert_eq!(history.definition_modifier, DefinitionModifier::default());
         let mut conflicting = history.clone();
         conflicting.terminal_shortcut = default_diff_shortcut();
         repair_project_shortcut_conflicts(&mut conflicting);

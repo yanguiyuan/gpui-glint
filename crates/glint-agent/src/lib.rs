@@ -39,6 +39,7 @@ mod generation;
 mod git_project;
 mod git_ui;
 mod go_definition;
+mod symbol_definition;
 mod images;
 mod mcp;
 mod mcp_ui;

@@ -540,6 +540,18 @@ impl FilePreview {
         self.page = Page::Image(image);
         cx.notify();
     }
+    /// Forward per-line hover notes (such as git blame) to the open file.
+    pub fn set_line_annotations(
+        &mut self,
+        content: &str,
+        lines: Vec<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Page::File(editor) = &self.page {
+            editor.update(cx, |editor, cx| editor.set_line_annotations(content, lines, cx));
+        }
+    }
+
     pub fn set_file(
         &mut self,
         path: String,
@@ -591,6 +603,8 @@ impl FilePreview {
                 .read_only(!editable)
                 .quote_context(true)
                 .track_selected_line(true)
+                .json_folding(true)
+                .format_action(editable)
                 .show_header(false)
                 .viewport()
                 .theme(self.theme);
@@ -806,9 +820,6 @@ impl FilePreview {
         let Page::File(editor) = &self.page else {
             return None;
         };
-        if std::path::Path::new(&self.path).extension()?.to_str()? != "go" {
-            return None;
-        }
         let (source, offset) = editor.read(cx).identifier_source_at(position)?;
         Some((self.path.clone(), source, offset))
     }
