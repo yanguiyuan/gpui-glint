@@ -35,20 +35,30 @@ fn now() -> u64 {
         .as_secs()
 }
 
-fn database(config: &Config) -> Result<rusqlite::Connection, String> {
-    let anchor = config
+fn anchor(config: &Config) -> Result<&std::path::Path, String> {
+    config
         .credential_store
         .as_deref()
-        .ok_or("ChatGPT 凭据存储尚未初始化")?;
-    let connection = crate::database::open(anchor)?;
-    connection.execute_batch("CREATE TABLE IF NOT EXISTS chatgpt_auth(provider_id TEXT PRIMARY KEY, payload TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS chatgpt_host(id INTEGER PRIMARY KEY CHECK(id=1), host_id TEXT NOT NULL);")
-        .map_err(|_| "无法初始化 ChatGPT 授权存储")?;
-    Ok(connection)
+        .ok_or_else(|| "ChatGPT 凭据存储尚未初始化".to_owned())
+}
+
+fn ensure_tables(connection: &rusqlite::Connection) -> Result<(), String> {
+    connection
+        .execute_batch(
+            "CREATE TABLE IF NOT EXISTS chatgpt_auth(provider_id TEXT PRIMARY KEY, payload TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS chatgpt_host(id INTEGER PRIMARY KEY CHECK(id=1), host_id TEXT NOT NULL);",
+        )
+        .map_err(|_| "无法初始化 ChatGPT 授权存储".to_owned())
 }
 
 fn load(config: &Config) -> Result<Option<Credentials>, String> {
-    let raw: Option<String> = database(config)?
+    let connection = crate::database::open(anchor(config)?)?;
+    if !crate::database::table_exists(&connection, "chatgpt_auth")
+        .map_err(|_| "无法读取 ChatGPT 授权")?
+    {
+        return Ok(None);
+    }
+    let raw: Option<String> = connection
         .query_row(
             "SELECT payload FROM chatgpt_auth WHERE provider_id=?1",
             [config.id.to_string()],
@@ -61,35 +71,61 @@ fn load(config: &Config) -> Result<Option<Credentials>, String> {
 }
 
 fn save(config: &Config, credentials: &Credentials) -> Result<(), String> {
+    let anchor = anchor(config)?;
     let payload = serde_json::to_string(credentials).map_err(|_| "无法编码 ChatGPT 授权")?;
-    database(config)?.execute("INSERT INTO chatgpt_auth VALUES(?1,?2) ON CONFLICT(provider_id) DO UPDATE SET payload=excluded.payload", params![config.id.to_string(), payload])
-        .map_err(|_| "无法保存 ChatGPT 授权")?;
-    Ok(())
+    let id = config.id.to_string();
+    crate::database::write(anchor, |connection| {
+        ensure_tables(connection)?;
+        connection
+            .execute(
+                "INSERT INTO chatgpt_auth VALUES(?1,?2) ON CONFLICT(provider_id) DO UPDATE SET payload=excluded.payload",
+                params![&id, &payload],
+            )
+            .map_err(|_| "无法保存 ChatGPT 授权".to_owned())?;
+        Ok(())
+    })
 }
 
 fn host_id(config: &Config) -> Result<String, String> {
-    let db = database(config)?;
-    db.execute(
-        "INSERT OR IGNORE INTO chatgpt_host VALUES(1,?1)",
-        [format!("urn:uuid:{}", uuid::Uuid::new_v4())],
-    )
-    .map_err(|_| "无法保存 ChatGPT 主机标识")?;
-    db.query_row("SELECT host_id FROM chatgpt_host WHERE id=1", [], |row| {
-        row.get(0)
+    let anchor = anchor(config)?;
+    let db = crate::database::open(anchor)?;
+    if crate::database::table_exists(&db, "chatgpt_host")
+        .map_err(|_| "无法读取 ChatGPT 主机标识")?
+    {
+        if let Some(existing) = db
+            .query_row("SELECT host_id FROM chatgpt_host WHERE id=1", [], |row| {
+                row.get::<_, String>(0)
+            })
+            .optional()
+            .map_err(|_| "无法读取 ChatGPT 主机标识")?
+        {
+            return Ok(existing);
+        }
+    }
+    let candidate = format!("urn:uuid:{}", uuid::Uuid::new_v4());
+    crate::database::write(anchor, |connection| {
+        ensure_tables(connection)?;
+        connection
+            .execute(
+                "INSERT OR IGNORE INTO chatgpt_host VALUES(1,?1)",
+                [&candidate],
+            )
+            .map_err(|_| "无法保存 ChatGPT 主机标识")?;
+        connection
+            .query_row("SELECT host_id FROM chatgpt_host WHERE id=1", [], |row| {
+                row.get(0)
+            })
+            .map_err(|_| "无法读取 ChatGPT 主机标识".into())
     })
-    .map_err(|_| "无法读取 ChatGPT 主机标识".into())
 }
 
 // A file lock serializes rotating refresh tokens across tasks AND app processes.
 // Cancellation drops the handle. Never block a runtime worker waiting for it.
 async fn lock(config: &Config) -> Result<File, String> {
-    let anchor = config
-        .credential_store
-        .as_deref()
-        .ok_or("ChatGPT 凭据存储尚未初始化")?;
+    let anchor = anchor(config)?;
     let path: PathBuf =
         crate::database::path(anchor).with_extension(format!("chatgpt-{}.lock", config.id));
-    let _ = database(config)?;
+    let _ = crate::database::open(anchor)?;
     let mut options = std::fs::OpenOptions::new();
     options.create(true).read(true).write(true).truncate(false);
     #[cfg(unix)]
@@ -554,13 +590,15 @@ pub fn saved_account_label(config: &Config) -> Option<String> {
 
 /// 删除供应商时清掉它在本机保存的授权记录，不做远端注销。
 pub fn forget(config: &Config) -> Result<(), String> {
-    database(config)?
-        .execute(
-            "DELETE FROM chatgpt_auth WHERE provider_id=?1",
-            [config.id.to_string()],
-        )
-        .map_err(|_| "无法清除 ChatGPT 授权记录")?;
-    Ok(())
+    let anchor = anchor(config)?;
+    let id = config.id.to_string();
+    crate::database::write(anchor, |connection| {
+        ensure_tables(connection)?;
+        connection
+            .execute("DELETE FROM chatgpt_auth WHERE provider_id=?1", [&id])
+            .map_err(|_| "无法清除 ChatGPT 授权记录".to_owned())?;
+        Ok(())
+    })
 }
 
 pub async fn sign_out(config: &Config) -> Result<String, String> {

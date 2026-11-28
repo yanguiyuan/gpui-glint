@@ -85,12 +85,16 @@ impl ScheduleStore {
         for task in &mut store.tasks {
             if task.running {
                 if let Some(goal) = task.partner_goal {
-                    crate::database::open(&store.path)?
-                        .execute(
-                            "UPDATE partner_memories SET kind='goal_failed' WHERE id=?1",
-                            [goal.to_string()],
-                        )
-                        .map_err(|e| e.to_string())?;
+                    let goal_id = goal.to_string();
+                    crate::database::write(&store.path, |connection| {
+                        connection
+                            .execute(
+                                "UPDATE partner_memories SET kind='goal_failed' WHERE id=?1",
+                                [&goal_id],
+                            )
+                            .map_err(|e| e.to_string())?;
+                        Ok(())
+                    })?;
                 }
                 task.running = false;
                 recovered = true;
@@ -122,8 +126,9 @@ impl ScheduleStore {
         if !self.readable {
             return Err("日程存储不可用，原始数据已保留".into());
         }
-        let connection = crate::database::open(&self.path)?;
-        crate::database::put_schedule(&connection, &task)?;
+        crate::database::write(&self.path, |connection| {
+            crate::database::put_schedule(connection, &task)
+        })?;
         self.tasks = crate::database::load_schedules(&self.path)?.unwrap_or_default();
         Ok(())
     }
@@ -140,13 +145,12 @@ impl ScheduleStore {
         if !self.readable {
             return Err("日程存储不可用".into());
         }
-        let connection = crate::database::open(&self.path)?;
-        let removed = connection
-            .execute(
-                "DELETE FROM schedules WHERE id=?1 AND running=0",
-                [id.to_string()],
-            )
-            .map_err(|error| error.to_string())?;
+        let id = id.to_string();
+        let removed = crate::database::write(&self.path, |connection| {
+            connection
+                .execute("DELETE FROM schedules WHERE id=?1 AND running=0", [&id])
+                .map_err(|error| error.to_string())
+        })?;
         if removed == 0 {
             return Err("日程不存在或仍在执行中".into());
         }
@@ -158,110 +162,121 @@ impl ScheduleStore {
         if !self.readable {
             return Err("日程存储不可用".into());
         }
-        let mut connection = crate::database::open(&self.path)?;
-        let transaction = connection
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(|error| error.to_string())?;
-        let value: Option<String> = transaction.query_row("SELECT payload FROM schedules WHERE enabled=1 AND running=0 AND run_at<=?1 ORDER BY run_at,id LIMIT 1", [now.timestamp()], |row|row.get(0)).optional().map_err(|error|error.to_string())?;
-        let Some(value) = value else {
-            return Ok(None);
-        };
-        let mut task: Schedule = serde_json::from_str(&value).map_err(|error| error.to_string())?;
-        if task.self_wake {
-            let partner = task.partner_id.ok_or("自我唤醒日程缺少伙伴")?;
-            let allowed: bool = transaction
+        let claimed = crate::database::write_transaction(&self.path, |transaction| {
+            let value: Option<String> = transaction
                 .query_row(
-                    "SELECT coalesce((SELECT proactive FROM partner_policy WHERE partner_id=?1),0)",
-                    [partner.to_string()],
-                    |r| r.get(0),
+                    "SELECT payload FROM schedules WHERE enabled=1 AND running=0 AND run_at<=?1 ORDER BY run_at,id LIMIT 1",
+                    [now.timestamp()],
+                    |row| row.get(0),
                 )
-                .map_err(|e| e.to_string())?;
-            if !allowed {
-                task.enabled = false;
-                crate::database::put_schedule(&transaction, &task)?;
-                transaction.commit().map_err(|e| e.to_string())?;
+                .optional()
+                .map_err(|error| error.to_string())?;
+            let Some(value) = value else {
                 return Ok(None);
-            }
-            let (count,last):(i64,Option<i64>)=transaction.query_row("SELECT count(*),max(woke_at) FROM partner_wake_log WHERE partner_id=?1 AND woke_at>?2",rusqlite::params![partner.to_string(),now.timestamp()-86400],|r|Ok((r.get(0)?,r.get(1)?))).map_err(|e|e.to_string())?;
-            let next = if count >= 3 {
-                now + Duration::hours(1)
-            } else if last.is_some_and(|t| now.timestamp() - t < 900) {
-                chrono::DateTime::from_timestamp(last.unwrap() + 900, 0)
-                    .unwrap()
-                    .with_timezone(&Local)
-            } else {
-                now
             };
-            if next > now {
-                task.run_at = next;
-                crate::database::put_schedule(&transaction, &task)?;
-                transaction.commit().map_err(|e| e.to_string())?;
-                return Ok(None);
+            let mut task: Schedule =
+                serde_json::from_str(&value).map_err(|error| error.to_string())?;
+            if task.self_wake {
+                let partner = task.partner_id.ok_or("自我唤醒日程缺少伙伴")?;
+                let allowed: bool = transaction
+                    .query_row(
+                        "SELECT coalesce((SELECT proactive FROM partner_policy WHERE partner_id=?1),0)",
+                        [partner.to_string()],
+                        |r| r.get(0),
+                    )
+                    .map_err(|e| e.to_string())?;
+                if !allowed {
+                    task.enabled = false;
+                    crate::database::put_schedule(transaction, &task)?;
+                    return Ok(None);
+                }
+                let (count, last): (i64, Option<i64>) = transaction
+                    .query_row(
+                        "SELECT count(*),max(woke_at) FROM partner_wake_log WHERE partner_id=?1 AND woke_at>?2",
+                        rusqlite::params![partner.to_string(), now.timestamp() - 86400],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .map_err(|e| e.to_string())?;
+                let next = if count >= 3 {
+                    now + Duration::hours(1)
+                } else if last.is_some_and(|t| now.timestamp() - t < 900) {
+                    chrono::DateTime::from_timestamp(last.unwrap() + 900, 0)
+                        .unwrap()
+                        .with_timezone(&Local)
+                } else {
+                    now
+                };
+                if next > now {
+                    task.run_at = next;
+                    crate::database::put_schedule(transaction, &task)?;
+                    return Ok(None);
+                }
+                transaction
+                    .execute(
+                        "INSERT INTO partner_wake_log(partner_id,schedule_id,woke_at) VALUES(?1,?2,?3)",
+                        rusqlite::params![partner.to_string(), task.id.to_string(), now.timestamp()],
+                    )
+                    .map_err(|e| e.to_string())?;
             }
-            transaction
-                .execute(
-                    "INSERT INTO partner_wake_log(partner_id,schedule_id,woke_at) VALUES(?1,?2,?3)",
-                    rusqlite::params![partner.to_string(), task.id.to_string(), now.timestamp()],
-                )
-                .map_err(|e| e.to_string())?;
-        }
-        task.running = true;
-        task.last_run = Some(now);
-        task.last_error = None;
-        match task.repeat {
-            Repeat::Once => task.enabled = false,
-            repeat => {
-                let days = if repeat == Repeat::Daily { 1 } else { 7 };
-                while task.run_at <= now {
-                    task.run_at += Duration::days(days);
+            task.running = true;
+            task.last_run = Some(now);
+            task.last_error = None;
+            match task.repeat {
+                Repeat::Once => task.enabled = false,
+                repeat => {
+                    let days = if repeat == Repeat::Daily { 1 } else { 7 };
+                    while task.run_at <= now {
+                        task.run_at += Duration::days(days);
+                    }
                 }
             }
+            crate::database::put_schedule(transaction, &task)?;
+            Ok(Some(task))
+        })?;
+        if claimed.is_some() {
+            self.tasks = crate::database::load_schedules(&self.path)?.unwrap_or_default();
         }
-        crate::database::put_schedule(&transaction, &task)?;
-        transaction.commit().map_err(|error| error.to_string())?;
-        self.tasks = crate::database::load_schedules(&self.path)?.unwrap_or_default();
-        Ok(Some(task))
+        Ok(claimed)
     }
     pub fn finish(&mut self, id: Uuid, error: Option<String>) -> Result<(), String> {
         use rusqlite::OptionalExtension;
         if !self.readable {
             return Err("日程存储不可用".into());
         }
-        let mut connection = crate::database::open(&self.path)?;
-        let transaction = connection
-            .transaction()
-            .map_err(|error| error.to_string())?;
-        let value: Option<String> = transaction
-            .query_row(
-                "SELECT payload FROM schedules WHERE id=?1",
-                [id.to_string()],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(|error| error.to_string())?;
-        if let Some(value) = value {
-            let mut task: Schedule =
-                serde_json::from_str(&value).map_err(|error| error.to_string())?;
-            task.running = false;
-            task.last_error = error;
-            if let Some(goal) = task.partner_goal {
-                transaction
-                    .execute(
-                        "UPDATE partner_memories SET kind=?2 WHERE id=?1",
-                        rusqlite::params![
-                            goal.to_string(),
-                            if task.last_error.is_some() {
-                                "goal_failed"
-                            } else {
-                                "goal_review"
-                            }
-                        ],
-                    )
-                    .map_err(|e| e.to_string())?;
+        let id_str = id.to_string();
+        crate::database::write_transaction(&self.path, |transaction| {
+            let value: Option<String> = transaction
+                .query_row(
+                    "SELECT payload FROM schedules WHERE id=?1",
+                    [&id_str],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|error| error.to_string())?;
+            if let Some(value) = value {
+                let mut task: Schedule =
+                    serde_json::from_str(&value).map_err(|error| error.to_string())?;
+                task.running = false;
+                task.last_error = error.clone();
+                if let Some(goal) = task.partner_goal {
+                    transaction
+                        .execute(
+                            "UPDATE partner_memories SET kind=?2 WHERE id=?1",
+                            rusqlite::params![
+                                goal.to_string(),
+                                if task.last_error.is_some() {
+                                    "goal_failed"
+                                } else {
+                                    "goal_review"
+                                }
+                            ],
+                        )
+                        .map_err(|e| e.to_string())?;
+                }
+                crate::database::put_schedule(transaction, &task)?;
             }
-            crate::database::put_schedule(&transaction, &task)?;
-        }
-        transaction.commit().map_err(|error| error.to_string())?;
+            Ok(())
+        })?;
         self.tasks = crate::database::load_schedules(&self.path)?.unwrap_or_default();
         Ok(())
     }

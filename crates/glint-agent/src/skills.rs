@@ -145,15 +145,18 @@ impl Manager {
     pub fn user_root(&self) -> PathBuf {
         self.anchor.with_file_name("skills")
     }
-    fn change(&self, change: impl FnOnce(&mut Settings)) -> Result<(), String> {
-        let mut database = database::open(&self.anchor)?;
-        let transaction = database
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(|e| e.to_string())?;
-        let mut settings = load_settings(&transaction)?;
-        change(&mut settings);
-        transaction.execute("INSERT INTO app_meta(key,value) VALUES('skills',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[serde_json::to_string(&settings).map_err(|e|e.to_string())?]).map_err(|e|e.to_string())?;
-        transaction.commit().map_err(|e| e.to_string())
+    fn change(&self, mut change: impl FnMut(&mut Settings)) -> Result<(), String> {
+        database::write_transaction(&self.anchor, |transaction| {
+            let mut settings = load_settings(transaction)?;
+            change(&mut settings);
+            transaction
+                .execute(
+                    "INSERT INTO app_meta(key,value) VALUES('skills',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    [serde_json::to_string(&settings).map_err(|e| e.to_string())?],
+                )
+                .map_err(|e| e.to_string())?;
+            Ok(())
+        })
     }
     pub fn set_enabled(&self, id: &str, enabled: bool) -> Result<(), String> {
         self.change(|settings| {
@@ -175,7 +178,7 @@ impl Manager {
         }
         self.change(|settings| {
             if !settings.roots.contains(&root) {
-                settings.roots.push(root);
+                settings.roots.push(root.clone());
             }
         })
     }

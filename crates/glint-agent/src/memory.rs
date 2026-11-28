@@ -238,35 +238,30 @@ impl Repository {
         if let Some(value) = value {
             return serde_json::from_str(&value).map_err(|e| e.to_string());
         }
-        let settings = Settings::default();
-        connection
-            .execute(
-                "INSERT OR IGNORE INTO memory_settings VALUES(1,?1)",
-                [serde_json::to_string(&settings).map_err(|e| e.to_string())?],
-            )
-            .map_err(|e| e.to_string())?;
-        Ok(settings)
+        Ok(Settings::default())
     }
-    pub fn save_settings(&self, mut settings: Settings) -> Result<(), String> {
+    pub fn save_settings(&self, settings: Settings) -> Result<(), String> {
         if settings.hour > 23 || settings.minute > 59 || !(1..=64).contains(&settings.max_batches) {
             return Err("记忆整理时间或批次数无效".into());
         }
-        let old = self.settings()?;
-        if old.hour != settings.hour
-            || old.minute != settings.minute
-            || (!old.nightly_enabled && settings.nightly_enabled)
-        {
-            settings.next_run = next_run(Local::now(), settings.hour, settings.minute);
-            settings.retry_after = None;
-        }
-        let connection = database::open(&self.anchor)?;
-        connection
-            .execute(
-                "UPDATE memory_settings SET payload=?1 WHERE id=1",
-                [serde_json::to_string(&settings).map_err(|e| e.to_string())?],
-            )
-            .map_err(|e| e.to_string())?;
-        Ok(())
+        database::write_transaction(&self.anchor, |transaction| {
+            let mut updated = settings.clone();
+            let old = self.settings_with(transaction)?;
+            if old.hour != updated.hour
+                || old.minute != updated.minute
+                || (!old.nightly_enabled && updated.nightly_enabled)
+            {
+                updated.next_run = next_run(Local::now(), updated.hour, updated.minute);
+                updated.retry_after = None;
+            }
+            transaction
+                .execute(
+                    "INSERT INTO memory_settings(id,payload) VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload",
+                    [serde_json::to_string(&updated).map_err(|e| e.to_string())?],
+                )
+                .map_err(|e| e.to_string())?;
+            Ok(())
+        })
     }
     pub fn list(&self, project: Option<&Path>, limit: usize) -> Result<Vec<Card>, String> {
         let connection = database::open(&self.anchor)?;
@@ -317,11 +312,9 @@ impl Repository {
             return crate::partners::Repository::new(self.anchor.clone())
                 .explicit(partner, draft, project);
         }
-        let mut connection = database::open(&self.anchor)?;
-        let transaction = connection.transaction().map_err(|e| e.to_string())?;
-        let id = put(&transaction, draft, project, source)?;
-        transaction.commit().map_err(|e| e.to_string())?;
-        Ok(id)
+        database::write_transaction(&self.anchor, |transaction| {
+            put(transaction, draft.clone(), project, source.clone())
+        })
     }
     pub fn delete(&self, id: Uuid, project: Option<&Path>) -> Result<(), String> {
         if let Some(partner) = self.partner {
@@ -331,17 +324,15 @@ impl Repository {
             }
         }
         self.read(id, project)?;
-        let mut connection = database::open(&self.anchor)?;
-        let transaction = connection.transaction().map_err(|e| e.to_string())?;
-        for table in ["memory_fts", "memory_grams", "memories"] {
-            transaction
-                .execute(
-                    &format!("DELETE FROM {table} WHERE id=?1"),
-                    [id.to_string()],
-                )
-                .map_err(|e| e.to_string())?;
-        }
-        transaction.commit().map_err(|e| e.to_string())
+        let id_str = id.to_string();
+        database::write_transaction(&self.anchor, |transaction| {
+            for table in ["memory_fts", "memory_grams", "memories"] {
+                transaction
+                    .execute(&format!("DELETE FROM {table} WHERE id=?1"), [&id_str])
+                    .map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        })
     }
     pub fn candidates(
         &self,
@@ -721,60 +712,56 @@ impl Repository {
         now: DateTime<Local>,
         manual: bool,
     ) -> Result<Option<ArchiveRun>, String> {
-        let mut connection = database::open(&self.anchor)?;
-        let transaction = connection
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(|e| e.to_string())?;
-        let mut settings = self.settings_with(&transaction)?;
-        if !manual
-            && (!settings.nightly_enabled
-                || settings.next_run > now
-                || settings.retry_after.is_some_and(|retry| retry > now))
-        {
-            return Ok(None);
-        }
-        transaction.execute("UPDATE memory_archive_jobs SET status='interrupted',error='上次整理中断，已释放过期租约',finished_at=?1 WHERE status='running' AND (lease_until IS NULL OR lease_until<=?1)",[now.with_timezone(&chrono::Utc).to_rfc3339()]).map_err(|e|e.to_string())?;
-        let running: bool = transaction
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM memory_archive_jobs WHERE status='running')",
-                [],
-                |row| row.get(0),
-            )
-            .map_err(|e| e.to_string())?;
-        if running {
-            return Ok(None);
-        }
-        let failures: i64 = transaction.query_row(
-            "SELECT count(*) FROM memory_archive_jobs WHERE scheduled_day=?1 AND status IN ('failed','interrupted')",
-            [settings.next_run.date_naive().to_string()], |row| row.get(0),
-        ).map_err(|e|e.to_string())?;
-        if !manual && failures >= 3 {
-            settings.next_run = next_run(now, settings.hour, settings.minute);
-            settings.retry_after = None;
+        database::write_transaction(&self.anchor, |transaction| {
+            let mut settings = self.settings_with(transaction)?;
+            if !manual
+                && (!settings.nightly_enabled
+                    || settings.next_run > now
+                    || settings.retry_after.is_some_and(|retry| retry > now))
+            {
+                return Ok(None);
+            }
+            transaction.execute("UPDATE memory_archive_jobs SET status='interrupted',error='上次整理中断，已释放过期租约',finished_at=?1 WHERE status='running' AND (lease_until IS NULL OR lease_until<=?1)",[now.with_timezone(&chrono::Utc).to_rfc3339()]).map_err(|e|e.to_string())?;
+            let running: bool = transaction
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM memory_archive_jobs WHERE status='running')",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            if running {
+                return Ok(None);
+            }
+            let failures: i64 = transaction.query_row(
+                "SELECT count(*) FROM memory_archive_jobs WHERE scheduled_day=?1 AND status IN ('failed','interrupted')",
+                [settings.next_run.date_naive().to_string()], |row| row.get(0),
+            ).map_err(|e|e.to_string())?;
+            if !manual && failures >= 3 {
+                settings.next_run = next_run(now, settings.hour, settings.minute);
+                settings.retry_after = None;
+                transaction
+                    .execute(
+                        "INSERT INTO memory_settings(id,payload) VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload",
+                        [serde_json::to_string(&settings).map_err(|e| e.to_string())?],
+                    )
+                    .map_err(|e| e.to_string())?;
+                return Ok(None);
+            }
+            let id = Uuid::new_v4();
+            transaction.execute("INSERT INTO memory_archive_jobs(id,scheduled_day,status,started_at,lease_until) VALUES(?1,?2,'running',?3,?4)",params![id.to_string(),settings.next_run.date_naive().to_string(),now.to_rfc3339(),(now+Duration::minutes(5)).with_timezone(&chrono::Utc).to_rfc3339()]).map_err(|e|e.to_string())?;
+            settings.retry_after = Some(now + Duration::minutes(10));
             transaction
                 .execute(
-                    "UPDATE memory_settings SET payload=?1 WHERE id=1",
+                    "INSERT INTO memory_settings(id,payload) VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload",
                     [serde_json::to_string(&settings).map_err(|e| e.to_string())?],
                 )
                 .map_err(|e| e.to_string())?;
-            transaction.commit().map_err(|e| e.to_string())?;
-            return Ok(None);
-        }
-        let id = Uuid::new_v4();
-        transaction.execute("INSERT INTO memory_archive_jobs(id,scheduled_day,status,started_at,lease_until) VALUES(?1,?2,'running',?3,?4)",params![id.to_string(),settings.next_run.date_naive().to_string(),now.to_rfc3339(),(now+Duration::minutes(5)).with_timezone(&chrono::Utc).to_rfc3339()]).map_err(|e|e.to_string())?;
-        settings.retry_after = Some(now + Duration::minutes(10));
-        transaction
-            .execute(
-                "UPDATE memory_settings SET payload=?1 WHERE id=1",
-                [serde_json::to_string(&settings).map_err(|e| e.to_string())?],
-            )
-            .map_err(|e| e.to_string())?;
-        transaction.commit().map_err(|e| e.to_string())?;
-        Ok(Some(ArchiveRun {
-            id,
-            cutoff: now,
-            manual,
-        }))
+            Ok(Some(ArchiveRun {
+                id,
+                cutoff: now,
+                manual,
+            }))
+        })
     }
     fn batch(&self, run: &ArchiveRun) -> Result<Option<Batch>, String> {
         let connection = database::open(&self.anchor)?;
@@ -872,23 +859,31 @@ impl Repository {
             }
             // Empty/notice-only intervals have no durable facts to extract.
             if end.ordinal > ordinal {
-                connection.execute("INSERT INTO memory_cursors VALUES(?1,?2,?3) ON CONFLICT(session_id) DO UPDATE SET message_count=excluded.message_count,byte_offset=excluded.byte_offset",params![session,end.ordinal as i64,end.byte_offset as i64]).map_err(|e|e.to_string())?;
+                database::write(&self.anchor, |writer| {
+                    writer
+                        .execute(
+                            "INSERT INTO memory_cursors VALUES(?1,?2,?3) ON CONFLICT(session_id) DO UPDATE SET message_count=excluded.message_count,byte_offset=excluded.byte_offset",
+                            params![&session, end.ordinal as i64, end.byte_offset as i64],
+                        )
+                        .map_err(|e| e.to_string())?;
+                    Ok(())
+                })?;
             }
         }
         Ok(None)
     }
     fn heartbeat(&self, run: &ArchiveRun) -> Result<(), String> {
-        let connection = database::open(&self.anchor)?;
-        let updated = connection
-            .execute(
-                "UPDATE memory_archive_jobs SET lease_until=?1 WHERE id=?2 AND status='running' AND lease_until>?3",
-                params![
-                    (chrono::Utc::now() + Duration::minutes(5)).to_rfc3339(),
-                    run.id.to_string(),
-                    chrono::Utc::now().to_rfc3339()
-                ],
-            )
-            .map_err(|e| e.to_string())?;
+        let lease_until = (chrono::Utc::now() + Duration::minutes(5)).to_rfc3339();
+        let now = chrono::Utc::now().to_rfc3339();
+        let run_id = run.id.to_string();
+        let updated = database::write(&self.anchor, |connection| {
+            connection
+                .execute(
+                    "UPDATE memory_archive_jobs SET lease_until=?1 WHERE id=?2 AND status='running' AND lease_until>?3",
+                    params![&lease_until, &run_id, &now],
+                )
+                .map_err(|e| e.to_string())
+        })?;
         if updated != 1 {
             return Err("归档租约已失效".into());
         }
@@ -900,66 +895,88 @@ impl Repository {
         batch: &Batch,
         drafts: Vec<Draft>,
     ) -> Result<usize, String> {
-        let mut connection = database::open(&self.anchor)?;
-        let transaction = connection
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(|e| e.to_string())?;
-        let valid:bool=transaction.query_row("SELECT EXISTS(SELECT 1 FROM memory_archive_jobs WHERE id=?1 AND status='running' AND lease_until>?2)",params![run.id.to_string(),chrono::Utc::now().to_rfc3339()],|row|row.get(0)).map_err(|e|e.to_string())?;
-        if !valid {
-            return Err("归档租约已失效，未提交记忆或游标".into());
-        }
-        let mut saved = 0;
-        for draft in drafts.into_iter().take(12) {
-            if draft.evidence.is_empty()
-                || !draft.evidence.iter().all(|index| {
-                    batch
-                        .fragments
-                        .iter()
-                        .any(|fragment| fragment.ordinal == *index)
-                })
-            {
-                return Err("整理结果缺少有效来源消息，未推进归档进度".into());
-            }
-            let global = draft.global
-                && draft.kind == "preference"
-                && draft.evidence.iter().any(|index| {
-                    batch
-                        .fragments
-                        .iter()
-                        .any(|fragment| fragment.ordinal == *index && fragment.role == "User")
-                });
-            let source = json!({"type":"nightly_archive","job_id":run.id,"session_id":batch.session,"evidence":draft.evidence,"processed_until":batch.end});
-            put(
-                &transaction,
-                draft,
-                if global { None } else { Some(&batch.project) },
-                source,
-            )?;
-            saved += 1;
-        }
-        transaction.execute("INSERT INTO memory_cursors VALUES(?1,?2,?3) ON CONFLICT(session_id) DO UPDATE SET message_count=excluded.message_count,byte_offset=excluded.byte_offset",params![batch.session.to_string(),batch.end.ordinal as i64,batch.end.byte_offset as i64]).map_err(|e|e.to_string())?;
-        transaction.commit().map_err(|e| e.to_string())?;
-        Ok(saved)
-    }
-    pub fn finish_archive(&self, run: &ArchiveRun, error: Option<&str>) -> Result<(), String> {
-        let mut connection = database::open(&self.anchor)?;
-        let transaction = connection.transaction().map_err(|e| e.to_string())?;
-        let updated = transaction.execute("UPDATE memory_archive_jobs SET status=?1,finished_at=?2,error=?3 WHERE id=?4 AND status='running'",params![if error.is_some(){"failed"}else{"complete"},Local::now().to_rfc3339(),error,run.id.to_string()]).map_err(|e|e.to_string())?;
-        if updated != 1 {
-            return Err("归档任务已被替代，未修改后续调度时间".into());
-        }
-        if error.is_none() {
-            let mut settings = self.settings_with(&transaction)?;
-            settings.next_run = next_run(Local::now(), settings.hour, settings.minute);
-            settings.retry_after = None;
-            transaction
-                .execute(
-                    "UPDATE memory_settings SET payload=?1 WHERE id=1",
-                    [serde_json::to_string(&settings).map_err(|e| e.to_string())?],
+        database::write_transaction(&self.anchor, |transaction| {
+            let valid: bool = transaction
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM memory_archive_jobs WHERE id=?1 AND status='running' AND lease_until>?2)",
+                    params![run.id.to_string(), chrono::Utc::now().to_rfc3339()],
+                    |row| row.get(0),
                 )
                 .map_err(|e| e.to_string())?;
-        }
-        transaction.commit().map_err(|e| e.to_string())
+            if !valid {
+                return Err("归档租约已失效，未提交记忆或游标".into());
+            }
+            let mut saved = 0;
+            for draft in drafts.iter().take(12).cloned() {
+                if draft.evidence.is_empty()
+                    || !draft.evidence.iter().all(|index| {
+                        batch
+                            .fragments
+                            .iter()
+                            .any(|fragment| fragment.ordinal == *index)
+                    })
+                {
+                    return Err("整理结果缺少有效来源消息，未推进归档进度".into());
+                }
+                let global = draft.global
+                    && draft.kind == "preference"
+                    && draft.evidence.iter().any(|index| {
+                        batch
+                            .fragments
+                            .iter()
+                            .any(|fragment| fragment.ordinal == *index && fragment.role == "User")
+                    });
+                let source = json!({"type":"nightly_archive","job_id":run.id,"session_id":batch.session,"evidence":draft.evidence,"processed_until":batch.end});
+                put(
+                    transaction,
+                    draft,
+                    if global { None } else { Some(&batch.project) },
+                    source,
+                )?;
+                saved += 1;
+            }
+            transaction
+                .execute(
+                    "INSERT INTO memory_cursors VALUES(?1,?2,?3) ON CONFLICT(session_id) DO UPDATE SET message_count=excluded.message_count,byte_offset=excluded.byte_offset",
+                    params![
+                        batch.session.to_string(),
+                        batch.end.ordinal as i64,
+                        batch.end.byte_offset as i64
+                    ],
+                )
+                .map_err(|e| e.to_string())?;
+            Ok(saved)
+        })
+    }
+    pub fn finish_archive(&self, run: &ArchiveRun, error: Option<&str>) -> Result<(), String> {
+        database::write_transaction(&self.anchor, |transaction| {
+            let updated = transaction
+                .execute(
+                    "UPDATE memory_archive_jobs SET status=?1,finished_at=?2,error=?3 WHERE id=?4 AND status='running'",
+                    params![
+                        if error.is_some() { "failed" } else { "complete" },
+                        Local::now().to_rfc3339(),
+                        error,
+                        run.id.to_string()
+                    ],
+                )
+                .map_err(|e| e.to_string())?;
+            if updated != 1 {
+                return Err("归档任务已被替代，未修改后续调度时间".into());
+            }
+            if error.is_none() {
+                let mut settings = self.settings_with(transaction)?;
+                settings.next_run = next_run(Local::now(), settings.hour, settings.minute);
+                settings.retry_after = None;
+                transaction
+                    .execute(
+                        "INSERT INTO memory_settings(id,payload) VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload",
+                        [serde_json::to_string(&settings).map_err(|e| e.to_string())?],
+                    )
+                    .map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        })
     }
     pub fn last_archive(&self) -> Result<String, String> {
         let connection = database::open(&self.anchor)?;

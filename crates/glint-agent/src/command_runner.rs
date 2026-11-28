@@ -287,6 +287,7 @@ fn prune(anchor: &Path, current: uuid::Uuid) {
         })
         .map(|m| m.len())
         .sum::<u64>();
+    let mut removed_ids = Vec::new();
     for (index, (_, id, path)) in completed.into_iter().enumerate() {
         let size = ["stdout.log", "stderr.log"]
             .iter()
@@ -296,10 +297,13 @@ fn prune(anchor: &Path, current: uuid::Uuid) {
         bytes += size;
         if index >= 127 || bytes > 512 * 1024 * 1024 {
             if std::fs::remove_dir_all(path).is_ok() {
-                let _ = database::remove_command_run(anchor, id);
+                removed_ids.push(id);
                 registry().lock().unwrap().remove(&id);
             }
         }
+    }
+    if !removed_ids.is_empty() {
+        let _ = database::remove_command_runs(anchor, &removed_ids);
     }
 }
 fn snapshot(run: &Run) -> ResultData {

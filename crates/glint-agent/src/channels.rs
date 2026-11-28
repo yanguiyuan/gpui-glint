@@ -54,9 +54,9 @@ impl Repository {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
         let db = Connection::open(&self.0).map_err(|e| e.to_string())?;
-        db.busy_timeout(std::time::Duration::from_secs(5))
+        db.busy_timeout(std::time::Duration::from_secs(15))
             .map_err(|e| e.to_string())?;
-        db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL;
+        db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;
             CREATE TABLE IF NOT EXISTS applications(id TEXT PRIMARY KEY,payload TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS application_secrets(app TEXT PRIMARY KEY REFERENCES applications(id) ON DELETE CASCADE,secret TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS user_grants(app TEXT PRIMARY KEY,company TEXT NOT NULL,sender TEXT NOT NULL,payload TEXT NOT NULL);
@@ -411,7 +411,9 @@ impl Repository {
     }
     fn sent(&self, id: i64, result: Result<(), String>) -> Result<(), String> {
         let mut db = self.open()?;
-        let tx = db.transaction().map_err(|e| e.to_string())?;
+        let tx = db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
         let success = result.is_ok();
         tx.execute(
             "UPDATE outbox SET state=?2,error=?3 WHERE id=?1",

@@ -2,7 +2,12 @@
 //! has been parsed and validated; original files remain untouched.
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, OnceLock},
+    time::{Duration, Instant},
+};
 
 pub fn path(anchor: &Path) -> PathBuf {
     anchor
@@ -10,17 +15,67 @@ pub fn path(anchor: &Path) -> PathBuf {
         .unwrap_or_else(|| Path::new("."))
         .join("glint-agent.sqlite3")
 }
-pub fn open(anchor: &Path) -> Result<Connection, String> {
-    let path = path(anchor);
-    if let Some(parent) = path.parent() {
+
+fn lock_key(db_path: &Path) -> PathBuf {
+    let parent = db_path
+        .parent()
+        .and_then(|dir| dir.canonicalize().ok())
+        .or_else(|| db_path.parent().map(Path::to_path_buf));
+    match (parent, db_path.file_name()) {
+        (Some(dir), Some(name)) => dir.join(name),
+        _ => db_path.to_path_buf(),
+    }
+}
+
+fn write_mutex(db_path: &Path) -> Arc<Mutex<()>> {
+    static WRITE_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+    let key = lock_key(db_path);
+    let locks = WRITE_LOCKS.get_or_init(Default::default);
+    let mut map = locks.lock().unwrap_or_else(|e| e.into_inner());
+    map.entry(key)
+        .or_insert_with(|| Arc::new(Mutex::new(())))
+        .clone()
+}
+
+fn is_lock_error(error: &rusqlite::Error) -> bool {
+    matches!(
+        error.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+    )
+}
+
+pub(crate) fn is_lock_error_message(message: &str) -> bool {
+    message.contains("database is locked")
+        || message.contains("database table is locked")
+        || message.contains("database schema is locked")
+}
+
+fn retry_on_lock<T>(mut f: impl FnMut() -> Result<T, String>) -> Result<T, String> {
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let mut backoff = Duration::from_millis(10);
+    loop {
+        match f() {
+            Ok(value) => return Ok(value),
+            Err(error) if is_lock_error_message(&error) && Instant::now() < deadline => {
+                std::thread::sleep(backoff);
+                backoff = (backoff * 2).min(Duration::from_millis(150));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+fn open_raw(anchor: &Path) -> Result<(PathBuf, Connection), String> {
+    let db_path = path(anchor);
+    if let Some(parent) = db_path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    let connection = Connection::open(path).map_err(|e| e.to_string())?;
+    let connection = Connection::open(&db_path).map_err(|e| e.to_string())?;
     connection
-        .busy_timeout(std::time::Duration::from_secs(5))
+        .busy_timeout(Duration::from_secs(15))
         .map_err(|e| e.to_string())?;
     connection
-        .execute_batch("PRAGMA foreign_keys=ON;")
+        .execute_batch("PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL;")
         .map_err(|e| e.to_string())?;
     let journal: String = connection
         .pragma_query_value(None, "journal_mode", |row| row.get(0))
@@ -28,24 +83,21 @@ pub fn open(anchor: &Path) -> Result<Connection, String> {
     if !journal.eq_ignore_ascii_case("wal") {
         // Simultaneous first opens may race while switching journal modes.
         // SQLite can report BUSY here without invoking the busy handler.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(15);
         loop {
             match connection.execute_batch("PRAGMA journal_mode=WAL;") {
                 Ok(()) => break,
-                Err(error)
-                    if matches!(
-                        error.sqlite_error_code(),
-                        Some(
-                            rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
-                        )
-                    ) && std::time::Instant::now() < deadline =>
-                {
-                    std::thread::sleep(std::time::Duration::from_millis(10));
+                Err(error) if is_lock_error(&error) && Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(10));
                 }
                 Err(error) => return Err(format!("无法启用 SQLite WAL：{error}")),
             }
         }
     }
+    Ok((db_path, connection))
+}
+
+fn ensure_schema_inner(connection: &Connection) -> Result<(), String> {
     let version: u32 = connection
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .map_err(|e| e.to_string())?;
@@ -96,17 +148,96 @@ PRAGMA user_version=2;"#).map_err(|e| e.to_string())?;
             PRAGMA user_version=4;
             COMMIT;").map_err(|e| e.to_string())?;
     }
-    Ok(connection)
+    Ok(())
 }
+
+fn ensure_schema(connection: &Connection) -> Result<(), String> {
+    let result = ensure_schema_inner(connection);
+    if result.is_err() && !connection.is_autocommit() {
+        let _ = connection.execute_batch("ROLLBACK;");
+    }
+    result
+}
+
+pub fn open(anchor: &Path) -> Result<Connection, String> {
+    retry_on_lock(|| {
+        let (db_path, connection) = open_raw(anchor)?;
+        let version: u32 = connection
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .map_err(|e| e.to_string())?;
+        if version > 4 {
+            return Err("数据库版本高于当前应用，请使用较新版本打开".into());
+        }
+        if version < 4 {
+            let mutex = write_mutex(&db_path);
+            let _guard = mutex.lock().unwrap_or_else(|e| e.into_inner());
+            ensure_schema(&connection)?;
+        }
+        Ok(connection)
+    })
+}
+
+/// Serialize in-process SQLite writes per database file and retry transient lock contention.
+pub fn write<T>(
+    anchor: &Path,
+    mut f: impl FnMut(&mut Connection) -> Result<T, String>,
+) -> Result<T, String> {
+    let db_path = path(anchor);
+    let mutex = write_mutex(&db_path);
+    let _guard = mutex.lock().unwrap_or_else(|e| e.into_inner());
+    retry_on_lock(|| {
+        let (_, mut connection) = open_raw(anchor)?;
+        ensure_schema(&connection)?;
+        f(&mut connection)
+    })
+}
+
+/// Serialize an `IMMEDIATE` write transaction per database file and retry transient lock contention.
+pub fn write_transaction<T>(
+    anchor: &Path,
+    mut f: impl FnMut(&rusqlite::Transaction<'_>) -> Result<T, String>,
+) -> Result<T, String> {
+    let db_path = path(anchor);
+    let mutex = write_mutex(&db_path);
+    let _guard = mutex.lock().unwrap_or_else(|e| e.into_inner());
+    retry_on_lock(|| {
+        let (_, mut connection) = open_raw(anchor)?;
+        ensure_schema(&connection)?;
+        let transaction = connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
+        let value = f(&transaction)?;
+        transaction.commit().map_err(|e| e.to_string())?;
+        Ok(value)
+    })
+}
+
+pub(crate) fn table_exists(connection: &Connection, name: &str) -> Result<bool, String> {
+    connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+            [name],
+            |row| row.get(0),
+        )
+        .map_err(|e| e.to_string())
+}
+
 // Kept separate from provider JSON so generic config views/exports omit keys.
-fn credential_connection(anchor: &Path) -> Result<Connection, String> {
-    let connection = open(anchor)?;
-    connection.execute_batch("CREATE TABLE IF NOT EXISTS provider_secrets(credential_id TEXT PRIMARY KEY, secret TEXT NOT NULL);")
-        .map_err(|_| "无法打开 API Key 存储表".to_owned())?;
-    Ok(connection)
+fn ensure_provider_secrets_table(connection: &Connection) -> Result<(), String> {
+    connection
+        .execute_batch(
+            "CREATE TABLE IF NOT EXISTS provider_secrets(credential_id TEXT PRIMARY KEY, secret TEXT NOT NULL);",
+        )
+        .map_err(|_| "无法打开 API Key 存储表".to_owned())
 }
+
 pub fn provider_secret(anchor: &Path, id: uuid::Uuid) -> Result<Option<String>, String> {
-    credential_connection(anchor)?
+    let connection = open(anchor)?;
+    if !table_exists(&connection, "provider_secrets").map_err(|_| "无法从 SQLite 读取 API Key")?
+    {
+        return Ok(None);
+    }
+    connection
         .query_row(
             "SELECT secret FROM provider_secrets WHERE credential_id=?1",
             [id.to_string()],
@@ -115,19 +246,33 @@ pub fn provider_secret(anchor: &Path, id: uuid::Uuid) -> Result<Option<String>, 
         .optional()
         .map_err(|_| "无法从 SQLite 读取 API Key".into())
 }
+
 pub fn save_provider_secret(anchor: &Path, id: uuid::Uuid, secret: &str) -> Result<(), String> {
-    credential_connection(anchor)?.execute("INSERT INTO provider_secrets VALUES(?1,?2) ON CONFLICT(credential_id) DO UPDATE SET secret=excluded.secret", params![id.to_string(),secret])
-        .map_err(|_| "无法保存 API Key 到 SQLite".to_owned())?;
-    Ok(())
+    let key = id.to_string();
+    write(anchor, |connection| {
+        ensure_provider_secrets_table(connection)?;
+        connection
+            .execute(
+                "INSERT INTO provider_secrets VALUES(?1,?2) ON CONFLICT(credential_id) DO UPDATE SET secret=excluded.secret",
+                params![key, secret],
+            )
+            .map_err(|_| "无法保存 API Key 到 SQLite".to_owned())?;
+        Ok(())
+    })
 }
+
 pub fn remove_provider_secret(anchor: &Path, id: uuid::Uuid) -> Result<(), String> {
-    credential_connection(anchor)?
-        .execute(
-            "DELETE FROM provider_secrets WHERE credential_id=?1",
-            [id.to_string()],
-        )
-        .map_err(|_| "无法清除 SQLite 中的 API Key".to_owned())?;
-    Ok(())
+    let key = id.to_string();
+    write(anchor, |connection| {
+        ensure_provider_secrets_table(connection)?;
+        connection
+            .execute(
+                "DELETE FROM provider_secrets WHERE credential_id=?1",
+                [&key],
+            )
+            .map_err(|_| "无法清除 SQLite 中的 API Key".to_owned())?;
+        Ok(())
+    })
 }
 
 fn meta(connection: &Connection, key: &str) -> Result<Option<Value>, String> {
@@ -141,9 +286,17 @@ fn meta(connection: &Connection, key: &str) -> Result<Option<Value>, String> {
         .map(|value| serde_json::from_str(&value).map_err(|e| e.to_string()))
         .transpose()
 }
-fn set_meta(connection: &Connection, key: &str, value: &Value) -> Result<(), String> {
-    connection.execute("INSERT INTO app_meta(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value!=excluded.value", params![key,value.to_string()]).map_err(|e| e.to_string())?;
+fn set_meta_raw(connection: &Connection, key: &str, value: &str) -> Result<(), String> {
+    connection
+        .execute(
+            "INSERT INTO app_meta(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value!=excluded.value",
+            params![key, value],
+        )
+        .map_err(|e| e.to_string())?;
     Ok(())
+}
+fn set_meta(connection: &Connection, key: &str, value: &Value) -> Result<(), String> {
+    set_meta_raw(connection, key, &value.to_string())
 }
 fn strings(connection: &Connection, sql: &str) -> Result<Vec<String>, String> {
     let mut stmt = connection.prepare(sql).map_err(|e| e.to_string())?;
@@ -217,55 +370,138 @@ pub fn load_history(anchor: &Path) -> Result<Option<Value>, String> {
     history["sessions"] = json!(sessions);
     Ok(Some(history))
 }
-/// Update navigation and drafts without touching historical message payloads.
-fn save_session_row(
-    transaction: &rusqlite::Transaction<'_>,
+struct PreparedMessage {
+    role: String,
+    text: String,
+    time: String,
+    payload: String,
+}
+
+struct PreparedSession {
+    id: String,
+    ordinal: i64,
+    project: Option<String>,
+    title: String,
+    updated: String,
+    draft: String,
+    partner_id: Option<String>,
+    payload: Value,
+    payload_json: String,
+    messages: Vec<PreparedMessage>,
+    partner_events: Vec<crate::partners::CapturedEvent>,
+}
+
+fn prepare_session(
     ordinal: usize,
     session: &crate::model::Session,
-    partner_ids: &std::collections::HashSet<String>,
-) -> Result<(), String> {
-    let session = if session
-        .partner_id
-        .is_some_and(|id| !partner_ids.contains(&id.to_string()))
-    {
-        let mut copy = session.clone();
-        copy.partner_id = None;
-        copy.partner_goal = None;
-        std::borrow::Cow::Owned(copy)
-    } else {
-        std::borrow::Cow::Borrowed(session)
-    };
-    let session = &*session;
+) -> Result<PreparedSession, String> {
     let id = session.id.to_string();
     let mut payload = serde_json::to_value(session).map_err(|e| e.to_string())?;
     let map = payload.as_object_mut().unwrap();
     for key in ["id", "project", "title", "updated", "draft", "messages"] {
         map.remove(key);
     }
-    transaction.execute("INSERT INTO sessions VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(id) DO UPDATE SET ordinal=excluded.ordinal,project=excluded.project,title=excluded.title,updated=excluded.updated,draft=excluded.draft,payload=excluded.payload WHERE ordinal!=excluded.ordinal OR project IS NOT excluded.project OR title!=excluded.title OR updated!=excluded.updated OR draft!=excluded.draft OR payload!=excluded.payload",params![id,ordinal as i64,session.project.as_ref().map(|path|path.to_string_lossy().into_owned()),session.title,session.updated.to_rfc3339(),session.draft,payload.to_string()]).map_err(|e|e.to_string())?;
-    for (index, message) in session.messages.iter().enumerate() {
-        let mut payload = serde_json::to_value(message).map_err(|e| e.to_string())?;
-        let role = payload["role"].as_str().unwrap_or("Notice").to_owned();
-        let map = payload.as_object_mut().unwrap();
+    let payload_json = payload.to_string();
+    let mut messages = Vec::with_capacity(session.messages.len());
+    for message in &session.messages {
+        let mut msg_payload = serde_json::to_value(message).map_err(|e| e.to_string())?;
+        let role = msg_payload["role"].as_str().unwrap_or("Notice").to_owned();
+        let map = msg_payload.as_object_mut().unwrap();
         for key in ["role", "text", "time"] {
             map.remove(key);
         }
-        transaction.execute("INSERT INTO messages VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(session_id,ordinal) DO UPDATE SET role=excluded.role,text=excluded.text,time=excluded.time,payload=excluded.payload WHERE role!=excluded.role OR text!=excluded.text OR time!=excluded.time OR payload!=excluded.payload",params![id,index as i64,role,message.text,message.time.to_rfc3339(),payload.to_string()]).map_err(|e|e.to_string())?;
+        messages.push(PreparedMessage {
+            role,
+            text: message.text.clone(),
+            time: message.time.to_rfc3339(),
+            payload: msg_payload.to_string(),
+        });
     }
-    crate::partners::capture(transaction, session)?;
-    transaction
-        .execute(
-            "DELETE FROM messages WHERE session_id=?1 AND ordinal>=?2",
-            params![id, session.messages.len() as i64],
-        )
+    Ok(PreparedSession {
+        id,
+        ordinal: ordinal as i64,
+        project: session
+            .project
+            .as_ref()
+            .map(|path| path.to_string_lossy().into_owned()),
+        title: session.title.clone(),
+        updated: session.updated.to_rfc3339(),
+        draft: session.draft.clone(),
+        partner_id: session.partner_id.map(|id| id.to_string()),
+        payload,
+        payload_json,
+        messages,
+        partner_events: crate::partners::prepare_capture(session),
+    })
+}
+
+/// Update navigation and drafts without touching historical message payloads.
+fn save_prepared_session(
+    transaction: &rusqlite::Transaction<'_>,
+    prepared: &PreparedSession,
+    partner_ids: &HashSet<String>,
+) -> Result<(), String> {
+    let patched_payload = if prepared
+        .partner_id
+        .as_ref()
+        .is_some_and(|pid| !partner_ids.contains(pid))
+    {
+        let mut copy = prepared.payload.clone();
+        copy["partner_id"] = Value::Null;
+        copy["partner_goal"] = Value::Null;
+        Some(copy.to_string())
+    } else {
+        None
+    };
+    let payload_json = patched_payload.as_deref().unwrap_or(&prepared.payload_json);
+    {
+        let mut stmt = transaction
+            .prepare_cached("INSERT INTO sessions VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(id) DO UPDATE SET ordinal=excluded.ordinal,project=excluded.project,title=excluded.title,updated=excluded.updated,draft=excluded.draft,payload=excluded.payload WHERE ordinal!=excluded.ordinal OR project IS NOT excluded.project OR title!=excluded.title OR updated!=excluded.updated OR draft!=excluded.draft OR payload!=excluded.payload")
+            .map_err(|e| e.to_string())?;
+        stmt.execute(params![
+            prepared.id,
+            prepared.ordinal,
+            prepared.project,
+            prepared.title,
+            prepared.updated,
+            prepared.draft,
+            payload_json
+        ])
         .map_err(|e| e.to_string())?;
+    }
+    {
+        let mut msg_stmt = transaction
+            .prepare_cached("INSERT INTO messages VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(session_id,ordinal) DO UPDATE SET role=excluded.role,text=excluded.text,time=excluded.time,payload=excluded.payload WHERE role!=excluded.role OR text!=excluded.text OR time!=excluded.time OR payload!=excluded.payload")
+            .map_err(|e| e.to_string())?;
+        for (index, message) in prepared.messages.iter().enumerate() {
+            msg_stmt
+                .execute(params![
+                    prepared.id,
+                    index as i64,
+                    message.role,
+                    message.text,
+                    message.time,
+                    message.payload
+                ])
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    crate::partners::write_captured(transaction, &prepared.partner_events, partner_ids)?;
+    {
+        let mut del_stmt = transaction
+            .prepare_cached("DELETE FROM messages WHERE session_id=?1 AND ordinal>=?2")
+            .map_err(|e| e.to_string())?;
+        del_stmt
+            .execute(params![prepared.id, prepared.messages.len() as i64])
+            .map_err(|e| e.to_string())?;
+    }
     Ok(())
 }
 
 fn apply_ui_state(
     transaction: &rusqlite::Transaction<'_>,
     drafts: &[(uuid::Uuid, String)],
-    draft_attachments: Vec<(uuid::Uuid, String, String)>,
+    draft_attachments: &[(uuid::Uuid, String, String)],
     navigation: Option<(uuid::Uuid, Option<uuid::Uuid>)>,
     access_mode: Option<crate::tools::AccessMode>,
 ) -> Result<(), String> {
@@ -338,10 +574,15 @@ pub fn save_ui_state(
             ))
         })
         .collect::<Result<Vec<_>, String>>()?;
-    let mut connection = open(anchor)?;
-    let transaction = connection.transaction().map_err(|e| e.to_string())?;
-    apply_ui_state(&transaction, drafts, draft_attachments, navigation, access_mode)?;
-    transaction.commit().map_err(|e| e.to_string())
+    write_transaction(anchor, |transaction| {
+        apply_ui_state(
+            transaction,
+            drafts,
+            &draft_attachments,
+            navigation,
+            access_mode,
+        )
+    })
 }
 
 pub fn save_dirty_sessions(
@@ -365,79 +606,109 @@ pub fn save_dirty_sessions(
             ))
         })
         .collect::<Result<Vec<_>, String>>()?;
-    let mut connection = open(anchor)?;
-    let transaction = connection
-        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-        .map_err(|e| e.to_string())?;
-    if meta(&transaction, "history")?.is_none() {
-        return Err("会话尚未保存，需要重试完整保存".into());
-    }
-    let partner_ids: std::collections::HashSet<String> =
-        strings(&transaction, "SELECT id FROM partners")?
+    let prepared_sessions: Vec<_> = dirty_sessions
+        .iter()
+        .map(|(ordinal, session)| prepare_session(*ordinal, session))
+        .collect::<Result<_, _>>()?;
+    let order_ids: Vec<String> = session_order.iter().map(ToString::to_string).collect();
+    write_transaction(anchor, |transaction| {
+        if meta(transaction, "history")?.is_none() {
+            return Err("会话尚未保存，需要重试完整保存".into());
+        }
+        let partner_ids: HashSet<String> = strings(transaction, "SELECT id FROM partners")?
             .into_iter()
             .collect();
-    for (ordinal, id) in session_order.iter().enumerate() {
-        transaction
-            .execute(
-                "UPDATE sessions SET ordinal=?2 WHERE id=?1 AND ordinal!=?2",
-                params![id.to_string(), ordinal as i64],
-            )
-            .map_err(|e| e.to_string())?;
-    }
-    for (ordinal, session) in dirty_sessions {
-        save_session_row(&transaction, *ordinal, session, &partner_ids)?;
-    }
-    apply_ui_state(&transaction, drafts, draft_attachments, navigation, access_mode)?;
-    transaction.commit().map_err(|e| e.to_string())
+        {
+            let mut order_stmt = transaction
+                .prepare_cached("UPDATE sessions SET ordinal=?2 WHERE id=?1 AND ordinal!=?2")
+                .map_err(|e| e.to_string())?;
+            for (ordinal, id) in order_ids.iter().enumerate() {
+                order_stmt
+                    .execute(params![id, ordinal as i64])
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        for prepared in &prepared_sessions {
+            save_prepared_session(transaction, prepared, &partner_ids)?;
+        }
+        apply_ui_state(
+            transaction,
+            drafts,
+            &draft_attachments,
+            navigation,
+            access_mode,
+        )
+    })
 }
 
 pub fn save_history(anchor: &Path, history: &crate::model::History) -> Result<(), String> {
-    let mut connection = open(anchor)?;
-    let transaction = connection
-        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-        .map_err(|e| e.to_string())?;
-    transaction.execute_batch("CREATE TEMP TABLE keep_sessions(id TEXT PRIMARY KEY); CREATE TEMP TABLE keep_projects(path TEXT PRIMARY KEY);").map_err(|e|e.to_string())?;
-    for (ordinal, project) in history.projects.iter().enumerate() {
-        let path = project.to_string_lossy();
+    let projects: Vec<String> = history
+        .projects
+        .iter()
+        .map(|project| project.to_string_lossy().into_owned())
+        .collect();
+    let prepared_sessions: Vec<_> = history
+        .sessions
+        .iter()
+        .enumerate()
+        .map(|(ordinal, session)| prepare_session(ordinal, session))
+        .collect::<Result<_, _>>()?;
+    let mut base_state = serde_json::to_value(history).map_err(|e| e.to_string())?;
+    base_state.as_object_mut().unwrap().remove("sessions");
+    base_state.as_object_mut().unwrap().remove("projects");
+    write_transaction(anchor, |transaction| {
         transaction
-            .execute("INSERT INTO keep_projects VALUES(?1)", [path.as_ref()])
+            .execute_batch("CREATE TEMP TABLE keep_sessions(id TEXT PRIMARY KEY); CREATE TEMP TABLE keep_projects(path TEXT PRIMARY KEY);")
             .map_err(|e| e.to_string())?;
-        transaction.execute("INSERT INTO projects(path,ordinal) VALUES(?1,?2) ON CONFLICT(path) DO UPDATE SET ordinal=excluded.ordinal WHERE ordinal!=excluded.ordinal",params![path.as_ref(),ordinal as i64]).map_err(|e|e.to_string())?;
-    }
-    transaction
-        .execute(
-            "DELETE FROM projects WHERE path NOT IN(SELECT path FROM keep_projects)",
-            [],
-        )
-        .map_err(|e| e.to_string())?;
-    let partner_ids: std::collections::HashSet<String> =
-        strings(&transaction, "SELECT id FROM partners")?
+        {
+            let mut keep_stmt = transaction
+                .prepare_cached("INSERT INTO keep_projects VALUES(?1)")
+                .map_err(|e| e.to_string())?;
+            let mut upsert_stmt = transaction
+                .prepare_cached("INSERT INTO projects(path,ordinal) VALUES(?1,?2) ON CONFLICT(path) DO UPDATE SET ordinal=excluded.ordinal WHERE ordinal!=excluded.ordinal")
+                .map_err(|e| e.to_string())?;
+            for (ordinal, path) in projects.iter().enumerate() {
+                keep_stmt.execute([path]).map_err(|e| e.to_string())?;
+                upsert_stmt
+                    .execute(params![path, ordinal as i64])
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        transaction
+            .execute(
+                "DELETE FROM projects WHERE path NOT IN(SELECT path FROM keep_projects)",
+                [],
+            )
+            .map_err(|e| e.to_string())?;
+        let partner_ids: HashSet<String> = strings(transaction, "SELECT id FROM partners")?
             .into_iter()
             .collect();
-    for (ordinal, session) in history.sessions.iter().enumerate() {
-        let id = session.id.to_string();
+        {
+            let mut keep_stmt = transaction
+                .prepare_cached("INSERT INTO keep_sessions VALUES(?1)")
+                .map_err(|e| e.to_string())?;
+            for prepared in &prepared_sessions {
+                keep_stmt
+                    .execute([&prepared.id])
+                    .map_err(|e| e.to_string())?;
+                save_prepared_session(transaction, prepared, &partner_ids)?;
+            }
+        }
         transaction
-            .execute("INSERT INTO keep_sessions VALUES(?1)", [&id])
+            .execute(
+                "DELETE FROM sessions WHERE id NOT IN(SELECT id FROM keep_sessions)",
+                [],
+            )
             .map_err(|e| e.to_string())?;
-        save_session_row(&transaction, ordinal, session, &partner_ids)?;
-    }
-    transaction
-        .execute(
-            "DELETE FROM sessions WHERE id NOT IN(SELECT id FROM keep_sessions)",
-            [],
-        )
-        .map_err(|e| e.to_string())?;
-    let mut state = serde_json::to_value(history).map_err(|e| e.to_string())?;
-    if history
-        .preferred_partner
-        .is_some_and(|id| !partner_ids.contains(&id.to_string()))
-    {
-        state["preferred_partner"] = Value::Null;
-    }
-    state.as_object_mut().unwrap().remove("sessions");
-    state.as_object_mut().unwrap().remove("projects");
-    set_meta(&transaction, "history", &state)?;
-    transaction.commit().map_err(|e| e.to_string())
+        let mut state = base_state.clone();
+        if history
+            .preferred_partner
+            .is_some_and(|id| !partner_ids.contains(&id.to_string()))
+        {
+            state["preferred_partner"] = Value::Null;
+        }
+        set_meta(transaction, "history", &state)
+    })
 }
 pub fn load_catalog(anchor: &Path) -> Result<Option<Value>, String> {
     let mut database = open(anchor)?;
@@ -460,29 +731,33 @@ pub fn save_catalog(
     anchor: &Path,
     catalog: &crate::provider_catalog::ProviderCatalog,
 ) -> Result<(), String> {
-    let mut connection = open(anchor)?;
-    let transaction = connection.transaction().map_err(|e| e.to_string())?;
-    transaction
-        .execute("DELETE FROM providers", [])
-        .map_err(|e| e.to_string())?;
-    for (ordinal, provider) in catalog.providers.iter().enumerate() {
+    let rows: Vec<(String, i64, String)> = catalog
+        .providers
+        .iter()
+        .enumerate()
+        .map(|(ordinal, provider)| {
+            Ok((
+                provider.id.to_string(),
+                ordinal as i64,
+                serde_json::to_string(provider).map_err(|e| e.to_string())?,
+            ))
+        })
+        .collect::<Result<_, String>>()?;
+    let meta_json =
+        json!({"active":catalog.active,"active_model":catalog.active_model}).to_string();
+    write_transaction(anchor, |transaction| {
         transaction
-            .execute(
-                "INSERT INTO providers VALUES(?1,?2,?3)",
-                params![
-                    provider.id.to_string(),
-                    ordinal as i64,
-                    serde_json::to_string(provider).map_err(|e| e.to_string())?
-                ],
-            )
+            .execute("DELETE FROM providers", [])
             .map_err(|e| e.to_string())?;
-    }
-    set_meta(
-        &transaction,
-        "catalog",
-        &json!({"active":catalog.active,"active_model":catalog.active_model}),
-    )?;
-    transaction.commit().map_err(|e| e.to_string())
+        let mut stmt = transaction
+            .prepare_cached("INSERT INTO providers VALUES(?1,?2,?3)")
+            .map_err(|e| e.to_string())?;
+        for (id, ordinal, payload) in &rows {
+            stmt.execute(params![id, ordinal, payload])
+                .map_err(|e| e.to_string())?;
+        }
+        set_meta_raw(transaction, "catalog", &meta_json)
+    })
 }
 pub fn load_schedules(anchor: &Path) -> Result<Option<Vec<crate::schedules::Schedule>>, String> {
     let connection = open(anchor)?;
@@ -499,16 +774,32 @@ pub fn load_schedules(anchor: &Path) -> Result<Option<Vec<crate::schedules::Sche
     .map(Some)
 }
 pub fn save_schedules(anchor: &Path, tasks: &[crate::schedules::Schedule]) -> Result<(), String> {
-    let mut connection = open(anchor)?;
-    let transaction = connection.transaction().map_err(|e| e.to_string())?;
-    transaction
-        .execute("DELETE FROM schedules", [])
-        .map_err(|e| e.to_string())?;
-    for task in tasks {
-        put_schedule(&transaction, task)?;
-    }
-    set_meta(&transaction, "schedules", &json!(true))?;
-    transaction.commit().map_err(|e| e.to_string())
+    let rows: Vec<(String, i64, bool, bool, String)> = tasks
+        .iter()
+        .map(|task| {
+            Ok((
+                task.id.to_string(),
+                task.run_at.timestamp(),
+                task.enabled,
+                task.running,
+                serde_json::to_string(task).map_err(|e| e.to_string())?,
+            ))
+        })
+        .collect::<Result<_, String>>()?;
+    write_transaction(anchor, |transaction| {
+        transaction
+            .execute("DELETE FROM schedules", [])
+            .map_err(|e| e.to_string())?;
+        set_meta(transaction, "schedules", &json!(true))?;
+        let mut stmt = transaction
+            .prepare_cached("INSERT INTO schedules VALUES(?1,?2,?3,?4,?5) ON CONFLICT(id) DO UPDATE SET run_at=excluded.run_at,enabled=excluded.enabled,running=excluded.running,payload=excluded.payload")
+            .map_err(|e| e.to_string())?;
+        for (id, run_at, enabled, running, payload) in &rows {
+            stmt.execute(params![id, run_at, enabled, running, payload])
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    })
 }
 pub fn put_schedule(
     connection: &Connection,
@@ -634,21 +925,230 @@ mod tests {
             999
         );
     }
+
+    #[test]
+    fn concurrent_command_runs_and_session_writes_never_hit_database_locked() {
+        let dir = tempfile::tempdir().unwrap();
+        let anchor = dir.path().join("sessions.json");
+        let mut history = History::default();
+        let active_id = history.active;
+        history.active_mut().title = "concurrency".into();
+        save_history(&anchor, &history).unwrap();
+        let mut schedule_store = ScheduleStore::open(dir.path().join("schedules.json")).unwrap();
+        let sched_id = uuid::Uuid::new_v4();
+        schedule_store
+            .upsert(crate::schedules::Schedule {
+                wake_mode: crate::schedules::WakeMode::Work,
+                self_wake: false,
+                partner_id: None,
+                partner_goal: None,
+                id: sched_id,
+                title: "concurrent task".into(),
+                prompt: "echo hi".into(),
+                run_at: chrono::Local::now(),
+                repeat: crate::schedules::Repeat::Once,
+                enabled: true,
+                project: None,
+                provider_id: None,
+                model: String::new(),
+                running: true,
+                last_run: None,
+                last_error: None,
+            })
+            .unwrap();
+        let schedule_path = dir.path().join("schedules.json");
+
+        let barrier = Arc::new(std::sync::Barrier::new(8));
+        let workers: Vec<_> = (0..8)
+            .map(|worker_id| {
+                let anchor = anchor.clone();
+                let history = history.clone();
+                let schedule_path = schedule_path.clone();
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    match worker_id {
+                        0 => {
+                            for i in 0..20 {
+                                let mut h = history.clone();
+                                h.active_mut().draft = format!("full-{i}");
+                                save_history(&anchor, &h).unwrap();
+                            }
+                        }
+                        1 => {
+                            for i in 0..20 {
+                                let mut s = history.sessions[0].clone();
+                                s.draft = format!("dirty-{i}");
+                                save_dirty_sessions(
+                                    &anchor,
+                                    &[active_id],
+                                    &[(0, s)],
+                                    &[],
+                                    Default::default(),
+                                    Some((active_id, None)),
+                                    None,
+                                )
+                                .unwrap();
+                            }
+                        }
+                        2 => {
+                            for i in 0..30 {
+                                save_ui_state(
+                                    &anchor,
+                                    &[(active_id, format!("ui-{i}"))],
+                                    Default::default(),
+                                    Some((active_id, None)),
+                                    None,
+                                )
+                                .unwrap();
+                            }
+                        }
+                        3 | 4 => {
+                            let mut ids = Vec::new();
+                            for i in 0..25 {
+                                let id = uuid::Uuid::new_v4();
+                                save_command_run(
+                                    &anchor,
+                                    id,
+                                    &json!({"worker": worker_id, "step": i}),
+                                )
+                                .unwrap();
+                                ids.push(id);
+                            }
+                            remove_command_runs(&anchor, &ids).unwrap();
+                        }
+                        5 => {
+                            let (events, _) = async_channel::unbounded();
+                            let context = crate::tools::ToolContext {
+                                agentspace: None,
+                                steering: None,
+                                todos: Default::default(),
+                                subagents: Default::default(),
+                                delegation: Default::default(),
+                                registry: Default::default(),
+                                skills: Arc::new(crate::skills::Catalog::empty(anchor.clone())),
+                                memory: crate::memory::Repository::new(anchor.clone()),
+                                access: Arc::new(Mutex::new(crate::tools::AccessMode::AutoApprove)),
+                                root: None,
+                                schedules: Arc::new(Mutex::new(
+                                    ScheduleStore::open(schedule_path.clone()).unwrap(),
+                                )),
+                                provider_id: uuid::Uuid::new_v4(),
+                                model: "test".into(),
+                                events,
+                                recall: None,
+                                session_id: Some(active_id),
+                                changes: Default::default(),
+                            };
+                            for i in 0..15 {
+                                let change = crate::edits::Change::preview(
+                                    PathBuf::from(format!("f{i}.rs")),
+                                    format!("f{i}.rs"),
+                                    None,
+                                    Arc::from(format!("content {i}")),
+                                    None,
+                                );
+                                crate::edit_journal::prepare(&context, &change, "write_file")
+                                    .unwrap();
+                                crate::edit_journal::finish(&anchor, change.id, "committed", None)
+                                    .unwrap();
+                            }
+                        }
+                        6 => {
+                            let repo = crate::memory::Repository::new(anchor.clone());
+                            for i in 0..20 {
+                                repo.save(
+                                    crate::memory::Draft {
+                                        title: format!("title-{i}"),
+                                        summary: format!("summary-{i}"),
+                                        content: format!("content-{i}"),
+                                        category: "测试".into(),
+                                        ..Default::default()
+                                    },
+                                    None,
+                                    json!({}),
+                                )
+                                .unwrap();
+                            }
+                        }
+                        _ => {
+                            let mut store = ScheduleStore::open(schedule_path).unwrap();
+                            for _ in 0..20 {
+                                store.finish(sched_id, None).unwrap();
+                            }
+                        }
+                    }
+                })
+            })
+            .collect();
+        for worker in workers {
+            worker.join().unwrap();
+        }
+        assert!(load_history(&anchor).unwrap().is_some());
+    }
+
+    #[test]
+    fn external_writer_lock_is_waited_and_retried_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        let anchor = dir.path().join("sessions.json");
+        let history = History::default();
+        let active_id = history.active;
+        save_history(&anchor, &history).unwrap();
+
+        let db_path = path(&anchor);
+        let ready = Arc::new(std::sync::Barrier::new(2));
+        let ready_ext = ready.clone();
+        let ext = std::thread::spawn(move || {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch("BEGIN IMMEDIATE; INSERT INTO app_meta VALUES('ext','1');")
+                .unwrap();
+            ready_ext.wait();
+            std::thread::sleep(Duration::from_millis(250));
+            conn.execute_batch("COMMIT;").unwrap();
+        });
+
+        ready.wait();
+        let cmd_id = uuid::Uuid::new_v4();
+        save_command_run(&anchor, cmd_id, &json!({"status": "running"})).unwrap();
+        save_ui_state(
+            &anchor,
+            &[(active_id, "after-lock".into())],
+            Default::default(),
+            Some((active_id, None)),
+            None,
+        )
+        .unwrap();
+        ext.join().unwrap();
+        assert_eq!(
+            command_run(&anchor, cmd_id).unwrap(),
+            Some(json!({"status": "running"}))
+        );
+    }
 }
 
 pub fn save_command_run(anchor: &Path, id: uuid::Uuid, value: &Value) -> Result<(), String> {
-    set_meta(&open(anchor)?, &format!("command_run:{id}"), value)
+    let key = format!("command_run:{id}");
+    let payload = value.to_string();
+    write(anchor, |connection| {
+        set_meta_raw(connection, &key, &payload)
+    })
 }
 pub fn command_run(anchor: &Path, id: uuid::Uuid) -> Result<Option<Value>, String> {
     meta(&open(anchor)?, &format!("command_run:{id}"))
 }
 
-pub fn remove_command_run(anchor: &Path, id: uuid::Uuid) -> Result<(), String> {
-    open(anchor)?
-        .execute(
-            "DELETE FROM app_meta WHERE key=?1",
-            [format!("command_run:{id}")],
-        )
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+pub fn remove_command_runs(anchor: &Path, ids: &[uuid::Uuid]) -> Result<(), String> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let keys: Vec<String> = ids.iter().map(|id| format!("command_run:{id}")).collect();
+    write_transaction(anchor, |transaction| {
+        let mut stmt = transaction
+            .prepare_cached("DELETE FROM app_meta WHERE key=?1")
+            .map_err(|e| e.to_string())?;
+        for key in &keys {
+            stmt.execute([key]).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    })
 }

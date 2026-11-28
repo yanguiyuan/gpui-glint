@@ -90,7 +90,9 @@ pub fn revoke(repo: &Repository, app: Uuid) -> Result<(), String> {
         drop(worker);
     }
     let mut db = repo.open()?;
-    let tx = db.transaction().map_err(|e| e.to_string())?;
+    let tx = db
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
     tx.execute("DELETE FROM user_grants WHERE app=?1", [app.to_string()])
         .map_err(|e| e.to_string())?;
     tx.execute(

@@ -341,79 +341,122 @@ impl Archive {
         let directory = repo.avatar_directory().join(id.to_string());
         let mut staged = false;
         let result = (|| {
-            let mut db = database::open(&repo.anchor)?;
-            let tx = db
-                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-                .map_err(err)?;
-            tx.execute("INSERT INTO partners(id,name,avatar,description,created_at) VALUES(?1,?2,?3,?4,?5)",params![id.to_string(),partner.name,partner.avatar,partner.description,partner.created_at]).map_err(err)?;
-            for e in &self.events {
-                tx.execute("INSERT INTO partner_events(id,partner_id,session_id,ordinal,project,payload,created_at,status) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",params![events[&e.id].to_string(),id.to_string(),e.session_id.to_string(),e.ordinal as i64,e.project,e.payload.to_string(),e.created_at,if e.status=="done"{"done"}else{"pending"}]).map_err(err)?;
-            }
-            for m in &self.memories {
-                tx.execute("INSERT INTO partner_memories(id,partner_id,event_id,project,kind,title,summary,content,strength,touched_at,pinned) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",params![memories[&m.id].to_string(),id.to_string(),m.event_id.map(|e|events[&e].to_string()),m.project,if m.kind=="goal_running"{"goal_paused"}else{&m.kind},m.title,m.summary,m.content,m.strength,m.touched_at,m.pinned]).map_err(err)?;
-            }
-            for (name, event) in &self.traits {
+            let result = database::write_transaction(&repo.anchor, |tx| {
                 tx.execute(
-                    "INSERT INTO partner_traits VALUES(?1,?2,?3)",
-                    params![id.to_string(), name, events[event].to_string()],
-                )
-                .map_err(err)?;
-            }
-            for (memory, event) in &self.reinforcements {
-                tx.execute(
-                    "INSERT INTO partner_reinforcements VALUES(?1,?2)",
-                    params![memories[memory].to_string(), events[event].to_string()],
-                )
-                .map_err(err)?;
-            }
-            for s in &self.schedules {
-                let mut task = s.clone();
-                task.id = schedules[&s.id];
-                task.partner_id = Some(id);
-                task.partner_goal = s.partner_goal.map(|g| memories[&g]);
-                task.enabled = false;
-                task.running = false;
-                task.provider_id = None;
-                task.model.clear();
-                database::put_schedule(&tx, &task)?;
-            }
-            for (schedule, at) in &self.wake_log {
-                tx.execute(
-                    "INSERT INTO partner_wake_log(partner_id,schedule_id,woke_at) VALUES(?1,?2,?3)",
-                    params![id.to_string(), schedules[schedule].to_string(), at],
-                )
-                .map_err(err)?;
-            }
-            for (goal, schedule, at) in &self.goal_runs {
-                tx.execute(
-                    "INSERT INTO partner_goal_runs VALUES(?1,?2,?3,?4)",
+                    "INSERT INTO partners(id,name,avatar,description,created_at) VALUES(?1,?2,?3,?4,?5)",
                     params![
-                        memories[goal].to_string(),
                         id.to_string(),
-                        schedules[schedule].to_string(),
-                        at
+                        partner.name,
+                        partner.avatar,
+                        partner.description,
+                        partner.created_at
                     ],
                 )
                 .map_err(err)?;
-            }
-            tx.execute("INSERT INTO partner_policy VALUES(?1,0)", [id.to_string()])
-                .map_err(err)?;
-            if let (Some(bytes), Some(asset)) = (&picture, &self.picture) {
-                std::fs::create_dir_all(repo.avatar_directory()).map_err(err)?;
-                std::fs::create_dir(&directory).map_err(err)?;
-                staged = true;
-                let path = directory.join(format!("{}.png", asset.sha256));
-                let mut file = std::fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(path)
+                for e in &self.events {
+                    tx.execute(
+                        "INSERT INTO partner_events(id,partner_id,session_id,ordinal,project,payload,created_at,status) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+                        params![
+                            events[&e.id].to_string(),
+                            id.to_string(),
+                            e.session_id.to_string(),
+                            e.ordinal as i64,
+                            e.project,
+                            e.payload.to_string(),
+                            e.created_at,
+                            if e.status == "done" { "done" } else { "pending" }
+                        ],
+                    )
                     .map_err(err)?;
-                file.write_all(bytes)
-                    .and_then(|_| file.sync_all())
+                }
+                for m in &self.memories {
+                    tx.execute(
+                        "INSERT INTO partner_memories(id,partner_id,event_id,project,kind,title,summary,content,strength,touched_at,pinned) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+                        params![
+                            memories[&m.id].to_string(),
+                            id.to_string(),
+                            m.event_id.map(|e| events[&e].to_string()),
+                            m.project,
+                            if m.kind == "goal_running" {
+                                "goal_paused"
+                            } else {
+                                &m.kind
+                            },
+                            m.title,
+                            m.summary,
+                            m.content,
+                            m.strength,
+                            m.touched_at,
+                            m.pinned
+                        ],
+                    )
                     .map_err(err)?;
-            }
-            tx.commit().map_err(err)?;
-            Ok(partner)
+                }
+                for (name, event) in &self.traits {
+                    tx.execute(
+                        "INSERT INTO partner_traits VALUES(?1,?2,?3)",
+                        params![id.to_string(), name, events[event].to_string()],
+                    )
+                    .map_err(err)?;
+                }
+                for (memory, event) in &self.reinforcements {
+                    tx.execute(
+                        "INSERT INTO partner_reinforcements VALUES(?1,?2)",
+                        params![memories[memory].to_string(), events[event].to_string()],
+                    )
+                    .map_err(err)?;
+                }
+                for s in &self.schedules {
+                    let mut task = s.clone();
+                    task.id = schedules[&s.id];
+                    task.partner_id = Some(id);
+                    task.partner_goal = s.partner_goal.map(|g| memories[&g]);
+                    task.enabled = false;
+                    task.running = false;
+                    task.provider_id = None;
+                    task.model.clear();
+                    database::put_schedule(tx, &task)?;
+                }
+                for (schedule, at) in &self.wake_log {
+                    tx.execute(
+                        "INSERT INTO partner_wake_log(partner_id,schedule_id,woke_at) VALUES(?1,?2,?3)",
+                        params![id.to_string(), schedules[schedule].to_string(), at],
+                    )
+                    .map_err(err)?;
+                }
+                for (goal, schedule, at) in &self.goal_runs {
+                    tx.execute(
+                        "INSERT INTO partner_goal_runs VALUES(?1,?2,?3,?4)",
+                        params![
+                            memories[goal].to_string(),
+                            id.to_string(),
+                            schedules[schedule].to_string(),
+                            at
+                        ],
+                    )
+                    .map_err(err)?;
+                }
+                tx.execute("INSERT INTO partner_policy VALUES(?1,0)", [id.to_string()])
+                    .map_err(err)?;
+                if let (Some(bytes), Some(asset)) = (&picture, &self.picture) {
+                    if !staged {
+                        std::fs::create_dir_all(repo.avatar_directory()).map_err(err)?;
+                        std::fs::create_dir(&directory).map_err(err)?;
+                        staged = true;
+                        let path = directory.join(format!("{}.png", asset.sha256));
+                        let mut file = std::fs::OpenOptions::new()
+                            .write(true)
+                            .create_new(true)
+                            .open(path)
+                            .map_err(err)?;
+                        file.write_all(bytes)
+                            .and_then(|_| file.sync_all())
+                            .map_err(err)?;
+                    }
+                }
+                Ok(())
+            });
+            result.map(|()| partner)
         })();
         if result.is_err() && staged {
             let _ = std::fs::remove_dir_all(directory);

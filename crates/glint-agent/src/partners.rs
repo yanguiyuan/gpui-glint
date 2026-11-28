@@ -4,7 +4,10 @@ use chrono::Utc;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+};
 use uuid::Uuid;
 
 pub const SCHEMA: &str = r#"
@@ -117,29 +120,42 @@ impl Repository {
     }
     /// Remove identity and owned state atomically; keep the conversation archive.
     pub fn remove_partner(&self, partner: Uuid) -> Result<(), String> {
-        let mut db = database::open(&self.anchor)?;
-        let tx = db
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        let partner_id = partner.to_string();
+        database::write_transaction(&self.anchor, |tx| {
+            let running: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM schedules WHERE running=1 AND json_extract(payload,'$.partner_id')=?1)",
+                    [&partner_id],
+                    |r| r.get(0),
+                )
+                .map_err(err)?;
+            if running {
+                return Err("伙伴正在执行日程，请先停止任务再删除".into());
+            }
+            tx.execute(
+                "DELETE FROM schedules WHERE json_extract(payload,'$.partner_id')=?1",
+                [&partner_id],
+            )
             .map_err(err)?;
-        let running:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM schedules WHERE running=1 AND json_extract(payload,'$.partner_id')=?1)",[partner.to_string()],|r|r.get(0)).map_err(err)?;
-        if running {
-            return Err("伙伴正在执行日程，请先停止任务再删除".into());
-        }
-        tx.execute(
-            "DELETE FROM schedules WHERE json_extract(payload,'$.partner_id')=?1",
-            [partner.to_string()],
-        )
-        .map_err(err)?;
-        tx.execute("UPDATE sessions SET payload=json_set(payload,'$.partner_id',NULL,'$.partner_goal',NULL) WHERE json_extract(payload,'$.partner_id')=?1",[partner.to_string()]).map_err(err)?;
-        tx.execute("UPDATE app_meta SET value=json_set(value,'$.preferred_partner',NULL) WHERE key='history' AND json_extract(value,'$.preferred_partner')=?1",[partner.to_string()]).map_err(err)?;
-        if tx
-            .execute("DELETE FROM partners WHERE id=?1", [partner.to_string()])
-            .map_err(err)?
-            == 0
-        {
-            return Err("伙伴不存在或已被删除".into());
-        }
-        tx.commit().map_err(err)?;
+            tx.execute(
+                "UPDATE sessions SET payload=json_set(payload,'$.partner_id',NULL,'$.partner_goal',NULL) WHERE json_extract(payload,'$.partner_id')=?1",
+                [&partner_id],
+            )
+            .map_err(err)?;
+            tx.execute(
+                "UPDATE app_meta SET value=json_set(value,'$.preferred_partner',NULL) WHERE key='history' AND json_extract(value,'$.preferred_partner')=?1",
+                [&partner_id],
+            )
+            .map_err(err)?;
+            if tx
+                .execute("DELETE FROM partners WHERE id=?1", [&partner_id])
+                .map_err(err)?
+                == 0
+            {
+                return Err("伙伴不存在或已被删除".into());
+            }
+            Ok(())
+        })?;
         let directory = self.avatar_directory().join(partner.to_string());
         if directory.exists() {
             if let Err(error) = std::fs::remove_dir_all(&directory) {
@@ -149,13 +165,17 @@ impl Repository {
         Ok(())
     }
     pub fn create(&self) -> Result<Uuid, String> {
-        let db = database::open(&self.anchor)?;
         let id = Uuid::new_v4();
-        db.execute(
-            "INSERT INTO partners(id,name,created_at) VALUES(?1,'未命名伙伴',?2)",
-            params![id.to_string(), Utc::now().timestamp()],
-        )
-        .map_err(err)?;
+        let id_str = id.to_string();
+        let created_at = Utc::now().timestamp();
+        database::write(&self.anchor, |db| {
+            db.execute(
+                "INSERT INTO partners(id,name,created_at) VALUES(?1,'未命名伙伴',?2)",
+                params![&id_str, created_at],
+            )
+            .map_err(err)?;
+            Ok(())
+        })?;
         Ok(id)
     }
     pub fn update(
@@ -180,24 +200,30 @@ impl Repository {
                 return Err("本地头像不存在，请重新选择图片".into());
             }
         }
-        database::open(&self.anchor)?
-            .execute(
+        let id_str = id.to_string();
+        let trimmed_name = name.trim();
+        database::write(&self.anchor, |db| {
+            db.execute(
                 "UPDATE partners SET name=?2,avatar=?3,description=?4 WHERE id=?1",
-                params![id.to_string(), name.trim(), avatar, description],
+                params![&id_str, trimmed_name, avatar, description],
             )
             .map_err(err)?;
-        Ok(())
+            Ok(())
+        })
     }
     pub fn set_group_shared(&self, partner: Uuid, id: Uuid, shared: bool) -> Result<(), String> {
-        let db = database::open(&self.anchor)?;
         let sql = if shared {
             "INSERT OR IGNORE INTO partner_group_memories SELECT id FROM partner_memories WHERE id=?1 AND partner_id=?2"
         } else {
             "DELETE FROM partner_group_memories WHERE memory_id IN (SELECT id FROM partner_memories WHERE id=?1 AND partner_id=?2)"
         };
-        db.execute(sql, params![id.to_string(), partner.to_string()])
-            .map_err(err)?;
-        Ok(())
+        let id_str = id.to_string();
+        let partner_str = partner.to_string();
+        database::write(&self.anchor, |db| {
+            db.execute(sql, params![&id_str, &partner_str])
+                .map_err(err)?;
+            Ok(())
+        })
     }
 
     pub fn group_context(&self, partner: Uuid, project: Option<&Path>) -> Result<String, String> {
@@ -307,17 +333,31 @@ impl Repository {
     }
     pub fn delete(&self, partner: Uuid, project: Option<&Path>, id: Uuid) -> Result<(), String> {
         self.read(partner, project, id)?;
-        let mut db = database::open(&self.anchor)?;
-        let tx = db
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        let id_str = id.to_string();
+        let partner_str = partner.to_string();
+        database::write_transaction(&self.anchor, |tx| {
+            let running: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM schedules s JOIN partner_memories m ON json_extract(s.payload,'$.partner_goal')=m.id WHERE s.running=1 AND m.partner_id=?2 AND (m.id=?1 OR m.event_id=(SELECT event_id FROM partner_memories WHERE id=?1)))",
+                    params![&id_str, &partner_str],
+                    |r| r.get(0),
+                )
+                .map_err(err)?;
+            if running {
+                return Err("关联目标正在执行，请先停止对应会话".into());
+            }
+            tx.execute(
+                "DELETE FROM partner_traits WHERE partner_id=?2 AND event_id=(SELECT event_id FROM partner_memories WHERE id=?1)",
+                params![&id_str, &partner_str],
+            )
             .map_err(err)?;
-        let running:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM schedules s JOIN partner_memories m ON json_extract(s.payload,'$.partner_goal')=m.id WHERE s.running=1 AND m.partner_id=?2 AND (m.id=?1 OR m.event_id=(SELECT event_id FROM partner_memories WHERE id=?1)))",params![id.to_string(),partner.to_string()],|r|r.get(0)).map_err(err)?;
-        if running {
-            return Err("关联目标正在执行，请先停止对应会话".into());
-        }
-        tx.execute("DELETE FROM partner_traits WHERE partner_id=?2 AND event_id=(SELECT event_id FROM partner_memories WHERE id=?1)",params![id.to_string(),partner.to_string()]).map_err(err)?;
-        tx.execute("DELETE FROM partner_memories WHERE partner_id=?2 AND (id=?1 OR event_id=(SELECT event_id FROM partner_memories WHERE id=?1))",params![id.to_string(),partner.to_string()]).map_err(err)?;
-        tx.commit().map_err(err)
+            tx.execute(
+                "DELETE FROM partner_memories WHERE partner_id=?2 AND (id=?1 OR event_id=(SELECT event_id FROM partner_memories WHERE id=?1))",
+                params![&id_str, &partner_str],
+            )
+            .map_err(err)?;
+            Ok(())
+        })
     }
     pub fn finish_goal(
         &self,
@@ -329,18 +369,30 @@ impl Repository {
         if !entry.card.category.starts_with("伙伴/goal") {
             return Err("这不是目标".into());
         }
-        let db = database::open(&self.anchor)?;
-        let running:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM schedules WHERE running=1 AND json_extract(payload,'$.partner_goal')=?1)",[id.to_string()],|r|r.get(0)).map_err(err)?;
-        if running {
-            return Err("目标正在执行，请先停止对应会话".into());
-        }
-        db.execute("UPDATE schedules SET enabled=0,payload=json_set(payload,'$.enabled',json('false')) WHERE json_extract(payload,'$.partner_goal')=?1",[id.to_string()]).map_err(err)?;
-        db.execute(
-            "UPDATE partner_memories SET kind='goal_done' WHERE id=?1",
-            [id.to_string()],
-        )
-        .map_err(err)?;
-        Ok(())
+        let id_str = id.to_string();
+        database::write_transaction(&self.anchor, |db| {
+            let running: bool = db
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM schedules WHERE running=1 AND json_extract(payload,'$.partner_goal')=?1)",
+                    [&id_str],
+                    |r| r.get(0),
+                )
+                .map_err(err)?;
+            if running {
+                return Err("目标正在执行，请先停止对应会话".into());
+            }
+            db.execute(
+                "UPDATE schedules SET enabled=0,payload=json_set(payload,'$.enabled',json('false')) WHERE json_extract(payload,'$.partner_goal')=?1",
+                [&id_str],
+            )
+            .map_err(err)?;
+            db.execute(
+                "UPDATE partner_memories SET kind='goal_done' WHERE id=?1",
+                [&id_str],
+            )
+            .map_err(err)?;
+            Ok(())
+        })
     }
     pub fn pin(
         &self,
@@ -350,13 +402,15 @@ impl Repository {
         pinned: bool,
     ) -> Result<(), String> {
         self.read(partner, project, id)?;
-        database::open(&self.anchor)?
-            .execute(
+        let id_str = id.to_string();
+        database::write(&self.anchor, |db| {
+            db.execute(
                 "UPDATE partner_memories SET pinned=?2 WHERE id=?1",
-                params![id.to_string(), pinned],
+                params![&id_str, pinned],
             )
             .map_err(err)?;
-        Ok(())
+            Ok(())
+        })
     }
     pub fn explicit(
         &self,
@@ -371,9 +425,21 @@ impl Repository {
         {
             return Err("请填写记忆标题、摘要和正文，正文最多 12000 字".into());
         }
-        let db = database::open(&self.anchor)?;
         let id = Uuid::new_v4();
-        db.execute("INSERT INTO partner_memories(id,partner_id,project,kind,title,summary,content,touched_at) VALUES(?1,?2,?3,'fact',?4,?5,?6,?7)",params![id.to_string(),partner.to_string(),project.map(|p|p.to_string_lossy().into_owned()),cut(&draft.title,160),cut(&draft.summary,800),draft.content,Utc::now().timestamp()]).map_err(err)?;
+        let id_str = id.to_string();
+        let partner_str = partner.to_string();
+        let project_str = project.map(|p| p.to_string_lossy().into_owned());
+        let title = cut(&draft.title, 160);
+        let summary = cut(&draft.summary, 800);
+        let now = Utc::now().timestamp();
+        database::write(&self.anchor, |db| {
+            db.execute(
+                "INSERT INTO partner_memories(id,partner_id,project,kind,title,summary,content,touched_at) VALUES(?1,?2,?3,'fact',?4,?5,?6,?7)",
+                params![&id_str, &partner_str, &project_str, &title, &summary, &draft.content, now],
+            )
+            .map_err(err)?;
+            Ok(())
+        })?;
         Ok(id)
     }
     pub fn traits(&self, partner: Uuid) -> Result<Vec<(String, usize)>, String> {
@@ -443,11 +509,29 @@ impl Repository {
     }
 }
 
-/// Runs inside the history-save transaction. Repeated snapshots cannot duplicate events.
-pub fn capture(db: &Connection, session: &model::Session) -> Result<(), String> {
+pub(crate) struct CapturedEvent {
+    id: String,
+    partner_id: String,
+    session_id: String,
+    ordinal: i64,
+    project: Option<String>,
+    payload: String,
+    created_at: i64,
+}
+
+/// Pre-serialize companion conversation events outside the SQLite write lock.
+pub(crate) fn prepare_capture(session: &model::Session) -> Vec<CapturedEvent> {
     if session.channel_group_member {
-        return Ok(());
+        return Vec::new();
     }
+    let session_id = session.id.to_string();
+    let project = session
+        .project
+        .as_ref()
+        .map(|p| p.to_string_lossy().into_owned());
+    let session_partner = session.partner_id.map(|id| id.to_string());
+    let automatic_goal = session.partner_goal.is_some() || session.wake_mode.is_some();
+    let mut events = Vec::new();
     for (ordinal, message) in session.messages.iter().enumerate() {
         if !matches!(message.role, model::Role::Agent)
             && !(matches!(message.role, model::Role::Notice)
@@ -462,6 +546,7 @@ pub fn capture(db: &Connection, session: &model::Session) -> Result<(), String> 
         else {
             continue;
         };
+        let created_at = message.time.timestamp();
         for tool in &message.tools {
             let Some(trace) = &tool.subagent else {
                 continue;
@@ -469,43 +554,73 @@ pub fn capture(db: &Connection, session: &model::Session) -> Result<(), String> 
             let Some(peer) = trace.partner_id else {
                 continue;
             };
-            if !db
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM partners WHERE id=?1)",
-                    [peer.to_string()],
-                    |r| r.get::<_, bool>(0),
-                )
-                .map_err(err)?
-            {
-                continue;
-            }
             if trace.status != crate::subagent::Status::Completed {
                 continue;
             }
-            let tools:Vec<_>=trace.tools.iter().take(24).map(|t|json!({"name":t.call.name,"success":t.success,"result":cut(&t.result,1000)})).collect();
-            db.execute("INSERT OR IGNORE INTO partner_events(id,partner_id,session_id,ordinal,project,payload,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7)",params![trace.id.to_string(),peer.to_string(),session.id.to_string(),ordinal as i64,session.project.as_ref().map(|p|p.to_string_lossy().into_owned()),json!({"user":cut(&trace.task,6000),"reply":cut(&tool.result,8000),"tools":tools,"delegated":true}).to_string(),message.time.timestamp()]).map_err(err)?;
+            let tools: Vec<_> = trace
+                .tools
+                .iter()
+                .take(24)
+                .map(|t| json!({"name":t.call.name,"success":t.success,"result":cut(&t.result,1000)}))
+                .collect();
+            events.push(CapturedEvent {
+                id: trace.id.to_string(),
+                partner_id: peer.to_string(),
+                session_id: session_id.clone(),
+                ordinal: ordinal as i64,
+                project: project.clone(),
+                payload: json!({"user":cut(&trace.task,6000),"reply":cut(&tool.result,8000),"tools":tools,"delegated":true}).to_string(),
+                created_at,
+            });
         }
-        let Some(partner) = session.partner_id else {
+        let Some(partner_id) = session_partner.as_ref() else {
             continue;
         };
-        if !db
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM partners WHERE id=?1)",
-                [partner.to_string()],
-                |r| r.get::<_, bool>(0),
-            )
-            .map_err(err)?
-        {
-            continue;
-        }
-        let id = format!("{}:{ordinal}", session.id);
         let tools: Vec<_> = message
             .tools
             .iter()
             .map(|t| json!({"name":t.call.name,"success":t.success,"result":cut(&t.result,1000)}))
             .take(24)
             .collect();
-        db.execute("INSERT OR IGNORE INTO partner_events(id,partner_id,session_id,ordinal,project,payload,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7)",params![id,partner.to_string(),session.id.to_string(),ordinal as i64,session.project.as_ref().map(|p|p.to_string_lossy().into_owned()),json!({"user":cut(&user.text,6000),"reply":cut(&message.text,8000),"tools":tools,"automatic_goal":session.partner_goal.is_some() || session.wake_mode.is_some()}).to_string(),message.time.timestamp()]).map_err(err)?;
+        events.push(CapturedEvent {
+            id: format!("{session_id}:{ordinal}"),
+            partner_id: partner_id.clone(),
+            session_id: session_id.clone(),
+            ordinal: ordinal as i64,
+            project: project.clone(),
+            payload: json!({"user":cut(&user.text,6000),"reply":cut(&message.text,8000),"tools":tools,"automatic_goal":automatic_goal}).to_string(),
+            created_at,
+        });
+    }
+    events
+}
+
+/// Runs inside the history-save transaction. Repeated snapshots cannot duplicate events.
+pub(crate) fn write_captured(
+    db: &Connection,
+    events: &[CapturedEvent],
+    partner_ids: &HashSet<String>,
+) -> Result<(), String> {
+    if events.is_empty() || partner_ids.is_empty() {
+        return Ok(());
+    }
+    let mut stmt = db
+        .prepare_cached("INSERT OR IGNORE INTO partner_events(id,partner_id,session_id,ordinal,project,payload,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7)")
+        .map_err(err)?;
+    for event in events {
+        if !partner_ids.contains(&event.partner_id) {
+            continue;
+        }
+        stmt.execute(params![
+            event.id,
+            event.partner_id,
+            event.session_id,
+            event.ordinal,
+            event.project,
+            event.payload,
+            event.created_at
+        ])
+        .map_err(err)?;
     }
     Ok(())
 }
@@ -538,26 +653,42 @@ struct Extracted {
 }
 impl Repository {
     fn claim(&self) -> Result<Option<Job>, String> {
-        let mut db = database::open(&self.anchor)?;
-        let tx = db
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        database::write_transaction(&self.anchor, |tx| {
+            let now = Utc::now().timestamp();
+            let row = tx
+                .query_row(
+                    "SELECT id,partner_id,project,payload,attempts FROM partner_events WHERE status!='done' AND next_attempt<=?1 AND lease_until<=?1 ORDER BY created_at,id LIMIT 1",
+                    [now],
+                    |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, Option<String>>(2)?,
+                            r.get::<_, String>(3)?,
+                            r.get::<_, i64>(4)?,
+                        ))
+                    },
+                )
+                .optional()
+                .map_err(err)?;
+            let Some((id, partner, project, payload, attempt)) = row else {
+                return Ok(None);
+            };
+            let lease = now + 120;
+            tx.execute(
+                "UPDATE partner_events SET status='running',lease_until=?2,attempts=attempts+1 WHERE id=?1",
+                params![id, lease],
+            )
             .map_err(err)?;
-        let now = Utc::now().timestamp();
-        let row=tx.query_row("SELECT id,partner_id,project,payload,attempts FROM partner_events WHERE status!='done' AND next_attempt<=?1 AND lease_until<=?1 ORDER BY created_at,id LIMIT 1",[now],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,Option<String>>(2)?,r.get::<_,String>(3)?,r.get::<_,i64>(4)?))).optional().map_err(err)?;
-        let Some((id, partner, project, payload, attempt)) = row else {
-            return Ok(None);
-        };
-        let lease = now + 120;
-        tx.execute("UPDATE partner_events SET status='running',lease_until=?2,attempts=attempts+1 WHERE id=?1",params![id,lease]).map_err(err)?;
-        tx.commit().map_err(err)?;
-        Ok(Some(Job {
-            id,
-            partner: Uuid::parse_str(&partner).map_err(err)?,
-            project,
-            payload: serde_json::from_str(&payload).map_err(err)?,
-            lease,
-            attempt: attempt + 1,
-        }))
+            Ok(Some(Job {
+                id,
+                partner: Uuid::parse_str(&partner).map_err(err)?,
+                project,
+                payload: serde_json::from_str(&payload).map_err(err)?,
+                lease,
+                attempt: attempt + 1,
+            }))
+        })
     }
     fn related(&self, job: &Job) -> Result<Vec<Entry>, String> {
         let project = job.project.as_deref().map(Path::new);
@@ -584,112 +715,163 @@ impl Repository {
         Ok(entries)
     }
     fn apply(&self, job: &Job, result: Consolidation) -> Result<(), String> {
-        let mut db = database::open(&self.anchor)?;
-        let tx = db
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(err)?;
-        let owned:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM partner_events WHERE id=?1 AND status='running' AND lease_until=?2 AND attempts=?3)",params![job.id,job.lease,job.attempt],|r|r.get(0)).map_err(err)?;
-        if !owned {
-            return Ok(());
-        }
         let candidates = self.related(job)?;
-        for id in result.reinforced.into_iter().take(6) {
-            if !candidates.iter().any(|e| e.id == id)
-                || !self
-                    .search(
-                        job.partner,
-                        job.project.as_deref().map(Path::new),
-                        job.payload["user"].as_str().unwrap_or(""),
-                        true,
-                        12,
-                    )?
-                    .iter()
-                    .any(|e| e.id == id)
-            {
-                continue;
-            }
-            let changed = tx
-                .execute(
-                    "INSERT OR IGNORE INTO partner_reinforcements VALUES(?1,?2)",
-                    params![id.to_string(), job.id],
+        let search_matches = self.search(
+            job.partner,
+            job.project.as_deref().map(Path::new),
+            job.payload["user"].as_str().unwrap_or(""),
+            true,
+            12,
+        )?;
+        database::write_transaction(&self.anchor, |tx| {
+            let owned: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM partner_events WHERE id=?1 AND status='running' AND lease_until=?2 AND attempts=?3)",
+                    params![job.id, job.lease, job.attempt],
+                    |r| r.get(0),
                 )
                 .map_err(err)?;
-            if changed > 0 {
-                tx.execute("UPDATE partner_memories SET strength=min(8,strength+0.5),touched_at=?2 WHERE id=?1",params![id.to_string(),Utc::now().timestamp()]).map_err(err)?;
+            if !owned {
+                return Ok(());
             }
-        }
-        for id in result.resolved.into_iter().take(6) {
-            if candidates.iter().any(|e| {
-                e.id == id
-                    && (e.kind == "commitment"
-                        || ["goal", "goal_running", "goal_review"].contains(&e.kind.as_str()))
-            }) {
-                tx.execute(
-                    "UPDATE partner_memories SET kind=CASE WHEN kind LIKE 'goal%' THEN 'goal_done' ELSE 'experience' END WHERE id=?1",
-                    [id.to_string()],
-                )
-                .map_err(err)?;
-            }
-        }
-        if !result.cross_project_summary.trim().is_empty() && job.project.is_some() {
-            let summary = cut(&result.cross_project_summary, 240);
-            tx.execute("INSERT OR IGNORE INTO partner_memories(id,partner_id,event_id,project,kind,title,summary,content,touched_at) VALUES(?1,?2,?3,NULL,'overview','近期经历',?4,?4,?5)",params![Uuid::new_v4().to_string(),job.partner.to_string(),job.id,summary,Utc::now().timestamp()]).map_err(err)?;
-        }
-        let mut goal_added = false;
-        for item in result.memories.into_iter().take(6) {
-            if item.kind == "goal" {
-                if goal_added || job.payload["automatic_goal"] == true {
+            for id in result.reinforced.iter().take(6) {
+                if !candidates.iter().any(|e| e.id == *id)
+                    || !search_matches.iter().any(|e| e.id == *id)
+                {
                     continue;
                 }
-                goal_added = true;
-            }
-            if !["experience", "fact", "preference", "commitment", "goal"]
-                .contains(&item.kind.as_str())
-                || item.title.trim().is_empty()
-                || item.summary.trim().is_empty()
-                || item.content.trim().is_empty()
-            {
-                continue;
-            }
-            tx.execute("INSERT OR IGNORE INTO partner_memories(id,partner_id,event_id,project,kind,title,summary,content,touched_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",params![Uuid::new_v4().to_string(),job.partner.to_string(),job.id,job.project,item.kind,cut(&item.title,160),cut(&item.summary,800),cut(&item.content,6000),Utc::now().timestamp()]).map_err(err)?;
-        }
-        if !result.name_suggestion.trim().is_empty() && result.name_suggestion.chars().count() <= 30
-        {
-            let sessions: i64 = tx
-                .query_row(
-                    "SELECT count(DISTINCT session_id) FROM partner_events WHERE partner_id=?1",
-                    [job.partner.to_string()],
-                    |r| r.get(0),
-                )
-                .map_err(err)?;
-            let unnamed: bool = tx
-                .query_row(
-                    "SELECT name='未命名伙伴' FROM partners WHERE id=?1",
-                    [job.partner.to_string()],
-                    |r| r.get(0),
-                )
-                .map_err(err)?;
-            if sessions >= 3 && unnamed {
-                let exists:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM partner_memories WHERE partner_id=?1 AND kind='identity')",[job.partner.to_string()],|r|r.get(0)).map_err(err)?;
-                if !exists {
-                    tx.execute("INSERT INTO partner_memories(id,partner_id,event_id,kind,title,summary,content,touched_at) VALUES(?1,?2,?3,'identity','名字提议',?4,?4,?5)",params![Uuid::new_v4().to_string(),job.partner.to_string(),job.id,result.name_suggestion.trim(),Utc::now().timestamp()]).map_err(err)?;
+                let changed = tx
+                    .execute(
+                        "INSERT OR IGNORE INTO partner_reinforcements VALUES(?1,?2)",
+                        params![id.to_string(), job.id],
+                    )
+                    .map_err(err)?;
+                if changed > 0 {
+                    tx.execute(
+                        "UPDATE partner_memories SET strength=min(8,strength+0.5),touched_at=?2 WHERE id=?1",
+                        params![id.to_string(), Utc::now().timestamp()],
+                    )
+                    .map_err(err)?;
                 }
             }
-        }
-        for t in result.traits.into_iter().take(2) {
-            let t = cut(t.trim(), 120);
-            if t.is_empty() {
-                continue;
+            for id in result.resolved.iter().take(6) {
+                if candidates.iter().any(|e| {
+                    e.id == *id
+                        && (e.kind == "commitment"
+                            || ["goal", "goal_running", "goal_review"].contains(&e.kind.as_str()))
+                }) {
+                    tx.execute(
+                        "UPDATE partner_memories SET kind=CASE WHEN kind LIKE 'goal%' THEN 'goal_done' ELSE 'experience' END WHERE id=?1",
+                        [id.to_string()],
+                    )
+                    .map_err(err)?;
+                }
             }
-            // At most one vote per session, regardless of how many turns repeat it.
-            tx.execute("INSERT OR IGNORE INTO partner_traits(partner_id,trait,event_id) SELECT ?1,?2,?3 WHERE NOT EXISTS(SELECT 1 FROM partner_traits t JOIN partner_events e ON e.id=t.event_id WHERE t.partner_id=?1 AND t.trait=?2 AND e.session_id=(SELECT session_id FROM partner_events WHERE id=?3))",params![job.partner.to_string(),t,job.id]).map_err(err)?;
-        }
-        tx.execute(
-            "UPDATE partner_events SET status='done',lease_until=0,error=NULL,payload='{}' WHERE id=?1",
-            [&job.id],
-        )
-        .map_err(err)?;
-        tx.commit().map_err(err)
+            if !result.cross_project_summary.trim().is_empty() && job.project.is_some() {
+                let summary = cut(&result.cross_project_summary, 240);
+                tx.execute(
+                    "INSERT OR IGNORE INTO partner_memories(id,partner_id,event_id,project,kind,title,summary,content,touched_at) VALUES(?1,?2,?3,NULL,'overview','近期经历',?4,?4,?5)",
+                    params![
+                        Uuid::new_v4().to_string(),
+                        job.partner.to_string(),
+                        job.id,
+                        summary,
+                        Utc::now().timestamp()
+                    ],
+                )
+                .map_err(err)?;
+            }
+            let mut goal_added = false;
+            for item in result.memories.iter().take(6) {
+                if item.kind == "goal" {
+                    if goal_added || job.payload["automatic_goal"] == true {
+                        continue;
+                    }
+                    goal_added = true;
+                }
+                if !["experience", "fact", "preference", "commitment", "goal"]
+                    .contains(&item.kind.as_str())
+                    || item.title.trim().is_empty()
+                    || item.summary.trim().is_empty()
+                    || item.content.trim().is_empty()
+                {
+                    continue;
+                }
+                tx.execute(
+                    "INSERT OR IGNORE INTO partner_memories(id,partner_id,event_id,project,kind,title,summary,content,touched_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+                    params![
+                        Uuid::new_v4().to_string(),
+                        job.partner.to_string(),
+                        job.id,
+                        job.project,
+                        item.kind,
+                        cut(&item.title, 160),
+                        cut(&item.summary, 800),
+                        cut(&item.content, 6000),
+                        Utc::now().timestamp()
+                    ],
+                )
+                .map_err(err)?;
+            }
+            if !result.name_suggestion.trim().is_empty()
+                && result.name_suggestion.chars().count() <= 30
+            {
+                let sessions: i64 = tx
+                    .query_row(
+                        "SELECT count(DISTINCT session_id) FROM partner_events WHERE partner_id=?1",
+                        [job.partner.to_string()],
+                        |r| r.get(0),
+                    )
+                    .map_err(err)?;
+                let unnamed: bool = tx
+                    .query_row(
+                        "SELECT name='未命名伙伴' FROM partners WHERE id=?1",
+                        [job.partner.to_string()],
+                        |r| r.get(0),
+                    )
+                    .map_err(err)?;
+                if sessions >= 3 && unnamed {
+                    let exists: bool = tx
+                        .query_row(
+                            "SELECT EXISTS(SELECT 1 FROM partner_memories WHERE partner_id=?1 AND kind='identity')",
+                            [job.partner.to_string()],
+                            |r| r.get(0),
+                        )
+                        .map_err(err)?;
+                    if !exists {
+                        tx.execute(
+                            "INSERT INTO partner_memories(id,partner_id,event_id,kind,title,summary,content,touched_at) VALUES(?1,?2,?3,'identity','名字提议',?4,?4,?5)",
+                            params![
+                                Uuid::new_v4().to_string(),
+                                job.partner.to_string(),
+                                job.id,
+                                result.name_suggestion.trim(),
+                                Utc::now().timestamp()
+                            ],
+                        )
+                        .map_err(err)?;
+                    }
+                }
+            }
+            for t in result.traits.iter().take(2) {
+                let t = cut(t.trim(), 120);
+                if t.is_empty() {
+                    continue;
+                }
+                // At most one vote per session, regardless of how many turns repeat it.
+                tx.execute(
+                    "INSERT OR IGNORE INTO partner_traits(partner_id,trait,event_id) SELECT ?1,?2,?3 WHERE NOT EXISTS(SELECT 1 FROM partner_traits t JOIN partner_events e ON e.id=t.event_id WHERE t.partner_id=?1 AND t.trait=?2 AND e.session_id=(SELECT session_id FROM partner_events WHERE id=?3))",
+                    params![job.partner.to_string(), t, job.id],
+                )
+                .map_err(err)?;
+            }
+            tx.execute(
+                "UPDATE partner_events SET status='done',lease_until=0,error=NULL,payload='{}' WHERE id=?1",
+                [&job.id],
+            )
+            .map_err(err)?;
+            Ok(())
+        })
     }
     pub async fn process_one(&self, config: provider::Config) -> Result<bool, String> {
         let Some(job) = self.claim()? else {
@@ -707,8 +889,16 @@ impl Repository {
         match output {
             Ok(result) => self.apply(&job, result)?,
             Err(error) => {
-                let db = database::open(&self.anchor)?;
-                db.execute("UPDATE partner_events SET status='pending',lease_until=0,error=?2,next_attempt=?3+min(3600,30*(1 << min(attempts,6))) WHERE id=?1 AND lease_until=?4 AND attempts=?5",params![job.id,cut(&error,400),Utc::now().timestamp(),job.lease,job.attempt]).map_err(err)?;
+                let err_text = cut(&error, 400);
+                let now = Utc::now().timestamp();
+                database::write(&self.anchor, |db| {
+                    db.execute(
+                        "UPDATE partner_events SET status='pending',lease_until=0,error=?2,next_attempt=?3+min(3600,30*(1 << min(attempts,6))) WHERE id=?1 AND lease_until=?4 AND attempts=?5",
+                        params![&job.id, &err_text, now, job.lease, job.attempt],
+                    )
+                    .map_err(err)?;
+                    Ok(())
+                })?;
                 return Err(error);
             }
         }
@@ -1239,47 +1429,74 @@ impl Repository {
         project: Option<&Path>,
         config: &provider::Config,
     ) -> Result<(), String> {
-        let mut db = database::open(&self.anchor)?;
-        let tx = db
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(err)?;
         if enabled && !config.enabled {
             return Err("请先连接模型，再开启自主唤醒".into());
         }
-        tx.execute("INSERT INTO partner_policy VALUES(?1,?2) ON CONFLICT(partner_id) DO UPDATE SET proactive=excluded.proactive",params![partner.to_string(),enabled]).map_err(err)?;
-        if enabled {
-            let pending:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM schedules WHERE enabled=1 AND json_extract(payload,'$.partner_id')=?1 AND json_extract(payload,'$.self_wake')=1)",[partner.to_string()],|r|r.get(0)).map_err(err)?;
-            if !pending {
-                let wake=crate::schedules::Schedule {id:Uuid::new_v4(),partner_id:Some(partner),partner_goal:None,wake_mode:crate::schedules::WakeMode::Reflect,self_wake:true,title:"伙伴自主回顾".into(),prompt:"回顾自己的近期经历、关注点与未完成目标，判断值得主动做什么，并自行决定下一次唤醒的时间、模式和具体目的。没有值得推进的事项可以不安排后续唤醒。".into(),run_at:chrono::Local::now()+chrono::Duration::minutes(15),repeat:crate::schedules::Repeat::Once,enabled:true,project:project.map(Path::to_path_buf),provider_id:Some(config.id),model:config.model.clone(),running:false,last_run:None,last_error:None};
-                database::put_schedule(&tx, &wake)?;
-            }
-        }
-        if !enabled {
-            let tasks: Vec<crate::schedules::Schedule> = {
-                let mut stmt=tx.prepare("SELECT payload FROM schedules WHERE running=0 AND enabled=1 AND json_extract(payload,'$.partner_id')=?1 AND json_extract(payload,'$.self_wake')=1").map_err(err)?;
-                let values = stmt
-                    .query_map([partner.to_string()], |r| r.get::<_, String>(0))
-                    .map_err(err)?
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(err)?;
-                values
-                    .into_iter()
-                    .map(|v| serde_json::from_str(&v).map_err(err))
-                    .collect::<Result<_, _>>()?
-            };
-            for mut task in tasks {
-                task.enabled = false;
-                database::put_schedule(&tx, &task)?;
-                if let Some(goal) = task.partner_goal {
-                    tx.execute(
-                        "UPDATE partner_memories SET kind='goal_paused' WHERE id=?1",
-                        [goal.to_string()],
+        database::write_transaction(&self.anchor, |tx| {
+            tx.execute(
+                "INSERT INTO partner_policy VALUES(?1,?2) ON CONFLICT(partner_id) DO UPDATE SET proactive=excluded.proactive",
+                params![partner.to_string(), enabled],
+            )
+            .map_err(err)?;
+            if enabled {
+                let pending: bool = tx
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM schedules WHERE enabled=1 AND json_extract(payload,'$.partner_id')=?1 AND json_extract(payload,'$.self_wake')=1)",
+                        [partner.to_string()],
+                        |r| r.get(0),
                     )
                     .map_err(err)?;
+                if !pending {
+                    let wake = crate::schedules::Schedule {
+                        id: Uuid::new_v4(),
+                        partner_id: Some(partner),
+                        partner_goal: None,
+                        wake_mode: crate::schedules::WakeMode::Reflect,
+                        self_wake: true,
+                        title: "伙伴自主回顾".into(),
+                        prompt: "回顾自己的近期经历、关注点与未完成目标，判断值得主动做什么，并自行决定下一次唤醒的时间、模式和具体目的。没有值得推进的事项可以不安排后续唤醒。".into(),
+                        run_at: chrono::Local::now() + chrono::Duration::minutes(15),
+                        repeat: crate::schedules::Repeat::Once,
+                        enabled: true,
+                        project: project.map(Path::to_path_buf),
+                        provider_id: Some(config.id),
+                        model: config.model.clone(),
+                        running: false,
+                        last_run: None,
+                        last_error: None,
+                    };
+                    database::put_schedule(tx, &wake)?;
                 }
             }
-        }
-        tx.commit().map_err(err)
+            if !enabled {
+                let tasks: Vec<crate::schedules::Schedule> = {
+                    let mut stmt = tx
+                        .prepare("SELECT payload FROM schedules WHERE running=0 AND enabled=1 AND json_extract(payload,'$.partner_id')=?1 AND json_extract(payload,'$.self_wake')=1")
+                        .map_err(err)?;
+                    let values = stmt
+                        .query_map([partner.to_string()], |r| r.get::<_, String>(0))
+                        .map_err(err)?
+                        .collect::<Result<Vec<_>, _>>()
+                        .map_err(err)?;
+                    values
+                        .into_iter()
+                        .map(|v| serde_json::from_str(&v).map_err(err))
+                        .collect::<Result<_, _>>()?
+                };
+                for mut task in tasks {
+                    task.enabled = false;
+                    database::put_schedule(tx, &task)?;
+                    if let Some(goal) = task.partner_goal {
+                        tx.execute(
+                            "UPDATE partner_memories SET kind='goal_paused' WHERE id=?1",
+                            [goal.to_string()],
+                        )
+                        .map_err(err)?;
+                    }
+                }
+            }
+            Ok(())
+        })
     }
     fn enqueue_goal(
         db: &Connection,
@@ -1340,12 +1557,9 @@ impl Repository {
         if !config.enabled {
             return Err("请先连接模型".into());
         }
-        let mut db = database::open(&self.anchor)?;
-        let tx = db
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(err)?;
-        Self::enqueue_goal(&tx, partner, goal, config)?;
-        tx.commit().map_err(err)
+        database::write_transaction(&self.anchor, |tx| {
+            Self::enqueue_goal(tx, partner, goal, config)
+        })
     }
 }
 
