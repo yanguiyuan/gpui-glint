@@ -137,6 +137,8 @@ pub struct Session {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_agent: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_session_id: Option<String>,
     #[serde(default)]
     pub wake_mode: Option<crate::schedules::WakeMode>,
@@ -169,6 +171,7 @@ impl Session {
             partner_id: None,
             partner_goal: None,
             external_agent: None,
+            external_model: None,
             external_session_id: None,
             wake_mode: None,
             todos: Vec::new(),
@@ -282,6 +285,8 @@ pub struct History {
     pub preferred_partner: Option<Uuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_external_agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_external_model: Option<String>,
     #[serde(default)]
     pub access_mode: crate::tools::AccessMode,
     #[serde(default)]
@@ -319,6 +324,7 @@ impl Default for History {
             commit_message: Default::default(),
             preferred_partner: None,
             active_external_agent: None,
+            active_external_model: None,
             access_mode: crate::tools::AccessMode::default(),
             disabled_tools: Default::default(),
             agentspace: None,
@@ -456,6 +462,9 @@ impl History {
         } else {
             None
         };
+        let target_external_model = target_external
+            .as_ref()
+            .and_then(|_| self.active_external_model.clone());
         // Reuse an empty conversation rather than accumulate blank records.
         if let Some(session) = self.sessions.iter().find(|s| {
             s.messages.is_empty()
@@ -464,6 +473,7 @@ impl History {
                 && s.project == project
                 && s.partner_id == self.preferred_partner
                 && s.external_agent == target_external
+                && s.external_model == target_external_model
         }) {
             self.active = session.id;
         } else {
@@ -471,6 +481,7 @@ impl History {
             session.project = project;
             session.partner_id = self.preferred_partner;
             session.external_agent = target_external;
+            session.external_model = target_external_model;
             self.active = session.id;
             self.sessions.insert(0, session);
         }

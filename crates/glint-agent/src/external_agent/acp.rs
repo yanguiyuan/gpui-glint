@@ -1,5 +1,5 @@
 //! Pure-Rust ACP (Agent Client Protocol) client over NDJSON JSON-RPC 2.0 stdio.
-use super::{ExternalAgentConfig, ProbeInfo};
+use super::{ExternalAgentConfig, ExternalModelOption, ProbeInfo};
 use crate::{
     generation::{ContentBlock, GenerationStats, close_unfinished_tools},
     tools::{AccessMode, ToolCall, ToolEvent, ToolRecord},
@@ -493,6 +493,64 @@ pub async fn probe(config: &ExternalAgentConfig, cwd: Option<&Path>) -> Result<P
     result
 }
 
+pub async fn discover_models(
+    config: &ExternalAgentConfig,
+    cwd: Option<&Path>,
+) -> Result<(ProbeInfo, Vec<ExternalModelOption>, Option<String>), String> {
+    let fallback_cwd = std::env::temp_dir();
+    let effective_cwd = cwd
+        .filter(|p| !crate::ssh_project::is_remote(p) && p.is_dir())
+        .unwrap_or(fallback_cwd.as_path());
+    let (mut child, _guard, stdout, stdin, stderr_tail) = spawn_child(config, Some(effective_cwd))?;
+    let result = discover_models_over_streams(
+        effective_cwd,
+        config.auth_method.as_deref(),
+        stdout,
+        stdin,
+        stderr_tail,
+    )
+    .await;
+    let _ = child.kill().await;
+    result
+}
+
+pub(crate) async fn discover_models_over_streams<R, W>(
+    cwd: &Path,
+    auth_method: Option<&str>,
+    reader: R,
+    writer: W,
+    stderr_tail: Arc<Mutex<String>>,
+) -> Result<(ProbeInfo, Vec<ExternalModelOption>, Option<String>), String>
+where
+    R: AsyncRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    let (transport, _req_rx, mut notif_rx, reader_task, writer_task) =
+        AcpTransport::spawn(reader, writer, stderr_tail);
+    let result = async {
+        let init = send_initialize(&transport).await?;
+        let info = parse_initialize_info(&init);
+        let configured_auth = auth_method.map(str::trim).filter(|s| !s.is_empty());
+        if let Some(method_id) = configured_auth {
+            send_authenticate(&transport, method_id).await?;
+        }
+        let (session_id, _, config_state) =
+            establish_session(&transport, &mut notif_rx, &init, cwd, configured_auth, None).await?;
+        if capability_enabled(&init, &["sessionCapabilities", "close"]) {
+            let _ = tokio::time::timeout(
+                Duration::from_secs(3),
+                transport.request("session/close", json!({ "sessionId": session_id })),
+            )
+            .await;
+        }
+        Ok((info, config_state.models, config_state.current_model))
+    }
+    .await;
+    reader_task.abort();
+    writer_task.abort();
+    result
+}
+
 pub(crate) async fn probe_over_streams<R, W>(
     reader: R,
     writer: W,
@@ -510,6 +568,129 @@ where
     init.map(|value| parse_initialize_info(&value))
 }
 
+#[derive(Default, Clone, Debug)]
+struct SessionConfigState {
+    model_config_id: Option<String>,
+    current_model: Option<String>,
+    models: Vec<ExternalModelOption>,
+    uses_legacy_models: bool,
+    thought_config_id: Option<String>,
+    current_thought: Option<String>,
+    thought_options: Vec<String>,
+}
+
+fn collect_select_options(options: Option<&Value>) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let Some(arr) = options.and_then(Value::as_array) else {
+        return out;
+    };
+    for item in arr {
+        if let Some(nested) = item.get("options") {
+            out.extend(collect_select_options(Some(nested)));
+            continue;
+        }
+        let Some(value) = item
+            .get("value")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let name = item
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("")
+            .to_owned();
+        out.push((value.to_owned(), name));
+    }
+    out
+}
+
+impl SessionConfigState {
+    fn from_session_response(resp: &Value) -> Self {
+        let mut state = Self::default();
+        state.merge_config_options(resp);
+        if state.models.is_empty()
+            && let Some(models_obj) = resp.get("models")
+        {
+            if let Some(arr) = models_obj.get("availableModels").and_then(Value::as_array) {
+                for item in arr {
+                    let Some(id) = item
+                        .get("modelId")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    else {
+                        continue;
+                    };
+                    let name = item
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .unwrap_or("")
+                        .to_owned();
+                    state.models.push(ExternalModelOption {
+                        id: id.to_owned(),
+                        name,
+                    });
+                }
+            }
+            state.current_model = models_obj
+                .get("currentModelId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            if !state.models.is_empty() {
+                state.uses_legacy_models = true;
+            }
+        }
+        state
+    }
+
+    fn merge_config_options(&mut self, resp: &Value) {
+        let Some(arr) = resp.get("configOptions").and_then(Value::as_array) else {
+            return;
+        };
+        for item in arr {
+            let id = item.get("id").and_then(Value::as_str);
+            let category = item.get("category").and_then(Value::as_str);
+            let current = item
+                .get("currentValue")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let entries = collect_select_options(item.get("options"));
+            if category == Some("model") || id == Some("model") {
+                if let Some(id) = id {
+                    self.model_config_id = Some(id.to_owned());
+                }
+                if current.is_some() {
+                    self.current_model = current;
+                }
+                if !entries.is_empty() {
+                    self.models = entries
+                        .into_iter()
+                        .map(|(id, name)| ExternalModelOption { id, name })
+                        .collect();
+                    self.uses_legacy_models = false;
+                }
+            } else if category == Some("thought_level") || id == Some("thought_level") {
+                if let Some(id) = id {
+                    self.thought_config_id = Some(id.to_owned());
+                }
+                if current.is_some() {
+                    self.current_thought = current;
+                }
+                self.thought_options = entries.into_iter().map(|(id, _)| id).collect();
+            }
+        }
+    }
+}
+
 struct LiveAcpSession {
     _child: Option<tokio::process::Child>,
     _guard: Option<ProcessGroupGuard>,
@@ -522,6 +703,7 @@ struct LiveAcpSession {
     agent_id: String,
     cwd: PathBuf,
     config: ExternalAgentConfig,
+    config_state: SessionConfigState,
 }
 
 impl LiveAcpSession {
@@ -609,7 +791,7 @@ fn take_pooled_session(
             if live.is_alive()
                 && live.agent_id == agent_id
                 && live.cwd == cwd
-                && &live.config == config
+                && live.config.launch_config_matches(config)
             {
                 Some(live)
             } else {
@@ -708,6 +890,122 @@ pub(crate) fn build_handoff_prompt(
     format!("以下是本会话此前的历史对话摘要（供延续上下文参考）：\n\n{context}\n\n[最新用户请求]\n{latest_prompt}")
 }
 
+async fn set_config_option(
+    live: &mut LiveAcpSession,
+    config_id: &str,
+    value: &str,
+) -> Result<Value, String> {
+    tokio::time::timeout(
+        HANDSHAKE_TIMEOUT,
+        live.transport.request(
+            "session/set_config_option",
+            json!({
+                "sessionId": live.session_id,
+                "configId": config_id,
+                "value": value,
+            }),
+        ),
+    )
+    .await
+    .map_err(|_| "外部代理 session/set_config_option 超时".to_owned())?
+}
+
+async fn set_legacy_model(live: &mut LiveAcpSession, model_id: &str) -> Result<Value, String> {
+    tokio::time::timeout(
+        HANDSHAKE_TIMEOUT,
+        live.transport.request(
+            "session/set_model",
+            json!({
+                "sessionId": live.session_id,
+                "modelId": model_id,
+            }),
+        ),
+    )
+    .await
+    .map_err(|_| "外部代理 session/set_model 超时".to_owned())?
+}
+
+async fn apply_session_preferences(
+    live: &mut LiveAcpSession,
+    desired_model: Option<&str>,
+    thinking: crate::provider::Thinking,
+) -> Result<(), String> {
+    if let Some(target) = desired_model.map(str::trim).filter(|s| !s.is_empty())
+        && live.config_state.current_model.as_deref() != Some(target)
+    {
+        if !live.config_state.uses_legacy_models {
+            let config_id = live
+                .config_state
+                .model_config_id
+                .clone()
+                .unwrap_or_else(|| "model".into());
+            match set_config_option(live, &config_id, target).await {
+                Ok(resp) => {
+                    live.config_state.merge_config_options(&resp);
+                    live.config_state.current_model = Some(target.to_owned());
+                }
+                Err(primary_err) => {
+                    if set_legacy_model(live, target).await.is_ok() {
+                        live.config_state.current_model = Some(target.to_owned());
+                    } else {
+                        return Err(format!("外部代理切换模型 `{target}` 失败：{primary_err}"));
+                    }
+                }
+            }
+        } else {
+            match set_legacy_model(live, target).await {
+                Ok(_) => {
+                    live.config_state.current_model = Some(target.to_owned());
+                }
+                Err(primary_err) => {
+                    let config_id = live
+                        .config_state
+                        .model_config_id
+                        .clone()
+                        .unwrap_or_else(|| "model".into());
+                    match set_config_option(live, &config_id, target).await {
+                        Ok(resp) => {
+                            live.config_state.merge_config_options(&resp);
+                            live.config_state.current_model = Some(target.to_owned());
+                        }
+                        Err(_) => {
+                            return Err(format!("外部代理切换模型 `{target}` 失败：{primary_err}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let candidates: &[&str] = match thinking {
+        crate::provider::Thinking::Default => &[],
+        crate::provider::Thinking::Off => &["off", "none", "minimal"],
+        crate::provider::Thinking::Low => &["low"],
+        crate::provider::Thinking::Medium => &["medium"],
+        crate::provider::Thinking::High => &["high"],
+        crate::provider::Thinking::Max => &["xhigh", "max", "high"],
+    };
+    if let Some(chosen) = candidates.iter().find_map(|candidate| {
+        live.config_state
+            .thought_options
+            .iter()
+            .find(|opt| opt.eq_ignore_ascii_case(candidate))
+            .cloned()
+    }) && live.config_state.current_thought.as_deref() != Some(chosen.as_str())
+    {
+        let config_id = live
+            .config_state
+            .thought_config_id
+            .clone()
+            .unwrap_or_else(|| "thought_level".into());
+        if let Ok(resp) = set_config_option(live, &config_id, &chosen).await {
+            live.config_state.merge_config_options(&resp);
+            live.config_state.current_thought = Some(chosen);
+        }
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn run_session_turn(
     glint_session_id: uuid::Uuid,
@@ -716,15 +1014,27 @@ pub async fn run_session_turn(
     prompt: &str,
     history: Vec<crate::model::Message>,
     prev_external_session_id: Option<String>,
+    model: Option<String>,
+    thinking: crate::provider::Thinking,
     cwd: PathBuf,
     access: Arc<Mutex<AccessMode>>,
     events: async_channel::Sender<ToolEvent>,
     timeout_duration: Duration,
 ) -> Result<crate::generation::Completion, String> {
     if let Some(mut live) = take_pooled_session(glint_session_id, agent_id, &cwd, &config) {
+        if let Err(err) = apply_session_preferences(&mut live, model.as_deref(), thinking).await {
+            drop_off_ui_thread(vec![live]);
+            return Err(err);
+        }
         let outcome = live.run_turn(prompt, &access, &events, timeout_duration).await;
         if let Ok(mut completion) = outcome {
             completion.external_session_id = Some(live.session_id.clone());
+            if !live.config_state.models.is_empty() {
+                completion.discovered_models = Some((
+                    live.config_state.models.clone(),
+                    live.config_state.current_model.clone(),
+                ));
+            }
             store_pooled_session(glint_session_id, live);
             return Ok(completion);
         }
@@ -746,6 +1056,11 @@ pub async fn run_session_turn(
     )
     .await?;
 
+    if let Err(err) = apply_session_preferences(&mut live, model.as_deref(), thinking).await {
+        drop_off_ui_thread(vec![live]);
+        return Err(err);
+    }
+
     let effective_prompt = if resumed {
         prompt.to_owned()
     } else {
@@ -756,6 +1071,12 @@ pub async fn run_session_turn(
         .await;
     if let Ok(mut completion) = outcome {
         completion.external_session_id = Some(live.session_id.clone());
+        if !live.config_state.models.is_empty() {
+            completion.discovered_models = Some((
+                live.config_state.models.clone(),
+                live.config_state.current_model.clone(),
+            ));
+        }
         store_pooled_session(glint_session_id, live);
         return Ok(completion);
     }
@@ -845,7 +1166,7 @@ async fn establish_session(
     cwd: &Path,
     configured_auth: Option<&str>,
     prev_session_id: Option<&str>,
-) -> Result<(String, bool), String> {
+) -> Result<(String, bool, SessionConfigState), String> {
     let cwd_str = cwd.to_string_lossy().into_owned();
 
     if let Some(prev_id) = prev_session_id.map(str::trim).filter(|s| !s.is_empty()) {
@@ -865,7 +1186,8 @@ async fn establish_session(
                     .filter(|s| !s.trim().is_empty())
                     .unwrap_or(prev_id)
                     .to_owned();
-                return Ok((sid, true));
+                let config_state = SessionConfigState::from_session_response(&resp);
+                return Ok((sid, true, config_state));
             }
         } else if init
             .get("agentCapabilities")
@@ -895,7 +1217,8 @@ async fn establish_session(
                     .filter(|s| !s.trim().is_empty())
                     .unwrap_or(prev_id)
                     .to_owned();
-                return Ok((sid, true));
+                let config_state = SessionConfigState::from_session_response(&resp);
+                return Ok((sid, true, config_state));
             }
         }
     }
@@ -917,7 +1240,8 @@ async fn establish_session(
         .filter(|s| !s.trim().is_empty())
         .ok_or("外部代理未返回有效的 sessionId")?
         .to_owned();
-    Ok((session_id, false))
+    let config_state = SessionConfigState::from_session_response(&session_resp);
+    Ok((session_id, false, config_state))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -959,7 +1283,7 @@ where
         return Err(err);
     }
 
-    let (session_id, resumed) = match establish_session(
+    let (session_id, resumed, config_state) = match establish_session(
         &transport,
         &mut notif_rx,
         &init,
@@ -990,6 +1314,7 @@ where
             agent_id: agent_id.to_owned(),
             cwd: cwd.to_path_buf(),
             config,
+            config_state,
         },
         resumed,
     ))
@@ -1021,7 +1346,7 @@ where
         if let Some(method_id) = configured_auth {
             send_authenticate(&transport, method_id).await?;
         }
-        let (session_id, _) =
+        let (session_id, _, _) =
             establish_session(&transport, &mut notif_rx, &init, cwd, configured_auth, None).await?;
         execute_prompt_turn(
             agent_id,
@@ -1182,6 +1507,7 @@ async fn execute_prompt_turn(
         raw_content: prompt_result,
         reasoning,
         external_session_id: Some(session_id.to_owned()),
+        discovered_models: None,
     })
 }
 
@@ -2638,6 +2964,303 @@ mod tests {
         assert!(big.contains("早期对话已省略"));
         assert!(big.contains("第11轮中文输出"));
         assert!(big.len() <= HANDOFF_BUDGET_BYTES + 200);
+    }
+
+    #[tokio::test]
+    async fn discover_models_parses_config_options_and_legacy_models() {
+        // Case 1: Modern ACP configOptions + session/close.
+        {
+            let (c_read, c_write, s_read, mut s_write) = duplex_pair();
+            let dir = tempfile::tempdir().unwrap();
+            let server = tokio::spawn(async move {
+                let mut reader = BufReader::new(s_read);
+                let init = read_msg(&mut reader).await;
+                send_msg(
+                    &mut s_write,
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": init["id"],
+                        "result": {
+                            "protocolVersion": 1,
+                            "agentInfo": { "name": "Antigravity ACP Server", "version": "1.5.14" },
+                            "agentCapabilities": { "sessionCapabilities": { "close": {} } }
+                        }
+                    }),
+                )
+                .await;
+                let ns = read_msg(&mut reader).await;
+                assert_eq!(ns["method"], "session/new");
+                send_msg(
+                    &mut s_write,
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": ns["id"],
+                        "result": {
+                            "sessionId": "disc-1",
+                            "configOptions": [
+                                {
+                                    "id": "model",
+                                    "category": "model",
+                                    "type": "select",
+                                    "currentValue": "gemini-4-neon",
+                                    "options": [
+                                        { "value": "gemini-4-neon", "name": "Gemini 4 Neon" },
+                                        { "value": "claude-sonnet-5-5", "name": "Claude Sonnet 5.5" }
+                                    ]
+                                },
+                                {
+                                    "id": "thought_level",
+                                    "category": "thought_level",
+                                    "type": "select",
+                                    "currentValue": "high",
+                                    "options": [
+                                        { "value": "low", "name": "Low" },
+                                        { "value": "high", "name": "High" }
+                                    ]
+                                }
+                            ]
+                        }
+                    }),
+                )
+                .await;
+                let close = read_msg(&mut reader).await;
+                assert_eq!(close["method"], "session/close");
+                send_msg(&mut s_write, json!({"jsonrpc": "2.0", "id": close["id"], "result": {}})).await;
+            });
+
+            let (info, models, default_model) =
+                discover_models_over_streams(dir.path(), None, c_read, c_write, Default::default())
+                    .await
+                    .unwrap();
+            server.await.unwrap();
+            assert_eq!(info.agent_name.as_deref(), Some("Antigravity ACP Server"));
+            assert_eq!(default_model.as_deref(), Some("gemini-4-neon"));
+            assert_eq!(models.len(), 2);
+            assert_eq!(models[1].id, "claude-sonnet-5-5");
+            assert_eq!(models[1].display_name(), "Claude Sonnet 5.5");
+        }
+
+        // Case 2: Legacy ACP models.availableModels fallback.
+        {
+            let (c_read, c_write, s_read, mut s_write) = duplex_pair();
+            let dir = tempfile::tempdir().unwrap();
+            let server = tokio::spawn(async move {
+                let mut reader = BufReader::new(s_read);
+                let init = read_msg(&mut reader).await;
+                send_msg(
+                    &mut s_write,
+                    json!({"jsonrpc": "2.0", "id": init["id"], "result": {"protocolVersion": 1}}),
+                )
+                .await;
+                let ns = read_msg(&mut reader).await;
+                send_msg(
+                    &mut s_write,
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": ns["id"],
+                        "result": {
+                            "sessionId": "disc-legacy",
+                            "models": {
+                                "currentModelId": "o3",
+                                "availableModels": [
+                                    { "modelId": "o3", "name": "OpenAI o3" },
+                                    { "modelId": "gpt-5", "name": "GPT-5" }
+                                ]
+                            }
+                        }
+                    }),
+                )
+                .await;
+            });
+
+            let (_, models, default_model) =
+                discover_models_over_streams(dir.path(), None, c_read, c_write, Default::default())
+                    .await
+                    .unwrap();
+            server.await.unwrap();
+            assert_eq!(default_model.as_deref(), Some("o3"));
+            assert_eq!(models.len(), 2);
+            assert_eq!(models[0].id, "o3");
+            assert_eq!(models[1].id, "gpt-5");
+        }
+    }
+
+    #[tokio::test]
+    async fn apply_preferences_switches_model_before_thinking_and_supports_legacy_fallback() {
+        // Case 1: Model switch narrows thought_options (removes xhigh), then Max maps cleanly to high.
+        {
+            let (c_read, c_write, s_read, mut s_write) = duplex_pair();
+            let dir = tempfile::tempdir().unwrap();
+            let server = tokio::spawn(async move {
+                let mut reader = BufReader::new(s_read);
+                let init = read_msg(&mut reader).await;
+                send_msg(
+                    &mut s_write,
+                    json!({"jsonrpc": "2.0", "id": init["id"], "result": {"protocolVersion": 1}}),
+                )
+                .await;
+                let ns = read_msg(&mut reader).await;
+                send_msg(
+                    &mut s_write,
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": ns["id"],
+                        "result": {
+                            "sessionId": "pref-1",
+                            "configOptions": [
+                                {
+                                    "id": "model",
+                                    "category": "model",
+                                    "currentValue": "gemini-4-neon",
+                                    "options": [
+                                        { "value": "gemini-4-neon", "name": "Gemini 4 Neon" },
+                                        { "value": "claude-sonnet-5-5", "name": "Claude Sonnet 5.5" }
+                                    ]
+                                },
+                                {
+                                    "id": "thought_level",
+                                    "category": "thought_level",
+                                    "currentValue": "medium",
+                                    "options": [
+                                        { "value": "low" },
+                                        { "value": "medium" },
+                                        { "value": "high" },
+                                        { "value": "xhigh" }
+                                    ]
+                                }
+                            ]
+                        }
+                    }),
+                )
+                .await;
+
+                let set_model = read_msg(&mut reader).await;
+                assert_eq!(set_model["method"], "session/set_config_option");
+                assert_eq!(set_model["params"]["configId"], "model");
+                assert_eq!(set_model["params"]["value"], "claude-sonnet-5-5");
+                send_msg(
+                    &mut s_write,
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": set_model["id"],
+                        "result": {
+                            "configOptions": [
+                                { "id": "model", "category": "model", "currentValue": "claude-sonnet-5-5", "options": [] },
+                                {
+                                    "id": "thought_level",
+                                    "category": "thought_level",
+                                    "currentValue": "medium",
+                                    "options": [{ "value": "low" }, { "value": "medium" }, { "value": "high" }]
+                                }
+                            ]
+                        }
+                    }),
+                )
+                .await;
+
+                let set_thought = read_msg(&mut reader).await;
+                assert_eq!(set_thought["method"], "session/set_config_option");
+                assert_eq!(set_thought["params"]["configId"], "thought_level");
+                assert_eq!(set_thought["params"]["value"], "high");
+                send_msg(
+                    &mut s_write,
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": set_thought["id"],
+                        "result": {
+                            "configOptions": [
+                                { "id": "thought_level", "category": "thought_level", "currentValue": "high", "options": [] }
+                            ]
+                        }
+                    }),
+                )
+                .await;
+            });
+
+            let (mut live, _) = start_session_over_streams(
+                None,
+                None,
+                "antigravity",
+                ExternalAgentConfig::default(),
+                dir.path(),
+                None,
+                c_read,
+                c_write,
+                Default::default(),
+            )
+            .await
+            .unwrap();
+            apply_session_preferences(
+                &mut live,
+                Some("claude-sonnet-5-5"),
+                crate::provider::Thinking::Max,
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                live.config_state.current_model.as_deref(),
+                Some("claude-sonnet-5-5")
+            );
+            assert_eq!(live.config_state.current_thought.as_deref(), Some("high"));
+            drop(live);
+            server.await.unwrap();
+        }
+
+        // Case 2: Fallback to session/set_model when session/set_config_option returns -32601.
+        {
+            let (c_read, c_write, s_read, mut s_write) = duplex_pair();
+            let dir = tempfile::tempdir().unwrap();
+            let server = tokio::spawn(async move {
+                let mut reader = BufReader::new(s_read);
+                let init = read_msg(&mut reader).await;
+                send_msg(
+                    &mut s_write,
+                    json!({"jsonrpc": "2.0", "id": init["id"], "result": {"protocolVersion": 1}}),
+                )
+                .await;
+                let ns = read_msg(&mut reader).await;
+                send_msg(
+                    &mut s_write,
+                    json!({"jsonrpc": "2.0", "id": ns["id"], "result": {"sessionId": "pref-2"}}),
+                )
+                .await;
+                let first = read_msg(&mut reader).await;
+                assert_eq!(first["method"], "session/set_config_option");
+                send_msg(
+                    &mut s_write,
+                    json!({"jsonrpc": "2.0", "id": first["id"], "error": {"code": -32601, "message": "Method not found"}}),
+                )
+                .await;
+                let fallback = read_msg(&mut reader).await;
+                assert_eq!(fallback["method"], "session/set_model");
+                assert_eq!(fallback["params"]["modelId"], "gpt-5");
+                send_msg(&mut s_write, json!({"jsonrpc": "2.0", "id": fallback["id"], "result": {}})).await;
+            });
+
+            let (mut live, _) = start_session_over_streams(
+                None,
+                None,
+                "codex",
+                ExternalAgentConfig::default(),
+                dir.path(),
+                None,
+                c_read,
+                c_write,
+                Default::default(),
+            )
+            .await
+            .unwrap();
+            apply_session_preferences(
+                &mut live,
+                Some("gpt-5"),
+                crate::provider::Thinking::Default,
+            )
+            .await
+            .unwrap();
+            assert_eq!(live.config_state.current_model.as_deref(), Some("gpt-5"));
+            drop(live);
+            server.await.unwrap();
+        }
     }
 
     #[tokio::test]

@@ -21,6 +21,15 @@ impl AgentWorkspace {
             .and_then(|s| s.external_agent.clone())
     }
 
+    pub(crate) fn session_external_model(&self, session: Uuid) -> Option<String> {
+        self.history
+            .sessions
+            .iter()
+            .find(|s| s.id == session)
+            .filter(|s| s.partner_id.is_none() && s.external_agent.is_some())
+            .and_then(|s| s.external_model.clone())
+    }
+
     pub(crate) fn active_model_enabled(&self) -> bool {
         if let Some(agent_id) = self.session_external_agent(self.history.active) {
             return self
@@ -76,6 +85,7 @@ impl AgentWorkspace {
         let chip = model_chip(
             &self.catalog,
             &crate::external_agent::ExternalAgentCatalog::default(),
+            None,
             None,
         );
         std::iter::once(SelectOption::new("inherit", "跟随普通 Agent 模型"))
