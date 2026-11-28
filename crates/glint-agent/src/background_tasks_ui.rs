@@ -3,6 +3,7 @@ use crate::go_definition::ProcessState;
 use gpui_glint::components::{BackgroundTask, BackgroundTaskState as State, BackgroundTasksMenu};
 
 const GO_TASK_PREFIX: &str = "language-server:go:";
+const RUST_TASK_PREFIX: &str = "language-server:rust:";
 
 #[cfg(test)]
 mod tests {
@@ -287,7 +288,18 @@ impl AgentWorkspace {
                     state: run.state,
                 }),
         );
-        if let Some((root, process)) = self.project_files.read(cx).go_process() {
+        let files = self.project_files.read(cx);
+        for (prefix, label, process) in [
+            (GO_TASK_PREFIX, "Go 语言服务器 (gopls)", files.go_process()),
+            (
+                RUST_TASK_PREFIX,
+                "Rust 语言服务器 (rust-analyzer)",
+                files.rust_process(),
+            ),
+        ] {
+            let Some((root, process)) = process else {
+                continue;
+            };
             let (state, status) = match process {
                 ProcessState::Starting => (State::Running, "启动中".into()),
                 ProcessState::Running(pid) => (State::Running, format!("PID {pid}")),
@@ -295,8 +307,8 @@ impl AgentWorkspace {
                 ProcessState::Finished => (State::Finished, "进程已退出".into()),
             };
             tasks.push(BackgroundTask {
-                id: format!("{GO_TASK_PREFIX}{}", root.to_string_lossy()),
-                label: "Go 语言服务器 (gopls)".into(),
+                id: format!("{prefix}{}", root.to_string_lossy()),
+                label: label.into(),
                 detail: format!("{status} · {}", gpui_glint::paths::display_path(root)),
                 group: "语言服务器".into(),
                 icon: Icon::Code,
@@ -376,7 +388,9 @@ impl AgentWorkspace {
         cx: &mut Context<Self>,
     ) -> bool {
         self.background_tasks(cx);
-        let go_root = id.strip_prefix(GO_TASK_PREFIX);
+        let go_root = id
+            .strip_prefix(GO_TASK_PREFIX)
+            .or_else(|| id.strip_prefix(RUST_TASK_PREFIX));
         if self.host_background_tasks && go_root.is_none() {
             self.navigate(crate::Page::Chat, window, cx);
         }

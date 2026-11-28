@@ -152,6 +152,10 @@ impl ProjectFiles {
         self.root.as_deref()
     }
 
+    pub(super) fn rust_process(&self) -> Option<(&Path, ProcessState)> {
+        Some((self.root()?, self.rust_definitions.as_ref()?.process_state()))
+    }
+
     pub(super) fn go_process(&self) -> Option<(&Path, ProcessState)> {
         Some((self.root()?, self.go_definitions.as_ref()?.process_state()))
     }
