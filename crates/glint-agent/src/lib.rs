@@ -383,6 +383,9 @@ impl AgentWorkspace {
             .is_none()
             .then(|| history.active().external_agent.clone())
             .flatten();
+        let initial_external_model = initial_external
+            .as_ref()
+            .and_then(|_| history.active().external_model.clone());
         let initial_disabled = !initial_external
             .as_deref()
             .is_some_and(|id| external_agents.get_enabled(id).is_some())
@@ -423,6 +426,7 @@ impl AgentWorkspace {
                     &catalog,
                     &external_agents,
                     initial_external.as_deref(),
+                    initial_external_model.as_deref(),
                 ))
                 .menu_chip(thinking_chip())
                 .disabled(initial_disabled)
@@ -983,6 +987,9 @@ impl AgentWorkspace {
         self.subagent_ui.selected = None;
         self.subagent_ui.picker_open = false;
         self.sync_model_chip(cx);
+        if let Some(ext_id) = self.session_external_agent(self.history.active) {
+            self.maybe_fetch_external_models(ext_id, cx);
+        }
         self.sync_context_usage(cx);
         let session = self.history.active();
         let text = session.draft.clone();
@@ -999,13 +1006,91 @@ impl AgentWorkspace {
 
     fn sync_model_chip(&self, cx: &mut Context<Self>) {
         let active_external = self.session_external_agent(self.history.active);
+        let active_external_model = self.session_external_model(self.history.active);
         let chip = model_chip(
             &self.catalog,
             &self.external_agent_ui.catalog,
             active_external.as_deref(),
+            active_external_model.as_deref(),
         );
         self.composer
             .update(cx, |composer, cx| composer.set_menu_chip(chip, cx));
+    }
+
+    pub(crate) fn maybe_fetch_external_models(&mut self, agent_id: String, cx: &mut Context<Self>) {
+        let Some(config) = self.external_agent_ui.catalog.get_enabled(&agent_id).cloned() else {
+            return;
+        };
+        if !config.models.is_empty() || !self.external_agent_ui.auto_fetched.insert(agent_id.clone())
+        {
+            return;
+        }
+        let root = self.history.active().project.clone();
+        let Ok(job) = provider::Job::start(async move {
+            external_agent::acp::discover_models(&config, root.as_deref()).await
+        }) else {
+            return;
+        };
+        self.external_agent_ui.auto_fetch_task = Some(cx.spawn(async move |weak, cx| {
+            let result = job.result().await;
+            let _ = weak.update(cx, |this, cx| {
+                if let Ok((_, models, default_model)) = result
+                    && !models.is_empty()
+                {
+                    this.cache_external_agent_models(&agent_id, models, default_model, cx);
+                }
+            });
+        }));
+    }
+
+    pub(crate) fn cache_external_agent_models(
+        &mut self,
+        agent_id: &str,
+        models: Vec<external_agent::ExternalModelOption>,
+        default_model: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if models.is_empty() {
+            return;
+        }
+        let path = external_agent::config_path(&self.path);
+        let mut catalog_changed = false;
+        if let Some(entry) = self.external_agent_ui.catalog.agents.get_mut(agent_id)
+            && (entry.models != models || entry.default_model != default_model)
+        {
+            entry.models = models.clone();
+            entry.default_model = default_model.clone();
+            catalog_changed = true;
+        }
+        if catalog_changed {
+            let _ = self.external_agent_ui.catalog.save(&path);
+        }
+        if self.external_agent_ui.selected.as_deref() == Some(agent_id) {
+            self.external_agent_ui.models = models;
+            self.external_agent_ui.default_model = default_model.clone();
+        }
+        if self.history.active_external_agent.as_deref() == Some(agent_id)
+            && self.history.active_external_model.is_none()
+        {
+            self.history.active_external_model = default_model.clone();
+        }
+        let mut session_updated = false;
+        if let Some(default) = default_model {
+            for session in &mut self.history.sessions {
+                if session.partner_id.is_none()
+                    && session.external_agent.as_deref() == Some(agent_id)
+                    && session.external_model.is_none()
+                {
+                    session.external_model = Some(default.clone());
+                    session_updated = true;
+                }
+            }
+        }
+        if session_updated {
+            self.save(cx);
+        }
+        self.sync_model_chip(cx);
+        cx.notify();
     }
 
     fn run(&self, id: Uuid) -> &SessionRun {
@@ -1072,6 +1157,7 @@ impl AgentWorkspace {
         self.history.preferred_partner = self.history.active().partner_id;
         if self.history.active().partner_id.is_none() {
             self.history.active_external_agent = self.history.active().external_agent.clone();
+            self.history.active_external_model = self.history.active().external_model.clone();
         }
         self.workspace_picker = None;
         // PreviewCache is already bounded (64 images / 64 MiB); keep it warm across chats.
@@ -1490,6 +1576,7 @@ impl AgentWorkspace {
                 ext_config,
                 ext_cwd,
                 request_session.external_session_id.clone(),
+                request_session.external_model.clone(),
                 request_session.messages.clone(),
             ))
         } else {
@@ -1543,13 +1630,20 @@ impl AgentWorkspace {
         let quick_reply_config = config.clone();
         let request_provider_id = config.id;
         let request_model = config.model.clone();
-        let request = if let Some((agent_id, ext_config, ext_cwd, prev_ext_sid, ext_history)) =
-            external_target
+        let request = if let Some((
+            agent_id,
+            ext_config,
+            ext_cwd,
+            prev_ext_sid,
+            ext_model,
+            ext_history,
+        )) = external_target
         {
             let access = self.access.clone();
             let events = events.clone();
             let timeout = std::time::Duration::from_secs(ext_config.timeout_seconds.max(10));
             let prompt_copy = prompt.clone();
+            let thinking = self.session_thinking(id);
             provider::Request::from_future(async move {
                 external_agent::acp::run_session_turn(
                     id,
@@ -1558,6 +1652,8 @@ impl AgentWorkspace {
                     &prompt_copy,
                     ext_history,
                     prev_ext_sid,
+                    ext_model,
+                    thinking,
                     ext_cwd,
                     access,
                     events,
@@ -1783,6 +1879,7 @@ impl AgentWorkspace {
                             if let Some(ext_sid) = completion.external_session_id.take() {
                                 session.external_session_id = Some(ext_sid);
                             }
+                            let discovered_models = completion.discovered_models.take();
                             if is_external {
                                 session.context = None;
                             } else {
@@ -1798,6 +1895,11 @@ impl AgentWorkspace {
                             session.messages.last_mut().unwrap().stats = Some(completion.stats);
                             session.messages.last_mut().unwrap().tools = completion.tool_records;
                             session.messages.last_mut().unwrap().thinking_ms = thinking_ms;
+                            if let Some((models, default_model)) = discovered_models
+                                && let Some(ext_agent) = session.external_agent.clone()
+                            {
+                                this.cache_external_agent_models(&ext_agent, models, default_model, cx);
+                            }
                         }
                         Err(error) => {
                             session.push(Role::Notice, format!("请求失败：{error}"));
@@ -3560,6 +3662,7 @@ fn model_chip(
     catalog: &provider_catalog::ProviderCatalog,
     external_agents: &external_agent::ExternalAgentCatalog,
     active_external: Option<&str>,
+    active_external_model: Option<&str>,
 ) -> ComposerChip {
     let mut chip = ComposerChip::new("model").label("选择模型").chevron();
     for profile in catalog
@@ -3587,12 +3690,38 @@ fn model_chip(
     }
     let mut external_selected = None;
     for (id, config) in external_agents.enabled_agents() {
-        if config.validate(id).is_ok() {
+        if config.validate(id).is_err() {
+            continue;
+        }
+        if config.models.is_empty() {
             let value = format!("external:{id}");
             if active_external == Some(id) {
                 external_selected = Some(value.clone());
             }
             chip = chip.grouped_option("外部 Agent", value, id.to_owned());
+        } else {
+            let group = format!("外部 Agent · {id}");
+            let mut matched_selected = None;
+            let mut default_candidate = None;
+            let mut first_candidate = None;
+            for model in &config.models {
+                let value = format!("external:{id}:{}", model.id);
+                if first_candidate.is_none() {
+                    first_candidate = Some(value.clone());
+                }
+                if config.default_model.as_deref() == Some(model.id.as_str()) {
+                    default_candidate = Some(value.clone());
+                }
+                if active_external == Some(id)
+                    && active_external_model == Some(model.id.as_str())
+                {
+                    matched_selected = Some(value.clone());
+                }
+                chip = chip.grouped_option(group.clone(), value, model.display_name().to_owned());
+            }
+            if active_external == Some(id) {
+                external_selected = matched_selected.or(default_candidate).or(first_candidate);
+            }
         }
     }
     if let Some(selected) = external_selected {
@@ -3776,6 +3905,7 @@ mod tests {
             &catalog,
             &external_agent::ExternalAgentCatalog::default(),
             None,
+            None,
         );
         assert_eq!(chip.options.len(), 3);
         assert_eq!(chip.options[0].group.as_deref(), Some("Zhipu"));
@@ -3803,6 +3933,26 @@ mod tests {
                 command: "agy".into(),
                 args: vec!["acp".into()],
                 enabled: true,
+                models: vec![
+                    external_agent::ExternalModelOption {
+                        id: "gemini-4-neon".into(),
+                        name: "Gemini 4 Neon".into(),
+                    },
+                    external_agent::ExternalModelOption {
+                        id: "claude-sonnet-5-5".into(),
+                        name: "Claude Sonnet 5.5".into(),
+                    },
+                ],
+                default_model: Some("gemini-4-neon".into()),
+                ..Default::default()
+            },
+        );
+        external_agents.agents.insert(
+            "opencode".into(),
+            external_agent::ExternalAgentConfig {
+                command: "opencode".into(),
+                args: vec!["acp".into()],
+                enabled: true,
                 ..Default::default()
             },
         );
@@ -3814,14 +3964,27 @@ mod tests {
                 ..Default::default()
             },
         );
-        let ext_chip = model_chip(&catalog, &external_agents, Some("antigravity"));
-        assert_eq!(ext_chip.options.len(), 4);
-        assert_eq!(ext_chip.options[3].group.as_deref(), Some("外部 Agent"));
-        assert_eq!(ext_chip.options[3].label.as_ref(), "antigravity");
-        assert_eq!(ext_chip.options[3].value.as_ref(), "external:antigravity");
+        let ext_chip = model_chip(
+            &catalog,
+            &external_agents,
+            Some("antigravity"),
+            Some("claude-sonnet-5-5"),
+        );
+        assert_eq!(ext_chip.options.len(), 6);
+        assert_eq!(
+            ext_chip.options[3].group.as_deref(),
+            Some("外部 Agent · antigravity")
+        );
+        assert_eq!(ext_chip.options[3].label.as_ref(), "Gemini 4 Neon");
+        assert_eq!(
+            ext_chip.options[4].value.as_ref(),
+            "external:antigravity:claude-sonnet-5-5"
+        );
+        assert_eq!(ext_chip.options[5].group.as_deref(), Some("外部 Agent"));
+        assert_eq!(ext_chip.options[5].label.as_ref(), "opencode");
         assert_eq!(
             ext_chip.default_selected.as_deref(),
-            Some("external:antigravity")
+            Some("external:antigravity:claude-sonnet-5-5")
         );
     }
 }

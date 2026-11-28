@@ -32,6 +32,24 @@ fn default_timeout_seconds() -> u64 {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExternalModelOption {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+}
+
+impl ExternalModelOption {
+    pub fn display_name(&self) -> &str {
+        let trimmed = self.name.trim();
+        if trimmed.is_empty() {
+            &self.id
+        } else {
+            trimmed
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExternalAgentConfig {
     #[serde(default)]
@@ -49,6 +67,10 @@ pub struct ExternalAgentConfig {
     pub enabled: bool,
     #[serde(default = "default_timeout_seconds")]
     pub timeout_seconds: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<ExternalModelOption>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_model: Option<String>,
 }
 
 impl Default for ExternalAgentConfig {
@@ -62,11 +84,21 @@ impl Default for ExternalAgentConfig {
             description: String::new(),
             enabled: default_enabled(),
             timeout_seconds: default_timeout_seconds(),
+            models: Vec::new(),
+            default_model: None,
         }
     }
 }
 
 impl ExternalAgentConfig {
+    pub fn launch_config_matches(&self, other: &Self) -> bool {
+        self.protocol == other.protocol
+            && self.command == other.command
+            && self.args == other.args
+            && self.env == other.env
+            && self.auth_method == other.auth_method
+    }
+
     pub fn validate(&self, id: &str) -> Result<(), String> {
         validate_agent_id(id)?;
         if self.command.trim().is_empty() {
@@ -231,6 +263,11 @@ mod tests {
                 description: "Claude Code ACP".into(),
                 enabled: true,
                 timeout_seconds: 300,
+                models: vec![ExternalModelOption {
+                    id: "claude-sonnet-4".into(),
+                    name: "Claude Sonnet 4".into(),
+                }],
+                default_model: Some("claude-sonnet-4".into()),
             },
         );
         catalog.agents.insert(
@@ -254,6 +291,18 @@ mod tests {
         assert!(!serialized.contains("SECRET_TOKEN"));
         assert!(!serialized.contains("disabled-agent"));
         assert!(loaded.prompt_instructions().unwrap().contains("claude-code"));
+
+        let legacy = serde_json::json!({
+            "agents": {
+                "legacy": {
+                    "command": "agy",
+                    "args": ["acp"]
+                }
+            }
+        });
+        let legacy_parsed: ExternalAgentCatalog = serde_json::from_value(legacy).unwrap();
+        assert!(legacy_parsed.agents["legacy"].models.is_empty());
+        assert_eq!(legacy_parsed.agents["legacy"].default_model, None);
     }
 
     #[test]

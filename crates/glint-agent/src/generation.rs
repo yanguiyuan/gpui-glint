@@ -204,6 +204,8 @@ pub struct Completion {
     pub raw_content: Value,
     pub reasoning: String,
     pub external_session_id: Option<String>,
+    pub discovered_models:
+        Option<(Vec<crate::external_agent::ExternalModelOption>, Option<String>)>,
 }
 
 #[derive(Default)]
@@ -561,6 +563,7 @@ impl StreamCompletion {
             tool_records: vec![],
             steering_boundary: None,
             external_session_id: None,
+            discovered_models: None,
         })
     }
 }

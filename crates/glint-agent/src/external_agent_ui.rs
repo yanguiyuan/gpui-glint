@@ -1,11 +1,13 @@
 //! Settings UI for configuring external ACP-compatible coding agents.
 use super::*;
-use crate::external_agent::{ExternalAgentCatalog, ExternalAgentConfig, ProbeInfo, Protocol};
-use std::collections::BTreeMap;
+use crate::external_agent::{
+    ExternalAgentCatalog, ExternalAgentConfig, ExternalModelOption, ProbeInfo, Protocol,
+};
+use std::collections::{BTreeMap, HashSet};
 
 pub struct State {
     pub(super) catalog: ExternalAgentCatalog,
-    selected: Option<String>,
+    pub(super) selected: Option<String>,
     name: Entity<TextEntry>,
     command: Entity<TextEntry>,
     args: Entity<TextEntry>,
@@ -14,9 +16,14 @@ pub struct State {
     description: Entity<TextEntry>,
     timeout: Entity<TextEntry>,
     enabled: bool,
+    pub(super) models: Vec<ExternalModelOption>,
+    pub(super) default_model: Option<String>,
+    pub(super) auto_fetched: HashSet<String>,
+    pub(super) auto_fetch_task: Option<Task<()>>,
     notice: Option<String>,
     probe_info: Option<ProbeInfo>,
     testing: Option<Task<()>>,
+    syncing_models: bool,
     generation: u64,
     confirm_delete: bool,
     show_path: bool,
@@ -45,9 +52,14 @@ impl State {
             description: entry("简短描述该代理的专长，供主 Agent 编排参考", ""),
             timeout: entry("1–3600 秒，默认 300", "300"),
             enabled: true,
+            models: Vec::new(),
+            default_model: None,
+            auto_fetched: HashSet::new(),
+            auto_fetch_task: None,
             notice: None,
             probe_info: None,
             testing: None,
+            syncing_models: false,
             generation: 0,
             confirm_delete: false,
             show_path: false,
@@ -71,6 +83,7 @@ impl State {
     fn invalidate(&mut self) {
         self.generation += 1;
         self.testing = None;
+        self.syncing_models = false;
         self.probe_info = None;
         self.confirm_delete = false;
     }
@@ -132,6 +145,8 @@ pub(crate) fn parse_agent_form(
         description: description.trim().to_owned(),
         enabled,
         timeout_seconds,
+        models: Vec::new(),
+        default_model: None,
     };
     config.validate(&id)?;
     Ok((id, config))
@@ -167,6 +182,8 @@ impl AgentWorkspace {
             .unwrap_or_default();
         let state = &mut self.external_agent_ui;
         state.enabled = config.enabled;
+        state.models = config.models;
+        state.default_model = config.default_model;
         state
             .name
             .update(cx, |entry, cx| entry.set_value(id.clone().unwrap_or_default(), cx));
@@ -268,11 +285,31 @@ impl AgentWorkspace {
                 evicted_id = Some(target.to_owned());
                 catalog.agents.remove(target);
             } else {
-                let (id, config) = self.external_agent_ui.form_entry(cx)?;
+                let (id, mut config) = self.external_agent_ui.form_entry(cx)?;
                 if self.external_agent_ui.selected.as_deref() != Some(&id)
                     && catalog.agents.contains_key(&id)
                 {
                     return Err("同名外部代理已存在。".into());
+                }
+                let previous = self
+                    .external_agent_ui
+                    .selected
+                    .as_deref()
+                    .and_then(|old| catalog.agents.get(old))
+                    .cloned();
+                let keep_cached = previous.as_ref().is_none_or(|old| {
+                    old.launch_config_matches(&config)
+                        || self.external_agent_ui.models != old.models
+                });
+                if keep_cached {
+                    config.models = self.external_agent_ui.models.clone();
+                    config.default_model = self.external_agent_ui.default_model.clone();
+                } else {
+                    self.external_agent_ui.models.clear();
+                    self.external_agent_ui.default_model = None;
+                }
+                if config.models.is_empty() {
+                    self.external_agent_ui.auto_fetched.remove(&id);
                 }
                 if let Some(old) = &self.external_agent_ui.selected {
                     catalog.agents.remove(old);
@@ -342,6 +379,73 @@ impl AgentWorkspace {
                                     info.protocol_version
                                 ));
                                 this.external_agent_ui.probe_info = Some(info);
+                            }
+                            Err(e) => this.external_agent_ui.notice = Some(e),
+                        }
+                        cx.notify();
+                    });
+                }));
+            }
+        }
+        cx.notify();
+    }
+
+    fn sync_external_agent_models(&mut self, cx: &mut Context<Self>) {
+        let result = self.external_agent_ui.form_entry(cx).and_then(|(id, config)| {
+            let root = self.history.active().project.clone();
+            provider::Job::start(async move {
+                crate::external_agent::acp::discover_models(&config, root.as_deref())
+                    .await
+                    .map(|res| (id, config, res))
+            })
+        });
+        match result {
+            Err(error) => self.external_agent_ui.notice = Some(error),
+            Ok(task) => {
+                self.external_agent_ui.invalidate();
+                self.external_agent_ui.syncing_models = true;
+                let generation = self.external_agent_ui.generation;
+                self.external_agent_ui.notice = Some("正在拉取外部代理可用模型列表…".into());
+                self.external_agent_ui.testing = Some(cx.spawn(async move |weak, cx| {
+                    let result = task.result().await;
+                    let _ = weak.update(cx, |this, cx| {
+                        if this.external_agent_ui.generation != generation {
+                            return;
+                        }
+                        this.external_agent_ui.testing = None;
+                        this.external_agent_ui.syncing_models = false;
+                        match result {
+                            Ok((id, config, (info, models, default_model))) => {
+                                this.external_agent_ui.probe_info = Some(info);
+                                this.external_agent_ui.models = models.clone();
+                                this.external_agent_ui.default_model = default_model.clone();
+                                if models.is_empty() {
+                                    this.external_agent_ui.notice = Some(
+                                        "连接成功，但该外部代理未上报模型列表（对话将使用其默认模型）。".into(),
+                                    );
+                                } else {
+                                    let count = models.len();
+                                    let default_hint = default_model
+                                        .as_deref()
+                                        .unwrap_or("-");
+                                    this.external_agent_ui.notice = Some(format!(
+                                        "已同步 {count} 个可用模型（默认：{default_hint}）。"
+                                    ));
+                                    if this
+                                        .external_agent_ui
+                                        .catalog
+                                        .agents
+                                        .get(&id)
+                                        .is_some_and(|saved| saved.launch_config_matches(&config))
+                                    {
+                                        this.cache_external_agent_models(
+                                            &id,
+                                            models,
+                                            default_model,
+                                            cx,
+                                        );
+                                    }
+                                }
                             }
                             Err(e) => this.external_agent_ui.notice = Some(e),
                         }
@@ -668,7 +772,7 @@ impl AgentWorkspace {
                             .flex()
                             .gap_2()
                             .child(
-                                Button::new(if state.testing.is_some() {
+                                Button::new(if state.testing.is_some() && !state.syncing_models {
                                     "探测中…"
                                 } else {
                                     "测试连接"
@@ -680,6 +784,20 @@ impl AgentWorkspace {
                                 .on_click(
                                     cx.listener(|this, _, _, cx| this.test_external_agent(cx)),
                                 ),
+                            )
+                            .child(
+                                Button::new(if state.testing.is_some() && state.syncing_models {
+                                    "同步中…"
+                                } else {
+                                    "同步模型"
+                                })
+                                .kind(ButtonKind::Plain)
+                                .theme(theme)
+                                .when(state.testing.is_some(), |b| b.disabled())
+                                .render()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.sync_external_agent_models(cx)
+                                })),
                             )
                             .child(Button::new("保存配置").theme(theme).render().on_click(
                                 cx.listener(|this, _, _, cx| this.save_external_agent(false, cx)),
@@ -745,6 +863,38 @@ impl AgentWorkspace {
                             info.auth_methods.join(" · ")
                         )))
                     }),
+            );
+        }
+
+        if !state.models.is_empty() {
+            let list_preview = state
+                .models
+                .iter()
+                .map(|m| m.display_name().to_owned())
+                .collect::<Vec<_>>()
+                .join(" · ");
+            let default_label = state
+                .default_model
+                .as_deref()
+                .map(|def| format!(" · 默认：{def}"))
+                .unwrap_or_default();
+            detail = detail.child(
+                div()
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(rgb(p.border))
+                    .bg(rgb(p.panel))
+                    .p_5()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(format!("已同步模型 ({}){default_label}", state.models.len())),
+                    )
+                    .child(caption(&list_preview)),
             );
         }
 

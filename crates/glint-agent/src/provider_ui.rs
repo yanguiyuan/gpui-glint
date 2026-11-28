@@ -437,10 +437,12 @@ impl AgentWorkspace {
     pub(super) fn sync_provider(&mut self, cx: &mut Context<Self>) {
         self.provider = self.catalog.current();
         let active_external = self.session_external_agent(self.history.active);
+        let active_external_model = self.session_external_model(self.history.active);
         let chip = model_chip(
             &self.catalog,
             &self.external_agent_ui.catalog,
             active_external.as_deref(),
+            active_external_model.as_deref(),
         );
         self.composer.update(cx, |composer, cx| {
             composer.set_menu_chip(chip, cx);
@@ -502,36 +504,77 @@ impl AgentWorkspace {
             if self.session_busy(self.history.active) {
                 return Err("请先停止当前回复，再切换模型".to_owned());
             }
-            if let Some(agent_id) = value.strip_prefix("external:") {
+            if let Some(rest) = value.strip_prefix("external:") {
                 if self.history.active().partner_id.is_some() {
                     return Err("伙伴会话暂不支持切换为外部 Agent，请新建普通会话或使用内置模型。".to_owned());
                 }
-                if self.external_agent_ui.catalog.get_enabled(agent_id).is_none() {
+                if !self.external_agent_ui.catalog.agents.contains_key(rest)
+                    && !rest.split_once(':').is_some_and(|(id, _)| {
+                        self.external_agent_ui.catalog.agents.contains_key(id)
+                    })
+                {
                     if let Ok(loaded) = crate::external_agent::ExternalAgentCatalog::load(
                         &crate::external_agent::config_path(&self.path),
                     ) {
                         self.external_agent_ui.catalog = loaded;
                     }
                 }
-                if self.external_agent_ui.catalog.get_enabled(agent_id).is_none() {
-                    return Err(format!("外部代理 `{agent_id}` 未启用或已删除"));
-                }
-                self.history.active_external_agent = Some(agent_id.to_owned());
-                let active_id = self.history.active;
-                let changed = {
-                    let session = self.history.active_mut();
-                    if session.external_agent.as_deref() != Some(agent_id) {
-                        session.external_agent = Some(agent_id.to_owned());
-                        session.external_session_id = None;
-                        true
+                let (agent_id, chosen_model): (String, Option<String>) =
+                    if self.external_agent_ui.catalog.agents.contains_key(rest) {
+                        (rest.to_owned(), None)
+                    } else if let Some(prefix_match) = self
+                        .external_agent_ui
+                        .catalog
+                        .agents
+                        .keys()
+                        .filter(|id| {
+                            rest.strip_prefix(id.as_str())
+                                .is_some_and(|tail| tail.starts_with(':'))
+                        })
+                        .max_by_key(|id| id.len())
+                        .cloned()
+                    {
+                        let model = rest[prefix_match.len() + 1..].to_owned();
+                        (prefix_match, (!model.is_empty()).then_some(model))
+                    } else if let Some((id, model)) = rest.split_once(':') {
+                        (id.to_owned(), (!model.is_empty()).then_some(model.to_owned()))
                     } else {
-                        false
-                    }
+                        (rest.to_owned(), None)
+                    };
+                let Some(ext_cfg) = self
+                    .external_agent_ui
+                    .catalog
+                    .get_enabled(&agent_id)
+                    .cloned()
+                else {
+                    return Err(format!("外部代理 `{agent_id}` 未启用或已删除"));
                 };
-                if changed {
+                let effective_model = chosen_model.or_else(|| {
+                    ext_cfg
+                        .default_model
+                        .clone()
+                        .or_else(|| ext_cfg.models.first().map(|m| m.id.clone()))
+                });
+                self.history.active_external_agent = Some(agent_id.clone());
+                self.history.active_external_model = effective_model.clone();
+                let active_id = self.history.active;
+                let changed_agent = {
+                    let session = self.history.active_mut();
+                    let agent_changed = session.external_agent.as_deref() != Some(&agent_id);
+                    session.external_agent = Some(agent_id.clone());
+                    session.external_model = effective_model;
+                    if agent_changed {
+                        session.external_session_id = None;
+                    }
+                    agent_changed
+                };
+                if changed_agent {
                     crate::external_agent::acp::evict_session(active_id);
                 }
                 self.save(cx);
+                if ext_cfg.models.is_empty() {
+                    self.maybe_fetch_external_models(agent_id, cx);
+                }
                 return Ok::<_, String>(());
             }
 
@@ -542,12 +585,14 @@ impl AgentWorkspace {
             next.save(&self.catalog_path())?;
             self.catalog = next;
             self.history.active_external_agent = None;
+            self.history.active_external_model = None;
             let active_id = self.history.active;
             let mut changed = false;
             {
                 let session = self.history.active_mut();
                 if session.partner_id.is_none() && session.external_agent.is_some() {
                     session.external_agent = None;
+                    session.external_model = None;
                     session.external_session_id = None;
                     changed = true;
                 }
