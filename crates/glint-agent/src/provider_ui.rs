@@ -227,8 +227,21 @@ impl Settings {
         let commit_prompt = cx.new(|cx| {
             PromptEditor::new(cx, commit_message::DEFAULT_PROMPT)
                 .theme(ThemePreset::Moonstone)
+                .font_size(13.)
                 .min_rows(3)
         });
+        let mut last_prompt = String::new();
+        let mut was_composing = false;
+        cx.observe(&commit_prompt, move |_, editor, cx| {
+            let editor = editor.read(cx);
+            let composing = editor.is_composing();
+            if editor.value() != last_prompt || composing != was_composing {
+                last_prompt = editor.value().to_owned();
+                was_composing = composing;
+                cx.notify();
+            }
+        })
+        .detach();
         let mut entry = |hint: &str, value: &str| {
             cx.new(|cx| {
                 TextEntry::new(cx, hint.to_owned(), value.to_owned()).theme(ThemePreset::Moonstone)
@@ -2194,48 +2207,139 @@ impl AgentWorkspace {
         )
     }
 
-    fn settings_overview(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let p = self.theme.palette();
-        let section = self.provider_settings.section;
-        let row = |title: &str, description: String, value: String| {
-            div()
-                .py_4()
-                .flex()
-                .items_center()
-                .gap_5()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(
-                            div()
-                                .font_weight(FontWeight::MEDIUM)
-                                .child(title.to_owned()),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(rgb(p.text_muted))
-                                .child(description),
-                        ),
-                )
-                .child(
-                    div()
-                        .max_w(px(280.))
-                        .text_size(px(12.))
-                        .text_color(rgb(p.text_muted))
-                        .child(value),
-                )
-        };
-        let mut card = div()
+    fn overview_card(&self) -> gpui::Div {
+        div()
             .w_full()
             .px_5()
             .rounded(px(14.))
             .border_1()
-            .border_color(rgb(p.border));
+            .border_color(rgb(self.theme.palette().border))
+    }
+
+    fn overview_row(
+        &self,
+        title: &str,
+        description: String,
+        value: String,
+    ) -> gpui::Div {
+        let muted = rgb(self.theme.palette().text_muted);
+        div()
+            .py_4()
+            .flex()
+            .items_center()
+            .gap_5()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(div().font_weight(FontWeight::MEDIUM).child(title.to_owned()))
+                    .child(div().text_size(px(12.)).text_color(muted).child(description)),
+            )
+            .child(div().max_w(px(280.)).text_size(px(12.)).text_color(muted).child(value))
+    }
+
+    fn commit_prompt_settings(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let theme = self.theme;
+        let p = theme.palette();
+        let editor = self.provider_settings.commit_prompt.read(cx);
+        let settings = &self.history.commit_message;
+        let custom = settings.custom_prompt();
+        let changed = editor.value() != settings.prompt();
+        let can_save = changed && !editor.is_composing();
+        let can_reset = (changed || custom) && !editor.is_composing();
+        let status = if changed {
+            "未保存"
+        } else if custom {
+            "自定义提示语"
+        } else {
+            "内置提示语"
+        };
+
+        let save = Button::new("保存")
+            .size(ButtonSize::Small)
+            .theme(theme)
+            .when(!can_save, |button| button.disabled())
+            .render()
+            .debug_selector(|| "save-commit-prompt".into())
+            .when(can_save, |button| {
+                button.on_click(cx.listener(|this, _, _, cx| {
+                    let draft = this.provider_settings.commit_prompt.read(cx).value().trim();
+                    this.history.commit_message.prompt =
+                        if draft == commit_message::DEFAULT_PROMPT {
+                            String::new()
+                        } else {
+                            draft.to_owned()
+                        };
+                    this.sync_saved_commit_prompt(cx);
+                }))
+            });
+        let reset = Button::new("恢复默认")
+            .kind(ButtonKind::Plain)
+            .size(ButtonSize::Small)
+            .theme(theme)
+            .when(!can_reset, |button| button.disabled())
+            .render()
+            .debug_selector(|| "reset-commit-prompt".into())
+            .when(can_reset, |button| {
+                button.on_click(cx.listener(|this, _, _, cx| {
+                    this.history.commit_message.prompt.clear();
+                    this.sync_saved_commit_prompt(cx);
+                }))
+            });
+
+        self.overview_card()
+            .child(
+                self.overview_row(
+                    "生成提示语",
+                    "提交框中的魔法棒会按这段提示语生成提交信息。留空保存会使用内置提示语。".into(),
+                    status.into(),
+                )
+                .debug_selector(|| "commit-prompt-status".into()),
+            )
+            .child(
+                div()
+                    .id("commit-prompt-editor")
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(rgb(p.border))
+                    .px_3()
+                    .py_2()
+                    .child(self.provider_settings.commit_prompt.clone()),
+            )
+            .child(
+                div()
+                    .pt_3()
+                    .pb_4()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap_2()
+                    .child(reset)
+                    .child(save),
+            )
+    }
+
+    fn sync_saved_commit_prompt(&mut self, cx: &mut Context<Self>) {
+        let prompt = self.history.commit_message.prompt().to_owned();
+        if self.provider_settings.commit_prompt.read(cx).value() != prompt {
+            self.provider_settings
+                .commit_prompt
+                .update(cx, |editor, cx| editor.set_value(prompt, cx));
+        }
+        self.save(cx);
+        cx.notify();
+    }
+
+    fn settings_overview(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let p = self.theme.palette();
+        let section = self.provider_settings.section;
+        let row = |title: &str, description: String, value: String| {
+            self.overview_row(title, description, value)
+        };
+        let mut card = self.overview_card();
         let mut page = div().w_full().flex().flex_col().gap_6().child(
             div()
                 .text_size(px(28.))
@@ -2319,100 +2423,9 @@ impl AgentWorkspace {
                         card.child(div().pb_4().text_size(px(12.)).child(message))
                     });
                 page = page.child(card);
-                page = page.child(
-                    div()
-                        .mt_4()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("提交信息"),
-                );
-                let commit_card = div()
-                    .w_full()
-                    .px_5()
-                    .rounded(px(14.))
-                    .border_1()
-                    .border_color(rgb(p.border))
-                    .child(
-                        div()
-                            .py_4()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child("默认提示语")
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .text_color(rgb(p.text_muted))
-                                    .child("提交信息输入框左下角的魔法棒会按这段提示语生成信息。留空或恢复默认时使用内置提示语。"),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .pb_3()
-                            .rounded(px(10.))
-                            .border_1()
-                            .border_color(rgb(p.border))
-                            .p_2()
-                            .min_h(px(84.))
-                            .child(self.provider_settings.commit_prompt.clone()),
-                    )
-                    .child(
-                        div()
-                            .pb_4()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                Button::new("保存提示语")
-                                    .size(ButtonSize::Small)
-                                    .theme(self.theme)
-                                    .render()
-                                    .debug_selector(|| "save-commit-prompt".into())
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let value = this
-                                            .provider_settings
-                                            .commit_prompt
-                                            .read(cx)
-                                            .value()
-                                            .to_owned();
-                                        this.history.commit_message.prompt =
-                                            if value.trim() == commit_message::DEFAULT_PROMPT {
-                                                String::new()
-                                            } else {
-                                                value
-                                            };
-                                        this.save(cx);
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                Button::new("恢复默认")
-                                    .kind(ButtonKind::Plain)
-                                    .size(ButtonSize::Small)
-                                    .theme(self.theme)
-                                    .render()
-                                    .debug_selector(|| "reset-commit-prompt".into())
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.history.commit_message.prompt.clear();
-                                        let prompt = this.history.commit_message.prompt().to_owned();
-                                        this.provider_settings
-                                            .commit_prompt
-                                            .update(cx, |editor, cx| editor.set_value(prompt, cx));
-                                        this.save(cx);
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .text_color(rgb(p.text_muted))
-                                    .child(if self.history.commit_message.custom_prompt() {
-                                        "当前使用自定义提示语"
-                                    } else {
-                                        "当前使用内置提示语"
-                                    }),
-                            ),
-                    );
-                page = page.child(commit_card);
+                page = page
+                    .child(div().mt_4().font_weight(FontWeight::SEMIBOLD).child("提交信息"))
+                    .child(self.commit_prompt_settings(cx));
             }
             Section::Appearance => {
                 page = page.child(div().mt_4().font_weight(FontWeight::SEMIBOLD).child("主题"));
