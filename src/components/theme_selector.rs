@@ -358,7 +358,7 @@ impl Render for ThemeSelector {
                         } else {
                             rgb(p.border)
                         })
-                        .bg(if self.theme.is_dark() {
+                        .bg(if self.theme.is_dark() && !crate::desktop::reduce_transparency(cx) {
                             rgba(self.theme.menu_material())
                         } else {
                             rgb(p.surface)
@@ -372,7 +372,7 @@ impl Render for ThemeSelector {
                             cx.listener(|_, _, _, cx| cx.stop_propagation()),
                         )
                         .child(options);
-                    if self.theme.is_dark() {
+                    if self.theme.is_dark() && !crate::desktop::reduce_transparency(cx) {
                         surface = surface.backdrop_blur(px(48.));
                     }
                     surface

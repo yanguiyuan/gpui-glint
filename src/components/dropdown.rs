@@ -226,7 +226,7 @@ impl Render for GroupedDropdown {
                 } else {
                     rgb(theme.color(0xe4e6e9))
                 })
-                .bg(if theme.is_dark() {
+                .bg(if theme.is_dark() && !crate::desktop::reduce_transparency(cx) {
                     rgba(theme.menu_material())
                 } else {
                     rgb(theme.color(0xfbfbfd))
@@ -239,7 +239,7 @@ impl Render for GroupedDropdown {
                     this.is_open = false;
                     cx.notify();
                 }));
-            if theme.is_dark() {
+            if theme.is_dark() && !crate::desktop::reduce_transparency(cx) {
                 menu = menu.backdrop_blur(px(48.));
             }
             menu = if self.align_right {

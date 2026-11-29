@@ -4,7 +4,9 @@ use gpui::{
     Anchor, AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, Window, anchored, deferred, div, px, rgb,
 };
-use std::rc::Rc;
+use std::{cell::Cell, rc::Rc};
+
+use super::{PopupMenuEntry, popup_menu};
 
 type OpenHandler = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 
@@ -24,6 +26,7 @@ pub struct Popover {
     align_left: bool,
     theme: ThemePreset,
     on_open_change: Option<OpenHandler>,
+    native_menu: Option<Rc<[PopupMenuEntry]>>,
 }
 impl Popover {
     pub fn new(
@@ -45,6 +48,7 @@ impl Popover {
             align_left: false,
             theme: ThemePreset::default(),
             on_open_change: None,
+            native_menu: None,
         }
     }
     pub fn open(mut self, open: bool) -> Self {
@@ -97,12 +101,41 @@ impl Popover {
         self.on_open_change = Some(Rc::new(handler));
         self
     }
+    /// Use AppKit on macOS when the host window is native. The supplied
+    /// GPUI content is used on other platforms and in headless windows.
+    pub fn native_menu(mut self, entries: impl IntoIterator<Item = PopupMenuEntry>) -> Self {
+        self.native_menu = Some(entries.into_iter().collect());
+        self
+    }
+
     pub fn render(self) -> gpui::Stateful<gpui::Div> {
         let open = self.open;
+        let menu = self.native_menu;
+        let trigger_bounds = Rc::new(Cell::new(None));
+        let bounds = trigger_bounds.clone();
         let toggle = self.on_open_change.clone();
-        let keyboard = self.on_open_change.clone();
+        let above = self.above_trigger;
+        let gap = self.gap;
+        let capture_bounds = menu.is_some() && cfg!(target_os = "macos");
+        let change_open = Rc::new(move |next, window: &mut Window, cx: &mut App| {
+            if next
+                && let (Some(entries), Some(anchor)) = (&menu, trigger_bounds.get())
+                && popup_menu::open(entries.clone(), anchor, above, gap, window, cx)
+            {
+                return;
+            }
+            if let Some(handler) = &toggle {
+                handler(next, window, cx);
+            }
+        });
+        let keyboard = change_open.clone();
         let p = self.theme.palette();
         let mut root = div()
+            .when(capture_bounds, |root| {
+                root.on_children_prepainted(move |children, _, _| {
+                    bounds.set(children.first().copied());
+                })
+            })
             .id(self.id)
             .relative()
             .flex_shrink_0()
@@ -116,9 +149,7 @@ impl Popover {
                 if let Some(next) = next {
                     cx.stop_propagation();
                     window.prevent_default();
-                    if let Some(handler) = &keyboard {
-                        handler(next, window, cx);
-                    }
+                    keyboard(next, window, cx);
                 }
             })
             .child(
@@ -129,9 +160,7 @@ impl Popover {
                     .child(self.trigger)
                     .on_click(move |_, window, cx| {
                         cx.stop_propagation();
-                        if let Some(handler) = &toggle {
-                            handler(!open, window, cx);
-                        }
+                        change_open(!open, window, cx);
                     }),
             );
         if open {

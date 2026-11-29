@@ -76,11 +76,20 @@ def run(q):
 
     if op == 'preview':
         parent = os.path.dirname(path) if os.path.dirname(path) != path else None
+        def media_limit(file_path):
+            if not args.get('apple_media'):
+                return 0
+            suffix = os.path.splitext(file_path)[1].lower()
+            limit = {'.jpg': 20, '.jpeg': 20, '.pdf': 64}.get(suffix, 0) * 1024 * 1024
+            try:
+                return limit if limit and os.path.isfile(file_path) and os.path.getsize(file_path) <= limit else 0
+            except OSError:
+                return 0
         if os.path.isdir(path):
             entries = []
             with os.scandir(path) as listing:
                 for entry in listing:
-                    entries.append({'name': entry.name, 'path': entry.path, 'directory': entry.is_dir(), 'previewable': png_file(entry.path) or text_file(entry.path)})
+                    entries.append({'name': entry.name, 'path': entry.path, 'directory': entry.is_dir(), 'previewable': png_file(entry.path) or bool(media_limit(entry.path)) or text_file(entry.path)})
                     if len(entries) > 1000: break
             entries.sort(key=lambda entry: (not entry['directory'], entry['name']))
             return {'kind': 'directory', 'path': path, 'parent': parent, 'entries': entries[:1000], 'truncated': len(entries) > 1000}
@@ -88,6 +97,11 @@ def run(q):
             with open(path, 'rb') as file: data = file.read(20 * 1024 * 1024 + 1)
             if len(data) > 20 * 1024 * 1024 or not data.startswith(b'\x89PNG\r\n\x1a\n'): raise ValueError('PNG 图片格式无效或超过 20MB')
             return {'kind': 'image', 'path': path, 'parent': parent, 'content': base64.b64encode(data).decode('ascii')}
+        limit = media_limit(path)
+        if limit:
+            with open(path, 'rb') as file: data = file.read(limit + 1)
+            if len(data) > limit: raise ValueError('文件超过预览大小上限')
+            return {'kind': 'media', 'path': path, 'parent': parent, 'content': base64.b64encode(data).decode('ascii')}
         content = read(path)
         if '\x00' in content: raise ValueError('二进制文件不支持文本预览')
         return {'kind': 'text', 'path': path, 'parent': parent, 'content': content}

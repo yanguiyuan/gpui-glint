@@ -3126,7 +3126,7 @@ impl AgentWorkspace {
                 .when_some(sticky_working_label, |wrap, label| {
                     use gpui::AnimationExt as _;
                     let scroll = self.scroll.clone();
-                    let dark = self.theme.is_dark();
+                    let dark = self.theme.is_dark() && !gpui_glint::desktop::reduce_transparency(cx);
                     wrap.child(
                         div()
                             .id("sticky-working-header")
@@ -3879,40 +3879,50 @@ fn history_path() -> PathBuf {
         .join("Glint Agent/sessions.json")
 }
 
+#[cfg(target_os = "macos")]
+pub mod macos_desktop;
+
+fn open_agent_window(cx: &mut App) -> gpui::WindowHandle<AgentWorkspace> {
+    let bounds = Bounds::centered(None, size(px(1360.), px(860.)), cx);
+    cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_min_size: Some(size(px(1000.), px(680.))),
+            titlebar: Some(TitlebarOptions {
+                title: Some("Glint Agent".into()),
+                appears_transparent: true,
+                traffic_light_position: Some(point(px(16.), px(14.))),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        |window, cx| {
+            let app = cx.new(AgentWorkspace::new);
+            window.focus(&app.read(cx).composer.focus_handle(cx), cx);
+            app
+        },
+    ).expect("无法打开 Glint Agent 窗口")
+}
+
 pub fn run() {
-    gpui_platform::application()
-        .with_assets(GlintAssets)
-        .run(|cx: &mut App| {
-            app_icon::install();
-            initialize(cx);
+    let app = gpui_platform::application().with_assets(GlintAssets);
+    #[cfg(target_os = "macos")]
+    app.on_reopen(macos_desktop::reopen);
+    app.run(|cx: &mut App| {
+        app_icon::install();
+        gpui_glint::desktop::install_appearance_preferences(cx);
+        initialize(cx);
+        #[cfg(target_os = "macos")]
+        macos_desktop::install(cx, "Glint Agent", open_agent_window, |_, _, cx| cx.entity(), |_, _| true);
+        #[cfg(not(target_os = "macos"))]
+        {
             cx.on_window_closed(|cx, _| {
-                if cx.windows().is_empty() {
-                    cx.quit();
-                }
-            })
-            .detach();
-            let bounds = Bounds::centered(None, size(px(1360.), px(860.)), cx);
-            cx.open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    window_min_size: Some(size(px(1000.), px(680.))),
-                    titlebar: Some(TitlebarOptions {
-                        title: Some("Glint Agent".into()),
-                        appears_transparent: true,
-                        traffic_light_position: Some(point(px(16.), px(14.))),
-                        ..Default::default()
-                    }),
-                    ..Default::default()
-                },
-                |window, cx| {
-                    let app = cx.new(AgentWorkspace::new);
-                    window.focus(&app.read(cx).composer.focus_handle(cx), cx);
-                    app
-                },
-            )
-            .expect("无法打开 Glint Agent 窗口");
-            cx.activate(true);
-        });
+                if cx.windows().is_empty() { cx.quit(); }
+            }).detach();
+            open_agent_window(cx);
+        }
+        cx.activate(true);
+    });
 }
 
 #[cfg(test)]

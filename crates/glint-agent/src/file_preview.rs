@@ -4,11 +4,52 @@ use base64::Engine as _;
 use gpui_glint::components::{FilePreview, FilePreviewEntry, FilePreviewEvent};
 use std::{collections::HashMap, path::Path};
 const IMAGE_LIMIT: u64 = 20 * 1024 * 1024;
-fn is_png(path: &Path) -> bool {
-    path.extension()
-        .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
+#[cfg(target_os = "macos")]
+const PDF_LIMIT: u64 = 64 * 1024 * 1024;
+
+#[derive(Clone, Copy)]
+enum MediaKind {
+    Png,
+    #[cfg(target_os = "macos")]
+    Photo,
+    #[cfg(target_os = "macos")]
+    Pdf,
 }
+
+fn media_kind(path: &Path) -> Option<MediaKind> {
+    match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "png" => Some(MediaKind::Png),
+        #[cfg(target_os = "macos")]
+        "jpg" | "jpeg" => Some(MediaKind::Photo),
+        #[cfg(target_os = "macos")]
+        "pdf" => Some(MediaKind::Pdf),
+        _ => None,
+    }
+}
+
+impl MediaKind {
+    fn limit(self) -> u64 {
+        match self {
+            #[cfg(target_os = "macos")]
+            Self::Pdf => PDF_LIMIT,
+            _ => IMAGE_LIMIT,
+        }
+    }
+
+    fn load(self, bytes: Vec<u8>) -> Result<Loaded, String> {
+        match self {
+            Self::Png if bytes.starts_with(b"\x89PNG\r\n\x1a\n") => Ok(Loaded::Image(bytes)),
+            #[cfg(target_os = "macos")]
+            Self::Photo if bytes.starts_with(b"\xff\xd8") => Ok(Loaded::Photo(bytes)),
+            #[cfg(target_os = "macos")]
+            Self::Pdf if bytes[..bytes.len().min(1024)].windows(5).any(|head| head == b"%PDF-") => {
+                Ok(Loaded::Pdf(bytes))
+            }
+            _ => Err("文件内容与预览格式不符".into()),
+        }
+    }
+}
+
 const LIMIT: u64 = 2 * 1024 * 1024;
 
 pub(super) fn reference_path(root: Option<&Path>, path: &str) -> String {
@@ -146,8 +187,12 @@ fn previewable(path: &Path) -> bool {
     let Ok(meta) = std::fs::metadata(path) else {
         return false;
     };
-    if meta.is_file() && is_png(path) {
-        return meta.len() <= IMAGE_LIMIT;
+    if meta.is_file() && let Some(kind) = media_kind(path) {
+        return match kind {
+            MediaKind::Png => meta.len() <= kind.limit(),
+            #[cfg(target_os = "macos")]
+            _ => true,
+        };
     }
     if !meta.is_file() || meta.len() > LIMIT {
         return false;
@@ -192,6 +237,14 @@ fn path_key(root: &Option<PathBuf>, path: &str) -> String {
 pub(super) enum Loaded {
     File(String),
     Image(Vec<u8>),
+    #[cfg(target_os = "macos")]
+    Photo(Vec<u8>),
+    #[cfg(target_os = "macos")]
+    Pdf(Vec<u8>),
+    #[cfg(target_os = "macos")]
+    LocalPhoto(PathBuf),
+    #[cfg(target_os = "macos")]
+    LocalPdf(PathBuf),
     Directory(Vec<FilePreviewEntry>, bool),
 }
 async fn load_preview(target: Target) -> Result<(String, Option<String>, Loaded), String> {
@@ -206,15 +259,23 @@ pub(super) async fn load(target: Target) -> Result<(String, Option<String>, Load
     if let Some(root) = target.root.as_deref().filter(|p| ssh_project::is_remote(p)) {
         let remote = ssh_project::Remote::from_path(root)?;
         let value = remote
-            .action("preview", serde_json::json!({"path":target.path}), true)
+            .action("preview", serde_json::json!({"path":target.path, "apple_media": cfg!(target_os = "macos")}), true)
             .await?;
         let path = value["path"].as_str().ok_or("远程预览路径无效")?.to_owned();
         let parent = value["parent"].as_str().map(str::to_owned);
-        if value["kind"] == "image" {
+        if value["kind"] == "image" || value["kind"] == "media" {
+            let kind = media_kind(Path::new(&path)).ok_or("远程文件格式不支持预览")?;
+            let content = value["content"].as_str().ok_or("远程预览数据无效")?;
+            if content.len() as u64 > kind.limit().div_ceil(3) * 4 {
+                return Err("远程文件超过预览大小上限".into());
+            }
             let bytes = base64::engine::general_purpose::STANDARD
-                .decode(value["content"].as_str().ok_or("远程图片响应无效")?)
-                .map_err(|_| "远程图片数据无效")?;
-            return Ok((path, parent, Loaded::Image(bytes)));
+                .decode(content)
+                .map_err(|_| "远程预览数据无效")?;
+            if bytes.len() as u64 > kind.limit() {
+                return Err("远程文件超过预览大小上限".into());
+            }
+            return Ok((path, parent, kind.load(bytes)?));
         }
         if value["kind"] == "text" {
             return Ok((
@@ -276,22 +337,24 @@ pub(super) async fn load(target: Target) -> Result<(String, Option<String>, Load
         ));
     }
     let metadata = std::fs::metadata(&path).map_err(|_| "无法读取文件属性")?;
-    if metadata.is_file() && is_png(&path) {
-        if metadata.len() > IMAGE_LIMIT {
-            return Err("仅支持预览 20MB 以内的 PNG 图片".into());
+    if metadata.is_file() && let Some(kind) = media_kind(&path) {
+        #[cfg(target_os = "macos")]
+        match kind {
+            MediaKind::Photo => return Ok((path.to_string_lossy().into_owned(), parent, Loaded::LocalPhoto(path))),
+            MediaKind::Pdf => return Ok((path.to_string_lossy().into_owned(), parent, Loaded::LocalPdf(path))),
+            MediaKind::Png => (),
         }
-        let bytes = std::fs::read(&path).map_err(|_| "无法读取图片")?;
-        if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-            return Err("PNG 图片格式无效".into());
+        use std::io::Read;
+        if metadata.len() > kind.limit() {
+            return Err(format!("文件超过 {} MB 预览上限", kind.limit() / 1024 / 1024));
         }
-        return Ok((
-            path.to_string_lossy().into_owned(),
-            parent,
-            Loaded::Image(bytes),
-        ));
-    }
-    if !metadata.is_file() || metadata.len() > LIMIT {
-        return Err("仅支持预览 2MB 以内的普通文本文件".into());
+        let mut bytes = Vec::new();
+        std::fs::File::open(&path).map_err(|_| "无法读取文件")?
+            .take(kind.limit() + 1).read_to_end(&mut bytes).map_err(|_| "无法读取文件")?;
+        if bytes.len() as u64 > kind.limit() {
+            return Err("文件超过预览大小上限".into());
+        }
+        return Ok((path.to_string_lossy().into_owned(), parent, kind.load(bytes)?));
     }
     let content = std::fs::read_to_string(&path).map_err(|_| "该文件不是可预览的 UTF-8 文本")?;
     if content.as_bytes().contains(&0) {
@@ -715,8 +778,9 @@ impl AgentWorkspace {
                 }
                 this.file_preview.loading_hint = None;
                 let navigation = match &result {
-                    Ok((_, Some(parent), Loaded::File(_) | Loaded::Image(_)))
-                        if !this.file_preview.view.read(cx).has_navigation_for(parent) =>
+                    Ok((_, Some(parent), loaded))
+                        if !matches!(loaded, Loaded::Directory(..))
+                            && !this.file_preview.view.read(cx).has_navigation_for(parent) =>
                     {
                         Some(parent.clone())
                     }
@@ -745,6 +809,14 @@ impl AgentWorkspace {
                             cx,
                         );
                     }
+                    #[cfg(target_os = "macos")]
+                    Ok((path, parent, Loaded::Photo(bytes))) => view.set_photo(path, parent, bytes, cx),
+                    #[cfg(target_os = "macos")]
+                    Ok((path, parent, Loaded::Pdf(bytes))) => view.set_pdf(path, parent, bytes, cx),
+                    #[cfg(target_os = "macos")]
+                    Ok((_, parent, Loaded::LocalPhoto(path))) => view.set_local_photo(path, parent, cx),
+                    #[cfg(target_os = "macos")]
+                    Ok((_, parent, Loaded::LocalPdf(path))) => view.set_local_pdf(path, parent, cx),
                     Ok((path, parent, Loaded::File(content))) => {
                         let language = Path::new(&path)
                             .extension()

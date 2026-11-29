@@ -1706,12 +1706,12 @@ impl Render for Composer {
             } else {
                 rgb(p.border)
             })
-            .bg(if dark {
+            .bg(if dark && !crate::desktop::reduce_transparency(cx) {
                 rgba(theme.menu_material())
             } else {
                 rgb(p.surface)
             })
-            .when(dark, |card| card.backdrop_blur(px(48.)))
+            .when(dark && !crate::desktop::reduce_transparency(cx), |card| card.backdrop_blur(px(48.)))
             .shadow(vec![BoxShadow {
                 inset: false,
                 color: gpui::rgb_to_hsla(rgba(0x0000002e)),
@@ -2279,7 +2279,7 @@ impl Composer {
                 } else {
                     rgb(p.border)
                 })
-                .bg(if dark {
+                .bg(if dark && !crate::desktop::reduce_transparency(cx) {
                     rgba(theme.menu_material())
                 } else {
                     rgb(p.surface)
@@ -2454,7 +2454,7 @@ impl Composer {
         let theme = self.theme;
         let p = theme.palette();
         let dark = theme.is_dark();
-        let (surface_bg, surface_border) = if dark {
+        let (surface_bg, surface_border) = if dark && !crate::desktop::reduce_transparency(cx) {
             (rgba(theme.menu_material()), rgba(theme.glass_line()))
         } else {
             (rgb(p.surface), rgb(p.border))
@@ -2639,7 +2639,7 @@ impl Composer {
             .border_1()
             .border_color(surface_border)
             .bg(surface_bg)
-            .when(dark, |panel| panel.backdrop_blur(px(48.)))
+            .when(dark && !crate::desktop::reduce_transparency(cx), |panel| panel.backdrop_blur(px(48.)))
             .shadow_xl()
             .occlude()
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {

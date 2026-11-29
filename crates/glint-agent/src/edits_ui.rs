@@ -4,8 +4,8 @@ use gpui::{Animation, AnimationExt, Priority};
 use gpui_glint::components::ChangeNavigationEvent;
 use gpui_glint::components::{
     ChainScroll, ChangeNavigation, ChangeRow, ChangeStatus, CodeCard, CodeCardEvent, Dialog,
-    DiffCard, DiffCardEvent, DiffColors, MenuItem, PromptEditor, Scrollbar, ScrollbarState,
-    Skeleton, Tooltip,
+    DiffCard, DiffCardEvent, DiffColors, PopupMenuAction, PopupMenuEntry, PromptEditor, Scrollbar,
+    ScrollbarState, Skeleton, Tooltip, open_context_popup,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -366,10 +366,81 @@ impl AgentWorkspace {
     ) {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        self.edits_ui.file_menu_focus = Some(focus);
-        self.edits_ui.file_menu = Some((path, label, window.window_handle().window_id(), position));
+        let items = self.diff_file_menu_entries(&path, &label, cx);
+        self.edits_ui.file_menu = None;
+        if !open_context_popup(items, position, window, cx) {
+            self.edits_ui.file_menu_focus = Some(focus);
+            self.edits_ui.file_menu =
+                Some((path, label, window.window_handle().window_id(), position));
+        }
         cx.stop_propagation();
         cx.notify();
+    }
+
+    fn diff_file_menu_entries(
+        &self,
+        path: &std::path::Path,
+        label: &str,
+        cx: &Context<Self>,
+    ) -> Vec<PopupMenuEntry> {
+        let absolute = path.to_string_lossy().into_owned();
+        let relative = label.to_owned();
+        let mut items = vec![
+            PopupMenuAction::in_context(
+                "diff-copy-relative-path",
+                "复制相对路径",
+                cx,
+                move |this, _, cx| {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(relative.clone()));
+                    this.edits_ui.file_menu = None;
+                    cx.notify();
+                },
+            )
+            .into(),
+            PopupMenuAction::in_context(
+                "diff-copy-absolute-path",
+                "复制绝对路径",
+                cx,
+                move |this, _, cx| {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(absolute.clone()));
+                    this.edits_ui.file_menu = None;
+                    cx.notify();
+                },
+            )
+            .into(),
+        ];
+        if let Some(source) = self
+            .edits_ui
+            .workspace_sources
+            .get(path)
+            .filter(|_| {
+                self.edits_ui.workspace_mode
+                    && self.edits_ui.workspace_root == self.diff_repository_root()
+            })
+            .cloned()
+        {
+            let untracked = source.status == crate::workspace_diff::FileStatus::Untracked;
+            let (id, label) = if untracked {
+                ("diff-delete-untracked", "删除文件…")
+            } else {
+                ("diff-discard-tracked", "撤销更改…")
+            };
+            items.push(
+                PopupMenuAction::in_context(id, label, cx, move |this, window, cx| {
+                    this.edits_ui.file_menu = None;
+                    this.edits_ui.file_action = Some(if untracked {
+                        FileAction::DeleteUntracked(source.clone())
+                    } else {
+                        FileAction::DiscardTracked(source.clone())
+                    });
+                    this.edits_ui.file_action_focus = vec![cx.focus_handle(), cx.focus_handle()];
+                    window.focus(&this.edits_ui.file_action_focus[0], cx);
+                    cx.notify();
+                })
+                .into(),
+            );
+        }
+        items
     }
 
     pub(super) fn diff_file_overlays(
@@ -382,93 +453,28 @@ impl AgentWorkspace {
             && *owner == window.window_handle().window_id()
             && self.edits_ui.open
         {
-            let absolute = path.to_string_lossy().into_owned();
-            let relative = label.clone();
-            let source = self
-                .edits_ui
-                .workspace_sources
-                .get(path)
-                .filter(|_| {
-                    self.edits_ui.workspace_mode
-                        && self.edits_ui.workspace_root == self.diff_repository_root()
-                })
-                .cloned();
-            let menu = gpui_glint::components::context_menu_surface(
-                "diff-file-context-menu",
-                self.theme,
-                200.,
+            let menu = gpui_glint::components::context_menu_surface_with_preferences(
+                "diff-file-context-menu", self.theme, 200., cx,
             )
             .track_focus(self.edits_ui.file_menu_focus.as_ref().unwrap())
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
-                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.edits_ui.file_menu = None;
+                cx.notify();
+            }))
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" {
                     this.edits_ui.file_menu = None;
+                    cx.stop_propagation();
                     cx.notify();
-                }))
-                .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-                    if event.keystroke.key == "escape" {
-                        this.edits_ui.file_menu = None;
-                        cx.stop_propagation();
-                        cx.notify();
-                    }
-                }))
-                .child(
-                    MenuItem::new("diff-copy-relative-path", "复制相对路径")
-                        .theme(self.theme)
-                        .render()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                                relative.clone(),
-                            ));
-                            this.edits_ui.file_menu = None;
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    MenuItem::new("diff-copy-absolute-path", "复制绝对路径")
-                        .theme(self.theme)
-                        .render()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                                absolute.clone(),
-                            ));
-                            this.edits_ui.file_menu = None;
-                            cx.notify();
-                        })),
-                )
-                .when_some(source, |menu, source| {
-                    let untracked = source.status == crate::workspace_diff::FileStatus::Untracked;
-                    menu.child(
-                        MenuItem::new(
-                            if untracked {
-                                "diff-delete-untracked"
-                            } else {
-                                "diff-discard-tracked"
-                            },
-                            if untracked {
-                                "删除文件…"
-                            } else {
-                                "撤销更改…"
-                            },
-                        )
-                        .theme(self.theme)
-                        .render()
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                this.edits_ui.file_menu = None;
-                                this.edits_ui.file_action = Some(if untracked {
-                                    FileAction::DeleteUntracked(source.clone())
-                                } else {
-                                    FileAction::DiscardTracked(source.clone())
-                                });
-                                this.edits_ui.file_action_focus =
-                                    vec![cx.focus_handle(), cx.focus_handle()];
-                                window.focus(&this.edits_ui.file_action_focus[0], cx);
-                                cx.notify();
-                            },
-                        )),
-                    )
-                });
+                }
+            }))
+            .children(
+                self.diff_file_menu_entries(path, label, cx)
+                    .into_iter()
+                    .map(|entry| entry.render(self.theme)),
+            );
             overlays = overlays.child(
                 gpui::deferred(
                     gpui::anchored()

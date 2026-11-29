@@ -2,7 +2,7 @@ use std::{path::PathBuf, rc::Rc};
 
 use gpui::{App, ElementId, SharedString, Window, div, prelude::*, px, rgb};
 
-use super::{Icon, Popover};
+use super::{Icon, Popover, PopupMenuAction, PopupMenuEntry};
 use crate::theme::ThemePreset;
 
 pub struct ProjectOption {
@@ -48,6 +48,53 @@ impl ProjectSelector {
     pub fn open(mut self, open: bool) -> Self {
         self.open = open;
         self
+    }
+
+    /// Share the project actions between the AppKit menu and GPUI popover.
+    pub fn menu(
+        mut self,
+        actions: Vec<PopupMenuEntry>,
+        on_select: impl Fn(&std::path::Path, &mut Window, &mut App) + 'static,
+    ) -> Popover {
+        let on_select = Rc::new(on_select);
+        let mut native = vec![PopupMenuEntry::Heading("切换项目".into())];
+        if self.projects.is_empty() {
+            native.push(PopupMenuEntry::Heading("暂无项目".into()));
+        }
+        native.extend(self.projects.iter().map(|project| {
+            let path = project.path.clone();
+            let select = on_select.clone();
+            let title = if project.default_space {
+                format!("{} · 默认空间", project.label)
+            } else {
+                project.label.clone()
+            };
+            PopupMenuAction::new("choose-project", title, {
+                let path = path.clone();
+                move |window, cx| select(&path, window, cx)
+            })
+            .detail(crate::paths::display_path(&path))
+            .icon(project.icon)
+            .checked(project.selected)
+            .into()
+        }));
+        if !actions.is_empty() {
+            native.push(PopupMenuEntry::Separator);
+            native.extend(actions.iter().cloned());
+        }
+
+        let theme = self.theme;
+        let mut fallback = div().flex().flex_col();
+        if self.open {
+            fallback = fallback.children(actions.into_iter().map(|entry| entry.render(theme)));
+        } else {
+            self.projects.clear();
+        }
+
+        self.popover(fallback, move |path, window, cx| {
+            on_select(path, window, cx)
+        })
+        .native_menu(native)
     }
 
     pub fn popover(

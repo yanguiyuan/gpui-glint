@@ -1,4 +1,5 @@
 //! 连续图片阅读：只为视口相交的页加载、解码图片，离屏即释放纹理。
+use gpui::prelude::FluentBuilder;
 use std::{collections::HashSet, ops::Range};
 
 use super::{ImageItem, Scrollbar, ScrollbarState};
@@ -100,8 +101,24 @@ impl StreamWindow {
     }
 }
 
+#[cfg(target_os = "macos")]
+struct PdfPageFrame {
+    width: u32,
+    image: Option<crate::apple::raster::Raster>,
+    _task: gpui::Task<()>,
+}
+
+#[cfg(target_os = "macos")]
+struct PdfPages {
+    document: crate::apple::raster::Pdf,
+    frames: std::collections::HashMap<usize, PdfPageFrame>,
+}
+
 pub struct ImageStream {
     items: Vec<ImageItem>,
+    zoom: f32,
+    #[cfg(target_os = "macos")]
+    pdf: Option<PdfPages>,
     dimensions: Vec<Option<(f32, f32)>>,
     geometry: Geometry,
     width: f32,
@@ -119,8 +136,13 @@ pub struct ImageStream {
 impl EventEmitter<ImageStreamEvent> for ImageStream {}
 impl ImageStream {
     pub fn new(cx: &mut Context<Self>) -> Self {
+        #[cfg(target_os = "macos")]
+        cx.on_release(|this: &mut Self, cx| this.clear_pdf(cx)).detach();
         Self {
             items: vec![],
+            zoom: 1.,
+            #[cfg(target_os = "macos")]
+            pdf: None,
             dimensions: vec![],
             geometry: Geometry::default(),
             width: 0.,
@@ -145,6 +167,9 @@ impl ImageStream {
     }
     /// Replace pages. Stable ids and optional dimensions are independent of URLs.
     pub fn set_items(&mut self, items: Vec<ImageItem>, page: usize, cx: &mut Context<Self>) {
+        #[cfg(target_os = "macos")]
+        self.clear_pdf(cx);
+        self.zoom = 1.;
         self.dimensions = items.iter().map(|item| item.dimensions).collect();
         self.items = items;
         self.geometry = Geometry::new(self.width, &self.dimensions);
@@ -180,11 +205,96 @@ impl ImageStream {
         self.pending_page = Some(page.min(self.items.len().saturating_sub(1)));
         cx.notify();
     }
+    #[cfg(target_os = "macos")]
+    pub(super) fn set_pdf(&mut self, document: crate::apple::raster::Pdf, cx: &mut Context<Self>) {
+        let items = document.pages.iter().enumerate().map(|(index, &(w, h))| {
+            let mut item = ImageItem::new(format!("pdf-page-{index}"), "");
+            item.dimensions = Some((w, h));
+            item
+        }).collect();
+        self.set_items(items, 0, cx);
+        self.pdf = Some(PdfPages { document, frames: Default::default() });
+        self.window = StreamWindow { before: 1, after: 1 };
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn set_pdf_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
+        self.zoom = zoom;
+        self.reflow(self.width, self.height);
+        cx.notify();
+    }
+
+    #[cfg(target_os = "macos")]
+    fn clear_pdf(&mut self, cx: &mut gpui::App) {
+        if let Some(pdf) = self.pdf.take() {
+            for image in pdf.frames.into_values().filter_map(|frame| frame.image) {
+                cx.drop_image(image, None);
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn refresh_pdf(
+        &mut self, visible: Range<usize>, wanted: Range<usize>, window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pdf) = &mut self.pdf else { return };
+        let width = super::apple_preview::physical_edge(self.width * self.zoom, window.scale_factor());
+        if width == 0 {
+            return;
+        }
+        let mut discarded = Vec::new();
+        pdf.frames.retain(|index, frame| {
+            if wanted.contains(index) {
+                true
+            } else {
+                self.failed.remove(index);
+                discarded.extend(frame.image.take());
+                false
+            }
+        });
+        for image in discarded {
+            cx.drop_image(image, Some(window));
+        }
+        for index in visible.clone().chain(wanted.filter(|index| !visible.contains(index))) {
+            let old = pdf.frames.remove(&index);
+            let previous = match old {
+                Some(frame) if frame.width == width => {
+                    pdf.frames.insert(index, frame);
+                    continue;
+                }
+                frame => frame.and_then(|frame| frame.image),
+            };
+            self.failed.remove(&index);
+            let receiver = pdf.document.request(index, width);
+            let task = cx.spawn(async move |weak, cx| {
+                let image = receiver.await.ok().flatten();
+                let _ = weak.update(cx, |this, cx| {
+                    let Some(frame) = this.pdf.as_mut().and_then(|pdf| pdf.frames.get_mut(&index))
+                        .filter(|frame| frame.width == width) else { return };
+                    if let Some(image) = image {
+                        if let Some(old) = frame.image.replace(image) {
+                            cx.drop_image(old, None);
+                        }
+                    } else {
+                        this.failed.insert(index);
+                    }
+                    cx.notify();
+                });
+            });
+            pdf.frames.insert(index, PdfPageFrame {
+                width,
+                image: previous,
+                _task: task,
+            });
+        }
+    }
+
     fn reflow(&mut self, width: f32, height: f32) {
         let anchor = self.geometry.anchor(-f32::from(self.scroll.offset().y));
         self.width = width;
         self.height = height;
-        self.geometry = Geometry::new(width, &self.dimensions);
+        self.geometry = Geometry::new(width * self.zoom, &self.dimensions);
         let top = self
             .geometry
             .anchor_top(anchor)
@@ -228,8 +338,15 @@ impl Render for ImageStream {
         // 渲染仍然是「只画视口内的页」（虚拟列表的收益在这里），
         // 但纹理与预取按视口两侧的缓冲窗口来算。
         let wanted = self.window.expand(visible.clone(), self.items.len());
+        #[cfg(target_os = "macos")]
+        let is_pdf = self.pdf.is_some();
+        #[cfg(not(target_os = "macos"))]
+        let is_pdf = false;
+        #[cfg(target_os = "macos")]
+        self.refresh_pdf(visible.clone(), wanted.clone(), window, cx);
         let resources: HashSet<_> = wanted
             .clone()
+            .filter(|_| !is_pdf)
             .filter_map(|index| match &self.items[index].source {
                 ImageSource::Resource(resource) => Some(resource.clone()),
                 _ => None,
@@ -243,10 +360,18 @@ impl Render for ImageStream {
         let mut content = div()
             .relative()
             .w_full()
+            .when(is_pdf, |content| content.w(px(self.width * self.zoom)))
             .h(px(self.geometry.height()))
             .flex_shrink_0();
         for index in visible {
-            let source = self.items[index].source.clone();
+            #[cfg(target_os = "macos")]
+            let source = if let Some(pdf) = &self.pdf {
+                pdf.frames.get(&index).and_then(|frame| frame.image.clone()).map(ImageSource::Render)
+            } else {
+                Some(self.items[index].source.clone())
+            };
+            #[cfg(not(target_os = "macos"))]
+            let source = Some(self.items[index].source.clone());
             let mut row = div()
                 .id(self.items[index].id.clone())
                 .absolute()
@@ -271,17 +396,24 @@ impl Render for ImageStream {
                             .cursor_pointer()
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.failed.remove(&index);
-                                if let ImageSource::Resource(resource) = &source {
+                                #[cfg(target_os = "macos")]
+                                if let Some(pdf) = &mut this.pdf
+                                    && let Some(mut frame) = pdf.frames.remove(&index)
+                                    && let Some(image) = frame.image.take()
+                                {
+                                    cx.drop_image(image, Some(window));
+                                }
+                                if let Some(ImageSource::Resource(resource)) = &source {
                                     this.cache
                                         .update(cx, |cache, cx| cache.remove(resource, window, cx));
-                                } else {
+                                } else if let Some(source) = &source {
                                     source.remove_asset(cx);
                                 }
                                 cx.notify();
                             }))
                             .child(format!("第 {} 页加载失败，点击重试", index + 1)),
                     );
-            } else {
+            } else if let Some(source) = source {
                 row = row.child(
                     img(source)
                         .image_cache(&self.cache)
@@ -301,6 +433,10 @@ impl Render for ImageStream {
                                 .into_any_element()
                         }),
                 );
+            } else {
+                row = row.flex().items_center().justify_center()
+                    .text_color(rgb(palette.text_muted))
+                    .child(format!("正在渲染第 {} 页…", index + 1));
             }
             content = content.child(row);
         }
@@ -318,7 +454,7 @@ impl Render for ImageStream {
                     }
                     // 在布局阶段取缓存结果，GPUI 会把加载完成通知发给正确的阅读视图。
                     let mut changed = false;
-                    if !resized && this.pending_page.is_none() && this.scroll.offset() == offset {
+                    if !is_pdf && !resized && this.pending_page.is_none() && this.scroll.offset() == offset {
                         let visible = this
                             .geometry
                             .visible(-f32::from(this.scroll.offset().y), height);
@@ -379,6 +515,7 @@ impl Render for ImageStream {
             .min_w_0()
             .h_full()
             .overflow_y_scroll()
+            .when(is_pdf, |viewport| viewport.overflow_scroll())
             .track_scroll(&self.scroll)
             .child(content);
         div()

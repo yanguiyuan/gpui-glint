@@ -1,3 +1,5 @@
+#[cfg(target_os = "macos")]
+mod apple_preview;
 mod background_tasks;
 mod badge;
 pub use background_tasks::{
@@ -177,7 +179,9 @@ mod plugin_page;
 pub use plugin_page::{PluginPage, PluginPageEvent};
 
 mod menu;
-pub use menu::{DropdownMenu, MenuItem, context_menu_surface, menu_separator};
+pub use menu::{DropdownMenu, MenuItem, context_menu_surface, context_menu_surface_with_preferences, menu_separator};
+mod popup_menu;
+pub use popup_menu::{PopupMenuAction, PopupMenuEntry, open_context_popup};
 
 mod image_masonry;
 pub use image_masonry::{ImageMasonry, ImageMasonryEvent, ImageMasonryItem};

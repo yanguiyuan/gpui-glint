@@ -177,6 +177,8 @@ impl AgentWorkspace {
     }
 
     pub fn save(&mut self, cx: &mut Context<Self>) {
+        #[cfg(target_os = "macos")]
+        crate::macos_desktop::recent_projects(self, cx);
         self.save_full_pending = true;
         self.save_draft(cx);
     }

@@ -386,7 +386,7 @@ impl Render for Select {
                 } else {
                     rgb(p.border)
                 })
-                .bg(if self.theme.is_dark() {
+                .bg(if self.theme.is_dark() && !crate::desktop::reduce_transparency(cx) {
                     rgba(self.theme.menu_material())
                 } else {
                     rgb(p.surface)
@@ -402,7 +402,7 @@ impl Render for Select {
                     MouseButton::Left,
                     cx.listener(|_, _, _, cx| cx.stop_propagation()),
                 );
-            if self.theme.is_dark() {
+            if self.theme.is_dark() && !crate::desktop::reduce_transparency(cx) {
                 menu = menu.backdrop_blur(px(48.));
             }
             if self.searchable {

@@ -232,11 +232,9 @@ impl Workbench {
         let (index, position) = self.response_header_menu?;
         let (name, value) = self.response_data.as_ref()?.headers.get(index)?.clone();
         let p = self.theme.palette();
-        let mut menu = gpui_glint::components::context_menu_surface(
-            "response-header-context-menu",
+        let mut menu = gpui_glint::components::context_menu_surface_with_preferences("response-header-context-menu",
             self.theme,
-            300.,
-        )
+            300., cx)
         .debug_selector(|| "response-header-context-menu".into())
         .flex()
         .flex_col()

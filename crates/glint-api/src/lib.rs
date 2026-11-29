@@ -172,6 +172,7 @@ pub fn run() {
         .with_assets(GlintAssets)
         .run(|cx: &mut App| {
             app_icon::install();
+            gpui_glint::desktop::install_appearance_preferences(cx);
             initialize(cx);
             let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
             cx.open_window(

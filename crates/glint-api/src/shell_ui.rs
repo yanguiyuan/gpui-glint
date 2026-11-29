@@ -513,11 +513,9 @@ impl Workbench {
     pub(super) fn tab_context_menu(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let (index, position) = self.tab_menu?;
         let tab_position = self.tabs.iter().position(|&i| i == index)?;
-        let menu = gpui_glint::components::context_menu_surface(
-            "request-tab-context-menu",
+        let menu = gpui_glint::components::context_menu_surface_with_preferences("request-tab-context-menu",
             self.theme,
-            200.,
-        )
+            200., cx)
         .flex()
         .flex_col()
         .gap(px(2.))

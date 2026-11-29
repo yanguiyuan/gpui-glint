@@ -354,53 +354,73 @@ fn main() {
             std::process::exit(1);
         }
     };
-    gpui_platform::application()
-        .with_assets(GlintAssets)
-        .run(|cx: &mut App| {
+    let app = gpui_platform::application().with_assets(GlintAssets);
+    #[cfg(target_os = "macos")]
+    app.on_reopen(glint_agent::macos_desktop::reopen);
+    app.run(|cx: &mut App| {
             app_icon::install();
+            gpui_glint::desktop::install_appearance_preferences(cx);
             glint_api::initialize(cx);
             glint_agent::initialize(cx);
             glint_mdeditor::bind_workspace_keys(cx);
+            #[cfg(not(target_os = "macos"))]
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();
                 }
             })
             .detach();
-            let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
-            cx.open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    window_min_size: Some(size(px(1100.), px(700.))),
-                    titlebar: Some(TitlebarOptions {
-                        title: Some("Glint Workbench".into()),
-                        appears_transparent: true,
-                        traffic_light_position: Some(point(px(16.), px(14.))),
-                        ..Default::default()
-                    }),
-                    ..Default::default()
+            #[cfg(target_os = "macos")]
+            glint_agent::macos_desktop::install(
+                cx, "Glint Workbench", open_workbench_window,
+                |app, window, cx| {
+                    app.dispatch(Action::Navigate(Route::Agent(glint_agent::Page::Chat)), window, cx);
+                    app.agent.clone()
                 },
-                |window, cx| {
-                    let app = cx.new(|cx| Workbench::new(window, cx));
-                    let api = app.read(cx).api.downgrade();
-                    let markdown = app.read(cx).markdown.downgrade();
-                    window.on_window_should_close(cx, move |_, cx| {
-                        let _ = api.update(cx, |api, cx| api.flush(cx));
-                        markdown
-                            .update(cx, |md, cx| md.flush(cx))
-                            .unwrap_or(true)
-                    });
-                    app.update(cx, |app, cx| {
-                        app.dispatch(
-                            Action::Navigate(Route::Agent(glint_agent::Page::Chat)),
-                            window,
-                            cx,
-                        );
-                    });
-                    app
+                |app, cx| {
+                    app.api.update(cx, |api, cx| api.flush(cx));
+                    app.markdown.update(cx, |markdown, cx| markdown.flush(cx))
                 },
-            )
-            .expect("无法打开 Glint Workbench 窗口");
+            );
+            #[cfg(not(target_os = "macos"))]
+            open_workbench_window(cx);
             cx.activate(true);
         });
+}
+
+fn open_workbench_window(cx: &mut App) -> gpui::WindowHandle<Workbench> {
+    let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
+    cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_min_size: Some(size(px(1100.), px(700.))),
+            titlebar: Some(TitlebarOptions {
+                title: Some("Glint Workbench".into()),
+                appears_transparent: true,
+                traffic_light_position: Some(point(px(16.), px(14.))),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        |window, cx| {
+            let app = cx.new(|cx| Workbench::new(window, cx));
+            let api = app.read(cx).api.downgrade();
+            let markdown = app.read(cx).markdown.downgrade();
+            window.on_window_should_close(cx, move |_, cx| {
+                let _ = api.update(cx, |api, cx| api.flush(cx));
+                markdown
+                    .update(cx, |md, cx| md.flush(cx))
+                    .unwrap_or(true)
+            });
+            app.update(cx, |app, cx| {
+                app.dispatch(
+                    Action::Navigate(Route::Agent(glint_agent::Page::Chat)),
+                    window,
+                    cx,
+                );
+            });
+            app
+        },
+    )
+    .expect("无法打开 Glint Workbench 窗口")
 }

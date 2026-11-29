@@ -44,9 +44,13 @@ plugin-registry = ["dep:glint-plugin-registry"]
 wry = { version = "0.55", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSString"] }
+objc2-core-foundation = "0.3"
+objc2-core-graphics = "0.3"
+raw-window-handle = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSCell", "NSImage", "NSMenu", "NSMenuItem", "NSPasteboard", "NSResponder", "NSView", "NSWorkspace", "objc2-core-foundation"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSNotification", "NSOperation", "NSString", "block2"] }
 
 [dependencies]
 futures = "0.3"

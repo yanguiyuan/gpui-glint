@@ -9,7 +9,8 @@ use crate::shortcuts::DefinitionModifier;
 use gpui::{Animation, AnimationExt, EventEmitter};
 use gpui_glint::components::{
     ChangeNavigation, ChangeNavigationEvent, CodeSelection, FilePreview, FilePreviewEvent,
-    GitGraph, GitGraphEvent, MenuItem, PromptEditor, Skeleton, Tooltip,
+    GitGraph, GitGraphEvent, PopupMenuAction, PopupMenuEntry, PromptEditor, Skeleton, Tooltip,
+    open_context_popup,
 };
 use std::{ops::Range, path::Path, time::Duration};
 
@@ -1500,6 +1501,14 @@ impl ProjectFiles {
                         .detach();
                     }
                 }
+                #[cfg(target_os = "macos")]
+                Ok((path, parent, Loaded::Photo(bytes))) => view.set_photo(path, parent, bytes, cx),
+                #[cfg(target_os = "macos")]
+                Ok((path, parent, Loaded::Pdf(bytes))) => view.set_pdf(path, parent, bytes, cx),
+                #[cfg(target_os = "macos")]
+                Ok((_, parent, Loaded::LocalPhoto(path))) => view.set_local_photo(path, parent, cx),
+                #[cfg(target_os = "macos")]
+                Ok((_, parent, Loaded::LocalPdf(path))) => view.set_local_pdf(path, parent, cx),
                 Ok((path, parent, Loaded::Image(bytes))) => view.set_image(
                     path,
                     parent,
@@ -1596,6 +1605,44 @@ impl ProjectFiles {
         );
     }
 
+    fn tab_menu_entries(&self, tab: u64, cx: &Context<Self>) -> Option<Vec<PopupMenuEntry>> {
+        let anchor = self
+            .documents
+            .iter()
+            .position(|document| document.id == tab)?;
+        Some(
+            [
+                (
+                    "project-tab-close-others",
+                    "关闭其他标签页",
+                    CloseTabs::Others,
+                    self.documents.len() > 1,
+                ),
+                (
+                    "project-tab-close-left",
+                    "关闭左侧标签页",
+                    CloseTabs::Left,
+                    anchor > 0,
+                ),
+                (
+                    "project-tab-close-right",
+                    "关闭右侧标签页",
+                    CloseTabs::Right,
+                    anchor + 1 < self.documents.len(),
+                ),
+            ]
+            .into_iter()
+            .map(|(id, label, mode, enabled)| {
+                PopupMenuAction::in_context(id, label, cx, move |this, _, cx| {
+                    this.close_tabs_around(tab, mode, cx);
+                })
+                .enabled(enabled)
+                .into()
+            })
+            .collect(),
+        )
+    }
+
     fn tab_context_menu(
         &self,
         window: &Window,
@@ -1605,63 +1652,23 @@ impl ProjectFiles {
         if state.window != window.window_handle().window_id() {
             return None;
         }
-        let tab = state.tab;
-        let anchor = self
-            .documents
-            .iter()
-            .position(|document| document.id == tab)?;
-        let menu = gpui_glint::components::context_menu_surface(
-            "project-document-tab-menu",
+        let items = self.tab_menu_entries(state.tab, cx)?;
+        let menu = gpui_glint::components::context_menu_surface_with_preferences("project-document-tab-menu",
             self.theme,
-            196.,
-        )
+            196., cx)
         .track_focus(&state.focus)
         .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+            this.tab_menu = None;
+            cx.notify();
+        }))
+        .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+            if event.keystroke.key == "escape" {
                 this.tab_menu = None;
+                cx.stop_propagation();
                 cx.notify();
-            }))
-            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" {
-                    this.tab_menu = None;
-                    cx.stop_propagation();
-                    cx.notify();
-                }
-            }))
-            .children(
-                [
-                    (
-                        "project-tab-close-others",
-                        "关闭其他标签页",
-                        CloseTabs::Others,
-                        self.documents.len() > 1,
-                    ),
-                    (
-                        "project-tab-close-left",
-                        "关闭左侧标签页",
-                        CloseTabs::Left,
-                        anchor > 0,
-                    ),
-                    (
-                        "project-tab-close-right",
-                        "关闭右侧标签页",
-                        CloseTabs::Right,
-                        anchor + 1 < self.documents.len(),
-                    ),
-                ]
-                .into_iter()
-                .map(|(id, label, mode, enabled)| {
-                    MenuItem::new(id, label)
-                        .theme(self.theme)
-                        .disabled(!enabled)
-                        .render()
-                        .debug_selector(move || id.into())
-                        .when(enabled, |item| {
-                            item.on_click(cx.listener(move |this, _, _, cx| {
-                                this.close_tabs_around(tab, mode, cx);
-                            }))
-                        })
-                }),
-            );
+            }
+        }))
+        .children(items.into_iter().map(|entry| entry.render(self.theme)));
         Some(
             gpui::deferred(
                 gpui::anchored()
@@ -1797,12 +1804,17 @@ impl Render for ProjectFiles {
                 let _ = weak_context.update(cx, |this, cx| {
                     let focus = cx.focus_handle();
                     window.focus(&focus, cx);
-                    this.tab_menu = Some(DocumentTabMenu {
-                        tab,
-                        window: window.window_handle().window_id(),
-                        position,
-                        focus,
-                    });
+                    this.tab_menu = None;
+                    if let Some(items) = this.tab_menu_entries(tab, cx)
+                        && !open_context_popup(items, position, window, cx)
+                    {
+                        this.tab_menu = Some(DocumentTabMenu {
+                            tab,
+                            window: window.window_handle().window_id(),
+                            position,
+                            focus,
+                        });
+                    }
                     cx.notify();
                 });
             });

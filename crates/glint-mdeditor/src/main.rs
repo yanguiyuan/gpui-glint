@@ -29,6 +29,7 @@ fn main() {
         .with_assets(GlintAssets)
         .run(move |cx: &mut App| {
             app_icon::install();
+            gpui_glint::desktop::install_appearance_preferences(cx);
             bind_workspace_keys(cx);
             cx.set_menus(vec![
                 gpui::Menu {

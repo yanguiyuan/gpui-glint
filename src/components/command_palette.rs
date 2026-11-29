@@ -555,12 +555,12 @@ impl Render for CommandPalette {
             } else {
                 rgb(p.border)
             })
-            .bg(if theme.is_dark() {
+            .bg(if theme.is_dark() && !crate::desktop::reduce_transparency(cx) {
                 rgba(theme.menu_material())
             } else {
                 rgb(p.surface)
             })
-            .when(theme.is_dark(), |palette| palette.backdrop_blur(px(48.)))
+            .when(theme.is_dark() && !crate::desktop::reduce_transparency(cx), |palette| palette.backdrop_blur(px(48.)))
             .shadow_lg()
             .overflow_hidden()
             .on_mouse_down(

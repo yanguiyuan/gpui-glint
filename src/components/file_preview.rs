@@ -1,7 +1,7 @@
 //! Reusable read-only file/directory preview. The host supplies data and performs I/O.
 use super::{
-    CodeCard, CodeCardEvent, CodeSelection, DocumentEditor, Icon, IconButton, MenuItem, Popover,
-    SegmentOption, SegmentedControl, Skeleton, TextEntry, context_menu_surface, menu_separator,
+    CodeCard, CodeCardEvent, CodeSelection, DocumentEditor, Icon, IconButton, Popover,
+    SegmentOption, SegmentedControl, Skeleton, TextEntry, context_menu_surface_with_preferences,
 };
 use crate::paths::display_path;
 use crate::theme::ThemePreset;
@@ -249,6 +249,10 @@ enum Page {
     Directory(Vec<FilePreviewEntry>),
     File(Option<Entity<CodeCard>>),
     Image(std::sync::Arc<gpui::Image>),
+    #[cfg(target_os = "macos")]
+    Photo(Entity<super::apple_preview::PhotoPreview>),
+    #[cfg(target_os = "macos")]
+    Pdf(Entity<super::apple_preview::PdfPreview>),
 }
 #[derive(Default)]
 struct FolderNode {
@@ -493,6 +497,12 @@ impl FilePreview {
             if let Page::File(Some(editor)) = &self.page {
                 editor.update(cx, |editor, cx| editor.set_theme(theme, cx));
             }
+            #[cfg(target_os = "macos")]
+            match &self.page {
+                Page::Photo(preview) => preview.update(cx, |view, cx| view.theme(theme, cx)),
+                Page::Pdf(preview) => preview.update(cx, |view, cx| view.theme(theme, cx)),
+                _ => (),
+            }
             if let Some(markdown) = &self.markdown {
                 markdown.update(cx, |view, cx| view.set_theme(theme, cx));
             }
@@ -525,7 +535,13 @@ impl FilePreview {
             self.show_loading(cx);
             return false;
         }
-        if matches!(&self.page, Page::File(_) | Page::Image(_))
+        let can_hold = match &self.page {
+            Page::File(_) | Page::Image(_) => true,
+            #[cfg(target_os = "macos")]
+            Page::Photo(_) | Page::Pdf(_) => true,
+            _ => false,
+        };
+        if can_hold
             && (!self.markdown_preview || self.markdown.is_some())
         {
             cx.notify();
@@ -572,6 +588,42 @@ impl FilePreview {
         image: std::sync::Arc<gpui::Image>,
         cx: &mut Context<Self>,
     ) {
+        self.set_media_page(path, parent, Page::Image(image), cx);
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn set_photo(&mut self, path: String, parent: Option<String>, bytes: Vec<u8>, cx: &mut Context<Self>) {
+        self.set_photo_source(path, parent, crate::apple::raster::Source::Bytes(bytes.into()), cx);
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn set_local_photo(&mut self, path: std::path::PathBuf, parent: Option<String>, cx: &mut Context<Self>) {
+        self.set_photo_source(path.to_string_lossy().into_owned(), parent, crate::apple::raster::Source::Local(path), cx);
+    }
+
+    #[cfg(target_os = "macos")]
+    fn set_photo_source(&mut self, path: String, parent: Option<String>, source: crate::apple::raster::Source, cx: &mut Context<Self>) {
+        let photo = cx.new(|cx| super::apple_preview::PhotoPreview::new(source, self.theme, cx));
+        self.set_media_page(path, parent, Page::Photo(photo), cx);
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn set_pdf(&mut self, path: String, parent: Option<String>, bytes: Vec<u8>, cx: &mut Context<Self>) {
+        self.set_pdf_source(path, parent, crate::apple::raster::Source::Bytes(bytes.into()), cx);
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn set_local_pdf(&mut self, path: std::path::PathBuf, parent: Option<String>, cx: &mut Context<Self>) {
+        self.set_pdf_source(path.to_string_lossy().into_owned(), parent, crate::apple::raster::Source::Local(path), cx);
+    }
+
+    #[cfg(target_os = "macos")]
+    fn set_pdf_source(&mut self, path: String, parent: Option<String>, source: crate::apple::raster::Source, cx: &mut Context<Self>) {
+        let pdf = cx.new(|cx| super::apple_preview::PdfPreview::new(source, self.theme, cx));
+        self.set_media_page(path, parent, Page::Pdf(pdf), cx);
+    }
+
+    fn set_media_page(&mut self, path: String, parent: Option<String>, page: Page, cx: &mut Context<Self>) {
         self.loading_path = None;
         self.markdown_task = None;
         self.markdown_available = false;
@@ -585,7 +637,7 @@ impl FilePreview {
         self.markdown_preview = false;
         self.subscriptions.clear();
         self.clear_html();
-        self.page = Page::Image(image);
+        self.page = page;
         cx.notify();
     }
     /// Forward per-line hover notes (such as git blame) to the open file.
@@ -1263,7 +1315,7 @@ impl FilePreview {
                         cx.stop_propagation();
                         let focus = cx.focus_handle();
                         focus.focus(window, cx);
-                        this.tree_menu = Some(TreeContextMenu {
+                        let state = TreeContextMenu {
                             path: right_path.clone(),
                             name: right_name.clone(),
                             directory: is_directory,
@@ -1271,7 +1323,11 @@ impl FilePreview {
                             window: window.window_handle().window_id(),
                             position: event.position,
                             focus,
-                        });
+                        };
+                        let items = this.tree_menu_entries(&state, cx);
+                        this.tree_menu =
+                            (!super::open_context_popup(items, event.position, window, cx))
+                                .then_some(state);
                         cx.notify();
                     }),
                 )
@@ -1289,6 +1345,137 @@ impl FilePreview {
         (!relative.is_empty() && relative != path).then_some(relative)
     }
 
+    fn tree_menu_entries(
+        &self,
+        state: &TreeContextMenu,
+        cx: &Context<Self>,
+    ) -> Vec<super::PopupMenuEntry> {
+        use super::{PopupMenuAction, PopupMenuEntry};
+
+        let path = state.path.clone();
+        let name = state.name.clone();
+        let relative_path = self.relative_tree_path(&path);
+        let expanded = state.directory && self.folders.get(&path).is_some_and(|node| node.expanded);
+        let mut items = Vec::new();
+        if state.directory {
+            let toggle_path = path.clone();
+            items.push(
+                PopupMenuAction::in_context(
+                    "tree-menu-toggle-dir",
+                    if expanded {
+                        "收起目录"
+                    } else {
+                        "展开目录"
+                    },
+                    cx,
+                    move |this, _, cx| {
+                        this.tree_menu = None;
+                        this.toggle_folder(toggle_path.clone(), cx);
+                    },
+                )
+                .into(),
+            );
+        } else if state.previewable {
+            let open_path = path.clone();
+            items.push(
+                PopupMenuAction::in_context(
+                    "tree-menu-open-file",
+                    "打开文件",
+                    cx,
+                    move |this, _, cx| {
+                        this.tree_menu = None;
+                        cx.emit(FilePreviewEvent::OpenRequested(open_path.clone()));
+                        cx.notify();
+                    },
+                )
+                .into(),
+            );
+        }
+        if !items.is_empty() {
+            items.push(PopupMenuEntry::Separator);
+        }
+        let copy_path = path.clone();
+        items.push(
+            PopupMenuAction::in_context(
+                "tree-menu-copy-path",
+                if state.directory {
+                    "复制目录路径"
+                } else {
+                    "复制文件路径"
+                },
+                cx,
+                move |this, _, cx| {
+                    this.tree_menu = None;
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy_path.clone()));
+                    cx.notify();
+                },
+            )
+            .into(),
+        );
+        if let Some(rel) = relative_path {
+            items.push(
+                PopupMenuAction::in_context(
+                    "tree-menu-copy-relative",
+                    "复制相对路径",
+                    cx,
+                    move |this, _, cx| {
+                        this.tree_menu = None;
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(rel.clone()));
+                        cx.notify();
+                    },
+                )
+                .into(),
+            );
+        }
+        items.push(
+            PopupMenuAction::in_context(
+                "tree-menu-copy-name",
+                "复制名称",
+                cx,
+                move |this, _, cx| {
+                    this.tree_menu = None;
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(name.clone()));
+                    cx.notify();
+                },
+            )
+            .into(),
+        );
+        if !path.starts_with("ssh://") {
+            items.push(PopupMenuEntry::Separator);
+            let reveal_label = if cfg!(target_os = "macos") {
+                "在访达中显示"
+            } else {
+                "在文件管理器中显示"
+            };
+            items.push(
+                PopupMenuAction::in_context(
+                    "tree-menu-reveal",
+                    reveal_label,
+                    cx,
+                    move |this, _, cx| {
+                        this.tree_menu = None;
+                        #[cfg(target_os = "macos")]
+                        let _ = std::process::Command::new("open")
+                            .arg("-R")
+                            .arg(&path)
+                            .spawn();
+                        #[cfg(target_os = "windows")]
+                        let _ = std::process::Command::new("explorer")
+                            .arg(format!("/select,{path}"))
+                            .spawn();
+                        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+                        if let Some(parent) = std::path::Path::new(&path).parent() {
+                            let _ = std::process::Command::new("xdg-open").arg(parent).spawn();
+                        }
+                        cx.notify();
+                    },
+                )
+                .into(),
+            );
+        }
+        items
+    }
+
     fn tree_context_menu(
         &self,
         window: &Window,
@@ -1298,129 +1485,7 @@ impl FilePreview {
         if state.window != window.window_handle().window_id() {
             return None;
         }
-        let path = state.path.clone();
-        let name = state.name.clone();
-        let relative_path = self.relative_tree_path(&path);
-        let expanded = state.directory
-            && self
-                .folders
-                .get(&path)
-                .is_some_and(|node| node.expanded);
-        let mut items: Vec<gpui::AnyElement> = Vec::new();
-        if state.directory {
-            let toggle_path = path.clone();
-            items.push(
-                MenuItem::new(
-                    "tree-menu-toggle-dir",
-                    if expanded { "收起目录" } else { "展开目录" },
-                )
-                .theme(self.theme)
-                .render()
-                .debug_selector(|| "tree-menu-toggle-dir".into())
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.tree_menu = None;
-                    this.toggle_folder(toggle_path.clone(), cx);
-                }))
-                .into_any_element(),
-            );
-        } else if state.previewable {
-            let open_path = path.clone();
-            items.push(
-                MenuItem::new("tree-menu-open-file", "打开文件")
-                    .theme(self.theme)
-                    .render()
-                    .debug_selector(|| "tree-menu-open-file".into())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.tree_menu = None;
-                        cx.emit(FilePreviewEvent::OpenRequested(open_path.clone()));
-                        cx.notify();
-                    }))
-                    .into_any_element(),
-            );
-        }
-        if !items.is_empty() {
-            items.push(menu_separator(self.theme).into_any_element());
-        }
-        let copy_path = path.clone();
-        items.push(
-            MenuItem::new(
-                "tree-menu-copy-path",
-                if state.directory {
-                    "复制目录路径"
-                } else {
-                    "复制文件路径"
-                },
-            )
-            .theme(self.theme)
-            .render()
-            .debug_selector(|| "tree-menu-copy-path".into())
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.tree_menu = None;
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy_path.clone()));
-                cx.notify();
-            }))
-            .into_any_element(),
-        );
-        if let Some(rel) = relative_path {
-            items.push(
-                MenuItem::new("tree-menu-copy-relative", "复制相对路径")
-                    .theme(self.theme)
-                    .render()
-                    .debug_selector(|| "tree-menu-copy-relative".into())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.tree_menu = None;
-                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(rel.clone()));
-                        cx.notify();
-                    }))
-                    .into_any_element(),
-            );
-        }
-        items.push(
-            MenuItem::new("tree-menu-copy-name", "复制名称")
-                .theme(self.theme)
-                .render()
-                .debug_selector(|| "tree-menu-copy-name".into())
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.tree_menu = None;
-                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(name.clone()));
-                    cx.notify();
-                }))
-                .into_any_element(),
-        );
-        if !path.starts_with("ssh://") {
-            items.push(menu_separator(self.theme).into_any_element());
-            let reveal_path = path.clone();
-            let reveal_label = if cfg!(target_os = "macos") {
-                "在访达中显示"
-            } else {
-                "在文件管理器中显示"
-            };
-            items.push(
-                MenuItem::new("tree-menu-reveal", reveal_label)
-                    .theme(self.theme)
-                    .render()
-                    .debug_selector(|| "tree-menu-reveal".into())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.tree_menu = None;
-                        #[cfg(target_os = "macos")]
-                        let _ = std::process::Command::new("open")
-                            .arg("-R")
-                            .arg(&reveal_path)
-                            .spawn();
-                        #[cfg(target_os = "windows")]
-                        let _ = std::process::Command::new("explorer")
-                            .arg(format!("/select,{reveal_path}"))
-                            .spawn();
-                        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-                        if let Some(parent) = std::path::Path::new(&reveal_path).parent() {
-                            let _ = std::process::Command::new("xdg-open").arg(parent).spawn();
-                        }
-                        cx.notify();
-                    }))
-                    .into_any_element(),
-            );
-        }
-        let menu = context_menu_surface("file-preview-tree-menu", self.theme, 212.)
+        let menu = context_menu_surface_with_preferences("file-preview-tree-menu", self.theme, 212., cx)
             .debug_selector(|| "file-preview-tree-menu".into())
             .track_focus(&state.focus)
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
@@ -1434,7 +1499,11 @@ impl FilePreview {
                     cx.notify();
                 }
             }))
-            .children(items);
+            .children(
+                self.tree_menu_entries(state, cx)
+                    .into_iter()
+                    .map(|entry| entry.render(self.theme)),
+            );
         Some(
             gpui::deferred(
                 gpui::anchored()
@@ -1941,6 +2010,8 @@ impl FilePreview {
         let is_leaf_file = match &self.page {
             Page::Directory(_) => false,
             Page::File(_) | Page::Image(_) => true,
+            #[cfg(target_os = "macos")]
+            Page::Photo(_) | Page::Pdf(_) => true,
             _ => !std::path::Path::new(&self.path).is_dir(),
         };
 
@@ -2147,6 +2218,10 @@ impl Render for FilePreview {
         let p = self.theme.palette();
         let mut body = div().flex_1().min_h_0().min_w_0().w_full();
         body = match &self.page {
+            #[cfg(target_os = "macos")]
+            Page::Photo(view) => body.flex().child(view.clone()),
+            #[cfg(target_os = "macos")]
+            Page::Pdf(view) => body.flex().child(view.clone()),
             Page::Image(image) => body.flex().p_4().child(
                 gpui::img(image.clone())
                     .size_full()

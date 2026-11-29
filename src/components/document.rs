@@ -3475,14 +3475,14 @@ impl DocumentEditor {
             .flex()
             .flex_col()
             .gap(px(12.))
-            .backdrop_blur(px(if theme.is_dark() && !self.embedded_preview {
+            .backdrop_blur(px(if theme.is_dark() && !self.embedded_preview && !crate::desktop::reduce_transparency(cx) {
                 36.
             } else {
                 0.
             }))
             .bg(if self.embedded_preview || self.scrollable_preview {
                 rgba(0x00000000)
-            } else if theme.is_dark() {
+            } else if theme.is_dark() && !crate::desktop::reduce_transparency(cx) {
                 rgba(theme.panel_material())
             } else {
                 rgb(theme.palette().surface)

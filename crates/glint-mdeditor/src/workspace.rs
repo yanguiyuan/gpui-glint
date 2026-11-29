@@ -9,7 +9,7 @@ use gpui_glint::{
         DocumentEvent, DropdownGroup, DropdownItem, GroupedDropdown, Icon, IconButton, MenuItem,
         ResizableDivider, SearchInput, SegmentOption, SegmentedControl, ShellRenderer, TextEntry,
         Toast, ToastHost, ToastKind, Tooltip, WorkspaceSlots, bind_document_editor_keys,
-        bind_text_entry_keys, context_menu_surface, menu_separator,
+        bind_text_entry_keys, context_menu_surface_with_preferences, menu_separator,
     },
     theme::ThemePreset,
 };
@@ -901,7 +901,7 @@ impl MarkdownWorkspace {
         let is_pinned = self.pinned.iter().any(|p| p == &path);
         let confirm_delete = state.confirm_delete;
         let can_send = self.send_to_agent.is_some();
-        let menu = context_menu_surface("markdown-sidebar-menu", self.theme, 196.)
+        let menu = context_menu_surface_with_preferences("markdown-sidebar-menu", self.theme, 196., cx)
             .debug_selector(|| "markdown-sidebar-menu".into())
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.sidebar_menu = None;

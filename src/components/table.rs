@@ -692,7 +692,7 @@ impl DataTable {
     }
     fn menu_element(&self, row: &TableRow, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let theme = self.theme;
-        let mut menu = super::context_menu_surface("table-action-menu", self.theme, 180.)
+        let mut menu = super::context_menu_surface_with_preferences("table-action-menu", self.theme, 180., cx)
             .absolute()
             .bottom(px(38.))
             .right_0()

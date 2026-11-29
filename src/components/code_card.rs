@@ -849,10 +849,67 @@ impl CodeCard {
         if !self.selected_range.contains(&offset) {
             self.move_to(offset, cx);
         }
-        self.context_menu = Some((window.window_handle().window_id(), event.position));
+        let items = self.context_menu_entries(cx);
+        self.context_menu = None;
+        if !super::open_context_popup(items, event.position, window, cx) {
+            self.context_menu = Some((window.window_handle().window_id(), event.position));
+        }
         cx.stop_propagation();
         cx.notify();
     }
+
+    fn context_menu_entries(&self, cx: &Context<Self>) -> Vec<super::PopupMenuEntry> {
+        use super::{PopupMenuAction, PopupMenuEntry};
+
+        let selected = !self.selected_range.is_empty();
+        let mut items = vec![
+            PopupMenuAction::in_context("code-card-copy", "复制", cx, |this, window, cx| {
+                this.copy(&Copy, window, cx);
+                this.context_menu = None;
+                cx.notify();
+            })
+            .enabled(selected)
+            .command_key('c')
+            .into(),
+        ];
+        if self.quote_context && self.read_only {
+            items.push(
+                PopupMenuAction::in_context(
+                    "code-card-quote",
+                    self.quote_label.clone(),
+                    cx,
+                    |this, window, cx| this.quote_selection(&QuoteSelection, window, cx),
+                )
+                .enabled(selected)
+                .into(),
+            );
+        }
+        if self.can_format() {
+            items.push(
+                PopupMenuAction::in_context("code-card-format", "格式化", cx, |this, _, cx| {
+                    this.format_document(cx);
+                })
+                .into(),
+            );
+        }
+        items.extend([
+            PopupMenuEntry::Separator,
+            PopupMenuAction::in_context(
+                "code-card-select-all",
+                "全选",
+                cx,
+                |this, window, cx| {
+                    this.select_all(&SelectAll, window, cx);
+                    this.context_menu = None;
+                    cx.notify();
+                },
+            )
+            .command_key('a')
+            .into(),
+        ]);
+        items
+    }
+
     fn context_menu_view(
         &self,
         window: &Window,
@@ -863,58 +920,17 @@ impl CodeCard {
             return None;
         }
         let theme = self.reference_theme();
-        let selected = !self.selected_range.is_empty();
-        let menu = super::context_menu_surface("code-card-context-menu", theme, 220.)
+        let menu = super::context_menu_surface_with_preferences("code-card-context-menu", theme, 220., cx)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.context_menu = None;
                 cx.notify();
             }))
-            .child(
-                super::MenuItem::new("code-card-copy", "复制")
-                    .shortcut("⌘ C")
-                    .theme(theme)
-                    .disabled(!selected)
-                    .render()
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.copy(&Copy, window, cx);
-                        this.context_menu = None;
-                        cx.notify();
-                    })),
-            )
-            .when(self.quote_context && self.read_only, |menu| {
-                menu.child(
-                    super::MenuItem::new("code-card-quote", self.quote_label.clone())
-                        .theme(theme)
-                        .disabled(!selected)
-                        .render()
-                        .debug_selector(|| "code-card-quote".into())
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.quote_selection(&QuoteSelection, window, cx)
-                        })),
-                )
-            })
-            .when(self.can_format(), |menu| {
-                menu.child(
-                    super::MenuItem::new("code-card-format", "格式化")
-                        .theme(theme)
-                        .render()
-                        .debug_selector(|| "code-card-format".into())
-                        .on_click(cx.listener(|this, _, _, cx| this.format_document(cx))),
-                )
-            })
-            .child(super::menu_separator(theme))
-            .child(
-                super::MenuItem::new("code-card-select-all", "全选")
-                    .shortcut("⌘ A")
-                    .theme(theme)
-                    .render()
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.select_all(&SelectAll, window, cx);
-                        this.context_menu = None;
-                        cx.notify();
-                    })),
+            .children(
+                self.context_menu_entries(cx)
+                    .into_iter()
+                    .map(|entry| entry.render(theme)),
             );
         Some(
             gpui::deferred(

@@ -1,6 +1,7 @@
 use super::*;
 use gpui_glint::components::{
-    GroupListGroup, GroupListHeader, GroupListItem, MenuItem, ProjectOption, ProjectSelector,
+    GroupListGroup, GroupListHeader, GroupListItem, MenuItem, PopupMenuAction, PopupMenuEntry,
+    ProjectOption, ProjectSelector,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -9,6 +10,18 @@ pub(super) enum WorkspacePicker {
     BrowserProject,
     ComposerProject,
     ChatSession,
+}
+
+fn project_menu_action(
+    id: &'static str,
+    title: &'static str,
+    icon: Icon,
+    cx: &mut Context<AgentWorkspace>,
+    handler: impl Fn(&mut AgentWorkspace, &mut Window, &mut Context<AgentWorkspace>) + 'static,
+) -> PopupMenuEntry {
+    PopupMenuAction::in_context(id, title, cx, handler)
+        .icon(icon)
+        .into()
 }
 
 impl AgentWorkspace {
@@ -196,7 +209,6 @@ impl AgentWorkspace {
         picker: WorkspacePicker,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let p = self.theme.palette();
         let selected_project = if picker == WorkspacePicker::BrowserProject {
             self.browser_project.as_ref()
         } else {
@@ -218,7 +230,7 @@ impl AgentWorkspace {
             }
             WorkspacePicker::ChatSession => unreachable!("session picker uses its own list"),
         };
-        let projects = if self.workspace_picker == Some(picker) {
+        let projects = if cfg!(target_os = "macos") || self.workspace_picker == Some(picker) {
             self.history
                 .projects
                 .iter()
@@ -233,100 +245,84 @@ impl AgentWorkspace {
         } else {
             Vec::new()
         };
-        let section = |label: &str| {
-            div()
-                .px_2()
-                .pt_2()
-                .pb_1()
-                .text_size(px(10.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(p.text_muted))
-                .child(label.to_owned())
-        };
-        let divider = || div().h(px(1.)).mx_2().my_1().bg(rgb(p.border));
-        let mut content = div()
-            .flex()
-            .flex_col()
-            .child(
-                MenuItem::new("picker-open-project", "打开本地项目…")
-                    .icon(Icon::FolderOpen)
-                    .theme(self.theme)
-                    .render()
-                    .debug_selector(|| "picker-open-project".into())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.workspace_picker = None;
-                        this.open_project(cx);
-                        cx.notify();
-                    })),
-            )
-            .child(
-                MenuItem::new("picker-open-ssh", "连接 SSH 项目…")
-                    .icon(Icon::Globe)
-                    .theme(self.theme)
-                    .render()
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.workspace_picker = None;
-                        this.open_ssh_project(window, cx);
-                    })),
-            );
+        let mut actions = vec![
+            project_menu_action(
+                "picker-open-project",
+                "打开本地项目…",
+                Icon::FolderOpen,
+                cx,
+                |this, _, cx| {
+                    this.workspace_picker = None;
+                    this.open_project(cx);
+                    cx.notify();
+                },
+            ),
+            project_menu_action(
+                "picker-open-ssh",
+                "连接 SSH 项目…",
+                Icon::Globe,
+                cx,
+                |this, window, cx| {
+                    this.workspace_picker = None;
+                    this.open_ssh_project(window, cx);
+                },
+            ),
+        ];
         if let Some(path) = selected_project.cloned() {
-            content = content.child(
-                MenuItem::new("picker-project-group", "项目分组…")
-                    .icon(Icon::Folders)
-                    .theme(self.theme)
-                    .render()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.edit_project_group(path.clone(), cx);
-                    })),
-            );
+            actions.push(project_menu_action(
+                "picker-project-group",
+                "项目分组…",
+                Icon::Folders,
+                cx,
+                move |this, _, cx| this.edit_project_group(path.clone(), cx),
+            ));
         }
-        content = content
-            .child(divider())
-            .child(section("AgentSpace · 新会话默认目录"))
-            .child(
-                MenuItem::new("picker-choose-agentspace", "选择默认目录…")
-                    .icon(Icon::Box)
-                    .theme(self.theme)
-                    .render()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.workspace_picker = None;
-                        this.pick_agentspace(cx);
-                    })),
-            );
+        actions.extend([
+            PopupMenuEntry::Separator,
+            PopupMenuEntry::Heading("AgentSpace · 新会话默认目录".into()),
+            project_menu_action(
+                "picker-choose-agentspace",
+                "选择默认目录…",
+                Icon::Box,
+                cx,
+                |this, _, cx| {
+                    this.workspace_picker = None;
+                    this.pick_agentspace(cx);
+                },
+            ),
+        ]);
         if let Some(path) = selected_project
             .filter(|path| {
                 !ssh_project::is_remote(path) && self.history.agentspace.as_ref() != Some(*path)
             })
             .cloned()
         {
-            content = content.child(
-                MenuItem::new("picker-set-agentspace", "将当前目录设为默认空间")
-                    .icon(Icon::Box)
-                    .theme(self.theme)
-                    .render()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.set_agentspace(path.clone(), cx);
-                    })),
-            );
+            actions.push(project_menu_action(
+                "picker-set-agentspace",
+                "将当前目录设为默认空间",
+                Icon::Box,
+                cx,
+                move |this, _, cx| this.set_agentspace(path.clone(), cx),
+            ));
         }
         if self.history.agentspace.is_some() {
-            content = content.child(
-                MenuItem::new("picker-clear-agentspace", "取消默认空间")
-                    .icon(Icon::Close)
-                    .theme(self.theme)
-                    .render()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.history.agentspace = None;
-                        this.workspace_picker = None;
-                        this.save(cx);
-                        cx.notify();
-                    })),
-            );
+            actions.push(project_menu_action(
+                "picker-clear-agentspace",
+                "取消默认空间",
+                Icon::Close,
+                cx,
+                |this, _, cx| {
+                    this.history.agentspace = None;
+                    this.workspace_picker = None;
+                    this.save(cx);
+                    cx.notify();
+                },
+            ));
         }
         let weak = cx.entity().downgrade();
         let popover = ProjectSelector::new(id, trigger_selector, label, icon, projects, self.theme)
             .open(self.workspace_picker == Some(picker))
-            .popover(content, move |path, _, cx| {
+            .menu(actions, move |path, _, cx| {
                 let _ = weak.update(cx, |this, cx| {
                     if picker == WorkspacePicker::ChatProject {
                         this.switch_chat_project(path.to_owned(), cx);

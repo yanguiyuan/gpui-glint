@@ -454,11 +454,9 @@ impl Workbench {
         if let Some((node, position)) = &self.json_menu {
             let node = node.clone();
             let p = self.theme.palette();
-            let menu = gpui_glint::components::context_menu_surface(
-                "json-path-context-menu",
+            let menu = gpui_glint::components::context_menu_surface_with_preferences("json-path-context-menu",
                 self.theme,
-                260.,
-            )
+                260., cx)
             .p_2()
             .on_mouse_down_out(cx.listener(|host, _, _, cx| {
                     host.json_menu = None;

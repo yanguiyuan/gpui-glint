@@ -113,7 +113,26 @@ pub fn context_menu_surface(
     theme: ThemePreset,
     width: f32,
 ) -> gpui::Stateful<gpui::Div> {
-    let dark = theme.is_dark();
+    context_menu_surface_inner(id, theme, width, false)
+}
+
+/// Context menu surface that follows the host's transparency preference.
+pub fn context_menu_surface_with_preferences(
+    id: impl Into<ElementId>,
+    theme: ThemePreset,
+    width: f32,
+    cx: &App,
+) -> gpui::Stateful<gpui::Div> {
+    context_menu_surface_inner(id, theme, width, crate::desktop::reduce_transparency(cx))
+}
+
+fn context_menu_surface_inner(
+    id: impl Into<ElementId>,
+    theme: ThemePreset,
+    width: f32,
+    reduce_transparency: bool,
+) -> gpui::Stateful<gpui::Div> {
+    let dark = theme.is_dark() && !reduce_transparency;
     let p = theme.palette();
     let (bg, border) = if dark {
         (rgba(theme.menu_material()), rgba(theme.glass_line()))
