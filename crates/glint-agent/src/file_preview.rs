@@ -194,41 +194,12 @@ pub(super) enum Loaded {
     Image(Vec<u8>),
     Directory(Vec<FilePreviewEntry>, bool),
 }
-type PreviewData = (String, Option<String>, Loaded);
-type NavigationData = (String, Vec<FilePreviewEntry>, bool);
-
-async fn load_with_navigation(
-    target: Target,
-    known_directory: Option<String>,
-) -> Result<(PreviewData, Option<NavigationData>), String> {
-    let root = target.root.clone();
-    let result = load(target).await?;
-    let navigation = if !matches!(result.2, Loaded::Directory(..)) {
-        if let Some(parent) = result
-            .1
-            .clone()
-            .filter(|parent| Some(parent) != known_directory.as_ref())
-        {
-            match load(Target {
-                root,
-                path: parent,
-                line: None,
-                end_line: None,
-            })
-            .await
-            {
-                Ok((path, _, Loaded::Directory(entries, truncated))) => {
-                    Some((path, entries, truncated))
-                }
-                _ => None,
-            }
-        } else {
-            None
-        }
+async fn load_preview(target: Target) -> Result<(String, Option<String>, Loaded), String> {
+    if target.root.as_deref().is_some_and(ssh_project::is_remote) {
+        provider::Job::start(load(target))?.result().await
     } else {
-        None
-    };
-    Ok((result, navigation))
+        load(target).await
+    }
 }
 
 pub(super) async fn load(target: Target) -> Result<(String, Option<String>, Loaded), String> {
@@ -394,6 +365,8 @@ pub struct State {
     pub(super) target: Option<Target>,
     task: Option<Task<()>>,
     revision: u64,
+    navigation_task: Option<Task<()>>,
+    loading_hint: Option<Task<()>>,
     directory_tasks: HashMap<u64, Task<()>>,
     pub(super) hover_task: Option<Task<()>>,
 }
@@ -410,6 +383,8 @@ impl State {
                 this.file_preview.expanded = false;
                 this.file_preview.open = false;
                 this.file_preview.task = None;
+                this.file_preview.navigation_task = None;
+                this.file_preview.loading_hint = None;
                 this.file_preview.directory_tasks.clear();
                 this.file_preview
                     .view
@@ -486,6 +461,8 @@ impl State {
             view,
             target: None,
             task: None,
+            navigation_task: None,
+            loading_hint: None,
             revision: 0,
             directory_tasks: Default::default(),
             hover_task: None,
@@ -622,6 +599,8 @@ impl AgentWorkspace {
             self.file_preview.expanded = false;
             self.file_preview.revision += 1;
             self.file_preview.task = None;
+            self.file_preview.navigation_task = None;
+            self.file_preview.loading_hint = None;
             self.file_preview.target = None;
             self.file_preview.view.update(cx, |view, cx| {
                 view.set_theme(self.theme, cx);
@@ -704,30 +683,29 @@ impl AgentWorkspace {
         self.edits_ui.open = false;
         self.file_preview.revision += 1;
         let revision = self.file_preview.revision;
+        self.file_preview.navigation_task = None;
         self.file_preview.target = Some(target.clone());
-        self.file_preview.view.update(cx, |view, cx| {
+        let held = self.file_preview.view.update(cx, |view, cx| {
             view.set_theme(self.theme, cx);
-            view.set_loading(target.path.clone(), cx);
+            view.begin_loading(target.path.clone(), cx)
         });
-        let known_directory = self
-            .file_preview
-            .view
-            .read(cx)
-            .navigation_path()
-            .map(str::to_owned);
+        self.file_preview.loading_hint = held.then(|| {
+            cx.spawn(async move |weak, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(100))
+                    .await;
+                let _ = weak.update(cx, |this, cx| {
+                    if this.file_preview.revision == revision {
+                        this.file_preview.view.update(cx, FilePreview::show_loading);
+                    }
+                });
+            })
+        });
         self.file_preview.task = Some(cx.spawn(async move |weak, cx| {
             let line = target.line;
             let end_line = target.end_line;
-            let work = cx.background_executor().spawn(async move {
-                if target.root.as_deref().is_some_and(ssh_project::is_remote) {
-                    provider::Job::start(load_with_navigation(target, known_directory))?
-                        .result()
-                        .await
-                } else {
-                    load_with_navigation(target, known_directory).await
-                }
-            });
-            let result = work.await;
+            let root = target.root.clone();
+            let result = cx.background_executor().spawn(load_preview(target)).await;
             let _ = weak.update(cx, |this, cx| {
                 if this.file_preview.revision != revision {
                     return;
@@ -735,14 +713,15 @@ impl AgentWorkspace {
                 if let Some(task) = this.file_preview.task.take() {
                     task.detach();
                 }
-                let result = result.map(|(result, navigation)| {
-                    if let Some((path, entries, truncated)) = navigation {
-                        this.file_preview.view.update(cx, |view, cx| {
-                            view.set_navigation(path, entries, truncated, cx)
-                        });
+                this.file_preview.loading_hint = None;
+                let navigation = match &result {
+                    Ok((_, Some(parent), Loaded::File(_) | Loaded::Image(_)))
+                        if !this.file_preview.view.read(cx).has_navigation_for(parent) =>
+                    {
+                        Some(parent.clone())
                     }
-                    result
-                });
+                    _ => None,
+                };
                 if let Ok((path, _, _)) = &result {
                     if let Some(root) = this.adopt_panel_repository(
                         crate::panel_repositories::Panel::Preview,
@@ -772,8 +751,14 @@ impl AgentWorkspace {
                             .and_then(|s| s.to_str())
                             .unwrap_or("text")
                             .to_owned();
-                        view.set_file(path, parent, language, content, cx);
-                        view.set_rendered_preview(rendered, cx);
+                        view.set_file_mode(
+                            path,
+                            parent,
+                            language,
+                            content,
+                            rendered && line.is_none(),
+                            cx,
+                        );
                         if let Some(line) = line {
                             view.reveal_line_range(line, end_line.unwrap_or(line), cx);
                         }
@@ -791,11 +776,45 @@ impl AgentWorkspace {
                     }
                     Err(error) => view.set_error(error, cx),
                 });
+                if let Some(parent) = navigation {
+                    this.load_preview_navigation(root, parent, revision, cx);
+                }
                 cx.notify();
             });
         }));
         cx.notify();
     }
+    fn load_preview_navigation(
+        &mut self,
+        root: Option<PathBuf>,
+        path: String,
+        revision: u64,
+        cx: &mut Context<Self>,
+    ) {
+        self.file_preview.navigation_task = Some(cx.spawn(async move |weak, cx| {
+            let work = cx.background_executor().spawn(load_preview(Target {
+                root,
+                path,
+                line: None,
+                end_line: None,
+            }));
+            let result = work.await;
+            let _ = weak.update(cx, |this, cx| {
+                if this.file_preview.revision != revision {
+                    return;
+                }
+                if let Some(task) = this.file_preview.navigation_task.take() {
+                    task.detach();
+                }
+                if let Ok((path, _, Loaded::Directory(entries, truncated))) = result {
+                    this.file_preview.view.update(cx, |view, cx| {
+                        view.set_navigation(path, entries, truncated, cx)
+                    });
+                }
+            });
+        }));
+    }
+
     pub fn file_preview_sidebar(&self, cx: &mut Context<Self>) -> gpui::Div {
         let accessory = self
             .repository_select(crate::panel_repositories::Panel::Preview, cx)

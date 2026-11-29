@@ -192,8 +192,52 @@ struct RenderBlock {
     code: Option<(String, String)>,
 }
 impl RenderBlock {
+    fn parse(block: &DocumentBlock, references: &str) -> Self {
+        let kind = block.kind();
+        let nodes = md::nodes(&format!("{}\n\n{references}", block.markdown));
+        let label = plain(&nodes).into();
+        let code = (kind == DocumentBlockKind::Code).then(|| md::code(&block.markdown));
+        Self {
+            id: block.id,
+            markdown: block.markdown.clone(),
+            kind,
+            nodes,
+            label,
+            code,
+        }
+    }
+
     fn kind(&self) -> DocumentBlockKind {
         self.kind.clone()
+    }
+}
+
+pub(super) struct PreparedFilePreview {
+    blocks: Vec<DocumentBlock>,
+    rendered: Vec<RenderBlock>,
+    references: String,
+}
+
+impl PreparedFilePreview {
+    pub(super) fn parse(source: &str) -> Self {
+        let blocks: Vec<_> = md::split(source)
+            .into_iter()
+            .enumerate()
+            .map(|(index, markdown)| DocumentBlock {
+                id: index as u64 + 1,
+                markdown,
+            })
+            .collect();
+        let references = md::references(source);
+        let rendered = blocks
+            .iter()
+            .map(|block| RenderBlock::parse(block, &references))
+            .collect();
+        Self {
+            blocks,
+            rendered,
+            references,
+        }
     }
 }
 
@@ -205,6 +249,7 @@ pub struct DocumentEditor {
     link_root: Option<std::path::PathBuf>,
     preview_links: bool,
     scrollable_preview: bool,
+    file_preview_list: Option<gpui::ListState>,
     follow_tail: bool,
     tail_follow_pending: bool,
     render_blocks: HashMap<u64, Rc<RenderBlock>>,
@@ -252,6 +297,46 @@ pub struct DocumentEditor {
 }
 impl DocumentEditor {
     pub fn new(cx: &mut Context<Self>, markdown: impl AsRef<str>) -> Self {
+        let mut this = Self::empty(cx);
+        this.load(markdown.as_ref());
+        this.ensure_views(cx);
+        this
+    }
+
+    pub(super) fn file_preview(cx: &mut Context<Self>, parsed: PreparedFilePreview) -> Self {
+        let mut this = Self::empty(cx).scrollable_preview();
+        let count = parsed.blocks.len();
+        this.next_id = count as u64 + 1;
+        this.render_order = parsed.blocks.iter().map(|block| block.id).collect();
+        this.blocks = parsed.blocks;
+        this.render_references = parsed.references;
+        this.render_blocks = parsed
+            .rendered
+            .into_iter()
+            .map(|block| (block.id, Rc::new(block)))
+            .collect();
+        let list = gpui::ListState::new(count, gpui::ListAlignment::Top, px(320.));
+        let weak = cx.entity().downgrade();
+        list.set_scroll_handler(move |event, _, cx| {
+            let start = event.visible_range.start.saturating_sub(32).min(count);
+            let end = event.visible_range.end.saturating_add(32).min(count);
+            let weak = weak.clone();
+            cx.defer(move |cx| {
+                let _ = weak.update(cx, |this, _| {
+                    let keep = &this.blocks[start..end];
+                    this.views.retain(|id, _| {
+                        keep.first()
+                            .zip(keep.last())
+                            .is_some_and(|(first, last)| (first.id..=last.id).contains(id))
+                    });
+                });
+            });
+        });
+        this.file_preview_list = Some(list);
+        this
+    }
+
+    fn empty(cx: &mut Context<Self>) -> Self {
         let title_input = cx.new(|cx| super::TextEntry::new(cx, "未命名文档", "").font_size(28.));
         let title_subscription = cx.observe(&title_input, |this, input, cx| {
             let value: SharedString = input.read(cx).value().to_owned().into();
@@ -261,10 +346,11 @@ impl DocumentEditor {
                 cx.notify();
             }
         });
-        let mut this = Self {
+        Self {
             embedded_preview: false,
             preview_links: false,
             scrollable_preview: false,
+            file_preview_list: None,
             follow_tail: false,
             tail_follow_pending: false,
             render_blocks: HashMap::new(),
@@ -310,10 +396,7 @@ impl DocumentEditor {
             leaf_cursor: Cell::new(0),
             task_cursor: Cell::new(0),
             selection: None,
-        };
-        this.load(markdown.as_ref());
-        this.ensure_views(cx);
-        this
+        }
     }
     /// Read-only, content-sized Markdown for chat messages and other host scroll views.
     /// Hides document chrome and leaves scrolling to the parent.
@@ -1275,21 +1358,8 @@ impl DocumentEditor {
             {
                 continue;
             }
-            let kind = block.kind();
-            let nodes = md::nodes(&format!("{}\n\n{}", block.markdown, references));
-            let label = plain(&nodes).into();
-            let code = (kind == DocumentBlockKind::Code).then(|| md::code(&block.markdown));
-            self.render_blocks.insert(
-                block.id,
-                Rc::new(RenderBlock {
-                    id: block.id,
-                    markdown: block.markdown.clone(),
-                    kind,
-                    nodes,
-                    label,
-                    code,
-                }),
-            );
+            self.render_blocks
+                .insert(block.id, Rc::new(RenderBlock::parse(block, &references)));
         }
         self.render_references = references;
         if !self.embedded_mermaids.borrow().is_empty() {
@@ -1311,157 +1381,154 @@ impl DocumentEditor {
             .map(|block| self.render_blocks[&block.id].clone())
             .collect();
         for block in blocks {
-            let id = block.id;
-            let code = block.kind() == DocumentBlockKind::Code && self.source_mode != Some(id);
-            let table_mode =
-                block.kind() == DocumentBlockKind::Table && self.source_mode != Some(id);
-            if self
-                .views
-                .get(&id)
-                .is_some_and(|view| view.mode == (code, table_mode))
-            {
-                continue;
-            }
-            self.views.remove(&id);
-            let (language, source) = if code {
-                md::code(&block.markdown)
-            } else {
-                ("text".to_owned(), block.markdown.clone())
-            };
-            let editor = cx.new(|cx| {
-                CodeCard::new(cx, language, source)
-                    .theme(self.theme)
-                    .prose(!code)
-                    .document_managed(true)
-                    .block_editing(!code && !table_mode && self.source_mode != Some(id))
-            });
-            let sub = cx.subscribe(&editor, move |this, _, event, cx| {
-                this.source_event(id, event, cx)
-            });
-            let mut view = BlockView {
-                mode: (code, table_mode),
-                source: editor,
-                table: None,
-                mermaid: None,
-                inline: Vec::new(),
-                cell_editors: Vec::new(),
-                _subscriptions: vec![sub],
-            };
-            if !code && !table_mode && self.source_mode != Some(id) {
-                let mut leaves = block_leaves(&block.markdown);
-                if block.markdown.is_empty() {
-                    leaves.push(rich_text::Leaf {
-                        range: 0..0,
-                        source: String::new(),
-                    });
-                }
-                let references = &self.render_references;
-                let split = (leaves.len() == 1
-                    && matches!(
-                        block.kind(),
-                        DocumentBlockKind::Paragraph | DocumentBlockKind::Heading(_)
-                    ))
-                    || block.kind() == DocumentBlockKind::List;
-                for (index, leaf) in leaves.into_iter().enumerate() {
-                    let text = format!("{}\n\n{}", leaf.source, references);
-                    let editor = cx.new(|cx| {
-                        CodeCard::new(cx, "text", "")
-                            .theme(self.theme)
-                            .rich_text(&text)
-                            .link_root(self.link_root.clone())
-                            .document_managed(true)
-                            .block_editing(split)
-                    });
-                    view._subscriptions
-                        .push(cx.subscribe(&editor, move |this, _, event, cx| {
-                            this.inline_event(id, index, event, cx)
-                        }));
-                    view.inline.push(editor);
-                }
-            }
-            if block.kind() == DocumentBlockKind::Table && self.source_mode != Some(id) {
-                let data = md::table(&block.markdown);
-                let mut columns = Vec::new();
-                let mut rows = Vec::new();
-                for (col, name) in data.cells.first().into_iter().flatten().enumerate() {
-                    let header = cx.new(|cx| {
-                        CodeCard::new(cx, "text", "")
-                            .theme(self.theme)
-                            .rich_text(name)
-                            .link_root(self.link_root.clone())
-                            .document_managed(true)
-                    });
-                    let subscription =
-                        cx.subscribe(&header, move |this, _, event, cx| match event {
-                            CodeCardEvent::Changed(value) => {
-                                this.cell_changed(id, 0, col, value, cx)
-                            }
-                            CodeCardEvent::Focused
-                            | CodeCardEvent::FormatApplied
-                            | CodeCardEvent::LinkActivated(_) => this.source_event(id, event, cx),
-                            CodeCardEvent::UndoRequested => this.undo(cx),
-                            CodeCardEvent::RedoRequested => this.redo(cx),
-                            CodeCardEvent::SelectionStarted { .. } => {
-                                this.source_event(id, event, cx)
-                            }
-                            _ => {}
-                        });
-                    view._subscriptions.push(subscription);
-                    view.cell_editors.push(header.clone());
-                    let mut column = TableColumn::new(name.clone(), 185.)
-                        .flexible()
-                        .control(header);
-                    if data.alignment.get(col) == Some(&Alignment::Right) {
-                        column = column.right();
-                    }
-                    columns.push(column);
-                }
-                for (row, cells) in data.cells.iter().skip(1).enumerate() {
-                    let mut values = Vec::new();
-                    for (col, value) in cells.iter().enumerate() {
-                        let cell = cx.new(|cx| {
-                            CodeCard::new(cx, "text", "")
-                                .theme(self.theme)
-                                .rich_text(value)
-                                .document_managed(true)
-                        });
-                        let sub = cx.subscribe(&cell, move |this, _, event, cx| match event {
-                            CodeCardEvent::Changed(value) => {
-                                this.cell_changed(id, row + 1, col, value, cx)
-                            }
-                            CodeCardEvent::Focused
-                            | CodeCardEvent::FormatApplied
-                            | CodeCardEvent::LinkActivated(_) => this.source_event(id, event, cx),
-                            CodeCardEvent::UndoRequested => this.undo(cx),
-                            CodeCardEvent::RedoRequested => this.redo(cx),
-                            CodeCardEvent::SelectionStarted { .. } => {
-                                this.source_event(id, event, cx)
-                            }
-                            _ => {}
-                        });
-                        view._subscriptions.push(sub);
-                        view.cell_editors.push(cell.clone());
-                        values.push(TableCell::editor(cell));
-                    }
-                    rows.push(TableRow::new(format!("{id}-row-{row}"), values));
-                }
-                view.table = Some(cx.new(|cx| {
-                    DataTable::new(cx, columns, rows)
-                        .document()
-                        .theme(self.theme)
-                }));
-            }
-            for editor in std::iter::once(&view.source)
-                .chain(&view.inline)
-                .chain(&view.cell_editors)
-            {
-                editor.update(cx, |editor, cx| {
-                    editor.set_search_query(self.search_query.clone(), cx)
-                });
-            }
-            self.views.insert(id, view);
+            self.ensure_block_view(&block, cx);
         }
     }
+
+    fn ensure_block_view(&mut self, block: &RenderBlock, cx: &mut Context<Self>) {
+        let id = block.id;
+        let code = block.kind() == DocumentBlockKind::Code && self.source_mode != Some(id);
+        let table_mode = block.kind() == DocumentBlockKind::Table && self.source_mode != Some(id);
+        if self
+            .views
+            .get(&id)
+            .is_some_and(|view| view.mode == (code, table_mode))
+        {
+            return;
+        }
+        self.views.remove(&id);
+        let (language, source) = if code {
+            md::code(&block.markdown)
+        } else {
+            ("text".to_owned(), block.markdown.clone())
+        };
+        let editor = cx.new(|cx| {
+            CodeCard::new(cx, language, source)
+                .theme(self.theme)
+                .prose(!code)
+                .document_managed(true)
+                .block_editing(!code && !table_mode && self.source_mode != Some(id))
+        });
+        let sub = cx.subscribe(&editor, move |this, _, event, cx| {
+            this.source_event(id, event, cx)
+        });
+        let mut view = BlockView {
+            mode: (code, table_mode),
+            source: editor,
+            table: None,
+            mermaid: None,
+            inline: Vec::new(),
+            cell_editors: Vec::new(),
+            _subscriptions: vec![sub],
+        };
+        if !code && !table_mode && self.source_mode != Some(id) {
+            let mut leaves = block_leaves(&block.markdown);
+            if block.markdown.is_empty() {
+                leaves.push(rich_text::Leaf {
+                    range: 0..0,
+                    source: String::new(),
+                });
+            }
+            let references = &self.render_references;
+            let split = (leaves.len() == 1
+                && matches!(
+                    block.kind(),
+                    DocumentBlockKind::Paragraph | DocumentBlockKind::Heading(_)
+                ))
+                || block.kind() == DocumentBlockKind::List;
+            for (index, leaf) in leaves.into_iter().enumerate() {
+                let text = format!("{}\n\n{}", leaf.source, references);
+                let editor = cx.new(|cx| {
+                    CodeCard::new(cx, "text", "")
+                        .theme(self.theme)
+                        .rich_text(&text)
+                        .link_root(self.link_root.clone())
+                        .document_managed(true)
+                        .block_editing(split)
+                });
+                view._subscriptions
+                    .push(cx.subscribe(&editor, move |this, _, event, cx| {
+                        this.inline_event(id, index, event, cx)
+                    }));
+                view.inline.push(editor);
+            }
+        }
+        if block.kind() == DocumentBlockKind::Table && self.source_mode != Some(id) {
+            let data = md::table(&block.markdown);
+            let mut columns = Vec::new();
+            let mut rows = Vec::new();
+            for (col, name) in data.cells.first().into_iter().flatten().enumerate() {
+                let header = cx.new(|cx| {
+                    CodeCard::new(cx, "text", "")
+                        .theme(self.theme)
+                        .rich_text(name)
+                        .link_root(self.link_root.clone())
+                        .document_managed(true)
+                });
+                let subscription = cx.subscribe(&header, move |this, _, event, cx| match event {
+                    CodeCardEvent::Changed(value) => this.cell_changed(id, 0, col, value, cx),
+                    CodeCardEvent::Focused
+                    | CodeCardEvent::FormatApplied
+                    | CodeCardEvent::LinkActivated(_) => this.source_event(id, event, cx),
+                    CodeCardEvent::UndoRequested => this.undo(cx),
+                    CodeCardEvent::RedoRequested => this.redo(cx),
+                    CodeCardEvent::SelectionStarted { .. } => this.source_event(id, event, cx),
+                    _ => {}
+                });
+                view._subscriptions.push(subscription);
+                view.cell_editors.push(header.clone());
+                let mut column = TableColumn::new(name.clone(), 185.)
+                    .flexible()
+                    .control(header);
+                if data.alignment.get(col) == Some(&Alignment::Right) {
+                    column = column.right();
+                }
+                columns.push(column);
+            }
+            for (row, cells) in data.cells.iter().skip(1).enumerate() {
+                let mut values = Vec::new();
+                for (col, value) in cells.iter().enumerate() {
+                    let cell = cx.new(|cx| {
+                        CodeCard::new(cx, "text", "")
+                            .theme(self.theme)
+                            .rich_text(value)
+                            .document_managed(true)
+                    });
+                    let sub = cx.subscribe(&cell, move |this, _, event, cx| match event {
+                        CodeCardEvent::Changed(value) => {
+                            this.cell_changed(id, row + 1, col, value, cx)
+                        }
+                        CodeCardEvent::Focused
+                        | CodeCardEvent::FormatApplied
+                        | CodeCardEvent::LinkActivated(_) => this.source_event(id, event, cx),
+                        CodeCardEvent::UndoRequested => this.undo(cx),
+                        CodeCardEvent::RedoRequested => this.redo(cx),
+                        CodeCardEvent::SelectionStarted { .. } => this.source_event(id, event, cx),
+                        _ => {}
+                    });
+                    view._subscriptions.push(sub);
+                    view.cell_editors.push(cell.clone());
+                    values.push(TableCell::editor(cell));
+                }
+                rows.push(TableRow::new(format!("{id}-row-{row}"), values));
+            }
+            view.table = Some(cx.new(|cx| {
+                DataTable::new(cx, columns, rows)
+                    .document()
+                    .theme(self.theme)
+            }));
+        }
+        for editor in std::iter::once(&view.source)
+            .chain(&view.inline)
+            .chain(&view.cell_editors)
+        {
+            editor.update(cx, |editor, cx| {
+                editor.set_search_query(self.search_query.clone(), cx)
+            });
+        }
+        self.views.insert(id, view);
+    }
+
     fn inline_event(
         &mut self,
         id: u64,
@@ -3029,13 +3096,269 @@ fn plain(nodes: &[Node]) -> String {
 }
 impl Render for DocumentEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.file_preview_list.is_some() {
+            return self.render_file_preview(cx);
+        }
         stacker::maybe_grow(512 * 1024, 2 * 1024 * 1024, || {
-            self.render_document(window, cx)
+            self.render_document(window, cx).into_any_element()
         })
     }
 }
 
 impl DocumentEditor {
+    fn render_file_preview(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        if self.applied_theme != self.theme {
+            self.set_theme(self.theme, cx);
+        }
+        let list = self.file_preview_list.as_ref().unwrap().clone();
+        let entity = cx.entity();
+        let theme = self.theme;
+        let selected_blocks = self
+            .ordered_selection()
+            .and_then(|(start, end)| Some((self.index(start.block)?, self.index(end.block)?)));
+        let viewport = list.clone();
+        let document = entity.clone();
+        let rows = gpui::list(list, move |index, _, cx| {
+            entity.update(cx, |this, cx| {
+                let block = this.render_blocks[&this.blocks[index].id].clone();
+                this.ensure_block_view(&block, cx);
+                div()
+                    .w_full()
+                    .pt(px(if index == 0 { 8. } else { 12. }))
+                    .when(index + 1 == this.blocks.len(), |row| row.pb(px(8.)))
+                    .child(this.render_block(&block, index, selected_blocks, cx))
+                    .into_any_element()
+            })
+        })
+        .size_full();
+        div()
+            .on_children_prepainted(move |_, _, cx| {
+                let width = viewport.viewport_bounds().size.width;
+                document.update(cx, |this, cx| {
+                    if width > px(0.) && this.layout_width != width {
+                        this.layout_width = width;
+                        // GPUI clears unknown row heights on width changes. Seed them
+                        // after layout so wheel travel still reflects the full file.
+                        viewport.clone().with_uniform_item_height(px(52.));
+                        let id = cx.entity_id();
+                        cx.defer(move |cx| cx.notify(id));
+                    }
+                });
+            })
+            .id("glass-document-scroll-preview")
+            .debug_selector(|| "glass-document-scroll-preview".into())
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .text_size(px(14.))
+            .line_height(px(24.))
+            .text_color(rgb(theme.color(0x303036)))
+            .child(rows)
+            .into_any_element()
+    }
+
+    fn render_block(
+        &mut self,
+        block: &RenderBlock,
+        index: usize,
+        selected_blocks: Option<(usize, usize)>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let id = block.id;
+        let kind = block.kind();
+        let active = self.active == Some(id) && !self.preview;
+        let theme = self.theme;
+        if self.file_preview_list.is_none() {
+            self.rendered_blocks.insert(id);
+        }
+        let mut content = div().flex_1().min_w_0().max_w_full().w(px(0.));
+        if kind == DocumentBlockKind::Code && self.source_mode != Some(id) {
+            self.views[&id]
+                .source
+                .update(cx, |editor, cx| editor.set_read_only(self.preview, cx));
+            let (language, source) = block.code.as_ref().expect("cached code block").clone();
+            if language.eq_ignore_ascii_case("mermaid") {
+                let source_editor = self.views[&id].source.clone();
+                let diagram = self
+                    .views
+                    .get_mut(&id)
+                    .unwrap()
+                    .mermaid
+                    .get_or_insert_with(|| {
+                        let diagram = cx.new(|_| {
+                            MermaidDiagram::new(source.clone())
+                                .theme(self.theme)
+                                .source_editor(source_editor)
+                        });
+                        cx.subscribe(&diagram, |_, _, event: &MermaidEvent, cx| {
+                            cx.emit(DocumentEvent::Mermaid(event.clone()));
+                        })
+                        .detach();
+                        diagram
+                    })
+                    .clone();
+                diagram.update(cx, |diagram, cx| {
+                    diagram.set_source(source, cx);
+                    diagram.set_theme(self.theme, cx);
+                });
+                content = content.child(diagram);
+            } else {
+                self.views.get_mut(&id).unwrap().mermaid = None;
+                content = content.child(self.views[&id].source.clone());
+            }
+        } else if kind == DocumentBlockKind::Table && self.source_mode != Some(id) {
+            if let Some(table) = &self.views[&id].table {
+                content = content.child(table.clone());
+            }
+            for editor in &self.views[&id].cell_editors {
+                editor.update(cx, |editor, cx| {
+                    editor.set_read_only(self.preview, cx);
+                    editor.set_preview_links(self.preview && self.preview_links, cx);
+                });
+            }
+        } else if self.source_mode == Some(id) && active {
+            content = content.child(self.views[&id].source.clone());
+        } else {
+            self.rendering_block = Some(id);
+            self.leaf_cursor.set(0);
+            self.task_cursor.set(0);
+            if block.markdown.is_empty() {
+                content = content.child(self.views[&id].inline[0].clone());
+            } else {
+                content = content.child(self.render_nodes(&block.nodes, cx));
+            }
+            self.rendering_block = None;
+        }
+        let heading_level = match kind {
+            DocumentBlockKind::Heading(level) => Some(level),
+            _ => None,
+        };
+        let handle_label: SharedString = heading_level
+            .map(|level| format!("H{level}").into())
+            .unwrap_or_else(|| "⠿".into());
+        let mut handle = div()
+            .id(("block-handle", id as usize))
+            .w(px(26.))
+            .h(px(26.))
+            .flex_shrink_0()
+            .rounded(px(5.))
+            .text_color(rgb(theme.color(0x8e8e93)))
+            .text_center()
+            .opacity(
+                if !self.preview
+                    && (self.hovered == Some(id)
+                        || (heading_level.is_none() && (active || self.menu == Some(id))))
+                {
+                    1.
+                } else {
+                    0.
+                },
+            )
+            .cursor_move()
+            .hover(move |s| s.bg(rgba(0x78788018)))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                if this.preview {
+                    return;
+                }
+                this.menu = if this.menu == Some(id) {
+                    None
+                } else {
+                    Some(id)
+                };
+                this.slash = None;
+                cx.notify();
+            }))
+            .child(handle_label);
+        if heading_level.is_some() {
+            handle = handle
+                .mt(px(8.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .font_family(crate::code_font::family())
+                .text_size(px(11.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(theme.palette().text_muted));
+        }
+        if !self.preview {
+            handle = handle.on_drag(
+                BlockDrag {
+                    theme: self.theme,
+                    owner: cx.entity_id(),
+                    id,
+                    label: block.label.chars().take(35).collect::<String>().into(),
+                },
+                |drag, _, _, cx| cx.new(|_| drag.clone()),
+            );
+        }
+        let fully_selected =
+            selected_blocks.is_some_and(|(first, last)| first < index && index < last);
+        let mut row = div()
+            .id(("document-block", id as usize))
+            .relative()
+            .bg(if fully_selected {
+                rgba(0x007aff18)
+            } else {
+                rgba(0xffffff00)
+            })
+            .w_full()
+            .max_w(px(820.))
+            .flex_shrink_0()
+            .mx_auto()
+            .when(!self.embedded_preview, |row| row.px_5())
+            .flex()
+            .items_start()
+            .gap(px(8.))
+            .border_t_2()
+            .border_color(rgba(0xffffff00))
+            .drag_over::<BlockDrag>(move |style, _, _, _| {
+                style.border_color(rgb(theme.color(0x007aff)))
+            })
+            .on_drop(cx.listener(move |this, drag: &BlockDrag, _, cx| {
+                if drag.owner == cx.entity_id() {
+                    this.move_block(drag.id, Some(id), cx);
+                }
+            }))
+            .when(!self.preview, |row| {
+                row.on_hover(cx.listener(move |this, hovered, _, cx| {
+                    if *hovered {
+                        this.hovered = Some(id);
+                    } else if this.hovered == Some(id) {
+                        this.hovered = None;
+                    }
+                    cx.notify();
+                }))
+            })
+            .when(!self.embedded_preview, |row| row.child(handle))
+            .child(content);
+        if self.menu == Some(id) {
+            row = row.child(
+                deferred(
+                    div()
+                        .absolute()
+                        .top(px(30.))
+                        .left_0()
+                        .child(gpui::anchored().child(self.popup(id, false, cx))),
+                )
+                .with_priority(30),
+            );
+        }
+        if self.slash == Some(id) {
+            row = row.child(
+                deferred(
+                    div()
+                        .absolute()
+                        .top(px(30.))
+                        .left_0()
+                        .child(gpui::anchored().child(self.popup(id, true, cx))),
+                )
+                .with_priority(30),
+            );
+        }
+        row
+    }
+
     #[inline(never)]
     fn render_document(
         &mut self,
@@ -3208,7 +3531,6 @@ impl DocumentEditor {
         for (index, block) in blocks.iter().enumerate() {
             let id = block.id;
             let kind = block.kind();
-            let active = self.active == Some(id) && !self.preview;
             if let DocumentBlockKind::Heading(level) = kind {
                 has_headings = true;
                 if !self.toc_collapsed {
@@ -3237,193 +3559,7 @@ impl DocumentEditor {
                 );
                 continue;
             }
-            self.rendered_blocks.insert(id);
-            let mut content = div().flex_1().min_w_0().max_w_full().w(px(0.));
-            if kind == DocumentBlockKind::Code && self.source_mode != Some(id) {
-                self.views[&id]
-                    .source
-                    .update(cx, |editor, cx| editor.set_read_only(self.preview, cx));
-                let (language, source) = block.code.as_ref().expect("cached code block").clone();
-                if language.eq_ignore_ascii_case("mermaid") {
-                    let source_editor = self.views[&id].source.clone();
-                    let diagram = self
-                        .views
-                        .get_mut(&id)
-                        .unwrap()
-                        .mermaid
-                        .get_or_insert_with(|| {
-                            let diagram = cx.new(|_| {
-                                MermaidDiagram::new(source.clone())
-                                    .theme(self.theme)
-                                    .source_editor(source_editor)
-                            });
-                            cx.subscribe(&diagram, |_, _, event: &MermaidEvent, cx| {
-                                cx.emit(DocumentEvent::Mermaid(event.clone()));
-                            })
-                            .detach();
-                            diagram
-                        })
-                        .clone();
-                    diagram.update(cx, |diagram, cx| {
-                        diagram.set_source(source, cx);
-                        diagram.set_theme(self.theme, cx);
-                    });
-                    content = content.child(diagram);
-                } else {
-                    self.views.get_mut(&id).unwrap().mermaid = None;
-                    content = content.child(self.views[&id].source.clone());
-                }
-            } else if kind == DocumentBlockKind::Table && self.source_mode != Some(id) {
-                if let Some(table) = &self.views[&id].table {
-                    content = content.child(table.clone());
-                }
-                for editor in &self.views[&id].cell_editors {
-                    editor.update(cx, |editor, cx| {
-                        editor.set_read_only(self.preview, cx);
-                        editor.set_preview_links(self.preview && self.preview_links, cx);
-                    });
-                }
-            } else if self.source_mode == Some(id) && active {
-                content = content.child(self.views[&id].source.clone());
-            } else {
-                self.rendering_block = Some(id);
-                self.leaf_cursor.set(0);
-                self.task_cursor.set(0);
-                if block.markdown.is_empty() {
-                    content = content.child(self.views[&id].inline[0].clone());
-                } else {
-                    content = content.child(self.render_nodes(&block.nodes, cx));
-                }
-                self.rendering_block = None;
-            }
-            let heading_level = match kind {
-                DocumentBlockKind::Heading(level) => Some(level),
-                _ => None,
-            };
-            let handle_label: SharedString = heading_level
-                .map(|level| format!("H{level}").into())
-                .unwrap_or_else(|| "⠿".into());
-            let mut handle = div()
-                .id(("block-handle", id as usize))
-                .w(px(26.))
-                .h(px(26.))
-                .flex_shrink_0()
-                .rounded(px(5.))
-                .text_color(rgb(theme.color(0x8e8e93)))
-                .text_center()
-                .opacity(
-                    if !self.preview
-                        && (self.hovered == Some(id)
-                            || (heading_level.is_none() && (active || self.menu == Some(id))))
-                    {
-                        1.
-                    } else {
-                        0.
-                    },
-                )
-                .cursor_move()
-                .hover(move |s| s.bg(rgba(0x78788018)))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    if this.preview {
-                        return;
-                    }
-                    this.menu = if this.menu == Some(id) {
-                        None
-                    } else {
-                        Some(id)
-                    };
-                    this.slash = None;
-                    cx.notify();
-                }))
-                .child(handle_label);
-            if heading_level.is_some() {
-                handle = handle
-                    .mt(px(8.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .font_family(crate::code_font::family())
-                    .text_size(px(11.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(theme.palette().text_muted));
-            }
-            if !self.preview {
-                handle = handle.on_drag(
-                    BlockDrag {
-                        theme: self.theme,
-                        owner: cx.entity_id(),
-                        id,
-                        label: block.label.chars().take(35).collect::<String>().into(),
-                    },
-                    |drag, _, _, cx| cx.new(|_| drag.clone()),
-                );
-            }
-            let fully_selected =
-                selected_blocks.is_some_and(|(first, last)| first < index && index < last);
-            let mut row = div()
-                .id(("document-block", id as usize))
-                .relative()
-                .bg(if fully_selected {
-                    rgba(0x007aff18)
-                } else {
-                    rgba(0xffffff00)
-                })
-                .w_full()
-                .max_w(px(820.))
-                .flex_shrink_0()
-                .mx_auto()
-                .when(!self.embedded_preview, |row| row.px_5())
-                .flex()
-                .items_start()
-                .gap(px(8.))
-                .border_t_2()
-                .border_color(rgba(0xffffff00))
-                .drag_over::<BlockDrag>(move |style, _, _, _| {
-                    style.border_color(rgb(theme.color(0x007aff)))
-                })
-                .on_drop(cx.listener(move |this, drag: &BlockDrag, _, cx| {
-                    if drag.owner == cx.entity_id() {
-                        this.move_block(drag.id, Some(id), cx);
-                    }
-                }))
-                .when(!self.preview, |row| {
-                    row.on_hover(cx.listener(move |this, hovered, _, cx| {
-                        if *hovered {
-                            this.hovered = Some(id);
-                        } else if this.hovered == Some(id) {
-                            this.hovered = None;
-                        }
-                        cx.notify();
-                    }))
-                })
-                .when(!self.embedded_preview, |row| row.child(handle))
-                .child(content);
-            if self.menu == Some(id) {
-                row = row.child(
-                    deferred(
-                        div()
-                            .absolute()
-                            .top(px(30.))
-                            .left_0()
-                            .child(gpui::anchored().child(self.popup(id, false, cx))),
-                    )
-                    .with_priority(30),
-                );
-            }
-            if self.slash == Some(id) {
-                row = row.child(
-                    deferred(
-                        div()
-                            .absolute()
-                            .top(px(30.))
-                            .left_0()
-                            .child(gpui::anchored().child(self.popup(id, true, cx))),
-                    )
-                    .with_priority(30),
-                );
-            }
-            paper = paper.child(row);
+            paper = paper.child(self.render_block(block, index, selected_blocks, cx));
         }
         if !self.toc_collapsed {
             toc = toc.child(
@@ -3604,6 +3740,55 @@ impl DocumentEditor {
 
 #[cfg(test)]
 mod tests {
+    #[gpui::test]
+    fn file_preview_mounts_only_nearby_blocks_and_keeps_its_scroll_anchor(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::*;
+        let text = (0..2_000)
+            .map(|index| {
+                format!(
+                    "## Section {index}\n\n{}",
+                    "Wrapping text. ".repeat(index % 10 + 2)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let parsed = PreparedFilePreview::parse(&text);
+        let (document, window) =
+            cx.add_window_view(|_, cx| DocumentEditor::file_preview(cx, parsed));
+        window.simulate_resize(gpui::size(px(700.), px(500.)));
+        window.run_until_parked();
+        let list = document.read_with(window, |document, _| {
+            assert_eq!(document.blocks.len(), 4_000);
+            assert!(document.views.contains_key(&1));
+            assert!(
+                document.views.len() < 80,
+                "{} mounted blocks",
+                document.views.len()
+            );
+            document.file_preview_list.as_ref().unwrap().clone()
+        });
+        document.update(window, |_, cx| {
+            list.scroll_to(gpui::ListOffset {
+                item_ix: 2_000,
+                offset_in_item: px(6.),
+            });
+            cx.notify();
+        });
+        window.run_until_parked();
+        document.read_with(window, |document, _| {
+            assert!(document.views.contains_key(&2_001));
+            assert!(document.views.len() < 100);
+        });
+        let before = list.logical_scroll_top();
+        window.simulate_resize(gpui::size(px(440.), px(500.)));
+        window.run_until_parked();
+        let after = list.logical_scroll_top();
+        assert_eq!(after.item_ix, before.item_ix);
+        assert_eq!(after.offset_in_item, before.offset_in_item);
+    }
+
     #[gpui::test]
     fn nested_skill_lists_render_without_exhausting_the_ui_stack(cx: &mut gpui::TestAppContext) {
         use super::*;

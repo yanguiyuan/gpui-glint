@@ -247,7 +247,7 @@ enum Page {
     Loading,
     Error(String),
     Directory(Vec<FilePreviewEntry>),
-    File(Entity<CodeCard>),
+    File(Option<Entity<CodeCard>>),
     Image(std::sync::Arc<gpui::Image>),
 }
 #[derive(Default)]
@@ -292,6 +292,10 @@ pub struct FilePreview {
     path: String,
     parent: Option<String>,
     page: Page,
+    loading_path: Option<String>,
+    source_language: String,
+    markdown_available: bool,
+    markdown_task: Option<gpui::Task<()>>,
     theme: ThemePreset,
     markdown: Option<Entity<DocumentEditor>>,
     markdown_preview: bool,
@@ -309,7 +313,7 @@ impl FilePreview {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| TextEntry::new(cx, "搜索代码", "").font_size(12.));
         let search_subscription = cx.observe(&search, |this, search, cx| {
-            let Page::File(editor) = &this.page else {
+            let Page::File(Some(editor)) = &this.page else {
                 return;
             };
             let query = search.read(cx).value().to_owned();
@@ -347,6 +351,10 @@ impl FilePreview {
             path: String::new(),
             parent: None,
             page: Page::Loading,
+            loading_path: None,
+            source_language: String::new(),
+            markdown_available: false,
+            markdown_task: None,
             theme: ThemePreset::default(),
             markdown: None,
             markdown_preview: false,
@@ -376,7 +384,7 @@ impl FilePreview {
         if !self.editable {
             return false;
         }
-        matches!(&self.page, Page::File(editor) if editor.read(cx).content() != self.saved_content)
+        matches!(&self.page, Page::File(Some(editor)) if editor.read(cx).content() != self.saved_content)
     }
 
     pub fn mark_saved(&mut self, content: &str, cx: &mut Context<Self>) {
@@ -385,10 +393,10 @@ impl FilePreview {
     }
 
     pub fn request_save(&self, cx: &mut Context<Self>) {
-        if !self.editable {
+        if !self.editable || self.loading_path.is_some() {
             return;
         }
-        if let Page::File(editor) = &self.page {
+        if let Page::File(Some(editor)) = &self.page {
             cx.emit(FilePreviewEvent::SaveRequested {
                 path: self.path.clone(),
                 content: editor.read(cx).content().to_owned(),
@@ -417,7 +425,7 @@ impl FilePreview {
         if self.html.is_some() {
             return true;
         }
-        self.markdown.is_some()
+        self.markdown_available
     }
     /// Synchronize the host layout with the preview's expand/collapse button.
     /// Optional host control shown alongside the path in the fixed header.
@@ -482,7 +490,7 @@ impl FilePreview {
             self.theme = theme;
             self.search
                 .update(cx, |entry, cx| entry.set_theme(theme, cx));
-            if let Page::File(editor) = &self.page {
+            if let Page::File(Some(editor)) = &self.page {
                 editor.update(cx, |editor, cx| editor.set_theme(theme, cx));
             }
             if let Some(markdown) = &self.markdown {
@@ -492,8 +500,15 @@ impl FilePreview {
         }
     }
     pub fn set_loading(&mut self, path: String, cx: &mut Context<Self>) {
+        self.begin_loading(path, cx);
+        self.show_loading(cx);
+    }
+
+    /// Keep the current body visible while a replacement begins loading.
+    pub fn begin_loading(&mut self, path: String, cx: &mut Context<Self>) -> bool {
         self.pending_line = None;
         self.open_breadcrumb = None;
+        self.tree_menu = None;
         if self
             .navigation
             .as_ref()
@@ -501,10 +516,34 @@ impl FilePreview {
         {
             self.navigation = None;
             self.folders.clear();
+            self.navigation_scroll = Default::default();
         }
+        self.markdown_task = None;
+        self.loading_path = Some(path);
+        #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
+        if self.markdown_preview && self.browser.is_some() {
+            self.show_loading(cx);
+            return false;
+        }
+        if matches!(&self.page, Page::File(_) | Page::Image(_))
+            && (!self.markdown_preview || self.markdown.is_some())
+        {
+            cx.notify();
+            true
+        } else {
+            self.show_loading(cx);
+            false
+        }
+    }
+
+    pub fn show_loading(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.loading_path.take() else {
+            return;
+        };
         self.path = path;
         self.clear_html();
         self.page = Page::Loading;
+        self.markdown_available = false;
         self.markdown = None;
         self.markdown_preview = false;
         self.subscriptions.clear();
@@ -512,6 +551,12 @@ impl FilePreview {
         cx.notify();
     }
     pub fn set_error(&mut self, message: String, cx: &mut Context<Self>) {
+        if let Some(path) = self.loading_path.take() {
+            self.path = path;
+            self.parent = None;
+        }
+        self.markdown_task = None;
+        self.markdown_available = false;
         self.clear_html();
         self.open_breadcrumb = None;
         self.page = Page::Error(message);
@@ -527,6 +572,9 @@ impl FilePreview {
         image: std::sync::Arc<gpui::Image>,
         cx: &mut Context<Self>,
     ) {
+        self.loading_path = None;
+        self.markdown_task = None;
+        self.markdown_available = false;
         if parent.is_none() {
             self.navigation = None;
         }
@@ -547,7 +595,7 @@ impl FilePreview {
         lines: Vec<SharedString>,
         cx: &mut Context<Self>,
     ) {
-        if let Page::File(editor) = &self.page {
+        if let Page::File(Some(editor)) = &self.page {
             editor.update(cx, |editor, cx| editor.set_line_annotations(content, lines, cx));
         }
     }
@@ -560,6 +608,20 @@ impl FilePreview {
         text: String,
         cx: &mut Context<Self>,
     ) {
+        self.set_file_mode(path, parent, language, text, false, cx);
+    }
+
+    pub fn set_file_mode(
+        &mut self,
+        path: String,
+        parent: Option<String>,
+        language: String,
+        text: String,
+        rendered: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.loading_path = None;
+        self.markdown_task = None;
         self.open_breadcrumb = None;
         let language = crate::syntax::global()
             .language_for_path(&path)
@@ -578,25 +640,42 @@ impl FilePreview {
         {
             self.html = Some(text.clone());
         }
-        let is_markdown = matches!(language.to_ascii_lowercase().as_str(), "md" | "markdown")
-            || std::path::Path::new(&path)
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .is_some_and(|ext| {
-                    ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown")
-                });
-        self.markdown = is_markdown.then(|| {
-            cx.new(|cx| {
-                DocumentEditor::new(cx, &text)
-                    .scrollable_preview()
-                    .theme(self.theme)
-            })
-        });
+        self.markdown_available =
+            matches!(language.to_ascii_lowercase().as_str(), "md" | "markdown")
+                || std::path::Path::new(&path)
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| {
+                        ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown")
+                    });
+        self.markdown = None;
         self.markdown_preview = false;
-        self.saved_content = text.clone();
+        self.saved_content = text;
+        self.source_language = language;
         self.path = path;
         self.parent = parent;
         self.subscriptions.clear();
+        self.page = Page::File(None);
+        self.search_match = None;
+        self.search.update(cx, |entry, cx| entry.set_value("", cx));
+        self.set_rendered_preview(
+            rendered && self.pending_line.is_none() && self.pending_search.is_none(),
+            cx,
+        );
+        if let Some((start, end)) = self.pending_line.take() {
+            self.reveal_line_range(start, end, cx);
+        }
+        if let Some((query, line)) = self.pending_search.take() {
+            self.set_document_search(query, line, cx);
+        }
+    }
+
+    fn ensure_source_editor(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.page, Page::File(None)) {
+            return;
+        }
+        let language = self.source_language.clone();
+        let text = self.saved_content.clone();
         let editable = self.editable;
         let editor = cx.new(|cx| {
             let editor = CodeCard::new(cx, language, text)
@@ -621,19 +700,11 @@ impl FilePreview {
                     _ => {}
                 }
             }));
-        self.page = Page::File(editor);
-        self.search_match = None;
-        self.search.update(cx, |entry, cx| entry.set_value("", cx));
-        if let Some((start, end)) = self.pending_line.take() {
-            self.reveal_line_range(start, end, cx);
-        }
-        if let Some((query, line)) = self.pending_search.take() {
-            self.set_document_search(query, line, cx);
-        }
-        cx.notify();
+        self.page = Page::File(Some(editor));
     }
     fn step_search(&mut self, previous: bool, cx: &mut Context<Self>) {
-        let (Page::File(editor), Some((current, count))) = (&self.page, self.search_match) else {
+        let (Page::File(Some(editor)), Some((current, count))) = (&self.page, self.search_match)
+        else {
             return;
         };
         let next = if previous {
@@ -656,7 +727,14 @@ impl FilePreview {
         self.search_open = !query.is_empty();
         self.search
             .update(cx, |search, cx| search.set_value(query.clone(), cx));
-        if let Page::File(editor) = &self.page {
+        if self.loading_path.is_some() {
+            self.pending_search = Some((query, line));
+            return;
+        }
+        if matches!(self.page, Page::File(_)) {
+            self.set_rendered_preview(false, cx);
+        }
+        if let Page::File(Some(editor)) = &self.page {
             self.search_match = editor.update(cx, |editor, cx| {
                 editor.set_search_query(query, cx);
                 let count = editor.search_match_count();
@@ -709,8 +787,7 @@ impl FilePreview {
                         .theme(self.theme)
                         .on_change(move |index, _, cx| {
                             entity.update(cx, |this, cx| {
-                                this.markdown_preview = index == 1;
-                                cx.notify();
+                                this.set_rendered_preview(index == 1, cx);
                             });
                         })
                         .render(),
@@ -773,7 +850,10 @@ impl FilePreview {
             })
     }
     fn quote(&self, cx: &mut Context<Self>) {
-        if let Page::File(editor) = &self.page
+        if self.loading_path.is_some() {
+            return;
+        }
+        if let Page::File(Some(editor)) = &self.page
             && let Some(selection) = editor.read(cx).selected_excerpt()
         {
             cx.emit(FilePreviewEvent::QuoteRequested {
@@ -784,7 +864,34 @@ impl FilePreview {
     }
     /// Select the rendered view when the current file supports it.
     pub fn set_rendered_preview(&mut self, preview: bool, cx: &mut Context<Self>) {
+        if self.loading_path.is_some() {
+            return;
+        }
         self.markdown_preview = preview && self.has_rendered_preview();
+        if self.markdown_preview {
+            if self.markdown_available && self.markdown.is_none() && self.markdown_task.is_none() {
+                let source = self.saved_content.clone();
+                self.markdown_task = Some(cx.spawn(async move |weak, cx| {
+                    let parsed = cx
+                        .background_executor()
+                        .spawn(async move { super::document::PreparedFilePreview::parse(&source) })
+                        .await;
+                    let _ = weak.update(cx, |this, cx| {
+                        if let Some(task) = this.markdown_task.take() {
+                            task.detach();
+                        }
+                        this.markdown =
+                            Some(cx.new(|cx| {
+                                DocumentEditor::file_preview(cx, parsed).theme(this.theme)
+                            }));
+                        cx.notify();
+                    });
+                }));
+            }
+        } else {
+            self.markdown_task = None;
+            self.ensure_source_editor(cx);
+        }
         cx.notify();
     }
     pub fn reveal_line(&mut self, line: usize, cx: &mut Context<Self>) {
@@ -802,8 +909,14 @@ impl FilePreview {
         } else {
             (end_line, start_line)
         };
-        if let Page::File(editor) = &self.page {
-            self.markdown_preview = false;
+        if self.loading_path.is_some() {
+            self.pending_line = Some(range);
+            return;
+        }
+        if matches!(self.page, Page::File(_)) {
+            self.set_rendered_preview(false, cx);
+        }
+        if let Page::File(Some(editor)) = &self.page {
             editor.update(cx, |editor, cx| editor.reveal_line_range(range.0, range.1, cx));
             cx.notify();
         } else if matches!(self.page, Page::Loading) {
@@ -817,9 +930,12 @@ impl FilePreview {
         position: gpui::Point<gpui::Pixels>,
         cx: &gpui::App,
     ) -> Option<(String, SharedString, usize)> {
-        let Page::File(editor) = &self.page else {
+        let Page::File(Some(editor)) = &self.page else {
             return None;
         };
+        if self.loading_path.is_some() {
+            return None;
+        }
         let (source, offset) = editor.read(cx).identifier_source_at(position)?;
         Some((self.path.clone(), source, offset))
     }
@@ -830,7 +946,7 @@ impl FilePreview {
         range: Option<std::ops::Range<usize>>,
         cx: &mut Context<Self>,
     ) {
-        if let Page::File(editor) = &self.page {
+        if let Page::File(Some(editor)) = &self.page {
             editor.update(cx, |editor, cx| editor.set_source_underline(range, cx));
         }
     }
@@ -883,19 +999,17 @@ impl FilePreview {
 
     pub fn navigation_path(&self) -> Option<&str> {
         let parent = std::path::Path::new(&self.path).parent()?.to_str()?;
-        if self
-            .navigation
+        self.has_navigation_for(parent).then_some(parent)
+    }
+
+    pub fn has_navigation_for(&self, directory: &str) -> bool {
+        self.navigation
             .as_ref()
-            .is_some_and(|(root, _)| root == parent)
+            .is_some_and(|(root, _)| root == directory)
             || self
                 .folders
-                .get(parent)
+                .get(directory)
                 .is_some_and(|node| node.entries.is_some())
-        {
-            Some(parent)
-        } else {
-            None
-        }
     }
 
     fn toggle_folder(&mut self, path: String, cx: &mut Context<Self>) {
@@ -1447,6 +1561,9 @@ impl FilePreview {
         entries: Vec<FilePreviewEntry>,
         cx: &mut Context<Self>,
     ) {
+        self.loading_path = None;
+        self.markdown_task = None;
+        self.markdown_available = false;
         self.set_navigation(path.clone(), entries.clone(), false, cx);
         self.path = path;
         self.open_breadcrumb = None;
@@ -1827,7 +1944,8 @@ impl FilePreview {
             _ => !std::path::Path::new(&self.path).is_dir(),
         };
 
-        let segments = split_breadcrumbs(&self.path, is_leaf_file);
+        let path = self.loading_path.as_deref().unwrap_or(&self.path);
+        let segments = split_breadcrumbs(path, is_leaf_file);
         let p = self.theme.palette();
 
         let available_width = self
@@ -2034,7 +2152,13 @@ impl Render for FilePreview {
                     .size_full()
                     .object_fit(gpui::ObjectFit::Contain),
             ),
-            Page::Loading => body.child(
+            Page::File(_) if self.markdown_preview && self.markdown.is_some() => {
+                body.flex().child(self.markdown.as_ref().unwrap().clone())
+            }
+            Page::File(Some(editor)) if !self.markdown_preview || !self.markdown_available => {
+                body.flex().child(editor.clone())
+            }
+            Page::Loading | Page::File(_) => body.child(
                 div()
                     .p_4()
                     .debug_selector(|| "file-preview-loading-skeleton".into())
@@ -2052,10 +2176,6 @@ impl Render for FilePreview {
                     .text_color(rgb(p.text_muted))
                     .child(message.clone()),
             ),
-            Page::File(_) if self.markdown_preview && self.markdown.is_some() => {
-                body.flex().child(self.markdown.as_ref().unwrap().clone())
-            }
-            Page::File(editor) => body.flex().child(editor.clone()),
             Page::Directory(entries) => {
                 let list = if self.expanded {
                     self.navigation_tree(entries, cx)
@@ -2076,6 +2196,9 @@ impl Render for FilePreview {
                     .p_4()
                     .child(format!("HTML 预览失败：{error}")),
             };
+        }
+        if self.loading_path.is_some() {
+            body = body.relative().child(div().absolute().inset_0().occlude());
         }
         div()
             .relative()
@@ -2107,16 +2230,16 @@ impl Render for FilePreview {
                                     .min_w_0()
                                     .text_ellipsis()
                                     .text_size(px(12.))
-                                    .child(
-                                        if matches!(self.page, Page::Directory(_)) {
-                                            "项目文件".to_owned()
-                                        } else {
-                                            std::path::Path::new(&self.path)
-                                                .file_name()
-                                                .map(|name| name.to_string_lossy().into_owned())
-                                                .unwrap_or_default()
-                                        },
-                                    ),
+                                    .child(if matches!(self.page, Page::Directory(_)) {
+                                        "项目文件".to_owned()
+                                    } else {
+                                        let path =
+                                            self.loading_path.as_deref().unwrap_or(&self.path);
+                                        std::path::Path::new(path)
+                                            .file_name()
+                                            .map(|name| name.to_string_lossy().into_owned())
+                                            .unwrap_or_default()
+                                    }),
                             )
                         })
                         .children(self.header_accessory.clone())
@@ -2309,7 +2432,7 @@ mod tests {
         view.read_with(window, |view, cx| {
             assert_eq!(view.search.read(cx).value(), "测试");
             assert!(view.search_open);
-            let Page::File(editor) = &view.page else {
+            let Page::File(Some(editor)) = &view.page else {
                 panic!("file expected")
             };
             assert_eq!(editor.read(cx).search_query(), "测试");
@@ -2355,7 +2478,6 @@ mod tests {
         assert!(window.debug_bounds("file-preview-search-capsule").is_none());
     }
 
-    #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
     #[gpui::test]
     fn hosted_document_omits_header_and_sidebar_keeps_it(cx: &mut gpui::TestAppContext) {
         let (view, window) = cx.add_window_view(|_, cx| FilePreview::new(cx));
@@ -2369,6 +2491,7 @@ mod tests {
         assert!(window.debug_bounds("file-preview-header").is_some());
     }
 
+    #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
     #[gpui::test]
     fn html_preview_is_available_without_creating_native_view_until_selected(
         cx: &mut gpui::TestAppContext,
@@ -2522,6 +2645,64 @@ mod tests {
     }
 
     #[gpui::test]
+    fn loading_keeps_the_old_body_and_applies_queued_line_to_the_new_file(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            let view = cx.new(FilePreview::new);
+            view.update(cx, |view, cx| {
+                view.set_file("first.txt".into(), None, "text".into(), "first".into(), cx);
+                assert!(view.begin_loading("second.txt".into(), cx));
+                let Page::File(Some(editor)) = &view.page else {
+                    panic!("old body disappeared")
+                };
+                assert_eq!(editor.read(cx).content(), "first");
+                view.reveal_line(2, cx);
+                view.show_loading(cx);
+                assert!(matches!(view.page, Page::Loading));
+                view.set_file(
+                    "second.txt".into(),
+                    None,
+                    "text".into(),
+                    "new\nsecond".into(),
+                    cx,
+                );
+                let Page::File(Some(editor)) = &view.page else {
+                    panic!("source missing")
+                };
+                assert_eq!(editor.read(cx).selected_line(), Some(2));
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn rendered_markdown_loads_without_a_source_editor(cx: &mut gpui::TestAppContext) {
+        let (view, window) = cx.add_window_view(|_, cx| FilePreview::new(cx));
+        view.update(window, |view, cx| {
+            view.set_file_mode(
+                "readme.md".into(),
+                None,
+                "markdown".into(),
+                "# Readme".into(),
+                true,
+                cx,
+            );
+            assert!(matches!(view.page, Page::File(None)));
+        });
+        window.run_until_parked();
+        view.update(window, |view, cx| {
+            let markdown = view
+                .markdown
+                .as_ref()
+                .expect("background preview should finish");
+            assert!(markdown.read(cx).is_preview());
+            assert!(matches!(view.page, Page::File(None)));
+            view.set_rendered_preview(false, cx);
+            assert!(matches!(view.page, Page::File(Some(_))));
+        });
+    }
+
+    #[gpui::test]
     fn markdown_preview_is_read_only_and_resets_for_other_files(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
             let view = cx.new(FilePreview::new);
@@ -2533,10 +2714,11 @@ mod tests {
                     "# Title\n\n**Hello**".into(),
                     cx,
                 );
-                let markdown = view.markdown.as_ref().unwrap();
-                assert!(markdown.read(cx).is_preview());
+                assert!(view.has_rendered_preview());
+                assert!(view.markdown.is_none());
                 assert!(!view.markdown_preview);
-                view.markdown_preview = true;
+                view.set_rendered_preview(true, cx);
+                assert!(view.markdown_task.is_some());
                 view.reveal_line(2, cx);
                 assert!(!view.markdown_preview);
                 view.set_theme(ThemePreset::default(), cx);
@@ -2556,9 +2738,10 @@ mod tests {
                     "# Notes".into(),
                     cx,
                 );
-                assert!(view.markdown.is_some());
-                view.set_loading("/project".into(), cx);
+                assert!(view.has_rendered_preview());
                 assert!(view.markdown.is_none());
+                view.set_loading("/project".into(), cx);
+                assert!(!view.has_rendered_preview());
             });
         });
     }
@@ -2592,7 +2775,7 @@ mod tests {
         });
         window.run_until_parked();
         let editor = view.read_with(window, |view, _| match &view.page {
-            Page::File(editor) => editor.clone(),
+            Page::File(Some(editor)) => editor.clone(),
             _ => panic!(),
         });
         window.update(|window, cx| window.focus(&editor.focus_handle(cx), cx));
