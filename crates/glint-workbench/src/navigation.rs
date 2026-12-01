@@ -182,7 +182,7 @@ impl Render for Navigation {
             ),
             (
                 "nav-api",
-                Icon::Folders,
+                Icon::Send,
                 "API 请求",
                 Route::Api(Api::Requests),
             ),
@@ -232,7 +232,7 @@ impl Render for Navigation {
         let mut agent: Vec<_> = routes[..3].iter().map(item).collect();
         agent.insert(
             1,
-            NavigationItem::new("nav-projects", "项目", Icon::FolderOpen),
+            NavigationItem::new("nav-projects", "项目", Icon::Box),
         );
         agent.push(NavigationItem::new(
             "nav-new-session",

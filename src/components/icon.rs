@@ -98,6 +98,8 @@ pub enum Icon {
     Grip,
     /// Magic wand: generates content from context (e.g. commit messages).
     Wand,
+    /// Paper plane: sending requests or messages.
+    Send,
 }
 
 impl Icon {
@@ -186,6 +188,7 @@ impl Icon {
             Self::Spinner => "spinner",
             Self::Grip => "grip",
             Self::Wand => "wand",
+            Self::Send => "send",
         }
     }
 
@@ -658,6 +661,10 @@ fn icon_svg(name: &str) -> Option<String> {
         // Wand: diagonal shaft with three sparks at the tip.
         "wand" => (
             "<path d='M4.5 19.5 15 9'/><path d='m14 5.5.9 2.1 2.1.9-2.1.9-.9 2.1-.9-2.1-2.1-.9 2.1-.9.9-2.1Z'/><path d='M19.5 11.5v3M18 13h3M9.5 3.5v2M8.5 4.5h2'/>",
+            "none",
+        ),
+        "send" => (
+            "<path d='M21 3 10 14M21 3l-6.5 18-4.5-7-7-4.5Z'/>",
             "none",
         ),
         "calendar" => (
