@@ -56,6 +56,24 @@ impl ChangeSnapshot {
             .map(String::as_str)
     }
 
+    pub fn source(&self, path: &Path) -> Option<&Source> {
+        self.sources.get(path)
+    }
+
+    pub fn directory_sources(&self, directory: &str) -> Vec<Source> {
+        self.sources
+            .values()
+            .filter(|source| {
+                source.label == directory
+                    || source
+                        .label
+                        .strip_prefix(directory)
+                        .is_some_and(|suffix| suffix.starts_with('/'))
+            })
+            .cloned()
+            .collect()
+    }
+
     #[cfg(test)]
     pub fn rows(&self) -> Vec<ChangeRow> {
         self.tree_rows(&HashMap::new())

@@ -8,7 +8,7 @@ use crate::project_changes::{ChangeSnapshot, ProjectChanges, StageSelection};
 use crate::shortcuts::DefinitionModifier;
 use gpui::{Animation, AnimationExt, EventEmitter};
 use gpui_glint::components::{
-    ChangeNavigation, ChangeNavigationEvent, CodeSelection, FilePreview, FilePreviewEvent,
+    ChangeNavigation, ChangeNavigationEvent, CodeSelection, Dialog, FilePreview, FilePreviewEvent,
     GitGraph, GitGraphEvent, PopupMenuAction, PopupMenuEntry, PromptEditor, Skeleton, Tooltip,
     open_context_popup,
 };
@@ -96,6 +96,44 @@ impl ExplorerMode {
     }
 }
 
+struct ChangeContextMenu {
+    path: PathBuf,
+    label: String,
+    directory: bool,
+    position: gpui::Point<gpui::Pixels>,
+    focus: gpui::FocusHandle,
+    focused: std::cell::Cell<bool>,
+}
+
+enum ChangeFileAction {
+    DeleteUntracked(crate::workspace_diff::Source),
+    DiscardTracked(crate::workspace_diff::Source),
+    DiscardDirectory {
+        root: PathBuf,
+        directory: String,
+        sources: Vec<crate::workspace_diff::Source>,
+    },
+}
+
+impl ChangeFileAction {
+    fn label(&self) -> &'static str {
+        match self {
+            Self::DeleteUntracked(_) => "删除文件",
+            Self::DiscardTracked(_) => "撤销更改",
+            Self::DiscardDirectory { .. } => "撤销目录下更改",
+        }
+    }
+
+    fn target_description(&self) -> String {
+        match self {
+            Self::DeleteUntracked(source) | Self::DiscardTracked(source) => source.label.clone(),
+            Self::DiscardDirectory {
+                directory, sources, ..
+            } => format!("{directory}（共 {} 个文件）", sources.len()),
+        }
+    }
+}
+
 pub(super) struct ProjectFiles {
     root: Option<PathBuf>,
     tree: Entity<FilePreview>,
@@ -125,6 +163,10 @@ pub(super) struct ProjectFiles {
     documents: Vec<Document>,
     active: Option<usize>,
     tab_menu: Option<DocumentTabMenu>,
+    change_menu: Option<ChangeContextMenu>,
+    change_action: Option<ChangeFileAction>,
+    change_action_focus: Vec<gpui::FocusHandle>,
+    change_action_task: Option<Task<()>>,
     explorer_width: f32,
     explorer_maximum: std::cell::Cell<f32>,
     explorer_resize: Option<(gpui::Pixels, f32)>,
@@ -202,6 +244,10 @@ impl ProjectFiles {
             documents: vec![],
             active: None,
             tab_menu: None,
+            change_menu: None,
+            change_action: None,
+            change_action_focus: Vec::new(),
+            change_action_task: None,
             explorer_width: 260.,
             explorer_maximum: std::cell::Cell::new(EXPLORER_MAX_WIDTH),
             explorer_resize: None,
@@ -254,6 +300,8 @@ impl ProjectFiles {
         self.documents.clear();
         self.active = None;
         self.tab_menu = None;
+        self.change_menu = None;
+        self.change_action = None;
         self.refresh(cx);
         match self.mode {
             ExplorerMode::Graph => self.show_git_graph(cx),
@@ -412,8 +460,12 @@ impl ProjectFiles {
                             cx.notify();
                         }
                     }
-                    ChangeNavigationEvent::Menu { .. }
-                    | ChangeNavigationEvent::DirectoryMenu { .. } => {}
+                    ChangeNavigationEvent::Menu { path, position } => {
+                        this.open_change_file_menu(PathBuf::from(path), *position, cx);
+                    }
+                    ChangeNavigationEvent::DirectoryMenu { path, position, .. } => {
+                        this.open_change_directory_menu(path.clone(), *position, cx);
+                    }
                 },
             )
             .detach();
@@ -1682,6 +1734,321 @@ impl ProjectFiles {
         )
     }
 
+    fn open_change_file_menu(
+        &mut self,
+        path: PathBuf,
+        position: gpui::Point<gpui::Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.root.as_ref() else {
+            return;
+        };
+        let label = self
+            .changes_by_root
+            .get(root)
+            .and_then(|state| state.snapshot.as_ref())
+            .and_then(|snapshot| snapshot.source(&path))
+            .map(|source| source.label.clone())
+            .unwrap_or_else(|| {
+                path.strip_prefix(root)
+                    .unwrap_or(&path)
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            });
+        self.open_change_menu(path, label, false, position, cx);
+    }
+
+    fn open_change_directory_menu(
+        &mut self,
+        directory: String,
+        position: gpui::Point<gpui::Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.root.as_ref() else {
+            return;
+        };
+        let path = root.join(&directory);
+        self.open_change_menu(path, directory, true, position, cx);
+    }
+
+    fn open_change_menu(
+        &mut self,
+        path: PathBuf,
+        label: String,
+        directory: bool,
+        position: gpui::Point<gpui::Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        self.change_menu = Some(ChangeContextMenu {
+            path,
+            label,
+            directory,
+            position,
+            focus: cx.focus_handle(),
+            focused: std::cell::Cell::new(false),
+        });
+        cx.notify();
+    }
+
+    fn change_menu_entries(
+        &self,
+        path: &Path,
+        label: &str,
+        directory: bool,
+        cx: &Context<Self>,
+    ) -> Vec<PopupMenuEntry> {
+        let absolute = path.to_string_lossy().into_owned();
+        let relative = label.to_owned();
+        let mut items = vec![
+            PopupMenuAction::in_context(
+                "project-diff-copy-relative-path",
+                "复制相对路径",
+                cx,
+                move |this, _, cx| {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(relative.clone()));
+                    this.change_menu = None;
+                    cx.notify();
+                },
+            )
+            .into(),
+            PopupMenuAction::in_context(
+                "project-diff-copy-absolute-path",
+                "复制绝对路径",
+                cx,
+                move |this, _, cx| {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(absolute.clone()));
+                    this.change_menu = None;
+                    cx.notify();
+                },
+            )
+            .into(),
+        ];
+        let Some(root) = self.root.clone() else {
+            return items;
+        };
+        let Some(snapshot) = self
+            .changes_by_root
+            .get(&root)
+            .and_then(|state| state.snapshot.as_ref())
+        else {
+            return items;
+        };
+        if directory {
+            let sources = snapshot.directory_sources(label);
+            if !sources.is_empty() {
+                let directory_name = label.to_owned();
+                items.push(
+                    PopupMenuAction::in_context(
+                        "project-diff-discard-directory",
+                        "撤销目录下更改…",
+                        cx,
+                        move |this, window, cx| {
+                            this.change_menu = None;
+                            this.change_action = Some(ChangeFileAction::DiscardDirectory {
+                                root: root.clone(),
+                                directory: directory_name.clone(),
+                                sources: sources.clone(),
+                            });
+                            this.change_action_focus =
+                                vec![cx.focus_handle(), cx.focus_handle()];
+                            window.focus(&this.change_action_focus[0], cx);
+                            cx.notify();
+                        },
+                    )
+                    .into(),
+                );
+            }
+            return items;
+        }
+        if let Some(source) = snapshot.source(path).cloned() {
+            let untracked = source.status == crate::workspace_diff::FileStatus::Untracked;
+            let (id, label) = if untracked {
+                ("project-diff-delete-untracked", "删除文件…")
+            } else {
+                ("project-diff-discard-tracked", "撤销更改…")
+            };
+            items.push(
+                PopupMenuAction::in_context(id, label, cx, move |this, window, cx| {
+                    this.change_menu = None;
+                    this.change_action = Some(if untracked {
+                        ChangeFileAction::DeleteUntracked(source.clone())
+                    } else {
+                        ChangeFileAction::DiscardTracked(source.clone())
+                    });
+                    this.change_action_focus = vec![cx.focus_handle(), cx.focus_handle()];
+                    window.focus(&this.change_action_focus[0], cx);
+                    cx.notify();
+                })
+                .into(),
+            );
+        }
+        items
+    }
+
+    fn change_context_menu(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        let state = self.change_menu.as_ref()?;
+        if !state.focused.replace(true) {
+            window.focus(&state.focus, cx);
+        }
+        let items = self.change_menu_entries(&state.path, &state.label, state.directory, cx);
+        let menu = gpui_glint::components::context_menu_surface_with_preferences(
+            "project-change-context-menu",
+            self.theme,
+            200.,
+            cx,
+        )
+        .track_focus(&state.focus)
+        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+            this.change_menu = None;
+            cx.notify();
+        }))
+        .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+            if event.keystroke.key == "escape" {
+                this.change_menu = None;
+                cx.stop_propagation();
+                cx.notify();
+            }
+        }))
+        .children(items.into_iter().map(|entry| entry.render(self.theme)));
+        Some(
+            gpui::deferred(
+                gpui::anchored()
+                    .position(state.position)
+                    .snap_to_window_with_margin(px(8.))
+                    .child(menu),
+            )
+            .with_priority(80)
+            .into_any_element(),
+        )
+    }
+
+    fn change_action_dialog(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let action = self.change_action.as_ref()?;
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(format!("{}？", action.label())),
+            )
+            .child(div().text_size(px(12.)).child(action.target_description()))
+            .child(match action {
+                ChangeFileAction::DeleteUntracked(_) => "文件将从磁盘永久删除，无法通过 Git 恢复。",
+                ChangeFileAction::DiscardTracked(_) => "将同时撤销此文件的已暂存和未暂存更改，恢复到 HEAD。新增文件将被删除，重命名将恢复原路径。此操作无法撤回。",
+                ChangeFileAction::DiscardDirectory { .. } => "将同时撤销此目录下所有已暂存和未暂存更改，恢复到 HEAD；新增及未跟踪文件将被删除，重命名将恢复原路径。此操作无法撤回。",
+            })
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        Button::new("取消")
+                            .kind(ButtonKind::Plain)
+                            .theme(self.theme)
+                            .render()
+                            .track_focus(&self.change_action_focus[0])
+                            .on_key_down(cx.listener(
+                                |this, event: &gpui::KeyDownEvent, _, cx| {
+                                    if event.keystroke.key == "enter" {
+                                        this.change_action = None;
+                                        cx.stop_propagation();
+                                        cx.notify();
+                                    }
+                                },
+                            ))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.change_action = None;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new(action.label())
+                            .theme(self.theme)
+                            .render()
+                            .debug_selector(|| "confirm-project-change-action".into())
+                            .track_focus(&self.change_action_focus[1])
+                            .on_key_down(cx.listener(
+                                |this, event: &gpui::KeyDownEvent, _, cx| {
+                                    if event.keystroke.key == "enter" {
+                                        this.confirm_change_action(cx);
+                                        cx.stop_propagation();
+                                    }
+                                },
+                            ))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.confirm_change_action(cx);
+                            })),
+                    ),
+            );
+        let weak = cx.entity().downgrade();
+        Some(
+            Dialog::new("project-change-action-dialog", body)
+                .width(460.)
+                .theme(self.theme)
+                .focus_handles(self.change_action_focus.clone())
+                .on_close(move |_, _, cx| {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.change_action = None;
+                        cx.notify();
+                    });
+                })
+                .render(),
+        )
+    }
+
+    fn confirm_change_action(&mut self, cx: &mut Context<Self>) {
+        let Some(action) = self.change_action.take() else {
+            return;
+        };
+        if self.change_action_task.is_some() {
+            return;
+        }
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        let label = action.label();
+        let work = cx.background_executor().spawn(async move {
+            match action {
+                ChangeFileAction::DeleteUntracked(source) => {
+                    crate::workspace_diff::delete_untracked(&source)
+                }
+                ChangeFileAction::DiscardTracked(source) => {
+                    crate::workspace_diff::discard_tracked(&source)
+                }
+                ChangeFileAction::DiscardDirectory {
+                    root,
+                    directory,
+                    sources,
+                } => crate::workspace_diff::discard_directory(&root, &directory, &sources),
+            }
+        });
+        self.change_action_task = Some(cx.spawn(async move |weak, cx| {
+            let result = work.await;
+            let _ = weak.update(cx, |this, cx| {
+                this.change_action_task = None;
+                if this.root.as_ref() == Some(&root) {
+                    match result {
+                        Ok(()) => this.refresh_changes(cx),
+                        Err(error) => {
+                            this.commit_notice = Some(format!("{label}失败：{error}"));
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
     pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
         if self.visible == visible {
             return;
@@ -1689,6 +2056,7 @@ impl ProjectFiles {
         self.visible = visible;
         if !visible {
             self.tab_menu = None;
+            self.change_menu = None;
             self.explorer_resize = None;
             self.clear_definition_hover(cx);
             self.definition_task = None;
@@ -2110,6 +2478,8 @@ impl Render for ProjectFiles {
                     .children(self.bottom_panel.take()),
             )
             .children(self.tab_context_menu(window, cx))
+            .children(self.change_context_menu(window, cx))
+            .children(self.change_action_dialog(cx))
     }
 }
 
@@ -2902,5 +3272,65 @@ mod tests {
         assert_eq!(find("main.rs"), Some((Some(1), Some(1), false)));
         // Git reports binary content as "-\t-\t", so the row is flagged instead.
         assert_eq!(find("logo.png"), Some((None, None, true)));
+    }
+
+    #[gpui::test]
+    fn project_changes_directory_context_menu_discards_directory(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let repo = workspace_diff::tests::many_files(2);
+        let root = repo.path().canonicalize().unwrap();
+        let vendor_file = root.join("vendor/0000.rs");
+        assert!(vendor_file.exists());
+
+        let (files, window) = cx.add_window_view(|_, cx| ProjectFiles::new(cx));
+        window.simulate_resize(size(px(1100.), px(720.)));
+        files.update(window, |files, cx| {
+            files.set_root(root.clone(), cx);
+            files.show_changes(cx);
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let dir_bounds = loop {
+            window.run_until_parked();
+            if let Some(bounds) = window.debug_bounds("change-directory:vendor:false") {
+                break bounds;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "missing change-directory:vendor:false"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        window.simulate_mouse_down(
+            dir_bounds.center(),
+            gpui::MouseButton::Right,
+            Default::default(),
+        );
+        window.run_until_parked();
+        files.read_with(window, |files, _| {
+            let menu = files.change_menu.as_ref().expect("directory context menu");
+            assert!(menu.directory);
+            assert_eq!(menu.label, "vendor");
+        });
+        let discard = window
+            .debug_bounds("project-diff-discard-directory")
+            .expect("discard directory menu item");
+        window.simulate_click(discard.center(), Default::default());
+        window.run_until_parked();
+        let confirm = window
+            .debug_bounds("confirm-project-change-action")
+            .expect("confirm discard dialog");
+        window.simulate_click(confirm.center(), Default::default());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            window.run_until_parked();
+            if std::fs::read_to_string(&vendor_file).ok().as_deref() == Some("fn before() {}\n") {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "vendor files were not discarded"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
     }
 }
