@@ -305,6 +305,29 @@ pub fn inventory(root: &Path) -> Result<Inventory, String> {
     Ok(inventory)
 }
 
+fn remove_untracked_file(root: &Path, path: &Path) -> Result<(), String> {
+    let relative = path.strip_prefix(root).map_err(|_| "文件不在当前仓库内")?;
+    if relative
+        .components()
+        .any(|part| !matches!(part, std::path::Component::Normal(_)))
+    {
+        return Err("文件路径无效".into());
+    }
+    let parent = path
+        .parent()
+        .ok_or("文件路径无效")?
+        .canonicalize()
+        .map_err(|e| e.to_string())?;
+    if !parent.starts_with(root) {
+        return Err("文件不在当前仓库内".into());
+    }
+    let metadata = std::fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    if metadata.is_dir() {
+        return Err("仅支持删除文件".into());
+    }
+    std::fs::remove_file(path).map_err(|e| e.to_string())
+}
+
 /// Recheck Git immediately before removing a single untracked file.
 pub fn delete_untracked(source: &Source) -> Result<(), String> {
     let fresh = inventory(&source.root)?;
@@ -315,30 +338,7 @@ pub fn delete_untracked(source: &Source) -> Result<(), String> {
     if current.status != FileStatus::Untracked || !current.untracked || current.staged {
         return Err("文件已被 Git 跟踪或暂存，已取消删除".into());
     }
-    let relative = source
-        .path
-        .strip_prefix(&source.root)
-        .map_err(|_| "文件不在当前仓库内")?;
-    if relative
-        .components()
-        .any(|part| !matches!(part, std::path::Component::Normal(_)))
-    {
-        return Err("文件路径无效".into());
-    }
-    let parent = source
-        .path
-        .parent()
-        .ok_or("文件路径无效")?
-        .canonicalize()
-        .map_err(|e| e.to_string())?;
-    if !parent.starts_with(&source.root) {
-        return Err("文件不在当前仓库内".into());
-    }
-    let metadata = std::fs::symlink_metadata(&source.path).map_err(|e| e.to_string())?;
-    if metadata.is_dir() {
-        return Err("仅支持删除文件".into());
-    }
-    std::fs::remove_file(&source.path).map_err(|e| e.to_string())
+    remove_untracked_file(&source.root, &source.path)
 }
 
 /// Discard both index and worktree changes for this tracked path (including rename pairs).
@@ -378,6 +378,64 @@ pub fn discard_tracked(source: &Source) -> Result<(), String> {
         args.extend(["rm", "--force", "--", &current.label]);
     }
     checked(&source.root, &args).map(|_| ())
+}
+
+/// Discard all tracked and untracked changes under a repository-relative directory.
+pub fn discard_directory(root: &Path, directory: &str, sources: &[Source]) -> Result<(), String> {
+    let fresh = inventory(root)?;
+    if sources.first().is_some_and(|s| fresh.head != s.head) {
+        return Err("HEAD 已变化，请刷新后重新确认撤销".into());
+    }
+    let targets: Vec<&Source> = fresh
+        .sources
+        .values()
+        .filter(|source| {
+            source.label == directory
+                || source
+                    .label
+                    .strip_prefix(directory)
+                    .is_some_and(|suffix| suffix.starts_with('/'))
+        })
+        .collect();
+    if targets.is_empty() {
+        return Ok(());
+    }
+    let mut tracked_paths: Vec<&str> = Vec::new();
+    let mut untracked_paths: Vec<&Path> = Vec::new();
+    for current in targets {
+        if current.untracked {
+            if current.status == FileStatus::Untracked && !current.staged {
+                untracked_paths.push(&current.path);
+            }
+            continue;
+        }
+        if current.old_path != current.label
+            && fresh
+                .sources
+                .get(&current.root.join(&current.old_path))
+                .is_some_and(|other| other.untracked)
+        {
+            return Err("重命名前的路径存在未跟踪文件，已取消撤销".into());
+        }
+        tracked_paths.push(&current.label);
+        if current.old_path != current.label {
+            tracked_paths.push(&current.old_path);
+        }
+    }
+    for chunk in tracked_paths.chunks(100) {
+        let mut args = vec!["--literal-pathspecs"];
+        if let Some(head) = fresh.head.as_deref() {
+            args.extend(["restore", "--source", head, "--staged", "--worktree", "--"]);
+        } else {
+            args.extend(["rm", "--force", "--"]);
+        }
+        args.extend_from_slice(chunk);
+        checked(root, &args)?;
+    }
+    for path in untracked_paths {
+        remove_untracked_file(root, path)?;
+    }
+    Ok(())
 }
 
 fn parse_inventory(
@@ -1541,6 +1599,53 @@ pub(crate) mod tests {
             load(&data.sources[&data.files[0].path])
                 .unwrap_err()
                 .contains("大文件")
+        );
+    }
+
+    #[test]
+    fn discard_directory_restores_tracked_and_deletes_untracked_under_target_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        git_ok(&root, &["init", "-b", "main"]);
+        git_ok(&root, &["config", "user.name", "Test"]);
+        git_ok(&root, &["config", "user.email", "test@example.com"]);
+        git_ok(&root, &["config", "core.autocrlf", "false"]);
+        std::fs::create_dir_all(root.join("vendor/sub")).unwrap();
+        std::fs::create_dir_all(root.join("other")).unwrap();
+        std::fs::write(root.join("vendor/a.txt"), "a\n").unwrap();
+        std::fs::write(root.join("vendor/sub/b.txt"), "b\n").unwrap();
+        std::fs::write(root.join("other/c.txt"), "c\n").unwrap();
+        git_ok(&root, &["add", "."]);
+        git_ok(&root, &["commit", "-m", "baseline"]);
+
+        // Staged modification, unstaged modification, and untracked file under vendor/
+        std::fs::write(root.join("vendor/a.txt"), "a-staged\n").unwrap();
+        git_ok(&root, &["add", "vendor/a.txt"]);
+        std::fs::write(root.join("vendor/sub/b.txt"), "b-unstaged\n").unwrap();
+        std::fs::write(root.join("vendor/new.txt"), "new\n").unwrap();
+        // Unrelated change in other/ must remain untouched.
+        std::fs::write(root.join("other/c.txt"), "c-modified\n").unwrap();
+
+        let data = inventory(&root).unwrap();
+        let sources: Vec<_> = data
+            .sources
+            .values()
+            .filter(|s| s.label.starts_with("vendor/"))
+            .cloned()
+            .collect();
+        assert_eq!(sources.len(), 3);
+
+        discard_directory(&root, "vendor", &sources).unwrap();
+
+        assert_eq!(std::fs::read_to_string(root.join("vendor/a.txt")).unwrap(), "a\n");
+        assert_eq!(
+            std::fs::read_to_string(root.join("vendor/sub/b.txt")).unwrap(),
+            "b\n"
+        );
+        assert!(!root.join("vendor/new.txt").exists());
+        assert_eq!(
+            std::fs::read_to_string(root.join("other/c.txt")).unwrap(),
+            "c-modified\n"
         );
     }
 }

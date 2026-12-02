@@ -108,6 +108,11 @@ pub enum ChangeNavigationEvent {
         path: String,
         position: gpui::Point<gpui::Pixels>,
     },
+    DirectoryMenu {
+        path: String,
+        staged: Option<bool>,
+        position: gpui::Point<gpui::Pixels>,
+    },
 }
 
 pub struct ChangeNavigation {
@@ -493,7 +498,19 @@ impl ChangeNavigation {
                 cx,
             ));
         }
-        row.on_click(cx.listener(move |_, _, _, cx| {
+        let menu_path = path.clone();
+        row.on_mouse_down(
+            gpui::MouseButton::Right,
+            cx.listener(move |_, event: &gpui::MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                cx.emit(ChangeNavigationEvent::DirectoryMenu {
+                    path: menu_path.clone(),
+                    staged,
+                    position: event.position,
+                });
+            }),
+        )
+        .on_click(cx.listener(move |_, _, _, cx| {
             cx.emit(ChangeNavigationEvent::ToggleDirectory {
                 path: path.clone(),
                 staged,

@@ -213,17 +213,26 @@ enum StageTarget {
 enum FileAction {
     DeleteUntracked(crate::workspace_diff::Source),
     DiscardTracked(crate::workspace_diff::Source),
+    DiscardDirectory {
+        root: PathBuf,
+        directory: String,
+        sources: Vec<crate::workspace_diff::Source>,
+    },
 }
 impl FileAction {
-    fn source(&self) -> &crate::workspace_diff::Source {
-        match self {
-            Self::DeleteUntracked(source) | Self::DiscardTracked(source) => source,
-        }
-    }
     fn label(&self) -> &'static str {
         match self {
             Self::DeleteUntracked(_) => "删除文件",
             Self::DiscardTracked(_) => "撤销更改",
+            Self::DiscardDirectory { .. } => "撤销目录下更改",
+        }
+    }
+    fn target_description(&self) -> String {
+        match self {
+            Self::DeleteUntracked(source) | Self::DiscardTracked(source) => source.label.clone(),
+            Self::DiscardDirectory {
+                directory, sources, ..
+            } => format!("{directory}（共 {} 个文件）", sources.len()),
         }
     }
 }
@@ -333,7 +342,13 @@ pub struct State {
     sidebar_scroll: ScrollHandle,
     navigation_bar: ScrollbarState,
     workspace_branch: Option<String>,
-    file_menu: Option<(PathBuf, String, gpui::WindowId, gpui::Point<gpui::Pixels>)>,
+    file_menu: Option<(
+        PathBuf,
+        String,
+        bool,
+        gpui::WindowId,
+        gpui::Point<gpui::Pixels>,
+    )>,
     file_menu_focus: Option<gpui::FocusHandle>,
     file_action: Option<FileAction>,
     file_action_focus: Vec<gpui::FocusHandle>,
@@ -364,14 +379,45 @@ impl AgentWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_diff_menu(path, label, false, position, window, cx);
+    }
+
+    fn open_diff_directory_menu(
+        &mut self,
+        directory: String,
+        position: gpui::Point<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let path = self
+            .diff_repository_root()
+            .unwrap_or_default()
+            .join(&directory);
+        self.open_diff_menu(path, directory, true, position, window, cx);
+    }
+
+    fn open_diff_menu(
+        &mut self,
+        path: PathBuf,
+        label: String,
+        directory: bool,
+        position: gpui::Point<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        let items = self.diff_file_menu_entries(&path, &label, cx);
+        let items = self.diff_file_menu_entries(&path, &label, directory, cx);
         self.edits_ui.file_menu = None;
         if !open_context_popup(items, position, window, cx) {
             self.edits_ui.file_menu_focus = Some(focus);
-            self.edits_ui.file_menu =
-                Some((path, label, window.window_handle().window_id(), position));
+            self.edits_ui.file_menu = Some((
+                path,
+                label,
+                directory,
+                window.window_handle().window_id(),
+                position,
+            ));
         }
         cx.stop_propagation();
         cx.notify();
@@ -381,6 +427,7 @@ impl AgentWorkspace {
         &self,
         path: &std::path::Path,
         label: &str,
+        directory: bool,
         cx: &Context<Self>,
     ) -> Vec<PopupMenuEntry> {
         let absolute = path.to_string_lossy().into_owned();
@@ -409,6 +456,41 @@ impl AgentWorkspace {
             )
             .into(),
         ];
+        if directory {
+            if self.edits_ui.workspace_mode
+                && let Some(root) = self.diff_repository_root()
+                && self.edits_ui.workspace_root.as_ref() == Some(&root)
+            {
+                let sources: Vec<_> = self
+                    .workspace_directory_all_sources(label)
+                    .cloned()
+                    .collect();
+                if !sources.is_empty() {
+                    let directory_name = label.to_owned();
+                    items.push(
+                        PopupMenuAction::in_context(
+                            "diff-discard-directory",
+                            "撤销目录下更改…",
+                            cx,
+                            move |this, window, cx| {
+                                this.edits_ui.file_menu = None;
+                                this.edits_ui.file_action = Some(FileAction::DiscardDirectory {
+                                    root: root.clone(),
+                                    directory: directory_name.clone(),
+                                    sources: sources.clone(),
+                                });
+                                this.edits_ui.file_action_focus =
+                                    vec![cx.focus_handle(), cx.focus_handle()];
+                                window.focus(&this.edits_ui.file_action_focus[0], cx);
+                                cx.notify();
+                            },
+                        )
+                        .into(),
+                    );
+                }
+            }
+            return items;
+        }
         if let Some(source) = self
             .edits_ui
             .workspace_sources
@@ -449,7 +531,7 @@ impl AgentWorkspace {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let mut overlays = div().absolute().inset_0().size_full();
-        if let Some((path, label, owner, position)) = &self.edits_ui.file_menu
+        if let Some((path, label, directory, owner, position)) = &self.edits_ui.file_menu
             && *owner == window.window_handle().window_id()
             && self.edits_ui.open
         {
@@ -471,7 +553,7 @@ impl AgentWorkspace {
                 }
             }))
             .children(
-                self.diff_file_menu_entries(path, label, cx)
+                self.diff_file_menu_entries(path, label, *directory, cx)
                     .into_iter()
                     .map(|entry| entry.render(self.theme)),
             );
@@ -486,7 +568,6 @@ impl AgentWorkspace {
             );
         }
         if let Some(action) = &self.edits_ui.file_action {
-            let source = action.source();
             let body = div()
                 .flex()
                 .flex_col()
@@ -496,10 +577,11 @@ impl AgentWorkspace {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(format!("{}？", action.label())),
                 )
-                .child(div().text_size(px(12.)).child(source.label.clone()))
+                .child(div().text_size(px(12.)).child(action.target_description()))
                 .child(match action {
                     FileAction::DeleteUntracked(_) => "文件将从磁盘永久删除，无法通过 Git 恢复。",
                     FileAction::DiscardTracked(_) => "将同时撤销此文件的已暂存和未暂存更改，恢复到 HEAD。新增文件将被删除，重命名将恢复原路径。此操作无法撤回。",
+                    FileAction::DiscardDirectory { .. } => "将同时撤销此目录下所有已暂存和未暂存更改，恢复到 HEAD；新增及未跟踪文件将被删除，重命名将恢复原路径。此操作无法撤回。",
                 })
                 .child(
                     div()
@@ -590,6 +672,11 @@ impl AgentWorkspace {
                 FileAction::DiscardTracked(source) => {
                     crate::workspace_diff::discard_tracked(&source)
                 }
+                FileAction::DiscardDirectory {
+                    root,
+                    directory,
+                    sources,
+                } => crate::workspace_diff::discard_directory(&root, &directory, &sources),
             }
         });
         self.edits_ui.file_action_task = Some(cx.spawn(async move |weak, cx| {
@@ -2360,6 +2447,9 @@ impl AgentWorkspace {
                 .unwrap_or_else(|| path.to_string_lossy().into_owned());
                 self.open_diff_file_menu(path, label, *position, window, cx);
             }
+            ChangeNavigationEvent::DirectoryMenu { path, position, .. } => {
+                self.open_diff_directory_menu(path.clone(), *position, window, cx);
+            }
         }
     }
 
@@ -2852,18 +2942,23 @@ impl AgentWorkspace {
         directory: &'a str,
         layer: bool,
     ) -> impl Iterator<Item = &'a crate::workspace_diff::Source> {
+        self.workspace_directory_all_sources(directory)
+            .filter(move |source| if layer { source.staged } else { source.unstaged })
+    }
+
+    fn workspace_directory_all_sources<'a>(
+        &'a self,
+        directory: &'a str,
+    ) -> impl Iterator<Item = &'a crate::workspace_diff::Source> {
         self.edits_ui
             .workspace_sources
             .values()
             .filter(move |source| {
-                (if layer {
-                    source.staged
-                } else {
-                    source.unstaged
-                }) && source
-                    .label
-                    .strip_prefix(directory)
-                    .is_some_and(|suffix| suffix.starts_with('/'))
+                source.label == directory
+                    || source
+                        .label
+                        .strip_prefix(directory)
+                        .is_some_and(|suffix| suffix.starts_with('/'))
             })
     }
 
@@ -3032,6 +3127,7 @@ impl AgentWorkspace {
                 let path = path.clone();
                 let group_scope =
                     format!("{scope}:{}", if *staged { "staged" } else { "unstaged" });
+                let menu_path = path.clone();
                 ChangeNavigation::directory_element(
                     format!("git-directory:{group_scope}:{path}"),
                     label.clone(),
@@ -3046,6 +3142,17 @@ impl AgentWorkspace {
                     format!("stage-directory:{path}:{staged}"),
                     cx,
                 ))
+                .on_mouse_down(
+                    gpui::MouseButton::Right,
+                    cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                        this.open_diff_directory_menu(
+                            menu_path.clone(),
+                            event.position,
+                            window,
+                            cx,
+                        );
+                    }),
+                )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let collapsed = this
                         .edits_ui
@@ -5970,8 +6077,9 @@ mod tests {
         );
         window.run_until_parked();
         host.read_with(window, |host, _| {
-            let (_, label, _, _) = host.edits_ui.file_menu.as_ref().unwrap();
+            let (_, label, directory, _, _) = host.edits_ui.file_menu.as_ref().unwrap();
             assert_eq!(label, "src/second.rs");
+            assert!(!directory);
         });
         window.simulate_keystrokes("escape");
         window.run_until_parked();

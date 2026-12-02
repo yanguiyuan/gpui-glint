@@ -16,9 +16,9 @@ pub struct State {
     branch_name: Entity<TextEntry>,
     dialog_focus: [gpui::FocusHandle; 2],
     _branch_observer: Subscription,
-    project: Option<PathBuf>,
-    repository: Option<git_project::Repository>,
-    refreshed: Option<Instant>,
+    pub(crate) project: Option<PathBuf>,
+    pub(crate) repository: Option<git_project::Repository>,
+    pub(crate) refreshed: Option<Instant>,
     loading: bool,
     switching: bool,
     revision: u64,
@@ -186,8 +186,17 @@ impl AgentWorkspace {
         });
         cx.notify();
     }
+    pub(crate) fn current_git_project(&self) -> Option<PathBuf> {
+        if self.page == crate::Page::Projects {
+            self.browser_repositories
+                .selected_root()
+                .or_else(|| self.browser_project.clone())
+        } else {
+            self.history.active().project.clone()
+        }
+    }
     pub(crate) fn refresh_git_repository(&mut self, force: bool, cx: &mut Context<Self>) {
-        let project = self.history.active().project.clone();
+        let project = self.current_git_project();
         let changed = project != self.git_ui.project;
         if changed {
             self.git_ui.worktree_actions = None;
@@ -255,12 +264,16 @@ impl AgentWorkspace {
         .detach();
     }
     pub(crate) fn git_branch_selector(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        if self.git_ui.project != self.history.active().project {
+        if self.git_ui.project != self.current_git_project() {
             return None;
         }
         let repo = self.git_ui.repository.as_ref()?;
         let p = self.theme.palette();
+        let in_topbar = self.page == crate::Page::Projects;
         let trigger = div()
+            .when(in_topbar, |trigger| {
+                trigger.debug_selector(|| "project-topbar-git-branch".into())
+            })
             .flex()
             .items_center()
             .gap_2()
@@ -455,7 +468,7 @@ impl AgentWorkspace {
                         if this.git_ui.switching {
                             return;
                         }
-                        if let Some(root) = this.history.active().project.clone() {
+                        if let Some(root) = this.current_git_project() {
                             this.git_ui.dialog = Some(WorktreeDialog::Remove {
                                 root,
                                 tree: delete_tree.clone(),
@@ -593,10 +606,23 @@ impl AgentWorkspace {
                     ),
             );
         let weak = cx.entity().downgrade();
+        let popover = Popover::new(
+            if in_topbar {
+                "project-topbar-git-branch-popover"
+            } else {
+                "composer-git-branch"
+            },
+            trigger,
+            content,
+        )
+        .open(self.git_ui.picker_open);
+        let popover = if in_topbar {
+            popover.align_left()
+        } else {
+            popover.above_trigger()
+        };
         Some(
-            Popover::new("composer-git-branch", trigger, content)
-                .open(self.git_ui.picker_open)
-                .above_trigger()
+            popover
                 .trigger_height(28.)
                 .width(340.)
                 .padding(6.)
@@ -623,7 +649,7 @@ impl AgentWorkspace {
             return;
         }
         self.git_ui.picker_open = false;
-        let Some(root) = self.history.active().project.clone() else {
+        let Some(root) = self.current_git_project() else {
             return;
         };
         if self
@@ -661,7 +687,7 @@ impl AgentWorkspace {
         if self.git_ui.switching {
             return;
         }
-        let Some(root) = self.history.active().project.clone() else {
+        let Some(root) = self.current_git_project() else {
             return;
         };
         let origin_root = root.clone();
@@ -753,13 +779,23 @@ impl AgentWorkspace {
                     .track_focus(&self.git_ui.dialog_focus[1])
                     .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                         if event.keystroke.key == "enter" {
-                            window.focus(&this.composer.focus_handle(cx), cx);
+                            let focus = if this.page == crate::Page::Chat {
+                                this.composer.focus_handle(cx)
+                            } else {
+                                this.focus.clone()
+                            };
+                            window.focus(&focus, cx);
                             this.confirm_worktree_dialog(cx);
                             cx.stop_propagation();
                         }
                     }))
                     .on_click(cx.listener(|this, _, window, cx| {
-                        window.focus(&this.composer.focus_handle(cx), cx);
+                        let focus = if this.page == crate::Page::Chat {
+                            this.composer.focus_handle(cx)
+                        } else {
+                            this.focus.clone()
+                        };
+                        window.focus(&focus, cx);
                         this.confirm_worktree_dialog(cx);
                     })),
                 ),
@@ -780,7 +816,12 @@ impl AgentWorkspace {
             .on_close(move |_, window, cx| {
                 let _ = weak.update(cx, |this, cx| {
                     this.git_ui.dialog = None;
-                    window.focus(&this.composer.focus_handle(cx), cx);
+                    let focus = if this.page == crate::Page::Chat {
+                        this.composer.focus_handle(cx)
+                    } else {
+                        this.focus.clone()
+                    };
+                    window.focus(&focus, cx);
                     cx.notify();
                 });
             })
@@ -799,7 +840,7 @@ impl AgentWorkspace {
                 root.clone()
             }
         };
-        if self.history.active().project.as_ref() != Some(&root) {
+        if self.current_git_project().as_ref() != Some(&root) {
             cx.notify();
             return;
         }
@@ -870,6 +911,7 @@ impl AgentWorkspace {
         cx: &mut Context<Self>,
     ) {
         let origin = self.history.active().id;
+        let origin_page = self.page;
         self.git_ui.picker_open = false;
         self.git_ui.switching = true;
         // Invalidate reads started before the mutation.
@@ -880,31 +922,65 @@ impl AgentWorkspace {
             let result = job.result().await;
             let _ = weak.update(cx, |this, cx| {
                 this.git_ui.switching = false;
-                // A late result must never move a different conversation.
-                if this.history.active().id != origin
-                    || this.history.active().project.as_ref() != Some(&origin_root)
-                {
+                // A late result must never move a different conversation or browsed project.
+                let stale = this.page != origin_page
+                    || this.current_git_project().as_ref() != Some(&origin_root)
+                    || (origin_page == crate::Page::Chat && this.history.active().id != origin);
+                if stale {
                     this.refresh_git_repository(true, cx);
                     cx.notify();
                     return;
                 }
                 match result {
                     Ok(git_project::BranchSelection::Worktree(path)) => {
-                        this.open_worktree_session(path, cx);
+                        if origin_page == crate::Page::Projects {
+                            this.open_browser_worktree(path, cx);
+                        } else {
+                            this.open_worktree_session(path, cx);
+                        }
                         return;
                     }
                     Ok(git_project::BranchSelection::Switched) => {}
                     Err(error) => this.git_error(error_title, error, cx),
                 }
                 this.refresh_git_repository(true, cx);
-                if this.git_ui.open {
-                    this.refresh_git_graph(cx);
+                if origin_page == crate::Page::Projects {
+                    this.project_files.update(cx, |files, cx| {
+                        files.refresh(cx);
+                        files.refresh_graph(cx);
+                    });
+                } else {
+                    if this.git_ui.open {
+                        this.refresh_git_graph(cx);
+                    }
+                    this.reset_project_context(cx);
                 }
-                this.reset_project_context(cx);
                 cx.notify();
             });
         })
         .detach();
+        cx.notify();
+    }
+
+    pub(crate) fn open_browser_worktree(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let added = !self.history.projects.contains(&path);
+        let restored = self.history.removed_projects.remove(&path);
+        if added {
+            self.history.projects.push(path.clone());
+        }
+        if added || !self.history.project_metadata.contains_key(&path) {
+            self.refresh_project_metadata(vec![path.clone()], cx);
+        }
+        if added || restored {
+            self.save(cx);
+        }
+        if self.select_browser_repository(&path, cx) {
+            self.open_browser_directory(path, cx);
+        } else {
+            self.browser_project = Some(path);
+            self.open_browser_project(cx);
+        }
+        self.refresh_git_repository(true, cx);
         cx.notify();
     }
 
@@ -938,8 +1014,10 @@ impl AgentWorkspace {
     }
     pub(crate) fn open_git_graph(&mut self, cx: &mut Context<Self>) {
         if self.page == crate::Page::Projects && self.browser_project.is_some() {
+            self.git_ui.picker_open = false;
             self.project_files
                 .update(cx, |files, cx| files.show_git_graph(cx));
+            cx.notify();
             return;
         }
         self.terminal_ui.open = false;

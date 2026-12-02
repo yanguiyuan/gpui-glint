@@ -1,6 +1,6 @@
 //! Project browsing shares the persisted catalog with chat, but never selects a session.
 use super::*;
-use gpui_glint::components::{Select, SelectEvent, SelectOption, Tooltip};
+use gpui_glint::components::{Select, SelectEvent, SelectOption};
 
 #[derive(Default)]
 pub(super) struct Repositories {
@@ -10,9 +10,6 @@ pub(super) struct Repositories {
     select: Option<Entity<Select>>,
     task: Option<Task<()>>,
     error: Option<String>,
-    head_root: Option<PathBuf>,
-    head: Option<String>,
-    head_task: Option<Task<()>>,
 }
 
 impl Repositories {
@@ -142,10 +139,10 @@ impl AgentWorkspace {
         }));
     }
 
-    fn open_browser_directory(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+    pub(super) fn open_browser_directory(&mut self, root: PathBuf, cx: &mut Context<Self>) {
         self.project_files
-            .update(cx, |files, cx| files.set_root(root.clone(), cx));
-        self.refresh_browser_head(root, cx);
+            .update(cx, |files, cx| files.set_root(root, cx));
+        self.refresh_git_repository(true, cx);
         cx.notify();
     }
 
@@ -159,42 +156,34 @@ impl AgentWorkspace {
         if self.project_files.read(cx).root() == Some(root.as_path()) {
             return;
         }
-        if self
-            .browser_repositories
-            .options
-            .iter()
-            .any(|(_, path)| path == &root)
-        {
-            self.browser_repositories.selected = Some(root.clone());
-            if let Some(select) = &self.browser_repositories.select {
-                select.update(cx, |select, cx| {
-                    select.set_selected(Some(root.to_string_lossy().into_owned().into()), cx);
-                });
-            }
+        if self.select_browser_repository(&root, cx) {
             self.open_browser_directory(root, cx);
         } else {
             self.choose_project(root, cx);
         }
     }
 
-    fn refresh_browser_head(&mut self, root: PathBuf, cx: &mut Context<Self>) {
-        let repositories = &mut self.browser_repositories;
-        if repositories.head_root.as_ref() != Some(&root) {
-            repositories.head_root = Some(root.clone());
-            repositories.head = None;
+    pub(super) fn select_browser_repository(
+        &mut self,
+        root: &std::path::Path,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self
+            .browser_repositories
+            .options
+            .iter()
+            .any(|(_, path)| path == root)
+        {
+            self.browser_repositories.selected = Some(root.to_path_buf());
+            if let Some(select) = &self.browser_repositories.select {
+                select.update(cx, |select, cx| {
+                    select.set_selected(Some(root.to_string_lossy().into_owned().into()), cx);
+                });
+            }
+            true
+        } else {
+            false
         }
-        repositories.head_task = None;
-        let Ok(job) = provider::Job::start(async move { git_project::current_head(&root).await })
-        else {
-            return;
-        };
-        repositories.head_task = Some(cx.spawn(async move |weak, cx| {
-            let head = job.result().await.ok().flatten();
-            let _ = weak.update(cx, |this, cx| {
-                this.browser_repositories.head = head;
-                cx.notify();
-            });
-        }));
     }
 
     pub(super) fn projects_topbar(&self, cx: &mut Context<Self>) -> gpui::Div {
@@ -218,36 +207,7 @@ impl AgentWorkspace {
                             .child(select),
                     )
             })
-            .when_some(
-                self.browser_project
-                    .as_ref()
-                    .and(self.browser_repositories.head.clone()),
-                |bar, head| {
-                    bar.child(
-                        Tooltip::new(
-                            div()
-                                .flex()
-                                .min_w_0()
-                                .items_center()
-                                .gap_1()
-                                .text_color(rgb(p.text_muted))
-                                .debug_selector(|| "project-topbar-git-branch".into())
-                                .child(div().flex_shrink_0().child(Icon::GitBranch.render(14.)))
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .max_w(px(200.))
-                                        .truncate()
-                                        .child(head.clone()),
-                                ),
-                            head,
-                        )
-                        .theme(self.theme)
-                        .render(cx)
-                        .min_w_0(),
-                    )
-                },
-            )
+            .children(self.git_branch_selector(cx))
             .when_some(self.browser_repositories.error.clone(), |bar, error| {
                 bar.child(div().truncate().text_color(rgb(p.text_muted)).child(error))
             })
@@ -423,6 +383,104 @@ path = "../repo"
             assert_eq!(host.browser_project.as_ref(), Some(&space));
             assert_eq!(host.history.active, session);
             assert_eq!(host.history.active().project.as_ref(), Some(&space));
+        });
+    }
+
+    #[gpui::test]
+    fn project_page_renders_branch_selector_and_switches_worktree_without_changing_session(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("providers.json"),
+            r#"{"providers":[],"active":null,"active_model":""}"#,
+        )
+        .unwrap();
+        let repo = dir.path().join("repo");
+        let worktree = dir.path().join("repo-wt");
+        std::fs::create_dir_all(&repo).unwrap();
+        let run_git = |cwd: &std::path::Path, args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .current_dir(cwd)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        run_git(&repo, &["init", "-b", "main"]);
+        run_git(&repo, &["config", "user.name", "Test"]);
+        run_git(&repo, &["config", "user.email", "test@example.com"]);
+        std::fs::write(repo.join("README.md"), "hi\n").unwrap();
+        run_git(&repo, &["add", "."]);
+        run_git(&repo, &["commit", "-m", "init"]);
+        run_git(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "feat/wt",
+                worktree.to_str().unwrap(),
+            ],
+        );
+
+        let repo_canon = repo.canonicalize().unwrap();
+        let worktree_canon = worktree.canonicalize().unwrap();
+        let (host, window) = cx.add_window_view(|_, cx| {
+            AgentWorkspace::with_path(dir.path().join("sessions.json"), cx)
+        });
+        host.update_in(window, |host, window, cx| {
+            host.choose_project(repo_canon.clone(), cx);
+            host.navigate(crate::Page::Projects, window, cx);
+        });
+        window.run_until_parked();
+        host.update(window, |host, cx| {
+            host.git_ui.project = Some(repo_canon.clone());
+            host.git_ui.repository = Some(git_project::Repository {
+                current: "main".into(),
+                branches: vec!["main".into(), "feat/wt".into()],
+                worktree: repo_canon.clone(),
+                common_dir: repo_canon.join(".git"),
+                worktrees: vec![
+                    git_project::Worktree {
+                        path: repo_canon.clone(),
+                        branch: Some("refs/heads/main".into()),
+                        ..Default::default()
+                    },
+                    git_project::Worktree {
+                        path: worktree_canon.clone(),
+                        branch: Some("refs/heads/feat/wt".into()),
+                        ..Default::default()
+                    },
+                ],
+            });
+            host.git_ui.refreshed = Some(std::time::Instant::now());
+            cx.notify();
+        });
+        window.run_until_parked();
+        let chat_session = host.read_with(window, |host, _| host.history.active);
+        let trigger = window.debug_bounds("project-topbar-git-branch").unwrap();
+        window.simulate_click(trigger.center(), Default::default());
+        window.run_until_parked();
+        assert!(window.debug_bounds("worktree-row").is_some());
+        assert!(window.debug_bounds("open-git-graph").is_some());
+
+        host.update(window, |host, cx| {
+            assert_eq!(host.current_git_project().as_ref(), Some(&repo_canon));
+            assert!(host.git_branch_selector(cx).is_some());
+            host.open_browser_worktree(worktree_canon.clone(), cx);
+        });
+        window.run_until_parked();
+        host.read_with(window, |host, _| {
+            assert_eq!(host.page, crate::Page::Projects);
+            assert_eq!(host.browser_project.as_ref(), Some(&worktree_canon));
+            assert_eq!(host.history.active, chat_session);
+            assert_eq!(host.history.active().project.as_ref(), Some(&repo_canon));
         });
     }
 }

@@ -412,7 +412,8 @@ impl ProjectFiles {
                             cx.notify();
                         }
                     }
-                    ChangeNavigationEvent::Menu { .. } => {}
+                    ChangeNavigationEvent::Menu { .. }
+                    | ChangeNavigationEvent::DirectoryMenu { .. } => {}
                 },
             )
             .detach();
