@@ -247,6 +247,7 @@ pub struct DocumentEditor {
     embedded_preview: bool,
     /// Project root used to expand relative link destinations in tooltips.
     link_root: Option<std::path::PathBuf>,
+    link_fallback_roots: Vec<std::path::PathBuf>,
     preview_links: bool,
     scrollable_preview: bool,
     file_preview_list: Option<gpui::ListState>,
@@ -385,6 +386,7 @@ impl DocumentEditor {
             preview: false,
             title_editable: true,
             link_root: None,
+            link_fallback_roots: Vec::new(),
             rounded_corners: true,
             status_bar_visible: true,
             status_message: None,
@@ -419,6 +421,31 @@ impl DocumentEditor {
     pub fn link_root(mut self, root: Option<std::path::PathBuf>) -> Self {
         self.link_root = root;
         self
+    }
+
+    /// Fallback roots searched when a relative link does not exist under `link_root`.
+    pub fn link_fallback_roots(mut self, roots: Vec<std::path::PathBuf>) -> Self {
+        self.link_fallback_roots = roots;
+        self
+    }
+
+    pub fn set_link_fallback_roots(
+        &mut self,
+        roots: Vec<std::path::PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.link_fallback_roots == roots {
+            return;
+        }
+        self.link_fallback_roots = roots.clone();
+        for view in self.views.values() {
+            for editor in view.inline.iter().chain(&view.cell_editors) {
+                editor.update(cx, |editor, cx| {
+                    editor.set_link_fallback_roots(roots.clone(), cx);
+                });
+            }
+        }
+        cx.notify();
     }
 
     /// Read-only bounded Markdown with its own virtualized scroll viewport.
@@ -807,6 +834,7 @@ impl DocumentEditor {
                                 .theme(self.theme)
                                 .rich_text(&text)
                                 .link_root(self.link_root.clone())
+                                .link_fallback_roots(self.link_fallback_roots.clone())
                                 .document_managed(true)
                                 .block_editing(split);
                             if !search_query.is_empty() {
@@ -843,11 +871,15 @@ impl DocumentEditor {
                     let old_body_rows = (view.cell_editors.len() / cols).saturating_sub(1);
                     let new_body_rows = new_table.cells.len().saturating_sub(1);
                     let shared_cells = cols + old_body_rows.min(new_body_rows) * cols;
+                    let mut any_cell_changed = false;
                     for ((editor, old_cell), new_cell) in view.cell_editors[..shared_cells]
                         .iter()
                         .zip(old_table.cells.iter().flatten())
                         .zip(new_table.cells.iter().flatten())
                     {
+                        if old_cell != new_cell {
+                            any_cell_changed = true;
+                        }
                         if old_cell != new_cell || references != self.render_references {
                             editor.update(cx, |editor, cx| editor.sync_rich_text(new_cell, cx));
                         }
@@ -867,6 +899,8 @@ impl DocumentEditor {
                                         let mut editor = CodeCard::new(cx, "text", "")
                                             .theme(self.theme)
                                             .rich_text(value)
+                                            .link_root(self.link_root.clone())
+                                            .link_fallback_roots(self.link_fallback_roots.clone())
                                             .document_managed(true);
                                         if !search_query.is_empty() {
                                             editor.set_search_query(search_query.clone(), cx);
@@ -910,7 +944,14 @@ impl DocumentEditor {
                                 )
                             })
                             .collect::<Vec<_>>();
-                        table_entity.update(cx, |table, cx| table.set_rows(rows, cx));
+                        let layouts = table_column_layouts(&new_table.cells);
+                        table_entity.update(cx, |table, cx| {
+                            table.set_rows(rows, cx);
+                            table.set_column_layouts(&layouts, cx);
+                        });
+                    } else if any_cell_changed {
+                        let layouts = table_column_layouts(&new_table.cells);
+                        table_entity.update(cx, |table, cx| table.set_column_layouts(&layouts, cx));
                     }
                 } else {
                     self.views.remove(&block.id);
@@ -1443,6 +1484,7 @@ impl DocumentEditor {
                         .theme(self.theme)
                         .rich_text(&text)
                         .link_root(self.link_root.clone())
+                        .link_fallback_roots(self.link_fallback_roots.clone())
                         .document_managed(true)
                         .block_editing(split)
                 });
@@ -1455,6 +1497,7 @@ impl DocumentEditor {
         }
         if block.kind() == DocumentBlockKind::Table && self.source_mode != Some(id) {
             let data = md::table(&block.markdown);
+            let layouts = table_column_layouts(&data.cells);
             let mut columns = Vec::new();
             let mut rows = Vec::new();
             for (col, name) in data.cells.first().into_iter().flatten().enumerate() {
@@ -1463,6 +1506,7 @@ impl DocumentEditor {
                         .theme(self.theme)
                         .rich_text(name)
                         .link_root(self.link_root.clone())
+                        .link_fallback_roots(self.link_fallback_roots.clone())
                         .document_managed(true)
                 });
                 let subscription = cx.subscribe(&header, move |this, _, event, cx| match event {
@@ -1477,9 +1521,11 @@ impl DocumentEditor {
                 });
                 view._subscriptions.push(subscription);
                 view.cell_editors.push(header.clone());
-                let mut column = TableColumn::new(name.clone(), 185.)
-                    .flexible()
-                    .control(header);
+                let (width, flex_grow) = layouts.get(col).copied().unwrap_or((185., 1.));
+                let mut column = TableColumn::new(name.clone(), width).control(header);
+                if flex_grow > 0. {
+                    column = column.flex_weight(flex_grow);
+                }
                 if data.alignment.get(col) == Some(&Alignment::Right) {
                     column = column.right();
                 }
@@ -1492,6 +1538,8 @@ impl DocumentEditor {
                         CodeCard::new(cx, "text", "")
                             .theme(self.theme)
                             .rich_text(value)
+                            .link_root(self.link_root.clone())
+                            .link_fallback_roots(self.link_fallback_roots.clone())
                             .document_managed(true)
                     });
                     let sub = cx.subscribe(&cell, move |this, _, event, cx| match event {
@@ -2373,6 +2421,27 @@ impl DocumentEditor {
                                 })),
                         ),
                     Tag::Table(alignment) => {
+                        let text_rows = children
+                            .iter()
+                            .filter_map(|row| match row {
+                                Node::Element(Tag::TableHead | Tag::TableRow, cells) => Some(
+                                    cells
+                                        .iter()
+                                        .map(|cell| {
+                                            let nodes = if let Node::Element(Tag::TableCell, nodes) = cell
+                                            {
+                                                nodes.as_slice()
+                                            } else {
+                                                std::slice::from_ref(cell)
+                                            };
+                                            plain(nodes)
+                                        })
+                                        .collect::<Vec<_>>(),
+                                ),
+                                _ => None,
+                            })
+                            .collect::<Vec<_>>();
+                        let layouts = table_column_layouts(&text_rows);
                         let mut table = div()
                             .w_full()
                             .min_w_0()
@@ -2389,10 +2458,19 @@ impl DocumentEditor {
                                     theme.palette().surface
                                 }));
                                 for (col, cell) in cells.iter().enumerate() {
-                                    let mut item = div()
-                                        .flex_1()
-                                        .w(px(0.))
-                                        .min_w_0()
+                                    let (width, flex_grow) =
+                                        layouts.get(col).copied().unwrap_or((185., 1.));
+                                    let mut item = div().min_w_0();
+                                    item = if flex_grow > 0. {
+                                        item.flex_grow(flex_grow)
+                                            .flex_shrink_1()
+                                            .flex_basis(gpui::relative(0.))
+                                    } else {
+                                        item.flex_grow_0()
+                                            .flex_shrink_1()
+                                            .flex_basis(px(width))
+                                    };
+                                    item = item
                                         .p_2()
                                         .border_r_1()
                                         .border_b_1()
@@ -3093,6 +3171,124 @@ fn plain(nodes: &[Node]) -> String {
         ThemePreset::default(),
     );
     text
+}
+
+fn is_wide_display_char(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x2014
+            | 0x2600..=0x27BF
+            | 0x3000..=0x30FF
+            | 0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xAC00..=0xD7AF
+            | 0xF900..=0xFAFF
+            | 0xFF00..=0xFFEF
+            | 0x1F000..=0x1FAFF
+    )
+}
+
+fn estimate_inline_text_width(text: &str, font_size: f32) -> f32 {
+    text.lines()
+        .map(|line| {
+            line.chars()
+                .take(256)
+                .map(|ch| {
+                    if matches!(ch, ' ' | '.' | ',' | ':' | ';' | '!' | '|' | '\'') {
+                        font_size * 0.38
+                    } else if is_wide_display_char(ch) {
+                        font_size * 1.08
+                    } else if !ch.is_ascii() {
+                        font_size * 0.75
+                    } else {
+                        font_size * 0.62
+                    }
+                })
+                .sum::<f32>()
+        })
+        .fold(0.0f32, f32::max)
+}
+
+fn cell_display_text(raw: &str) -> std::borrow::Cow<'_, str> {
+    if raw.bytes().any(|b| {
+        matches!(
+            b,
+            b'*' | b'_' | b'`' | b'[' | b']' | b'<' | b'~' | b'\\' | b'!' | b'&' | b'$' | b'^'
+        )
+    }) {
+        std::borrow::Cow::Owned(rich_text::RichText::parse(raw).text)
+    } else {
+        std::borrow::Cow::Borrowed(raw)
+    }
+}
+
+/// Computes `(min_width, flex_grow)` per Markdown table column so compact
+/// columns (checkboxes, IDs, numbers) stay tight while prose columns share space.
+fn table_column_layouts(rows: &[Vec<String>]) -> Vec<(f32, f32)> {
+    const MIN_COL_WIDTH: f32 = 56.0;
+    const SHORT_COL_THRESHOLD: f32 = 136.0;
+    const FLEX_MIN_FLOOR: f32 = 120.0;
+    const FLEX_MIN_CEIL: f32 = 220.0;
+    const MAX_FLEX_WEIGHT: f32 = 480.0;
+    const CELL_HORIZONTAL_PADDING: f32 = 32.0;
+    const HEADER_FONT_PX: f32 = 12.5;
+    const BODY_FONT_PX: f32 = 13.0;
+    const MAX_SAMPLED_ROWS: usize = 200;
+
+    let col_count = rows.iter().map(Vec::len).max().unwrap_or(0);
+    if col_count == 0 {
+        return Vec::new();
+    }
+
+    let mut natural_widths = Vec::with_capacity(col_count);
+    let mut layouts = Vec::with_capacity(col_count);
+
+    for col in 0..col_count {
+        let header_w = rows
+            .first()
+            .and_then(|row| row.get(col))
+            .map_or(0.0, |cell| {
+                estimate_inline_text_width(&cell_display_text(cell), HEADER_FONT_PX)
+            })
+            + CELL_HORIZONTAL_PADDING;
+        let body_w = rows
+            .iter()
+            .skip(1)
+            .take(MAX_SAMPLED_ROWS)
+            .filter_map(|row| row.get(col))
+            .map(|cell| {
+                estimate_inline_text_width(&cell_display_text(cell), BODY_FONT_PX)
+                    + CELL_HORIZONTAL_PADDING
+            })
+            .fold(0.0f32, f32::max);
+        let natural_w = header_w.max(body_w).max(MIN_COL_WIDTH);
+        natural_widths.push(natural_w);
+
+        if natural_w > SHORT_COL_THRESHOLD {
+            let min_width = header_w.clamp(FLEX_MIN_FLOOR, FLEX_MIN_CEIL).min(natural_w).ceil();
+            layouts.push((min_width, natural_w.min(MAX_FLEX_WEIGHT)));
+        } else {
+            layouts.push((natural_w.ceil(), 0.0));
+        }
+    }
+
+    if !layouts.iter().any(|&(_, flex)| flex > 0.0) {
+        let min_w = natural_widths.iter().copied().fold(f32::INFINITY, f32::min);
+        let max_w = natural_widths.iter().copied().fold(0.0f32, f32::max);
+        if col_count > 1 && max_w >= min_w * 1.6 {
+            for (layout, &natural_w) in layouts.iter_mut().zip(&natural_widths) {
+                if natural_w >= max_w * 0.7 {
+                    layout.1 = natural_w;
+                }
+            }
+        } else {
+            for (layout, &natural_w) in layouts.iter_mut().zip(&natural_widths) {
+                layout.1 = natural_w;
+            }
+        }
+    }
+
+    layouts
 }
 impl Render for DocumentEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -4680,5 +4876,108 @@ mod tests {
             assert_eq!(doc.views[&table_id].cell_editors[4].read(cx).content(), "R2C1");
             assert_eq!(doc.views[&table_id].cell_editors[5].read(cx).content(), "R2C2");
         });
+    }
+
+    #[test]
+    fn table_column_layouts_adapt_to_content_and_visible_link_labels() {
+        let mixed = vec![
+            vec![
+                "勾选".into(),
+                "Excel 行".into(),
+                "用例".into(),
+                "QN 场景".into(),
+                "状态".into(),
+            ],
+            vec![
+                "[x]".into(),
+                "19".into(),
+                "Open V7 上传-机器人允许上传并完成文件管控策略校验".into(),
+                "212572".into(),
+                "通过".into(),
+            ],
+        ];
+        let layouts = super::table_column_layouts(&mixed);
+        assert_eq!(layouts.len(), 5);
+        for idx in [0, 1, 3, 4] {
+            assert_eq!(layouts[idx].1, 0.0, "column {idx} should stay fixed");
+            assert!(layouts[idx].0 < 110.0, "column {idx} width={}", layouts[idx].0);
+        }
+        assert!(layouts[2].1 > 0.0, "long column should be flexible");
+
+        let linked = vec![
+            vec!["序号".into(), "链接".into(), "描述".into()],
+            vec![
+                "1".into(),
+                "[详情](https://example.com/very/long/path/that/should/not/widen/this/column)"
+                    .into(),
+                "这是一段较长的描述内容，需要更多横向展示空间".into(),
+            ],
+        ];
+        let linked_layouts = super::table_column_layouts(&linked);
+        assert_eq!(linked_layouts[1].1, 0.0);
+        assert!(linked_layouts[1].0 < 110.0);
+        assert!(linked_layouts[2].1 > 0.0);
+
+        let equal_short = vec![
+            vec!["名称".into(), "说明".into()],
+            vec!["甲乙".into(), "丙丁".into()],
+        ];
+        let equal_layouts = super::table_column_layouts(&equal_short);
+        assert_eq!(equal_layouts[0], equal_layouts[1]);
+        assert!(equal_layouts[0].1 > 0.0);
+
+        let tiny_and_medium = vec![
+            vec!["ID".into(), "标题".into()],
+            vec!["1".into(), "应用文件上传下载".into()],
+        ];
+        let tiny_layouts = super::table_column_layouts(&tiny_and_medium);
+        assert_eq!(tiny_layouts[0].1, 0.0);
+        assert!(tiny_layouts[1].1 > 0.0);
+    }
+
+    #[gpui::test]
+    fn markdown_table_preview_sizes_columns_adaptively_and_updates_in_place(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let initial = "| 勾选 | Excel 行 | 用例 | QN 场景 | 状态 |\n| --- | --- | --- | --- | --- |\n| [x] | 19 | Open V7 上传-机器人允许上传且触发安全管控校验 | 212572 | 通过 |";
+        let (doc, window) = cx.add_window_view(|_, cx| {
+            super::DocumentEditor::new(cx, initial).scrollable_preview()
+        });
+        window.simulate_resize(gpui::size(gpui::px(820.), gpui::px(600.)));
+        window.run_until_parked();
+
+        let table_bounds = window.debug_bounds("data-table").unwrap();
+        let c0 = window.debug_bounds("table-header-cell-0").unwrap();
+        let c1 = window.debug_bounds("table-header-cell-1").unwrap();
+        let c2 = window.debug_bounds("table-header-cell-2").unwrap();
+        let c3 = window.debug_bounds("table-header-cell-3").unwrap();
+        let c4 = window.debug_bounds("table-header-cell-4").unwrap();
+        assert!(c0.size.width < gpui::px(110.), "c0={:?}", c0.size.width);
+        assert!(c1.size.width < gpui::px(110.), "c1={:?}", c1.size.width);
+        assert!(c3.size.width < gpui::px(110.), "c3={:?}", c3.size.width);
+        assert!(c2.size.width > gpui::px(200.), "c2={:?}", c2.size.width);
+        assert!(c4.right() <= table_bounds.right());
+
+        let table_entity_id = doc.read_with(window, |doc, _| {
+            let block_id = doc.blocks[0].id;
+            doc.views[&block_id].table.as_ref().unwrap().entity_id()
+        });
+
+        let updated = "| 勾选 | Excel 行 | 用例 | QN 场景 | 状态 |\n| --- | --- | --- | --- | --- |\n| [x] | 19 | Open V7 上传-机器人允许上传且触发安全管控校验 | 212572 | 阻塞原因：等待私网环境权限策略同步完成后再重新验证结果 |";
+        doc.update(window, |doc, cx| doc.sync_preview_markdown(updated, cx));
+        window.run_until_parked();
+
+        let after_id = doc.read_with(window, |doc, _| {
+            let block_id = doc.blocks[0].id;
+            doc.views[&block_id].table.as_ref().unwrap().entity_id()
+        });
+        assert_eq!(after_id, table_entity_id);
+        let c4_after = window.debug_bounds("table-header-cell-4").unwrap();
+        assert!(
+            c4_after.size.width > c4.size.width + gpui::px(40.),
+            "before={:?}, after={:?}",
+            c4.size.width,
+            c4_after.size.width
+        );
     }
 }

@@ -51,6 +51,30 @@ impl AgentWorkspace {
         self.panel_repository_root(Panel::Diff)
     }
 
+    pub(super) fn link_fallback_roots_for(
+        &self,
+        origin: Option<&std::path::Path>,
+    ) -> Vec<PathBuf> {
+        let Some(home) = origin else {
+            return Vec::new();
+        };
+        if self.panel_repositories.home.as_deref() != Some(home) {
+            return Vec::new();
+        }
+        let mut fallbacks = Vec::new();
+        if let Some(preview) = self.panel_repository_root(Panel::Preview)
+            && preview != home
+        {
+            fallbacks.push(preview);
+        }
+        for (_, root) in &self.panel_repositories.options {
+            if root != home && !fallbacks.contains(root) {
+                fallbacks.push(root.clone());
+            }
+        }
+        fallbacks
+    }
+
     pub(super) fn filter_repository_edits(
         &self,
         files: Rc<Vec<edits::Change>>,

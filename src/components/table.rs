@@ -12,12 +12,12 @@ use std::{
     rc::Rc,
 };
 
-/// A fixed-width column, or a flexible column that consumes the remaining width.
+/// A fixed-width column, or a flexible column that shares remaining width.
 #[derive(Clone)]
 pub struct TableColumn {
     pub label: SharedString,
     width: f32,
-    flexible: bool,
+    flex_grow: f32,
     right: bool,
     sortable: bool,
     control: Option<gpui::Entity<super::CodeCard>>,
@@ -27,7 +27,7 @@ impl TableColumn {
         Self {
             label: label.into(),
             width: width.max(36.),
-            flexible: false,
+            flex_grow: 0.,
             right: false,
             sortable: false,
             control: None,
@@ -38,7 +38,11 @@ impl TableColumn {
         self
     }
     pub fn flexible(mut self) -> Self {
-        self.flexible = true;
+        self.flex_grow = 1.;
+        self
+    }
+    pub fn flex_weight(mut self, weight: f32) -> Self {
+        self.flex_grow = weight.max(0.);
         self
     }
     pub fn right(mut self) -> Self {
@@ -55,8 +59,12 @@ impl TableColumn {
             .px(px(if compact { 8. } else { 12. }))
             .flex()
             .items_center();
-        if self.flexible {
-            cell = cell.flex_1().min_w(px(self.width));
+        if self.flex_grow > 0. {
+            cell = cell
+                .flex_grow(self.flex_grow)
+                .flex_shrink_1()
+                .flex_basis(gpui::relative(0.))
+                .min_w(px(self.width));
         } else {
             cell = cell.w(px(self.width)).flex_shrink_0();
         }
@@ -523,6 +531,27 @@ impl DataTable {
             ));
         }
         cx.notify();
+    }
+    /// Update each column's `(min_width, flex_grow)` layout in place.
+    pub fn set_column_layouts(&mut self, layouts: &[(f32, f32)], cx: &mut Context<Self>) {
+        if layouts.len() != self.columns.len() {
+            return;
+        }
+        let mut changed = false;
+        for (column, &(width, flex_grow)) in self.columns.iter_mut().zip(layouts) {
+            let width = width.max(36.);
+            let flex_grow = flex_grow.max(0.);
+            if (column.width - width).abs() > 0.5 || (column.flex_grow - flex_grow).abs() > 0.01 {
+                column.width = width;
+                column.flex_grow = flex_grow;
+                changed = true;
+            }
+        }
+        if changed {
+            self.row_list.remeasure();
+            self.list_width.set(px(-1.));
+            cx.notify();
+        }
     }
     pub fn selected_ids(&self) -> impl Iterator<Item = &SharedString> {
         self.selected.iter()
@@ -1549,7 +1578,11 @@ impl Render for DataTable {
                             .child(
                                 div()
                                     .w_full()
-                                    .min_w(px(width.max(660.)))
+                                    .min_w(px(if self.document {
+                                        width
+                                    } else {
+                                        width.max(660.)
+                                    }))
                                     .min_h_0()
                                     .when(self.fill_height || self.max_height.is_some(), |d| {
                                         d.flex_1()
@@ -2061,5 +2094,50 @@ mod tests {
             TableRow::new("b", []),
         ]);
         assert_eq!(rows.len(), 2);
+    }
+
+    #[gpui::test]
+    fn flex_weight_shares_width_proportionally_and_updates_in_place(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let table = cx.new(|cx| {
+            DataTable::new(
+                cx,
+                [
+                    TableColumn::new("序号", 60.),
+                    TableColumn::new("名称", 100.).flex_weight(1.),
+                    TableColumn::new("说明", 100.).flex_weight(3.),
+                ],
+                [TableRow::new(
+                    "row-0",
+                    [
+                        TableCell::text("1"),
+                        TableCell::text("短名称"),
+                        TableCell::text("一段比较长的说明文本"),
+                    ],
+                )],
+            )
+            .document()
+        });
+        let (_, window) = cx.add_window_view(|_, _| TableView(table.clone()));
+        window.simulate_resize(gpui::size(px(800.), px(400.)));
+        window.run_until_parked();
+
+        let c0 = window.debug_bounds("table-header-cell-0").unwrap();
+        let c1 = window.debug_bounds("table-header-cell-1").unwrap();
+        let c2 = window.debug_bounds("table-header-cell-2").unwrap();
+        assert_eq!(c0.size.width, px(60.));
+        assert!(c2.size.width > c1.size.width * 2.5);
+
+        table.update(window, |table, cx| {
+            table.set_column_layouts(&[(60., 0.), (100., 3.), (100., 1.)], cx);
+        });
+        window.run_until_parked();
+
+        let c0_after = window.debug_bounds("table-header-cell-0").unwrap();
+        let c1_after = window.debug_bounds("table-header-cell-1").unwrap();
+        let c2_after = window.debug_bounds("table-header-cell-2").unwrap();
+        assert_eq!(c0_after.size.width, px(60.));
+        assert!(c1_after.size.width > c2_after.size.width * 2.5);
     }
 }

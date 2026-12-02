@@ -266,6 +266,8 @@ pub struct CodeCard {
     link_editor: Option<Entity<CodeCard>>,
     /// Project root used to expand relative link destinations in tooltips.
     link_root: Option<std::path::PathBuf>,
+    link_fallback_roots: Vec<std::path::PathBuf>,
+    link_tooltip_cache: std::cell::RefCell<std::collections::HashMap<String, String>>,
     wrap_width: Pixels,
     document_managed: bool,
     command_mode: bool,
@@ -453,7 +455,14 @@ impl CodeCard {
                 }
                 let left = line.x_for_index(from - start);
                 let width = line.x_for_index(to - start) - left;
-                let label = link_tooltip_label(url, root.as_deref());
+                let label = self
+                    .link_tooltip_cache
+                    .borrow_mut()
+                    .entry(url.to_owned())
+                    .or_insert_with(|| {
+                        link_tooltip_label(url, root.as_deref(), &self.link_fallback_roots)
+                    })
+                    .clone();
                 let offset = range.start;
                 let overlay = super::Tooltip::new(div().size_full(), label)
                     .theme(label_color)
@@ -657,6 +666,8 @@ impl CodeCard {
             rich: None,
             link_editor: None,
             link_root: None,
+            link_fallback_roots: Vec::new(),
+            link_tooltip_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
             wrap_width: px(0.),
             document_managed: false,
             command_mode: false,
@@ -715,6 +726,24 @@ impl CodeCard {
         self
     }
 
+    /// Fallback roots searched when a relative link does not exist under `link_root`.
+    pub(super) fn link_fallback_roots(mut self, roots: Vec<std::path::PathBuf>) -> Self {
+        self.link_fallback_roots = roots;
+        self
+    }
+
+    pub(super) fn set_link_fallback_roots(
+        &mut self,
+        roots: Vec<std::path::PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.link_fallback_roots != roots {
+            self.link_fallback_roots = roots;
+            self.link_tooltip_cache.borrow_mut().clear();
+            cx.notify();
+        }
+    }
+
     /// Update a streamed preview without replacing its entity or scroll state.
     pub(super) fn sync_rich_text(&mut self, markdown: &str, cx: &mut Context<Self>) {
         let rich = RichText::parse(markdown);
@@ -731,6 +760,7 @@ impl CodeCard {
         };
         self.selected_range = clamp(self.selected_range.start)..clamp(self.selected_range.end);
         self.rich = Some(rich);
+        self.link_tooltip_cache.borrow_mut().clear();
         self.layout_revision += 1;
         self.line_cache = None;
         self.last_lines.clear();
@@ -3003,8 +3033,14 @@ fn link_icon_bounds(
 
 /// Absolute destination for a link tooltip. Web URLs stay readable as-is;
 /// relative paths are joined to the project root and keep their line anchor.
-fn link_tooltip_label(url: &str, root: Option<&std::path::Path>) -> String {
-    let web = url.contains("://") || url.starts_with("mailto:") || url.starts_with('#');
+fn link_tooltip_label(
+    url: &str,
+    root: Option<&std::path::Path>,
+    fallback_roots: &[std::path::PathBuf],
+) -> String {
+    let web = (url.contains("://") && !url.starts_with("file://"))
+        || url.starts_with("mailto:")
+        || url.starts_with('#');
     if web {
         return url.to_owned();
     }
@@ -3012,7 +3048,18 @@ fn link_tooltip_label(url: &str, root: Option<&std::path::Path>) -> String {
         Some((path, anchor)) => (path, Some(anchor)),
         None => (url, None),
     };
-    let path = path.strip_prefix("file://").map_or(path, |rest| rest);
+    let path = match path.strip_prefix("file://") {
+        Some(rest) => {
+            let trimmed = rest.trim_start_matches('/');
+            let bytes = trimmed.as_bytes();
+            if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+                trimmed
+            } else {
+                rest
+            }
+        }
+        None => path,
+    };
     let format_target = |target: &std::path::Path| {
         let display = crate::paths::display_path(target);
         match anchor {
@@ -3024,7 +3071,11 @@ fn link_tooltip_label(url: &str, root: Option<&std::path::Path>) -> String {
         return format_target(std::path::Path::new(path));
     }
     match root {
-        Some(root) => format_target(&root.join(path)),
+        Some(root) => format_target(&crate::paths::resolve_relative_link(
+            std::path::Path::new(path),
+            root,
+            fallback_roots,
+        )),
         None => url.to_owned(),
     }
 }
@@ -6894,12 +6945,30 @@ mod tests {
             link_tooltip_label(
                 "admin/internal/service/service_handle_user_status_delete.go#L114",
                 Some(root),
+                &[],
             ),
             r"D:\Workspace\IM\admin\internal\service\service_handle_user_status_delete.go（第 114 行）"
         );
         assert_eq!(
-            link_tooltip_label(r"\\?\D:\Workspace\IM\main.go#L10", None),
+            link_tooltip_label(r"\\?\D:\Workspace\IM\main.go#L10", None, &[]),
             r"D:\Workspace\IM\main.go（第 10 行）"
+        );
+    }
+
+    #[test]
+    fn link_tooltip_resolves_relative_links_against_fallback_roots() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("agentspace");
+        let sibling = dir.path().join("qn-auto");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(sibling.join("docs")).unwrap();
+        let target = sibling.join("docs/todo.md");
+        std::fs::write(&target, "todo").unwrap();
+
+        let expected = format!("{}（第 12 行）", crate::paths::display_path(&target));
+        assert_eq!(
+            link_tooltip_label("docs/todo.md#L12", Some(&home), &[sibling]),
+            expected
         );
     }
 

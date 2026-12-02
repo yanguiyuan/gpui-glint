@@ -80,6 +80,14 @@ fn parse_line_span(anchor: &str) -> Option<(usize, Option<usize>)> {
 }
 
 fn target(value: &str, root: &Option<PathBuf>) -> Option<Target> {
+    target_with_fallbacks(value, root, &[])
+}
+
+fn target_with_fallbacks(
+    value: &str,
+    root: &Option<PathBuf>,
+    fallback_roots: &[PathBuf],
+) -> Option<Target> {
     let mut value = value
         .trim()
         .strip_prefix('@')
@@ -151,7 +159,7 @@ fn target(value: &str, root: &Option<PathBuf>) -> Option<Target> {
         if path.is_absolute() {
             path
         } else {
-            root.as_ref()?.join(path)
+            gpui_glint::paths::resolve_relative_link(&path, root.as_ref()?, fallback_roots)
         }
     };
     Some(Target {
@@ -162,7 +170,16 @@ fn target(value: &str, root: &Option<PathBuf>) -> Option<Target> {
     })
 }
 
+#[cfg(test)]
 fn markdown_target(link: &str, root: &Option<PathBuf>) -> Option<Target> {
+    markdown_target_with_fallbacks(link, root, &[])
+}
+
+fn markdown_target_with_fallbacks(
+    link: &str,
+    root: &Option<PathBuf>,
+    fallback_roots: &[PathBuf],
+) -> Option<Target> {
     // Leave web schemes and fragment-only links to their own handlers.
     // A colon can also be part of a Windows drive or a path:line destination.
     if link.starts_with('#') || link.starts_with("//") {
@@ -179,7 +196,7 @@ fn markdown_target(link: &str, root: &Option<PathBuf>) -> Option<Target> {
     {
         return None;
     }
-    target(link, root)
+    target_with_fallbacks(link, root, fallback_roots)
 }
 
 fn previewable(path: &Path) -> bool {
@@ -674,8 +691,11 @@ impl AgentWorkspace {
         }
         if link.starts_with("https://") || link.starts_with("http://") {
             cx.open_url(link);
-        } else if let Some(target) = markdown_target(link, origin) {
-            self.open_file_preview(target, cx);
+        } else {
+            let fallback_roots = self.link_fallback_roots_for(origin.as_deref());
+            if let Some(target) = markdown_target_with_fallbacks(link, origin, &fallback_roots) {
+                self.open_file_preview(target, cx);
+            }
         }
     }
     pub(super) fn preview_changed_file(
@@ -1558,5 +1578,69 @@ mod tests {
             assert!(h.right_sidebar_resize.is_none());
         });
         assert_eq!(std::fs::read_to_string(path).unwrap(), "read only\n");
+    }
+
+    #[gpui::test]
+    fn agentspace_relative_markdown_link_falls_back_to_associated_repository(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("agentspace");
+        let sibling = dir.path().join("qn-auto");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(sibling.join("docs")).unwrap();
+        let todo = sibling.join("docs/todo.md");
+        std::fs::write(&todo, "line 1\nline 2\n").unwrap();
+        std::fs::write(
+            home.join("agentspace.toml"),
+            "[[repositories]]\nname = \"qn-auto\"\npath = \"../qn-auto\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("providers.json"),
+            r#"{"providers":[],"active":null,"active_model":""}"#,
+        )
+        .unwrap();
+
+        let direct = markdown_target_with_fallbacks(
+            "docs/todo.md#L12",
+            &Some(home.clone()),
+            std::slice::from_ref(&sibling),
+        )
+        .unwrap();
+        assert_eq!(PathBuf::from(&direct.path), todo);
+        assert_eq!(direct.line, Some(12));
+
+        cx.executor().allow_parking();
+        let (host, window) = cx.add_window_view(|_, cx| {
+            let mut host = AgentWorkspace::with_path(dir.path().join("sessions.json"), cx);
+            host.history.active_mut().project = Some(home.clone());
+            host
+        });
+        window.run_until_parked();
+
+        host.update(window, |host, cx| {
+            let editor = host.markdown_text(
+                "agentspace-link".into(),
+                "[TODO](docs/todo.md#L12)",
+                cx,
+            );
+            editor.update(cx, |_, cx| {
+                cx.emit(gpui_glint::components::DocumentEvent::LinkActivated(
+                    "docs/todo.md#L12".into(),
+                ));
+            });
+        });
+        window.run_until_parked();
+
+        host.read_with(window, |host, _| {
+            assert!(host.file_preview.open);
+            let target = host.file_preview.target.as_ref().unwrap();
+            assert_eq!(
+                PathBuf::from(&target.path).canonicalize().unwrap(),
+                todo.canonicalize().unwrap()
+            );
+            assert_eq!(target.line, Some(12));
+        });
     }
 }

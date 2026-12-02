@@ -8,6 +8,7 @@ pub struct MarkdownView {
     theme: ThemePreset,
     editor: Entity<gpui_glint::components::DocumentEditor>,
     root: Option<PathBuf>,
+    fallback_roots: Vec<PathBuf>,
     last_used: std::time::Instant,
     follow_tail: bool,
     _link_subscription: Subscription,
@@ -2008,6 +2009,7 @@ impl AgentWorkspace {
         if cache.get(&key).is_some_and(|view| view.root != root) {
             cache.remove(&key);
         }
+        let fallback_roots = self.link_fallback_roots_for(root.as_deref());
         let theme = self.theme;
         let prune = cache.get(&key).is_none_or(|v| v.source.as_ref() != text);
         let view = cache.entry(key.clone()).or_insert_with(|| {
@@ -2015,6 +2017,7 @@ impl AgentWorkspace {
                 let editor = gpui_glint::components::DocumentEditor::new(cx, text)
                     .theme(theme)
                     .link_root(root.clone())
+                    .link_fallback_roots(fallback_roots.clone())
                     .activate_preview_links(true);
                 if scrollable {
                     editor.scrollable_preview()
@@ -2037,6 +2040,7 @@ impl AgentWorkspace {
                 theme,
                 editor,
                 root: root.clone(),
+                fallback_roots: fallback_roots.clone(),
                 last_used: std::time::Instant::now(),
                 follow_tail: false,
                 _link_subscription: subscription,
@@ -2048,6 +2052,13 @@ impl AgentWorkspace {
             view.editor.update(cx, |editor, cx| {
                 editor.set_follow_preview_tail(follow_tail, cx)
             });
+        }
+        if view.fallback_roots != fallback_roots {
+            let next = fallback_roots.clone();
+            view.editor.update(cx, |editor, cx| {
+                editor.set_link_fallback_roots(next, cx);
+            });
+            view.fallback_roots = fallback_roots;
         }
         if view.source.as_ref() != text || view.theme != theme {
             let changed = view.source.as_ref() != text;
