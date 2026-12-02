@@ -344,6 +344,29 @@ fn append_tail(tail: &Arc<Mutex<String>>, text: &str) {
     }
 }
 
+fn strip_windows_verbatim_prefix(raw: &str) -> String {
+    if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        if rest.len() >= 4 && rest[..4].eq_ignore_ascii_case(r"UNC\") {
+            format!(r"\\{}", &rest[4..])
+        } else {
+            rest.to_owned()
+        }
+    } else {
+        raw.to_owned()
+    }
+}
+
+fn normalize_cwd(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        PathBuf::from(strip_windows_verbatim_prefix(&path.to_string_lossy()))
+    }
+    #[cfg(not(windows))]
+    {
+        path.to_path_buf()
+    }
+}
+
 fn spawn_child(
     config: &ExternalAgentConfig,
     cwd: Option<&Path>,
@@ -367,7 +390,10 @@ fn spawn_child(
         .kill_on_drop(true);
     #[cfg(unix)]
     command.process_group(0);
-    if let Some(dir) = cwd.filter(|p| !crate::ssh_project::is_remote(p) && p.is_dir()) {
+    if let Some(dir) = cwd
+        .map(normalize_cwd)
+        .filter(|p| !crate::ssh_project::is_remote(p) && p.is_dir())
+    {
         command.current_dir(dir);
     }
     let mut child = command
@@ -498,12 +524,14 @@ pub async fn discover_models(
     cwd: Option<&Path>,
 ) -> Result<(ProbeInfo, Vec<ExternalModelOption>, Option<String>), String> {
     let fallback_cwd = std::env::temp_dir();
-    let effective_cwd = cwd
-        .filter(|p| !crate::ssh_project::is_remote(p) && p.is_dir())
-        .unwrap_or(fallback_cwd.as_path());
-    let (mut child, _guard, stdout, stdin, stderr_tail) = spawn_child(config, Some(effective_cwd))?;
+    let effective_cwd = normalize_cwd(
+        cwd.filter(|p| !crate::ssh_project::is_remote(p) && p.is_dir())
+            .unwrap_or(fallback_cwd.as_path()),
+    );
+    let (mut child, _guard, stdout, stdin, stderr_tail) =
+        spawn_child(config, Some(&effective_cwd))?;
     let result = discover_models_over_streams(
-        effective_cwd,
+        &effective_cwd,
         config.auth_method.as_deref(),
         stdout,
         stdin,
@@ -1021,6 +1049,7 @@ pub async fn run_session_turn(
     events: async_channel::Sender<ToolEvent>,
     timeout_duration: Duration,
 ) -> Result<crate::generation::Completion, String> {
+    let cwd = normalize_cwd(&cwd);
     if let Some(mut live) = take_pooled_session(glint_session_id, agent_id, &cwd, &config) {
         if let Err(err) = apply_session_preferences(&mut live, model.as_deref(), thinking).await {
             drop_off_ui_thread(vec![live]);
@@ -1093,11 +1122,12 @@ pub async fn run_task(
     events: async_channel::Sender<ToolEvent>,
     timeout: Duration,
 ) -> Result<crate::generation::Completion, String> {
-    let (mut child, _guard, stdout, stdin, stderr_tail) = spawn_child(config, Some(cwd))?;
+    let cwd = normalize_cwd(cwd);
+    let (mut child, _guard, stdout, stdin, stderr_tail) = spawn_child(config, Some(&cwd))?;
     let result = run_task_over_streams(
         agent_id,
         task,
-        cwd,
+        &cwd,
         config.auth_method.as_deref(),
         access,
         events,
@@ -1167,7 +1197,7 @@ async fn establish_session(
     configured_auth: Option<&str>,
     prev_session_id: Option<&str>,
 ) -> Result<(String, bool, SessionConfigState), String> {
-    let cwd_str = cwd.to_string_lossy().into_owned();
+    let cwd_str = strip_windows_verbatim_prefix(&cwd.to_string_lossy());
 
     if let Some(prev_id) = prev_session_id.map(str::trim).filter(|s| !s.is_empty()) {
         if capability_enabled(init, &["sessionCapabilities", "resume"]) {
@@ -3261,6 +3291,75 @@ mod tests {
             drop(live);
             server.await.unwrap();
         }
+    }
+
+    #[test]
+    fn windows_verbatim_prefix_is_stripped_from_cwd() {
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\D:\Workspace\agentspace"),
+            r"D:\Workspace\agentspace"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\UNC\server\share\repo"),
+            r"\\server\share\repo"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\unc\server\share\repo"),
+            r"\\server\share\repo"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"D:\Workspace\agentspace"),
+            r"D:\Workspace\agentspace"
+        );
+    }
+
+    #[tokio::test]
+    async fn establish_session_strips_windows_verbatim_prefix_in_rpc_cwd() {
+        let (c_read, c_write, s_read, mut s_write) = duplex_pair();
+        let (events_tx, _events_rx) = async_channel::unbounded();
+        let access = Arc::new(Mutex::new(AccessMode::AutoApprove));
+
+        let server = tokio::spawn(async move {
+            let mut reader = BufReader::new(s_read);
+            let init = read_msg(&mut reader).await;
+            send_msg(
+                &mut s_write,
+                json!({"jsonrpc": "2.0", "id": init["id"], "result": {"protocolVersion": 1}}),
+            )
+            .await;
+            let ns = read_msg(&mut reader).await;
+            assert_eq!(ns["method"], "session/new");
+            assert_eq!(ns["params"]["cwd"], r"D:\Workspace\agentspace");
+            send_msg(
+                &mut s_write,
+                json!({"jsonrpc": "2.0", "id": ns["id"], "result": {"sessionId": "s-cwd"}}),
+            )
+            .await;
+            let pr = read_msg(&mut reader).await;
+            send_msg(
+                &mut s_write,
+                json!({"jsonrpc": "2.0", "id": pr["id"], "result": {"stopReason": "end_turn"}}),
+            )
+            .await;
+        });
+
+        let verbatim = Path::new(r"\\?\D:\Workspace\agentspace");
+        let completion = run_task_over_streams(
+            "antigravity",
+            "hi",
+            verbatim,
+            None,
+            access,
+            events_tx,
+            Duration::from_secs(10),
+            c_read,
+            c_write,
+            Default::default(),
+        )
+        .await
+        .unwrap();
+        server.await.unwrap();
+        assert_eq!(completion.external_session_id.as_deref(), Some("s-cwd"));
     }
 
     #[tokio::test]
