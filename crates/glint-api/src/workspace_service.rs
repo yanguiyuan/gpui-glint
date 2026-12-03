@@ -40,7 +40,15 @@ pub(crate) struct ToolCommand {
 
 impl ToolCommand {
     pub fn parse(name: &str, arguments: Value) -> Result<Self, String> {
-        let spec = crate::mcp_tools::catalog()
+        Self::parse_for(name, arguments, false)
+    }
+
+    pub fn parse_for(
+        name: &str,
+        arguments: Value,
+        include_vault: bool,
+    ) -> Result<Self, String> {
+        let spec = crate::mcp_tools::catalog_for(include_vault)
             .into_iter()
             .find(|spec| spec["name"] == name)
             .ok_or("未知 MCP 工具")?;
@@ -383,6 +391,8 @@ fn sensitive(name: &str) -> bool {
     matches!(
         name.to_ascii_lowercase().as_str(),
         "token"
+            | "password"
+            | "notes"
             | "authorization"
             | "proxy-authorization"
             | "cookie"

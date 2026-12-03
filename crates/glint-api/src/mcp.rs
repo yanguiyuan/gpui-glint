@@ -141,11 +141,23 @@ fn write_json(writer: &mut impl Write, value: &Value) -> Result<(), String> {
 fn rpc_error(id: Value, code: i32, message: &str) -> Value {
     json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
 }
-#[derive(Default)]
 struct Protocol {
     initialized: bool,
     ready: bool,
     client: String,
+    server_name: &'static str,
+    include_vault: bool,
+}
+impl Default for Protocol {
+    fn default() -> Self {
+        Self {
+            initialized: false,
+            ready: false,
+            client: String::new(),
+            server_name: "glint-api",
+            include_vault: false,
+        }
+    }
 }
 impl Protocol {
     fn handle(
@@ -210,10 +222,15 @@ impl Protocol {
                 } else {
                     "2025-11-25"
                 };
+            let instructions = if self.include_vault {
+                "Controls the live Glint Workbench native GUI and persists mutations. Use stable request_id/record_id, not array indices. HTTP/SSE/WS operations return immediately; poll status/response/log tools and cancel explicitly. Another running request must be cancelled before switching. Secrets and vault passwords are hidden in reads unless include_secrets=true. GUI and MCP share the same workspace. Tool errors do not imply rollback of previously completed operations."
+            } else {
+                "Controls the live Glint API native GUI and persists mutations. Use stable request_id/record_id, not array indices. HTTP/SSE/WS operations return immediately; poll status/response/log tools and cancel explicitly. Another running request must be cancelled before switching. Secrets are hidden in reads unless include_secrets=true. GUI and MCP share the same workspace. Tool errors do not imply rollback of previously completed operations."
+            };
             return Some(success(
                 json!({"protocolVersion":version,"capabilities":{"tools":{}},
-                "serverInfo":{"name":"glint-api","version":super::updater::VERSION},
-                "instructions":"Controls the live Glint API native GUI and persists mutations. Use stable request_id/record_id, not array indices. HTTP/SSE/WS operations return immediately; poll status/response/log tools and cancel explicitly. Another running request must be cancelled before switching. Secrets are hidden in reads unless include_secrets=true. GUI and MCP share the same workspace. Tool errors do not imply rollback of previously completed operations."}),
+                "serverInfo":{"name":self.server_name,"version":super::updater::VERSION},
+                "instructions":instructions}),
             ));
         }
         if !self.ready {
@@ -224,12 +241,12 @@ impl Protocol {
             ));
         }
         match method {
-            "tools/list" => Some(success(json!({"tools":super::mcp_tools::catalog()}))),
+            "tools/list" => Some(success(json!({"tools":super::mcp_tools::catalog_for(self.include_vault)}))),
             "tools/call" => {
                 let Some(name) = request["params"]["name"].as_str() else {
                     return Some(rpc_error(id, -32602, "Missing tool name"));
                 };
-                let catalog = super::mcp_tools::catalog();
+                let catalog = super::mcp_tools::catalog_for(self.include_vault);
                 let Some(tool) = catalog.iter().find(|tool| tool["name"] == name) else {
                     return Some(rpc_error(id, -32602, "Unknown tool"));
                 };
@@ -254,6 +271,18 @@ impl Protocol {
 }
 impl Server {
     pub fn bind(path: PathBuf) -> Result<(Self, async_channel::Receiver<Call>), String> {
+        Self::bind_with_options(path, false)
+    }
+
+    pub fn bind_with_options(
+        path: PathBuf,
+        hosted_workbench: bool,
+    ) -> Result<(Self, async_channel::Receiver<Call>), String> {
+        let server_name = if hosted_workbench {
+            "glint-workbench"
+        } else {
+            server_name_for_executable(std::env::current_exe().ok().as_deref())
+        };
         let listener =
             TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).map_err(|e| e.to_string())?;
         listener.set_nonblocking(true).map_err(|e| e.to_string())?;
@@ -289,7 +318,13 @@ impl Server {
                         let (connections, sender, token) =
                             (connections.clone(), sender.clone(), token.clone());
                         std::thread::spawn(move || {
-                            let result = serve_connection(stream, &token, &sender);
+                            let result = serve_connection(
+                                stream,
+                                &token,
+                                &sender,
+                                server_name,
+                                hosted_workbench,
+                            );
                             let _ = result;
                             connections.lock().unwrap().remove(&address);
                         });
@@ -308,6 +343,8 @@ fn serve_connection(
     mut stream: TcpStream,
     token: &str,
     sender: &async_channel::Sender<Call>,
+    server_name: &'static str,
+    include_vault: bool,
 ) -> Result<(), String> {
     stream.set_nonblocking(false).map_err(|e| e.to_string())?;
     stream.set_nodelay(true).map_err(|e| e.to_string())?;
@@ -325,7 +362,11 @@ fn serve_connection(
     }
     write_json(&mut stream, &json!({"authenticated":true}))?;
     stream.set_read_timeout(None).map_err(|e| e.to_string())?;
-    let mut protocol = Protocol::default();
+    let mut protocol = Protocol {
+        server_name,
+        include_vault,
+        ..Default::default()
+    };
     while let Some(bytes) = line(&mut reader)? {
         let incoming = serde_json::from_slice::<Value>(&bytes).ok();
         let metadata = CallMetadata {
@@ -569,13 +610,26 @@ fn proxy_io(
     }
     Ok(())
 }
+fn server_name_for_executable(path: Option<&Path>) -> &'static str {
+    let is_workbench = path
+        .and_then(|p| p.file_stem())
+        .and_then(|s| s.to_str())
+        .is_some_and(|stem| stem.eq_ignore_ascii_case("glint-workbench"));
+    if is_workbench {
+        "glint-workbench"
+    } else {
+        "glint-api"
+    }
+}
+
 pub fn configuration() -> Result<Value, String> {
     let executable = std::env::current_exe().map_err(|e| e.to_string())?;
+    let name = server_name_for_executable(Some(&executable));
     let mut config = json!({"command":executable,"args":["--mcp"]});
     if let Some(path) = std::env::var_os("GLINT_API_DB_PATH") {
         config["env"] = json!({"GLINT_API_DB_PATH":path});
     }
-    Ok(json!({"mcpServers":{"glint-api":config}}))
+    Ok(json!({"mcpServers":{name:config}}))
 }
 
 #[cfg(test)]
@@ -792,5 +846,68 @@ mod tests {
         .unwrap();
         assert!(read_info(&path).is_err());
         drop(server);
+    }
+
+    #[test]
+    fn workbench_server_name_and_vault_tool_visibility_depend_on_host() {
+        assert_eq!(
+            server_name_for_executable(Some(Path::new(
+                r"C:\Program Files\Glint Workbench\glint-workbench.exe"
+            ))),
+            "glint-workbench"
+        );
+        assert_eq!(
+            server_name_for_executable(Some(Path::new("/usr/local/bin/glint-workbench"))),
+            "glint-workbench"
+        );
+        assert_eq!(
+            server_name_for_executable(Some(Path::new("/usr/local/bin/glint-api"))),
+            "glint-api"
+        );
+
+        let mut api_protocol = Protocol::default();
+        let api_init = handle(&mut api_protocol, initialize()).unwrap();
+        assert_eq!(api_init["result"]["serverInfo"]["name"], "glint-api");
+        handle(
+            &mut api_protocol,
+            json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+        );
+        let api_tools = handle(
+            &mut api_protocol,
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
+        )
+        .unwrap();
+        assert!(
+            !api_tools["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|tool| tool["name"] == "glint_vault_get")
+        );
+
+        let mut workbench_protocol = Protocol {
+            server_name: "glint-workbench",
+            include_vault: true,
+            ..Default::default()
+        };
+        let wb_init = handle(&mut workbench_protocol, initialize()).unwrap();
+        assert_eq!(wb_init["result"]["serverInfo"]["name"], "glint-workbench");
+        handle(
+            &mut workbench_protocol,
+            json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+        );
+        let wb_tools = handle(
+            &mut workbench_protocol,
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
+        )
+        .unwrap();
+        let names: Vec<_> = wb_tools["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|tool| tool["name"].as_str())
+            .collect();
+        assert!(names.contains(&"glint_vault_list"));
+        assert!(names.contains(&"glint_vault_get"));
     }
 }
