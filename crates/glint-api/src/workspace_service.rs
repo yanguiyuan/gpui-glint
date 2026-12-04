@@ -39,6 +39,7 @@ pub(crate) struct ToolCommand {
 }
 
 impl ToolCommand {
+    #[cfg(test)]
     pub fn parse(name: &str, arguments: Value) -> Result<Self, String> {
         Self::parse_for(name, arguments, false)
     }

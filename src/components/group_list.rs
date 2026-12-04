@@ -225,10 +225,21 @@ pub enum GroupListEvent {
         group: SharedString,
         index: usize,
     },
+    /// A group header row was right-clicked.
+    HeaderContextMenu {
+        group: SharedString,
+        position: gpui::Point<gpui::Pixels>,
+    },
     /// An item was clicked; the list updates its own selection first.
     ItemSelected {
         group: SharedString,
         item: SharedString,
+    },
+    /// An item row was right-clicked.
+    ItemContextMenu {
+        group: SharedString,
+        item: SharedString,
+        position: gpui::Point<gpui::Pixels>,
     },
     /// An item's hover action was clicked, e.g. the delete shortcut.
     ItemAction {
@@ -335,6 +346,39 @@ impl GroupList {
         cx.notify();
     }
 
+    /// Expands all groups (including nested child groups).
+    pub fn expand_all(&mut self, cx: &mut Context<Self>) {
+        if !self.collapsed.is_empty() {
+            self.collapsed.clear();
+            cx.notify();
+        }
+    }
+
+    /// Collapses all groups (including nested child groups).
+    pub fn collapse_all(&mut self, cx: &mut Context<Self>) {
+        fn collect(groups: &[GroupListGroup], collapsed: &mut HashSet<SharedString>) {
+            for group in groups {
+                collapsed.insert(group.header.id.clone());
+                collect(&group.children, collapsed);
+            }
+        }
+        let before = self.collapsed.len();
+        collect(&self.groups, &mut self.collapsed);
+        if self.collapsed.len() != before {
+            cx.notify();
+        }
+    }
+
+    /// Returns true if all current groups (including nested) are collapsed.
+    pub fn all_collapsed(&self) -> bool {
+        fn check(groups: &[GroupListGroup], collapsed: &HashSet<SharedString>) -> bool {
+            groups
+                .iter()
+                .all(|group| collapsed.contains(&group.header.id) && check(&group.children, collapsed))
+        }
+        !self.groups.is_empty() && check(&self.groups, &self.collapsed)
+    }
+
     pub fn set_groups(
         &mut self,
         groups: impl IntoIterator<Item = GroupListGroup>,
@@ -428,7 +472,23 @@ impl Render for GroupList {
                         });
                         cx.notify();
                     }
-                }));
+                }))
+                .on_mouse_down(
+                    gpui::MouseButton::Right,
+                    cx.listener({
+                        let group_id = group_id.clone();
+                        move |this, event: &gpui::MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.header_menu = None;
+                            this.confirming = None;
+                            cx.emit(GroupListEvent::HeaderContextMenu {
+                                group: group_id.clone(),
+                                position: event.position,
+                            });
+                            cx.notify();
+                        }
+                    }),
+                );
             if let Some(avatar) = &group.header.avatar {
                 header = header.child(avatar.clone().size(18.).theme(self.theme).render());
             } else if let Some(icon) = group.header.icon {
@@ -602,7 +662,25 @@ impl Render for GroupList {
                             });
                             cx.notify();
                         }
-                    }));
+                    }))
+                    .on_mouse_down(
+                        gpui::MouseButton::Right,
+                        cx.listener({
+                            let group_id = group_id.clone();
+                            let item_id = item_id.clone();
+                            move |this, event: &gpui::MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.header_menu = None;
+                                this.confirming = None;
+                                cx.emit(GroupListEvent::ItemContextMenu {
+                                    group: group_id.clone(),
+                                    item: item_id.clone(),
+                                    position: event.position,
+                                });
+                                cx.notify();
+                            }
+                        }),
+                    );
                 let leading_icon = if item_hovered {
                     item.hover_icon.or(item.icon)
                 } else {
@@ -936,5 +1014,57 @@ mod tests {
             idle,
             window.debug_bounds("group-list-label:session").unwrap()
         );
+    }
+
+    #[gpui::test]
+    fn expand_and_collapse_all_cover_nested_groups_and_right_click_emits_context_events(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let mut nested = GroupListGroup::new(GroupListHeader::new("parent", "Parent"));
+        nested.children.push(
+            GroupListGroup::new(GroupListHeader::new("child", "Child"))
+                .item(GroupListItem::new("session-1", "Session 1")),
+        );
+        let (list, window) = cx.add_window_view(|_, _| GroupList::new([nested]));
+        let events: std::rc::Rc<std::cell::RefCell<Vec<String>>> = Default::default();
+        let seen = events.clone();
+        list.update(window, |_, cx| {
+            cx.subscribe_self(move |_, event, _| match event {
+                GroupListEvent::HeaderContextMenu { group, .. } => {
+                    seen.borrow_mut().push(format!("header:{group}"));
+                }
+                GroupListEvent::ItemContextMenu { group, item, .. } => {
+                    seen.borrow_mut().push(format!("item:{group}:{item}"));
+                }
+                _ => {}
+            })
+            .detach();
+            cx.notify();
+        });
+
+        let item_bounds = window.debug_bounds("group-list-label:session-1").unwrap();
+        window.simulate_mouse_down(
+            item_bounds.center(),
+            gpui::MouseButton::Right,
+            gpui::Modifiers::default(),
+        );
+        assert_eq!(events.borrow().as_slice(), &["item:child:session-1"]);
+
+        list.update(window, |list, cx| {
+            assert!(!list.all_collapsed());
+            list.collapse_all(cx);
+            assert!(list.all_collapsed());
+            assert!(list.is_collapsed(&"parent".into()));
+            assert!(list.is_collapsed(&"child".into()));
+        });
+        assert!(window.debug_bounds("group-list-label:session-1").is_none());
+
+        list.update(window, |list, cx| {
+            list.expand_all(cx);
+            assert!(!list.all_collapsed());
+            assert!(!list.is_collapsed(&"parent".into()));
+            assert!(!list.is_collapsed(&"child".into()));
+        });
+        assert!(window.debug_bounds("group-list-label:session-1").is_some());
     }
 }

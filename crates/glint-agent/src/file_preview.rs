@@ -569,7 +569,11 @@ impl AgentWorkspace {
         reference: gpui_glint::components::ComposerReference,
         cx: &mut Context<Self>,
     ) {
-        if reference.directory || reference.preview.is_some() || reference.excerpt.is_some() {
+        if reference.directory
+            || reference.session_id.is_some()
+            || reference.preview.is_some()
+            || reference.excerpt.is_some()
+        {
             return;
         }
         let Some(target) = target(&reference.path, &self.history.active().project) else {

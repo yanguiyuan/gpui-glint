@@ -270,6 +270,7 @@ impl Protocol {
     }
 }
 impl Server {
+    #[cfg(test)]
     pub fn bind(path: PathBuf) -> Result<(Self, async_channel::Receiver<Call>), String> {
         Self::bind_with_options(path, false)
     }

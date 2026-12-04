@@ -84,6 +84,9 @@ impl AgentWorkspace {
         if let Some(files) = self.project_context.section() {
             sections.insert(1, files);
         }
+        if let Some(sessions) = self.session_context_section() {
+            sections.insert(1, sessions);
+        }
         let partners = self.cached_partners(cx);
         sections.insert(
             1,

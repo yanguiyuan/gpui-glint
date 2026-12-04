@@ -50,6 +50,37 @@ impl Message {
             None => std::borrow::Cow::Borrowed(&self.text),
         }
     }
+
+    pub fn copyable_markdown(&self, session: Uuid, index: usize) -> Option<String> {
+        let text = match self.role {
+            Role::User => self
+                .display
+                .as_ref()
+                .map_or_else(|| self.text.clone(), |display| display.text.clone()),
+            Role::Agent if self.blocks.is_empty() => {
+                self.display_markdown(session, index).into_owned()
+            }
+            Role::Agent => {
+                let split = self
+                    .blocks
+                    .iter()
+                    .rposition(|block| !matches!(block, crate::generation::ContentBlock::Text(_)))
+                    .map_or(0, |last_process| last_process + 1);
+                self.blocks[split..]
+                    .iter()
+                    .filter_map(|block| match block {
+                        crate::generation::ContentBlock::Text(text) if !text.trim().is_empty() => {
+                            Some(text.as_str())
+                        }
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n\n")
+            }
+            Role::Notice => return None,
+        };
+        (!text.trim().is_empty()).then_some(text)
+    }
 }
 impl MessageDisplay {
     pub fn from_submission(
@@ -449,6 +480,36 @@ impl History {
             .clone()
             .or_else(|| self.active().project.clone());
         self.new_session_for(project);
+    }
+
+    pub fn fork_session(&mut self, source_id: Uuid, through_index: usize) -> Option<Uuid> {
+        let source = self
+            .sessions
+            .iter()
+            .find(|session| session.id == source_id)?
+            .clone();
+        if through_index >= source.messages.len() {
+            return None;
+        }
+        let mut forked = Session::new();
+        forked.project = source.project;
+        forked.partner_id = source.partner_id;
+        forked.partner_goal = source.partner_goal;
+        forked.external_agent = source.external_agent;
+        forked.external_model = source.external_model;
+        forked.title = if source.title.ends_with(" (Fork)") {
+            source.title
+        } else {
+            format!("{} (Fork)", source.title)
+        };
+        forked.messages = source.messages[..=through_index].to_vec();
+        forked.compaction = source
+            .compaction
+            .filter(|summary| summary.through <= through_index);
+        let id = forked.id;
+        self.sessions.push(forked);
+        self.active = id;
+        Some(id)
     }
 
     pub fn new_session_for(&mut self, project: Option<std::path::PathBuf>) {

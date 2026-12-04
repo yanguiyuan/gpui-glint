@@ -195,7 +195,7 @@ pub struct State {
     project: Option<PathBuf>,
     index: Option<Index>,
     task: Option<Task<()>>,
-    query: String,
+    pub(super) query: String,
     error: Option<String>,
 }
 impl State {

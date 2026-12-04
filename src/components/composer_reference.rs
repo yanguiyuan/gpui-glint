@@ -20,6 +20,9 @@ pub struct ComposerReference {
     /// Merge-conflict snapshots get a dedicated diff icon and attachment wording.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub diff_attachment: bool,
+    /// Referenced conversation session id; read on demand via session_read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
 }
 impl ComposerReference {
     pub fn file(path: impl Into<String>, directory: bool) -> Self {
@@ -34,7 +37,13 @@ impl ComposerReference {
             preview_truncated: false,
             text_attachment: false,
             diff_attachment: false,
+            session_id: None,
         }
+    }
+    pub fn session(session_id: impl Into<String>, title: impl Into<String>) -> Self {
+        let mut reference = Self::file(title, false);
+        reference.session_id = Some(session_id.into());
+        reference
     }
     pub fn pasted_text(name: impl Into<String>, text: &str) -> Self {
         let mut reference = Self::file(name, false);
@@ -83,6 +92,8 @@ impl ComposerReference {
             Icon::Folder
         } else if self.diff_attachment {
             Icon::GitConflict
+        } else if self.session_id.is_some() {
+            Icon::Clock
         } else if self.excerpt.is_some() {
             Icon::Code
         } else if self.start_line.is_some() {
@@ -92,6 +103,9 @@ impl ComposerReference {
         }
     }
     pub fn label(&self) -> String {
+        if self.session_id.is_some() {
+            return format!("@{}", self.path);
+        }
         let display = crate::paths::display_path(&self.path);
         let name = display
             .trim_end_matches(['/', '\\'])
@@ -131,6 +145,12 @@ impl ComposerReference {
             })
     }
     pub fn prompt(&self) -> String {
+        if let Some(session_id) = &self.session_id {
+            return format!(
+                "会话引用：{}（session_id: {}）；请使用 session_read 工具按需读取该会话的历史对话，不要假定已获得其内容。",
+                self.path, session_id
+            );
+        }
         let range = match (self.start_line, self.end_line) {
             (Some(start), Some(end)) => format!("，行范围 {start}-{end}"),
             _ => String::new(),
@@ -243,5 +263,20 @@ mod tests {
         assert!(!old.diff_attachment && old.text_attachment);
         assert_eq!(old.excerpt, reference.excerpt);
         assert_eq!(old.icon(), Icon::Code);
+    }
+
+    #[test]
+    fn session_reference_uses_session_id_and_title_prompt() {
+        let mut reference = ComposerReference::session("session-123", "上传子步骤不评估");
+        reference.token = reference.label();
+        assert_eq!(reference.token, "@上传子步骤不评估");
+        assert_eq!(reference.icon(), Icon::Clock);
+        assert!(reference.prompt().contains("session-123"));
+        assert!(reference.prompt().contains("session_read"));
+        let json = serde_json::to_value(&reference).unwrap();
+        assert_eq!(
+            serde_json::from_value::<ComposerReference>(json).unwrap(),
+            reference
+        );
     }
 }
