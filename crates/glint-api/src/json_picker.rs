@@ -235,13 +235,13 @@ impl Render for ExtractorCell {
         let sensitive = ["token", "secret", "password", "authorization", "cookie"]
             .iter()
             .any(|word| format!("{name} {path}").to_lowercase().contains(word))
-            || host.workspace.environment_inputs[host.selected_environment(cx)]
+            || host.workspace.environments[host.selected_environment(cx)]
+                .variables
                 .variables
                 .iter()
                 .chain(
                     host.workspace
-                        .requests
-                        .get(host.active)
+                        .request(host.active)
                         .and_then(|r| {
                             host.workspace
                                 .collections
@@ -371,7 +371,7 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.workspace.requests.is_empty() {
+        if self.workspace.is_empty() {
             return;
         }
         let index = target

@@ -4,6 +4,43 @@ use gpui_glint::components::{
     plugin_meta_item, plugin_row, plugin_section_title, plugin_setting_card, plugin_summary,
 };
 
+pub(super) struct State {
+    pub(super) catalog: Vec<gpui_glint::plugins::Plugin>,
+    pub(super) environment_settings: EnvironmentSettingsCache,
+    /// Header action overrides keyed by `identity::action`, plus their cached detail-page editors.
+    pub(super) action_settings: plugins::HeaderActionSettings,
+    pub(super) setting_entries: PluginSettingCache,
+    pub(super) disabled: HashSet<String>,
+    pub(super) approved_agent: HashSet<String>,
+    pub(super) errors: Vec<String>,
+    pub(super) manager_tab: usize,
+    pub(super) selected_detail: Option<String>,
+    pub(super) host_detail: bool,
+}
+
+impl State {
+    pub(super) fn load(storage: &storage::Store) -> Self {
+        let (catalog, errors) = plugins::catalog();
+        let action_settings = storage.plugin_settings().expect("无法读取插件动作配置");
+        let disabled = storage.disabled_plugins().expect("无法读取插件启用状态");
+        let approved_agent = storage
+            .approved_agent_plugins()
+            .expect("无法读取 Agent 插件授权");
+        Self {
+            catalog,
+            environment_settings: Default::default(),
+            action_settings,
+            setting_entries: Default::default(),
+            disabled,
+            approved_agent,
+            errors,
+            manager_tab: 0,
+            selected_detail: None,
+            host_detail: false,
+        }
+    }
+}
+
 pub(super) type EnvironmentSettingsCache =
     std::cell::RefCell<HashMap<(String, String, String), EnvironmentSettings>>;
 
@@ -234,12 +271,13 @@ impl Workbench {
         validate: impl Fn(&str) -> Result<(), String> + 'static,
         cx: &mut Context<Self>,
     ) -> Entity<TextEntry> {
-        let mut cache = self.plugin_setting_entries.borrow_mut();
+        let mut cache = self.plugins.setting_entries.borrow_mut();
         if let Some(cached) = cache.get(key) {
             return cached.entry.clone();
         }
         let current = self
-            .plugin_action_settings
+            .plugins
+            .action_settings
             .get(key)
             .cloned()
             .unwrap_or_else(|| default.to_owned());
@@ -255,7 +293,8 @@ impl Workbench {
                 typed
             };
             let previous = this
-                .plugin_action_settings
+                .plugins
+                .action_settings
                 .get(&watched)
                 .cloned()
                 .unwrap_or_default();
@@ -263,9 +302,10 @@ impl Workbench {
                 return;
             }
             if value.is_empty() {
-                this.plugin_action_settings.remove(&watched);
+                this.plugins.action_settings.remove(&watched);
             } else {
-                this.plugin_action_settings
+                this.plugins
+                    .action_settings
                     .insert(watched.clone(), value.clone());
             }
             match this.workspace.storage.set_plugin_setting(&watched, &value) {
@@ -298,12 +338,13 @@ impl Workbench {
         kind: HeaderSettingKind,
         cx: &mut Context<Self>,
     ) -> Entity<TextEntry> {
-        let mut cache = self.plugin_setting_entries.borrow_mut();
+        let mut cache = self.plugins.setting_entries.borrow_mut();
         if let Some(cached) = cache.get(key) {
             return cached.entry.clone();
         }
         let current = self
-            .plugin_action_settings
+            .plugins
+            .action_settings
             .get(key)
             .cloned()
             .unwrap_or_else(|| default.to_owned());
@@ -327,7 +368,8 @@ impl Workbench {
                 typed
             };
             let previous = this
-                .plugin_action_settings
+                .plugins
+                .action_settings
                 .get(&watched)
                 .cloned()
                 .unwrap_or_default();
@@ -335,9 +377,10 @@ impl Workbench {
                 return;
             }
             if value.is_empty() {
-                this.plugin_action_settings.remove(&watched);
+                this.plugins.action_settings.remove(&watched);
             } else {
-                this.plugin_action_settings
+                this.plugins
+                    .action_settings
                     .insert(watched.clone(), value.clone());
             }
             match this.workspace.storage.set_plugin_setting(&watched, &value) {
@@ -386,15 +429,15 @@ impl Workbench {
         first_action: bool,
         cx: &mut Context<Self>,
     ) -> Entity<gpui_glint::components::CollapsePanel> {
-        let request_id = self.workspace.requests[self.active].id.clone();
+        let request_id = self.workspace.entries[self.active].request.id.clone();
         let key = (
             request_id.clone(),
             plugin.identity(),
             binding.action_id.clone(),
         );
-        let mut cache = self.plugin_environment_settings.borrow_mut();
+        let mut cache = self.plugins.environment_settings.borrow_mut();
         // Remove panels for deleted requests while keeping independent state per request/action.
-        cache.retain(|(request, _, _), _| self.workspace.requests.iter().any(|r| &r.id == request));
+        cache.retain(|(request, _, _), _| self.workspace.entries.contains_key(request));
         let settings = cache.entry(key).or_insert_with(|| {
             let mut subscriptions = Vec::new();
             let fields: Vec<_> = plugin
@@ -419,14 +462,10 @@ impl Workbench {
                     let name_owned = name.to_owned();
                     subscriptions.push(cx.observe(&entry, move |this, entry, cx| {
                         let value = entry.read(cx).value().trim().to_owned();
-                        let Some(request) = this
-                            .workspace
-                            .requests
-                            .iter_mut()
-                            .find(|r| r.id == request_id)
-                        else {
+                        let Some(record) = this.workspace.record_by_id_mut(&request_id) else {
                             return;
                         };
+                        let request = &mut record.request;
                         let position = request.draft.plugins.iter().position(|a| {
                             a.id == id
                                 && (a.action_id == action_id
@@ -499,20 +538,21 @@ impl Workbench {
     }
 
     pub(super) fn plugin_enabled(&self, plugin: &gpui_glint::plugins::Plugin) -> bool {
-        !self.disabled_plugins.contains(&plugin.family_identity())
+        !self.plugins.disabled.contains(&plugin.family_identity())
     }
     pub(super) fn enabled_plugin_catalog(&self) -> Vec<gpui_glint::plugins::Plugin> {
-        self.plugin_catalog
+        self.plugins
+            .catalog
             .iter()
             .filter(|p| self.plugin_enabled(p))
             .cloned()
             .collect()
     }
     pub(super) fn plugin_identity_disabled(&self, identity: &str) -> bool {
-        self.disabled_plugins.contains(identity)
+        self.plugins.disabled.contains(identity)
             || identity
                 .rsplit_once("::")
-                .is_some_and(|(family, _)| self.disabled_plugins.contains(family))
+                .is_some_and(|(family, _)| self.plugins.disabled.contains(family))
     }
     /// Keep bindings in drafts so re-enabling restores them; skip disabled providers at execution.
     pub(super) fn enabled_before_actions(
@@ -532,7 +572,8 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         let plugin = self
-            .plugin_catalog
+            .plugins
+            .catalog
             .iter()
             .find(|p| p.identity() == identity)
             .ok_or("插件不存在，请刷新列表")?;
@@ -542,9 +583,9 @@ impl Workbench {
             .storage
             .set_plugin_enabled(&family, enabled)?;
         if enabled {
-            self.disabled_plugins.remove(&family);
+            self.plugins.disabled.remove(&family);
         } else {
-            self.disabled_plugins.insert(family);
+            self.plugins.disabled.insert(family);
         }
         self.ws_refresh_decoder_select(cx);
         self.ws_invalidate_titles();
@@ -557,18 +598,19 @@ impl Workbench {
     fn before_action_bindings(&self) -> Vec<model::BeforeAction> {
         let mut actions = self
             .workspace
-            .requests
-            .get(self.active)
+            .request(self.active)
             .map(|r| r.draft.plugins.clone())
             .unwrap_or_default();
         for plugin in self
-            .plugin_catalog
+            .plugins
+            .catalog
             .iter()
             .filter(|p| self.plugin_enabled(p))
         {
             let family = plugin.family_identity();
             let chosen = actions.iter().find(|a| {
-                self.plugin_catalog
+                self.plugins
+                    .catalog
                     .iter()
                     .any(|p| p.identity() == a.id && p.family_identity() == family)
             });
@@ -576,7 +618,7 @@ impl Workbench {
                 continue;
             }
             if chosen.is_none()
-                && self.plugin_catalog.iter().any(|p| {
+                && self.plugins.catalog.iter().any(|p| {
                     p.family_identity() == family
                         && semver::Version::parse(&p.manifest.version).ok()
                             > semver::Version::parse(&plugin.manifest.version).ok()
@@ -645,7 +687,7 @@ impl Workbench {
             .position(|a| a.id == target.0 && a.action_id == target.1)
             .unwrap();
         actions.insert(to + usize::from(after), action);
-        let Some(request) = self.workspace.requests.get_mut(self.active) else {
+        let Some(request) = self.workspace.request_mut(self.active) else {
             return;
         };
         request.draft.plugins = actions;
@@ -657,8 +699,7 @@ impl Workbench {
         let p = self.theme.palette();
         let selected = self
             .workspace
-            .requests
-            .get(self.active)
+            .request(self.active)
             .map(|r| r.draft.plugins.as_slice())
             .unwrap_or(&[]);
         let mut panel = div()
@@ -682,7 +723,8 @@ impl Workbench {
             );
         let mut cards = Vec::new();
         for plugin in self
-            .plugin_catalog
+            .plugins
+            .catalog
             .iter()
             .filter(|p| self.plugin_enabled(p))
         {
@@ -690,7 +732,8 @@ impl Workbench {
             let family = plugin.family_identity();
             // A request selects one installed version per provider, without showing version controls here.
             let chosen = selected.iter().find(|a| {
-                self.plugin_catalog
+                self.plugins
+                    .catalog
                     .iter()
                     .any(|p| p.identity() == a.id && p.family_identity() == family)
             });
@@ -698,7 +741,7 @@ impl Workbench {
                 continue;
             }
             if chosen.is_none()
-                && self.plugin_catalog.iter().any(|p| {
+                && self.plugins.catalog.iter().any(|p| {
                     p.family_identity() == family
                         && semver::Version::parse(&p.manifest.version).ok()
                             > semver::Version::parse(&plugin.manifest.version).ok()
@@ -781,7 +824,7 @@ impl Workbench {
                     .on_change(move |checked, _, cx| {
                         let _ = owner.update(cx, |this, cx| {
                             let bindings = this.before_action_bindings();
-                            if let Some(request) = this.workspace.requests.get_mut(this.active) {
+                            if let Some(request) = this.workspace.request_mut(this.active) {
                                 request.draft.plugins = bindings;
                                 if let Some(binding) = request.draft.plugins.iter_mut().find(|a| {
                                     a.id == id
@@ -906,7 +949,7 @@ impl Workbench {
         panel = panel.children(cards.into_iter().map(|(_, card)| card));
         for binding in selected
             .iter()
-            .filter(|a| !self.plugin_catalog.iter().any(|p| p.identity() == a.id))
+            .filter(|a| !self.plugins.catalog.iter().any(|p| p.identity() == a.id))
         {
             let id = binding.id.clone();
             let action_id = binding.action_id.clone();
@@ -924,7 +967,7 @@ impl Workbench {
                             .theme(self.theme)
                             .render()
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(r) = this.workspace.requests.get_mut(this.active) {
+                                if let Some(r) = this.workspace.request_mut(this.active) {
                                     r.draft
                                         .plugins
                                         .retain(|a| a.id != id || a.action_id != action_id);
@@ -956,11 +999,11 @@ mod tests {
             host.save_group(cx);
             host.add_request(cx);
             host.config = 5;
-            host.plugin_catalog.truncate(1);
+            host.plugins.catalog.truncate(1);
             host
         });
         let (panel, field) = host.read_with(window, |host, cx| {
-            let settings = host.plugin_environment_settings.borrow();
+            let settings = host.plugins.environment_settings.borrow();
             let settings = settings.values().next().unwrap();
             assert!(!settings.panel.read(cx).is_expanded());
             (
@@ -978,7 +1021,7 @@ mod tests {
         field.update(window, |field, cx| field.set_value("wps_app_id1", cx));
         window.run_until_parked();
         host.read_with(window, |host, _| {
-            let action = &host.workspace.requests[host.active].draft.plugins[0];
+            let action = &host.workspace.entries[host.active].request.draft.plugins[0];
             assert_eq!(action.environment_bindings["wps_app_id"], "wps_app_id1");
             assert!(!action.enabled);
         });
@@ -1019,7 +1062,7 @@ mod tests {
             host.save_group(cx);
             host.add_request(cx);
             host.config = 5;
-            host.plugin_catalog.truncate(1);
+            host.plugins.catalog.truncate(1);
             host
         });
         let bounds = window.debug_bounds("plugin-toggle-com.wps.kso1").unwrap();
@@ -1048,7 +1091,7 @@ mod tests {
             let baseline = Draft::default();
             host.load(&baseline, cx);
             assert!(host.snapshot(cx).plugins.is_empty());
-            let saved = host.workspace.requests[0].versions[0].draft.clone();
+            let saved = host.workspace.entries[0].request.versions[0].draft.clone();
             host.load(&saved, cx);
             host.persist(cx);
         });
@@ -1104,7 +1147,7 @@ mod action_tests {
                     hook: plugins::HOOK.into(),
                     data: None,
                 });
-            host.plugin_catalog = vec![plugin];
+            host.plugins.catalog = vec![plugin];
             host
         });
         for selector in [
@@ -1196,7 +1239,7 @@ mod remote_tests {
             next.origin.as_mut().unwrap().package_sha256 = "c".repeat(64);
             let mut other = first.clone();
             other.origin.as_mut().unwrap().source_id = "d".repeat(64);
-            host.plugin_catalog = vec![first, next, other];
+            host.plugins.catalog = vec![first, next, other];
             host
         });
         for (source, version) in [("a", "1.1.0"), ("d", "1.0.0")] {
@@ -1206,7 +1249,8 @@ mod remote_tests {
             );
             let identity = format!("{}::com.wps.kso1::{version}", source.repeat(64));
             host.update(window, |host, cx| {
-                host.plugin_catalog
+                host.plugins
+                    .catalog
                     .sort_by_key(|p| p.identity() != identity);
                 cx.notify();
             });
@@ -1229,7 +1273,7 @@ impl Workbench {
         self.page = crate::Page::Plugins;
         self.show_collection_menu = false;
         self.tree_menu = None;
-        (self.plugin_catalog, self.plugin_errors) = plugins::catalog();
+        (self.plugins.catalog, self.plugins.errors) = plugins::catalog();
         cx.notify();
     }
     pub(super) fn install_local_plugin(&mut self, cx: &mut Context<Self>) {
@@ -1260,7 +1304,7 @@ impl Workbench {
                         "已安装本地插件：{} v{}",
                         plugin.manifest.name, plugin.manifest.version
                     );
-                    (this.plugin_catalog, this.plugin_errors) = plugins::catalog();
+                    (this.plugins.catalog, this.plugins.errors) = plugins::catalog();
                     this.notice = message.clone();
                     this.toasts.update(cx, |host, cx| {
                         host.push(
@@ -1296,13 +1340,14 @@ impl Workbench {
         let owner = cx.entity().downgrade();
         let p = self.theme.palette();
         let mut body = div().w_full().flex().flex_col().gap_3();
-        let selected = self.selected_plugin_detail.as_deref().filter(|id| {
-            self.plugin_catalog
+        let selected = self.plugins.selected_detail.as_deref().filter(|id| {
+            self.plugins
+                .catalog
                 .iter()
                 .any(|plugin| plugin.identity() == *id)
         });
         let showing_detail =
-            self.plugin_manager_tab == 0 && (selected.is_some() || self.host_plugin_detail);
+            self.plugins.manager_tab == 0 && (selected.is_some() || self.plugins.host_detail);
         if showing_detail {
             body = body
                 .max_w(px(960.))
@@ -1310,9 +1355,9 @@ impl Workbench {
                 .gap_4()
                 .debug_selector(|| "plugin-detail-layout".into());
         }
-        if self.plugin_manager_tab == 1 {
+        if self.plugins.manager_tab == 1 {
             body = body.child(self.registry_configuration(cx));
-        } else if self.host_plugin_detail {
+        } else if self.plugins.host_detail {
             body = body.children(self.host_plugin_panel.clone());
         } else {
             if selected.is_none() {
@@ -1322,7 +1367,7 @@ impl Workbench {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .child(format!("已安装 · {} 个版本", self.plugin_catalog.len()))
+                            .child(format!("已安装 · {} 个版本", self.plugins.catalog.len()))
                             .child(
                                 div()
                                     .flex()
@@ -1347,7 +1392,7 @@ impl Workbench {
                                             .theme(self.theme)
                                             .render()
                                             .on_click(cx.listener(|this, _, _, cx| {
-                                                (this.plugin_catalog, this.plugin_errors) =
+                                                (this.plugins.catalog, this.plugins.errors) =
                                                     plugins::catalog();
                                                 cx.notify();
                                             })),
@@ -1366,7 +1411,7 @@ impl Workbench {
                         plugin_details_back(self.theme)
                             .debug_selector(|| "plugin-detail-back".into())
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.selected_plugin_detail = None;
+                                this.plugins.selected_detail = None;
                                 cx.notify();
                             })),
                     ),
@@ -1380,7 +1425,8 @@ impl Workbench {
                 let mut group = plugin_group(label);
                 let mut has_rows = false;
                 for plugin in self
-                    .plugin_catalog
+                    .plugins
+                    .catalog
                     .iter()
                     .filter(|plugin| origin_label(plugin) == kind)
                 {
@@ -1394,8 +1440,7 @@ impl Workbench {
                     let toggle_owner = cx.entity().downgrade();
                     let uses = self
                         .workspace
-                        .requests
-                        .iter()
+                        .requests_iter()
                         .filter(|r| {
                             r.draft.plugins.iter().any(|a| a.id == id)
                                 || r.draft.event_decoder.as_ref().is_some_and(|a| a.id == id)
@@ -1441,7 +1486,7 @@ impl Workbench {
                                 if let Err(error) = this.set_plugin_enabled(&toggle_id, enabled, cx)
                                 {
                                     this.notice = error.clone();
-                                    this.plugin_errors.push(error);
+                                    this.plugins.errors.push(error);
                                     cx.notify();
                                 }
                             });
@@ -1482,7 +1527,7 @@ impl Workbench {
                                 .cursor_pointer()
                                 .hover(|style| style.bg(rgb(p.panel)))
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.selected_plugin_detail = Some(id.clone());
+                                    this.plugins.selected_detail = Some(id.clone());
                                     cx.notify();
                                 })),
                             toggle,
@@ -2056,7 +2101,7 @@ impl Workbench {
                     if agent_tool {
                         let fingerprint =
                             gpui_glint::plugins::Approval::for_plugin(plugin).fingerprint;
-                        let approved = self.approved_agent_plugins.contains(&fingerprint);
+                        let approved = self.plugins.approved_agent.contains(&fingerprint);
                         actions = actions.child(
                             Button::new(if approved {
                                 "撤销 Agent 工具授权"
@@ -2074,7 +2119,7 @@ impl Workbench {
                                         !approved,
                                         cx,
                                     ) {
-                                        this.plugin_errors.push(error);
+                                        this.plugins.errors.push(error);
                                         cx.notify();
                                     }
                                 },
@@ -2133,8 +2178,8 @@ impl Workbench {
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     match plugins::uninstall_local_plugin(&plugin_id) {
                                         Ok(()) => {
-                                            this.selected_plugin_detail = None;
-                                            (this.plugin_catalog, this.plugin_errors) =
+                                            this.plugins.selected_detail = None;
+                                            (this.plugins.catalog, this.plugins.errors) =
                                                 plugins::catalog();
                                             let message = format!("已卸载本地插件：{plugin_name}");
                                             this.notice = message.clone();
@@ -2196,10 +2241,10 @@ impl Workbench {
                         )),
                 );
             }
-            for error in &self.plugin_errors {
+            for error in &self.plugins.errors {
                 body = body.child(error.clone());
             }
-            if let Some(message) = &self.registry_message {
+            if let Some(message) = &self.registry.message {
                 body = body.child(div().text_size(px(11.)).child(message.clone()));
             }
         }
@@ -2231,12 +2276,12 @@ impl Workbench {
                                 SegmentOption::new("插件源"),
                             ])
                             .id("plugin-manager-sections")
-                            .selected(self.plugin_manager_tab)
+                            .selected(self.plugins.manager_tab)
                             .theme(self.theme)
                             .on_change(move |index, _, cx| {
                                 let _ = owner.update(cx, |this, cx| {
-                                    this.plugin_manager_tab = index;
-                                    this.selected_plugin_detail = None;
+                                    this.plugins.manager_tab = index;
+                                    this.plugins.selected_detail = None;
                                     cx.notify();
                                 });
                             })
@@ -2267,7 +2312,7 @@ impl Workbench {
                         if showing_detail {
                             2
                         } else {
-                            self.plugin_manager_tab
+                            self.plugins.manager_tab
                         },
                     ))
                     .debug_selector(|| "plugin-manager-scroll".into())
@@ -2290,7 +2335,7 @@ mod navigation_tests {
         let (host, window) = cx.add_window_view(|_, cx| {
             Workbench::with_store(storage::Store::open(&path).unwrap(), cx)
         });
-        assert!(host.read_with(window, |host, _| host.workspace.requests.is_empty()));
+        assert!(host.read_with(window, |host, _| host.workspace.is_empty()));
         let button = window.debug_bounds("open-plugin-manager").unwrap();
         window.simulate_click(button.center(), gpui::Modifiers::default());
         host.update(window, |host, _| {
@@ -2301,7 +2346,7 @@ mod navigation_tests {
         let toggle = window.debug_bounds("plugin-enabled-com.wps.kso1").unwrap();
         window.simulate_click(toggle.center(), gpui::Modifiers::default());
         host.update(window, |host, _| {
-            assert!(host.selected_plugin_detail.is_none())
+            assert!(host.plugins.selected_detail.is_none())
         });
         let details = "plugin-details-body-com.wps.kso1";
         let row = window.debug_bounds("plugin-row-com.wps.kso1").unwrap();
@@ -2317,14 +2362,14 @@ mod navigation_tests {
             gpui::Modifiers::default(),
         );
         host.update(window, |host, cx| {
-            assert_eq!(host.plugin_manager_tab, 1);
+            assert_eq!(host.plugins.manager_tab, 1);
             assert!(host.snapshot(cx).plugins.is_empty());
         });
         window.simulate_click(
             gpui::point(sections.left() + px(16.), sections.center().y),
             gpui::Modifiers::default(),
         );
-        host.update(window, |host, _| assert_eq!(host.plugin_manager_tab, 0));
+        host.update(window, |host, _| assert_eq!(host.plugins.manager_tab, 0));
         let back = window.debug_bounds("close-plugin-manager").unwrap();
         window.simulate_click(back.center(), gpui::Modifiers::default());
         host.update(window, |host, _| assert!(host.page != crate::Page::Plugins));
@@ -2347,11 +2392,12 @@ mod enable_tests {
             host.save_group(cx);
             host.add_request(cx);
             let plugin = host
-                .plugin_catalog
+                .plugins
+                .catalog
                 .iter()
                 .find(|p| p.manifest.id == "com.wps.kso1")
                 .unwrap();
-            host.workspace.requests[0].draft.plugins = vec![model::BeforeAction {
+            host.workspace.entries[0].request.draft.plugins = vec![model::BeforeAction {
                 environment_bindings: Default::default(),
                 approval: gpui_glint::plugins::Approval::for_plugin(plugin),
                 action_id: "sign-request".into(),
@@ -2367,11 +2413,11 @@ mod enable_tests {
         host.update(window, |host, cx| {
             let actions = host.enabled_before_actions(&host.snapshot(cx).plugins);
             assert!(actions.is_empty());
-            assert_eq!(host.workspace.requests[0].draft.plugins.len(), 1);
+            assert_eq!(host.workspace.entries[0].request.draft.plugins.len(), 1);
             assert!(
                 plugins::validate_variables(
                     &actions,
-                    &host.plugin_catalog,
+                    &host.plugins.catalog,
                     &environment::EnvironmentValues::new(Default::default())
                 )
                 .is_ok()
@@ -2388,19 +2434,19 @@ mod enable_tests {
                 plugins::apply(
                     prepared,
                     &actions,
-                    &host.plugin_catalog,
+                    &host.plugins.catalog,
                     &environment::EnvironmentValues::new(Default::default())
                 )
                 .is_ok()
             );
             host.open_plugin_manager(cx);
-            assert!(host.disabled_plugins.contains("com.wps.kso1"));
+            assert!(host.plugins.disabled.contains("com.wps.kso1"));
         });
         let reopened =
             window.new(|cx| Workbench::with_store(storage::Store::open(&path).unwrap(), cx));
         reopened.update(window, |host, cx| {
-            assert!(host.disabled_plugins.contains("com.wps.kso1"));
-            assert_eq!(host.workspace.requests[0].draft.plugins.len(), 1);
+            assert!(host.plugins.disabled.contains("com.wps.kso1"));
+            assert_eq!(host.workspace.entries[0].request.draft.plugins.len(), 1);
             host.set_plugin_enabled("com.wps.kso1", true, cx).unwrap();
             assert_eq!(
                 host.enabled_before_actions(&host.snapshot(cx).plugins)
@@ -2436,17 +2482,17 @@ mod enable_tests {
             host.group_edit=Some(GroupEdit::CreateCollection);
             host.group_name.update(cx,|e,cx|e.set_value("WS",cx));
             host.save_group(cx);host.add_request(cx);
-            let decoder=host.plugin_catalog.iter().find(|p|p.manifest.id=="com.wps.event-decrypt").unwrap();
-            host.workspace.requests[0].draft.event_decoder=Some(model::BeforeAction { environment_bindings: Default::default(),approval:gpui_glint::plugins::Approval::for_plugin(decoder),action_id:"decrypt-event".into(),enabled:true});
-            host.ws_detail_tab=1;
+            let decoder=host.plugins.catalog.iter().find(|p|p.manifest.id=="com.wps.event-decrypt").unwrap();
+            host.workspace.entries[0].request.draft.event_decoder=Some(model::BeforeAction { environment_bindings: Default::default(),approval:gpui_glint::plugins::Approval::for_plugin(decoder),action_id:"decrypt-event".into(),enabled:true});
+            host.ws.detail_tab=1;
             host.set_plugin_enabled("com.wps.event-decrypt",false,cx).unwrap();
-            assert!(host.ws_decrypted.as_ref().unwrap().as_ref().unwrap_err().contains("已禁用"));
-            assert!(host.workspace.requests[0].draft.event_decoder.is_some());
+            assert!(host.ws.decrypted.as_ref().unwrap().as_ref().unwrap_err().contains("已禁用"));
+            assert!(host.workspace.entries[0].request.draft.event_decoder.is_some());
             assert!(websocket_ui::decoder_bindings(&host.enabled_plugin_catalog()).is_empty());
-            assert_eq!(host.plugin_catalog.len(),plugins::catalog().0.len());
+            assert_eq!(host.plugins.catalog.len(),plugins::catalog().0.len());
             host.workspace.storage.connection.execute_batch("CREATE TRIGGER reject_enable BEFORE DELETE ON disabled_plugins BEGIN SELECT RAISE(FAIL,'test failure'); END;").unwrap();
             assert!(host.set_plugin_enabled("com.wps.event-decrypt",true,cx).is_err());
-            assert!(host.disabled_plugins.contains("com.wps.event-decrypt"));
+            assert!(host.plugins.disabled.contains("com.wps.event-decrypt"));
         });
     }
     #[gpui::test]
@@ -2461,7 +2507,7 @@ mod enable_tests {
             )
         });
         host.update(window, |host, cx| {
-            let mut first = host.plugin_catalog[0].clone();
+            let mut first = host.plugins.catalog[0].clone();
             first.origin = Some(gpui_glint::plugins::Origin {
                 source_id: "a".repeat(64),
                 package_sha256: "b".repeat(64),
@@ -2470,14 +2516,16 @@ mod enable_tests {
             next.manifest.version = "2.0.0".into();
             let mut other = first.clone();
             other.origin.as_mut().unwrap().source_id = "c".repeat(64);
-            host.plugin_catalog
+            host.plugins
+                .catalog
                 .extend([first.clone(), next.clone(), other.clone()]);
             host.set_plugin_enabled(&first.identity(), false, cx)
                 .unwrap();
             assert!(!host.plugin_enabled(&first));
             assert!(!host.plugin_enabled(&next));
             assert!(host.plugin_enabled(&other));
-            host.plugin_catalog
+            host.plugins
+                .catalog
                 .retain(|p| p.identity() != first.identity());
             let old_binding = model::BeforeAction {
                 environment_bindings: Default::default(),
@@ -2486,7 +2534,7 @@ mod enable_tests {
                 enabled: true,
             };
             assert!(host.enabled_before_actions(&[old_binding]).is_empty());
-            assert!(host.plugin_enabled(&host.plugin_catalog[0]));
+            assert!(host.plugin_enabled(&host.plugins.catalog[0]));
             let id = host.workspace.storage.create_workspace("Other").unwrap();
             let (store, _) = host.workspace.storage.prepare_workspace(&id).unwrap();
             assert!(
@@ -2506,7 +2554,7 @@ mod enable_tests {
         let (host, window) = cx.add_window_view(|_, cx| {
             let mut host = Workbench::with_store(storage::Store::open(&path).unwrap(), cx);
             host.open_plugin_manager(cx);
-            host.selected_plugin_detail = Some("com.glint.response-headers".into());
+            host.plugins.selected_detail = Some("com.glint.response-headers".into());
             host
         });
         window.update(|window, _| window.refresh());
@@ -2519,7 +2567,8 @@ mod enable_tests {
         assert!(window.debug_bounds("header-template-copy-value").is_some());
         host.update(window, |host, cx| {
             let entry = host
-                .plugin_setting_entries
+                .plugins
+                .setting_entries
                 .borrow()
                 .get(&key)
                 .expect("cached template editor")
@@ -2531,14 +2580,14 @@ mod enable_tests {
         });
         host.update(window, |host, _| {
             assert_eq!(
-                host.plugin_action_settings.get(&key).map(String::as_str),
+                host.plugins.action_settings.get(&key).map(String::as_str),
                 Some("https://example.test/r?next={{header.value}}&t=1")
             );
             // A relative header value becomes openable only because of this template.
             assert!(
                 plugins::header_menu(
-                    &host.plugin_catalog,
-                    &host.plugin_action_settings,
+                    &host.plugins.catalog,
+                    &host.plugins.action_settings,
                     "Location",
                     "/callback",
                     Some(302),
@@ -2560,7 +2609,7 @@ mod enable_tests {
             window.new(|cx| Workbench::with_store(storage::Store::open(&path).unwrap(), cx));
         reopened.update(window, |host, _| {
             assert_eq!(
-                host.plugin_action_settings.get(&key).map(String::as_str),
+                host.plugins.action_settings.get(&key).map(String::as_str),
                 Some("https://example.test/r?next={{header.value}}&t=1")
             );
         });
@@ -2574,7 +2623,7 @@ mod enable_tests {
         let (host, window) = cx.add_window_view(|_, cx| {
             let mut host = Workbench::with_store(storage::Store::open(&path).unwrap(), cx);
             host.open_plugin_manager(cx);
-            host.selected_plugin_detail = Some("com.glint.response-headers".into());
+            host.plugins.selected_detail = Some("com.glint.response-headers".into());
             host
         });
         // Each field is its own editable block, and the default state offers no reset.
@@ -2597,10 +2646,10 @@ mod enable_tests {
             plugins::HEADER_STATUS_PLACEHOLDER
         );
         host.update(window, |host, cx| {
-            let entry = host.plugin_setting_entries.borrow()[&key].entry.clone();
+            let entry = host.plugins.setting_entries.borrow()[&key].entry.clone();
             assert_eq!(entry.read(cx).value(), inserted);
             assert_eq!(
-                host.plugin_action_settings.get(&key).map(String::as_str),
+                host.plugins.action_settings.get(&key).map(String::as_str),
                 Some(inserted.as_str())
             );
         });
@@ -2612,9 +2661,9 @@ mod enable_tests {
         window.simulate_click(reset.center(), gpui::Modifiers::default());
         window.update(|window, _| window.refresh());
         host.update(window, |host, cx| {
-            let entry = host.plugin_setting_entries.borrow()[&key].entry.clone();
+            let entry = host.plugins.setting_entries.borrow()[&key].entry.clone();
             assert_eq!(entry.read(cx).value(), plugins::DEFAULT_HEADER_TEMPLATE);
-            assert!(host.plugin_action_settings.get(&key).is_none());
+            assert!(host.plugins.action_settings.get(&key).is_none());
             assert!(
                 host.workspace
                     .storage
@@ -2637,13 +2686,13 @@ mod enable_tests {
         let (host, window) = cx.add_window_view(|_, cx| {
             let mut host = Workbench::with_store(storage::Store::open(&path).unwrap(), cx);
             host.open_plugin_manager(cx);
-            host.selected_plugin_detail = Some("com.glint.response-headers".into());
+            host.plugins.selected_detail = Some("com.glint.response-headers".into());
             host
         });
         window.update(|window, _| window.refresh());
         // The default list is the plugin's own wildcard.
         host.update(window, |host, cx| {
-            let entry = host.plugin_setting_entries.borrow()[&headers_key]
+            let entry = host.plugins.setting_entries.borrow()[&headers_key]
                 .entry
                 .clone();
             assert_eq!(entry.read(cx).value(), "*");
@@ -2651,7 +2700,7 @@ mod enable_tests {
 
         // Narrowing the list to one header hides the row everywhere else, without a restart.
         host.update(window, |host, cx| {
-            let entry = host.plugin_setting_entries.borrow()[&headers_key]
+            let entry = host.plugins.setting_entries.borrow()[&headers_key]
                 .entry
                 .clone();
             entry.update(cx, |entry, cx| entry.set_value("Location", cx));
@@ -2659,7 +2708,8 @@ mod enable_tests {
         window.update(|window, _| window.refresh());
         host.update(window, |host, _| {
             assert_eq!(
-                host.plugin_action_settings
+                host.plugins
+                    .action_settings
                     .get(&headers_key)
                     .map(String::as_str),
                 Some("location"),
@@ -2667,8 +2717,8 @@ mod enable_tests {
             );
             let actions = |name: &str| {
                 plugins::header_menu(
-                    &host.plugin_catalog,
-                    &host.plugin_action_settings,
+                    &host.plugins.catalog,
+                    &host.plugins.action_settings,
                     name,
                     "https://example.test/cb",
                     Some(302),
@@ -2690,7 +2740,7 @@ mod enable_tests {
 
         // An unusable list is reported in place and hides the row instead of matching anything.
         host.update(window, |host, cx| {
-            let entry = host.plugin_setting_entries.borrow()[&headers_key]
+            let entry = host.plugins.setting_entries.borrow()[&headers_key]
                 .entry
                 .clone();
             entry.update(cx, |entry, cx| entry.set_value("bad/header", cx));
@@ -2698,15 +2748,16 @@ mod enable_tests {
         window.update(|window, _| window.refresh());
         host.update(window, |host, _| {
             assert_eq!(
-                host.plugin_action_settings
+                host.plugins
+                    .action_settings
                     .get(&headers_key)
                     .map(String::as_str),
                 Some("bad/header")
             );
             assert!(
                 plugins::header_menu(
-                    &host.plugin_catalog,
-                    &host.plugin_action_settings,
+                    &host.plugins.catalog,
+                    &host.plugins.action_settings,
                     "location",
                     "https://example.test/cb",
                     Some(302),
@@ -2728,16 +2779,16 @@ mod enable_tests {
         window.simulate_click(reset.center(), gpui::Modifiers::default());
         window.update(|window, _| window.refresh());
         host.update(window, |host, cx| {
-            let entry = host.plugin_setting_entries.borrow()[&headers_key]
+            let entry = host.plugins.setting_entries.borrow()[&headers_key]
                 .entry
                 .clone();
             assert_eq!(entry.read(cx).value(), "*");
-            assert!(host.plugin_action_settings.get(&headers_key).is_none());
-            assert!(host.plugin_action_settings.get(&template_key).is_none());
+            assert!(host.plugins.action_settings.get(&headers_key).is_none());
+            assert!(host.plugins.action_settings.get(&template_key).is_none());
             assert!(
                 plugins::header_menu(
-                    &host.plugin_catalog,
-                    &host.plugin_action_settings,
+                    &host.plugins.catalog,
+                    &host.plugins.action_settings,
                     "X-Anything",
                     "https://example.test/cb",
                     Some(200),

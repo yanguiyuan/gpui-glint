@@ -133,7 +133,7 @@ impl AgentWorkspace {
                 session.messages[index].quick_replies = replies;
                 this.save(cx);
                 if this.history.active == session_id {
-                    scroll_follow::follow_if_at_bottom(&this.scroll);
+                    scroll_follow::follow_if_at_bottom(&this.layout.scroll);
                 }
                 cx.notify();
             });

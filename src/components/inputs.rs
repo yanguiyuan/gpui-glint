@@ -89,7 +89,7 @@ impl InputField {
                     .pl(px(2.))
                     .text_size(px(12.))
                     .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(rgb(theme.color(0x555b59)))
+                    .text_color(rgb(theme.tokens().text_secondary))
                     .child(label),
             );
         }
@@ -104,13 +104,13 @@ impl InputField {
                 .rounded(px(7.))
                 .border_1()
                 .border_color(rgb(if invalid {
-                    theme.color(0xff3b30)
+                    theme.tokens().danger_hover
                 } else if focused {
-                    theme.color(0x087bfa)
+                    theme.tokens().accent
                 } else {
-                    theme.color(0xe1e5e2)
+                    theme.tokens().border_subtle
                 }))
-                .bg(rgb(theme.color(0xfcfdfc)))
+                .bg(rgb(theme.tokens().surface))
                 .shadow_sm()
                 .child(control)
         } else {
@@ -123,18 +123,18 @@ impl InputField {
                 .rounded(px(7.))
                 .border_1()
                 .border_color(rgb(if invalid {
-                    theme.color(0xff3b30)
+                    theme.tokens().danger_hover
                 } else if focused {
-                    theme.color(0x087bfa)
+                    theme.tokens().accent
                 } else {
-                    theme.color(0xe1e5e2)
+                    theme.tokens().border_subtle
                 }))
-                .bg(rgb(theme.color(0xfcfdfc)))
+                .bg(rgb(theme.tokens().surface))
                 .shadow_sm()
                 .text_color(rgb(if self.value.is_some() {
-                    theme.color(0x292d32)
+                    theme.tokens().text
                 } else {
-                    theme.color(0x92979a)
+                    theme.tokens().text_muted
                 }))
                 .child(self.value.unwrap_or(self.placeholder))
         };
@@ -144,9 +144,9 @@ impl InputField {
                 .p(px(3.5))
                 .rounded(px(11.))
                 .bg(rgb(if invalid {
-                    theme.color(0xffe0dc)
+                    theme.tokens().danger_tint_hover
                 } else {
-                    theme.color(0xdcecff)
+                    theme.tokens().accent_tint
                 }))
                 .child(control)
         } else {
@@ -159,7 +159,7 @@ impl InputField {
                 div()
                     .pl(px(2.))
                     .text_size(px(11.5))
-                    .text_color(rgb(theme.color(0xff3b30)))
+                    .text_color(rgb(theme.tokens().danger_hover))
                     .child(error),
             );
         }
@@ -242,14 +242,14 @@ impl SearchInput {
         .rounded(px(7.))
         .border_1()
         .border_color(rgb(if self.focused {
-            theme.color(0x087bfa)
+            theme.tokens().accent
         } else {
-            theme.color(0xe1e5e2)
+            theme.tokens().border_subtle
         }))
-        .bg(rgb(theme.color(0xfcfdfc)))
+        .bg(rgb(theme.tokens().surface))
         .shadow_sm()
         .text_size(px(13.))
-        .text_color(rgb(theme.color(0x92979a)))
+        .text_color(rgb(theme.tokens().text_muted))
         .child(Icon::Search.render(13.).flex_shrink_0());
 
         field = field.child(if let Some(control) = self.control {
@@ -264,7 +264,7 @@ impl SearchInput {
                     .px(px(4.))
                     .rounded(px(4.))
                     .border_1()
-                    .border_color(rgb(theme.color(0xe1e5e2)))
+                    .border_color(rgb(theme.tokens().border_subtle))
                     .text_size(px(10.))
                     .child(shortcut),
             );
@@ -412,8 +412,8 @@ impl SegmentedControl {
             .p(px(2.))
             .rounded(px(8.))
             .border_1()
-            .border_color(rgb(theme.color(0xdfe3df)))
-            .bg(rgb(theme.color(0xe9ece9)));
+            .border_color(rgb(theme.tokens().border_subtle))
+            .bg(rgb(theme.tokens().surface_muted));
         if self.full_width {
             track = track.w_full();
         }
@@ -422,26 +422,26 @@ impl SegmentedControl {
             let selected = index == self.selected;
             let disabled = option.disabled;
             let color = if disabled {
-                theme.color(0xaeb2b6)
+                theme.tokens().text_muted
             } else if selected && self.tinted {
                 0xffffff
             } else if selected {
-                theme.color(0x292d32)
+                theme.tokens().text
             } else {
-                theme.color(0x555b59)
+                theme.tokens().text_secondary
             };
             let background = if disabled {
-                theme.color(0xe9ece9)
+                theme.tokens().surface_muted
             } else if selected && self.tinted {
-                theme.color(0x087bfa)
+                theme.tokens().accent
             } else if selected {
                 if theme.is_dark() {
                     0x5a5a5e
                 } else {
-                    theme.color(0xfcfdfc)
+                    theme.tokens().surface
                 }
             } else {
-                theme.color(0xe9ece9)
+                theme.tokens().surface_muted
             };
 
             let has_tooltip = option.tooltip.is_some() && cx.is_some();
@@ -490,9 +490,9 @@ impl SegmentedControl {
                         .text_size(px(10.5))
                         .font_family("monospace")
                         .text_color(rgb(if selected && self.tinted {
-                            theme.color(0xcfe5ff)
+                            theme.tokens().accent_tint_hover
                         } else {
-                            theme.color(0x92979a)
+                            theme.tokens().text_muted
                         }))
                         .child(count),
                 );
@@ -559,21 +559,21 @@ pub fn checkbox_control_themed(
         .rounded(px(5.))
         .border_1()
         .border_color(rgb(if active {
-            theme.color(0x087bfa)
+            theme.tokens().accent
         } else {
-            theme.color(0xdfe3df)
+            theme.tokens().border_subtle
         }))
         .bg(rgb(if checked {
-            theme.color(0x087bfa)
+            theme.tokens().accent
         } else {
-            theme.color(0xfcfdfc)
+            theme.tokens().surface
         }))
         .text_size(px(11.))
         .font_weight(gpui::FontWeight::BOLD)
         .text_color(rgb(if checked {
             0xffffff
         } else {
-            theme.color(0x555b59)
+            theme.tokens().text_secondary
         }));
     if active {
         control = control.child(mark);
@@ -628,7 +628,7 @@ impl Checkbox {
             .items_center()
             .gap_2()
             .text_size(px(13.5))
-            .text_color(rgb(theme.color(0x555b59)))
+            .text_color(rgb(theme.tokens().text_secondary))
             .child(checkbox_control_themed(
                 self.checked,
                 self.indeterminate,
@@ -695,19 +695,19 @@ impl RadioOption {
                 if theme.is_dark() {
                     0xffffff
                 } else {
-                    theme.color(0x087bfa)
+                    theme.tokens().accent
                 }
             } else {
-                theme.color(0xdfe3df)
+                theme.tokens().border_subtle
             }))
             .bg(rgb(if self.selected {
                 if theme.is_dark() {
                     0xffffff
                 } else {
-                    theme.color(0x087bfa)
+                    theme.tokens().accent
                 }
             } else {
-                theme.color(0xfcfdfc)
+                theme.tokens().surface
             }));
         if self.selected {
             control = control.child(
@@ -724,7 +724,7 @@ impl RadioOption {
             .items_center()
             .gap_2()
             .text_size(px(13.5))
-            .text_color(rgb(theme.color(0x555b59)))
+            .text_color(rgb(theme.tokens().text_secondary))
             .child(control)
             .child(self.label);
         if let Some(on_select) = self.on_select {
@@ -783,7 +783,7 @@ impl Switch {
             .bg(rgb(if self.checked {
                 0x34c759
             } else {
-                theme.color(0xe8ebe8)
+                theme.tokens().surface_muted
             }));
         if self.checked {
             track = track.child(div().flex_1());
@@ -802,7 +802,7 @@ impl Switch {
             .items_center()
             .gap_2()
             .text_size(px(13.5))
-            .text_color(rgb(theme.color(0x555b59)))
+            .text_color(rgb(theme.tokens().text_secondary))
             .child(track)
             .child(self.label);
         if let Some(on_change) = self.on_change {
@@ -909,7 +909,7 @@ impl Render for Slider {
                     .w_full()
                     .h(px(4.))
                     .rounded(px(999.))
-                    .bg(rgb(theme.color(0xe3e7e3))),
+                    .bg(rgb(theme.tokens().border_subtle)),
             )
             .child(
                 div()
@@ -922,7 +922,7 @@ impl Render for Slider {
                     .rounded(px(999.))
                     .bg(rgb(0xffffff))
                     .border_1()
-                    .border_color(rgb(theme.color(0xe8ebe8)))
+                    .border_color(rgb(theme.tokens().surface_muted))
                     .shadow_md()
                     .cursor(gpui::CursorStyle::OpenHand)
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::begin_drag)),
@@ -974,8 +974,8 @@ impl Stepper {
             .items_center()
             .rounded(px(7.))
             .border_1()
-            .border_color(rgb(theme.color(0xe1e5e2)))
-            .bg(rgb(theme.color(0xfcfdfc)))
+            .border_color(rgb(theme.tokens().border_subtle))
+            .bg(rgb(theme.tokens().surface))
             .shadow_sm();
 
         if let Some(on_change) = self.on_change.clone() {
@@ -989,7 +989,7 @@ impl Stepper {
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
-                    .hover(move |style| style.bg(rgb(theme.color(0xf0f3f0))))
+                    .hover(move |style| style.bg(rgb(theme.tokens().surface_hover)))
                     .on_click(move |_: &ClickEvent, window, cx| on_change(next, window, cx))
                     .child("−"),
             );
@@ -1006,7 +1006,7 @@ impl Stepper {
                 .items_center()
                 .justify_center()
                 .border_x_1()
-                .border_color(rgb(theme.color(0xe8ebe8)))
+                .border_color(rgb(theme.tokens().surface_muted))
                 .text_size(px(12.5))
                 .font_family("monospace")
                 .child(self.value.to_string()),
@@ -1023,7 +1023,7 @@ impl Stepper {
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
-                    .hover(move |style| style.bg(rgb(theme.color(0xf0f3f0))))
+                    .hover(move |style| style.bg(rgb(theme.tokens().surface_hover)))
                     .on_click(move |_: &ClickEvent, window, cx| on_change(next, window, cx))
                     .child("+"),
             )
@@ -1083,8 +1083,8 @@ impl TokenInput {
             .gap(px(5.))
             .rounded(px(7.))
             .border_1()
-            .border_color(rgb(theme.color(0xe1e5e2)))
-            .bg(rgb(theme.color(0xfcfdfc)))
+            .border_color(rgb(theme.tokens().border_subtle))
+            .bg(rgb(theme.tokens().surface))
             .shadow_sm();
 
         for (index, tag) in self.tags.into_iter().enumerate() {
@@ -1096,9 +1096,9 @@ impl TokenInput {
                 .items_center()
                 .gap_1()
                 .rounded(px(6.))
-                .bg(rgb(theme.color(0xe3f0ff)))
+                .bg(rgb(theme.tokens().accent_tint))
                 .text_size(px(12.5))
-                .text_color(rgb(theme.color(0x0874e8)))
+                .text_color(rgb(theme.tokens().accent_hover))
                 .child(tag);
             if let Some(on_remove) = self.on_remove.clone() {
                 chip = chip
@@ -1107,14 +1107,18 @@ impl TokenInput {
                         on_remove(index, window, cx);
                     });
             }
-            chip = chip.child(div().text_color(rgb(theme.color(0x6aa9f4))).child("×"));
+            chip = chip.child(
+                div()
+                    .text_color(rgb(theme.tokens().accent_border))
+                    .child("×"),
+            );
             root = root.child(chip);
         }
         root.child(
             div()
                 .flex_1()
                 .text_size(px(13.))
-                .text_color(rgb(theme.color(0x92979a)))
+                .text_color(rgb(theme.tokens().text_muted))
                 .child(self.placeholder),
         )
     }

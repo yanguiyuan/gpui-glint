@@ -62,7 +62,7 @@ fn collection_rename_menu_validates_preserves_requests_defaults_and_reopens(
             host.save_group(cx);
             assert!(host.group_error.is_some());
             assert_eq!(host.workspace.collections[0].collection, "Original");
-            assert_eq!(host.workspace.requests[0].collection, "Original");
+            assert_eq!(host.workspace.entries[0].request.collection, "Original");
         }
         host.group_name
             .update(cx, |entry, cx| entry.set_value("  Renamed  ", cx));
@@ -72,13 +72,13 @@ fn collection_rename_menu_validates_preserves_requests_defaults_and_reopens(
         assert!(host.group_edit.is_none());
         assert!(host.group_error.is_none());
         assert_eq!(host.workspace.collections[0].collection, "Renamed");
-        assert_eq!(host.workspace.requests[0].collection, "Renamed");
-        assert_eq!(host.workspace.requests[1].collection, "Other");
-        assert_eq!(host.workspace.requests[0].group, "Folder");
+        assert_eq!(host.workspace.entries[0].request.collection, "Renamed");
+        assert_eq!(host.workspace.entries[1].request.collection, "Other");
+        assert_eq!(host.workspace.entries[0].request.group, "Folder");
         assert_eq!(host.current_directory, "Folder");
         assert_eq!(host.active, 0);
         assert_eq!(host.snapshot(cx).body, "unsaved body survives");
-        assert!(!host.workspace.requests[0].versions.is_empty());
+        assert!(!host.workspace.entries[0].request.versions.is_empty());
         assert_eq!(
             host.workspace.collections[0].request_defaults("Folder").url,
             "https://example.test/api"

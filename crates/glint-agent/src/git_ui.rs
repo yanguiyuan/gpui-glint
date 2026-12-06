@@ -1047,7 +1047,7 @@ impl AgentWorkspace {
         self.edits_ui.open = false;
         self.git_ui.picker_open = false;
         self.git_ui.open = true;
-        self.right_sidebar_width = self.right_sidebar_width.max(400.);
+        self.layout.right_sidebar_width = self.layout.right_sidebar_width.max(400.);
         self.refresh_git_repository(true, cx);
         self.refresh_git_graph(cx);
         cx.notify();

@@ -106,7 +106,7 @@ impl State {
 }
 impl AgentWorkspace {
     pub fn reload_memories(&mut self, cx: &mut Context<Self>) {
-        match self.memory.settings() {
+        match self.memory_runtime.repository.settings() {
             Ok(settings) => {
                 self.memory_ui.time.update(cx, |entry, cx| {
                     entry.set_value(format!("{:02}:{:02}", settings.hour, settings.minute), cx)
@@ -116,7 +116,8 @@ impl AgentWorkspace {
             Err(error) => self.memory_ui.notice = Some(error),
         }
         match self
-            .memory
+            .memory_runtime
+            .repository
             .list(self.history.active().project.as_deref(), 100)
         {
             Ok(cards) => {
@@ -128,7 +129,8 @@ impl AgentWorkspace {
                     .map(|record| record.card.id)
                 {
                     self.memory_ui.selected = self
-                        .memory
+                        .memory_runtime
+                        .repository
                         .read(id, self.history.active().project.as_deref())
                         .ok();
                     self.memory_ui.confirming = None;
@@ -136,11 +138,15 @@ impl AgentWorkspace {
             }
             Err(error) => self.memory_ui.notice = Some(error),
         }
-        self.memory_ui.last_archive = self.memory.last_archive().unwrap_or_default();
+        self.memory_ui.last_archive = self
+            .memory_runtime
+            .repository
+            .last_archive()
+            .unwrap_or_default();
         cx.notify();
     }
     pub fn tick_memory(&mut self, manual: bool, cx: &mut Context<Self>) {
-        if self.memory_task.is_some() || self.any_run_busy() {
+        if self.memory_runtime.task.is_some() || self.any_run_busy() {
             if manual {
                 self.memory_ui.notice = Some("请等待当前对话或整理任务完成".into());
                 cx.notify();
@@ -149,12 +155,13 @@ impl AgentWorkspace {
         }
         if !manual
             && self
-                .memory_last_probe
+                .memory_runtime
+                .last_probe
                 .is_some_and(|last| last.elapsed() < std::time::Duration::from_secs(60))
         {
             return;
         }
-        self.memory_last_probe = Some(std::time::Instant::now());
+        self.memory_runtime.last_probe = Some(std::time::Instant::now());
         if !self.provider.enabled {
             if manual {
                 self.memory_ui.notice = Some("请先启用供应商，整理使用当前选中的模型".into());
@@ -162,7 +169,7 @@ impl AgentWorkspace {
             }
             return;
         }
-        let repository = self.memory.clone();
+        let repository = self.memory_runtime.repository.clone();
         let config = self.provider.clone();
         let work = cx.background_executor().spawn(async move {
             let Some(run) = repository.claim_archive(chrono::Local::now(), manual)? else {
@@ -171,10 +178,10 @@ impl AgentWorkspace {
             let count = repository.archive(config, run).await?;
             Ok::<_, String>(Some(count))
         });
-        self.memory_task = Some(cx.spawn(async move |weak, cx| {
+        self.memory_runtime.task = Some(cx.spawn(async move |weak, cx| {
             let result = work.await;
             let _ = weak.update(cx, |this, cx| {
-                if let Some(task) = this.memory_task.take() {
+                if let Some(task) = this.memory_runtime.task.take() {
                     task.detach();
                 }
                 match result {
@@ -204,12 +211,12 @@ impl AgentWorkspace {
                 "%H:%M",
             )
             .map_err(|_| "请输入有效时间，例如 23:00")?;
-            let mut settings = self.memory.settings()?;
+            let mut settings = self.memory_runtime.repository.settings()?;
             settings.automatic_recall = self.memory_ui.settings.automatic_recall;
             settings.nightly_enabled = self.memory_ui.settings.nightly_enabled;
             settings.hour = time.hour();
             settings.minute = time.minute();
-            self.memory.save_settings(settings)
+            self.memory_runtime.repository.save_settings(settings)
         })();
         self.memory_ui.notice = Some(match result {
             Ok(()) => "记忆设置已保存".into(),
@@ -219,7 +226,8 @@ impl AgentWorkspace {
     }
     fn select_memory(&mut self, id: Uuid, cx: &mut Context<Self>) {
         match self
-            .memory
+            .memory_runtime
+            .repository
             .read(id, self.history.active().project.as_deref())
         {
             Ok(record) => {
@@ -257,7 +265,7 @@ impl AgentWorkspace {
                             this.memory_ui.settings.automatic_recall = checked;
                             this.save_memory_settings(cx);
                             if !checked {
-                                this.recall_runner.update(cx, |runner, _| runner.cancel_all());
+                                this.memory_runtime.recall_runner.update(cx, |runner, _| runner.cancel_all());
                             }
                         });
                     })
@@ -289,13 +297,13 @@ impl AgentWorkspace {
                     .theme(self.theme)
                     .render()
                     .on_click(cx.listener(|this, _, _, cx| this.save_memory_settings(cx))),
-                Button::new(if self.memory_task.is_some() {
+                Button::new(if self.memory_runtime.task.is_some() {
                     "正在整理…"
                 } else {
                     "立即整理"
                 })
                 .theme(self.theme)
-                .when(self.memory_task.is_some(), |button| button.disabled())
+                .when(self.memory_runtime.task.is_some(), |button| button.disabled())
                 .render()
                 .on_click(cx.listener(|this, _, _, cx| this.tick_memory(true, cx))),
             ))
@@ -564,7 +572,8 @@ impl AgentWorkspace {
                         .render()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let result = this
-                                .memory
+                                .memory_runtime
+                                .repository
                                 .delete(id, this.history.active().project.as_deref());
                             this.memory_ui.confirming = None;
                             match result {

@@ -9,10 +9,10 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         if self.sending.is_some()
-            || self.ws_active
-            || self.show_curl_import
+            || self.ws.active
+            || self.curl.show_import
             || self.directory_settings.is_some()
-            || self.workspace.requests.is_empty()
+            || self.workspace.is_empty()
         {
             return;
         }
@@ -52,7 +52,7 @@ impl Workbench {
                             this.body
                                 .update(cx, |editor, cx| editor.set_content(merged, cx));
                             this.presigned_upload_status = Some(presigned_upload::UploadStatus {
-                                request_id: this.workspace.requests[this.active].id.clone(),
+                                request_id: this.workspace.entries[this.active].request.id.clone(),
                                 title: entry.title.clone(),
                                 file_name: meta.file_name.clone(),
                                 file_size: meta.file_size,
@@ -114,16 +114,16 @@ impl Workbench {
             editor.update(cx, |editor, cx| editor.send(cx));
             return;
         }
-        if self.show_curl_import {
+        if self.curl.show_import {
             return;
         }
         if self.directory_settings.is_some() {
             return;
         }
-        if self.workspace.requests.is_empty() {
+        if self.workspace.is_empty() {
             return;
         }
-        if self.ws_active {
+        if self.ws.active {
             self.disconnect_websocket(cx);
             return;
         }
@@ -141,7 +141,7 @@ impl Workbench {
             self.connect_websocket(cx);
             return;
         }
-        self.workspace.sent_curls[self.active] = None;
+        self.workspace.entries[self.active].sent_curl = None;
         let mut draft = self.snapshot(cx);
         if let Err(error) = self.resolve_request_auth(&mut draft) {
             self.error = Some(error);
@@ -152,13 +152,13 @@ impl Workbench {
             .workspace
             .collections
             .iter()
-            .find(|c| c.collection == self.workspace.requests[self.active].collection)
+            .find(|c| c.collection == self.workspace.entries[self.active].request.collection)
             .map(|c| c.id.clone())
             .unwrap_or_default();
         let environment_index = self.selected_environment(cx);
         let environment_name = self.environment_name(environment_index).to_owned();
         self.trace_started = Some(Instant::now());
-        self.workspace.traces[self.active].clear();
+        self.workspace.entries[self.active].traces.clear();
         self.push_trace(
             format!("准备 {} 请求 · {}", draft.method, environment_name),
             cx,
@@ -174,7 +174,10 @@ impl Workbench {
         let proxy = self.effective_proxy(environment_index);
         let variables = self.active_environment_values(cx);
         let refresh = if draft.triggers.iter().any(|r| r.enabled) {
-            let collection = self.workspace.requests[self.active].collection.clone();
+            let collection = self.workspace.entries[self.active]
+                .request
+                .collection
+                .clone();
             let local = self
                 .workspace
                 .collections
@@ -185,10 +188,9 @@ impl Workbench {
                 .unwrap_or_default();
             let requests = self
                 .trigger_requests
-                .as_deref()
-                .unwrap_or(&self.workspace.requests)
-                .iter()
-                .cloned()
+                .clone()
+                .unwrap_or_else(|| self.workspace.requests_vec())
+                .into_iter()
                 .map(|mut request| {
                     request.draft.plugins = self.enabled_before_actions(&request.draft.plugins);
                     request
@@ -200,9 +202,11 @@ impl Workbench {
                 collection,
                 local,
                 files: variables.clone(),
-                global: self.workspace.environment_inputs[environment_index].clone(),
+                global: self.workspace.environments[environment_index]
+                    .variables
+                    .clone(),
                 proxy: proxy.clone(),
-                catalog: self.plugin_catalog.clone(),
+                catalog: self.plugins.catalog.clone(),
                 completed: vec![],
             })
         } else {
@@ -217,7 +221,7 @@ impl Workbench {
                 .and_then(|request| {
                     plugins::validate_variables(
                         &self.enabled_before_actions(&draft.plugins),
-                        &self.plugin_catalog,
+                        &self.plugins.catalog,
                         &variables,
                     )?;
                     Ok(request)
@@ -233,7 +237,7 @@ impl Workbench {
                     return;
                 }
             };
-            self.workspace.sent_requests[self.active] = Some(request.preview.clone());
+            self.workspace.entries[self.active].sent_request = Some(request.preview.clone());
             self.sync_request_preview(cx);
             Some(request)
         };
@@ -260,16 +264,16 @@ impl Workbench {
             },
             cx,
         );
-        self.workspace.requests[self.active].draft = draft.clone();
+        self.workspace.entries[self.active].request.draft = draft.clone();
         self.notice = "正在发送 HTTP 请求".into();
         let index = self.active;
-        let request_id = self.workspace.requests[index].id.clone();
+        let request_id = self.workspace.entries[index].request.id.clone();
         let skip_tls_verification = draft.skip_tls_verification;
         let upload_proxy = proxy.clone();
         let started = Instant::now();
         let plugin_ids = self.enabled_before_actions(&draft.plugins);
-        let plugin_catalog = self.plugin_catalog.clone();
-        let plugin_settings = self.plugin_action_settings.clone();
+        let plugin_catalog = self.plugins.catalog.clone();
+        let plugin_settings = self.plugins.action_settings.clone();
         let plugin_variables = variables.clone();
         let refresh_draft = draft.clone();
         let refresh_request_id = request_id.clone();
@@ -335,7 +339,7 @@ impl Workbench {
                                 }
                                 let mut variables = this.environment_values(
                                     environment_index,
-                                    Some(&this.workspace.requests[this.active].collection),
+                                    Some(&this.workspace.entries[this.active].request.collection),
                                 );
                                 // Keep file bytes and metadata consistent with the prerequisite requests.
                                 variables.share_files_from(&plugin_variables);
@@ -385,8 +389,9 @@ impl Workbench {
                         this.with_request_executor(&request_id, cx, |this, cx| {
                             let index = this.active;
                             this.push_trace("发送 HTTP 请求，等待服务器响应", cx);
-                            this.workspace.sent_requests[index] = Some(request.preview.clone());
-                            this.workspace.sent_curls[index] = request.to_curl().ok();
+                            this.workspace.entries[index].sent_request =
+                                Some(request.preview.clone());
+                            this.workspace.entries[index].sent_curl = request.to_curl().ok();
                             if this.active == index {
                                 this.sync_request_preview(cx);
                             }
@@ -470,14 +475,14 @@ impl Workbench {
                             exchange: Some(model::Exchange {
                                 websocket_connected: false,
                                 websocket_events: vec![],
-                                curl: this.workspace.sent_curls[index].clone(),
+                                curl: this.workspace.entries[index].sent_curl.clone(),
                                 response: result.as_ref().ok().cloned().or_else(|| {
                                     this.response_data
                                         .clone()
                                         .filter(HttpResponse::is_event_stream)
                                 }),
                                 error: result.as_ref().err().cloned(),
-                                preview: this.workspace.sent_requests[index].clone(),
+                                preview: this.workspace.entries[index].sent_request.clone(),
                                 traces: vec![],
                             }),
                         },
@@ -492,7 +497,7 @@ impl Workbench {
                                 },
                                 cx,
                             );
-                            this.workspace.responses[index] = Some(response.clone());
+                            this.workspace.entries[index].response = Some(response.clone());
                             this.status = Some(response.status);
                             this.response_json = response.json.clone();
                             this.response_data = Some(response.clone());
@@ -593,7 +598,7 @@ impl Workbench {
                             }
                         }
                         Err(error) => {
-                            let environment = this.workspace.requests[index].history[0]
+                            let environment = this.workspace.entries[index].request.history[0]
                                 .environment_name
                                 .clone()
                                 .unwrap_or_default();
@@ -615,7 +620,7 @@ impl Workbench {
                                 .as_ref()
                                 .is_some_and(HttpResponse::is_event_stream)
                             {
-                                this.workspace.responses[index] = None;
+                                this.workspace.entries[index].response = None;
                                 this.response_data = None;
                                 this.response_json = None;
                                 this.status = None;
@@ -624,11 +629,12 @@ impl Workbench {
                             this.notice = "请求失败".into();
                         }
                     }
-                    this.workspace.requests[index].history[0]
+                    let traces = this.workspace.entries[index].traces.clone();
+                    this.workspace.entries[index].request.history[0]
                         .exchange
                         .as_mut()
                         .unwrap()
-                        .traces = this.workspace.traces[index].clone();
+                        .traces = traces;
                     if next_upload.is_none() {
                         this.trace_started = None;
                         this.sending = None;
@@ -761,12 +767,14 @@ impl Workbench {
                                     });
                             }
                         }
-                        if let Some(exchange) = this.workspace.requests[index]
+                        let traces = this.workspace.entries[index].traces.clone();
+                        if let Some(exchange) = this.workspace.entries[index]
+                            .request
                             .history
                             .first_mut()
                             .and_then(|record| record.exchange.as_mut())
                         {
-                            exchange.traces = this.workspace.traces[index].clone();
+                            exchange.traces = traces;
                         }
                         this.trace_started = None;
                         this.sending = None;
@@ -799,7 +807,7 @@ impl Workbench {
 
     pub(super) fn push_trace(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
         self.workspace.storage_dirty = true;
-        self.workspace.traces[self.active].push(TraceEntry {
+        self.workspace.entries[self.active].traces.push(TraceEntry {
             elapsed_ms: self
                 .trace_started
                 .map(|start| start.elapsed().as_millis())
@@ -819,7 +827,7 @@ impl Workbench {
             .response_data
             .as_ref()
             .is_some_and(HttpResponse::is_event_stream);
-        self.workspace.responses[index] = Some(response.clone());
+        self.workspace.entries[index].response = Some(response.clone());
         self.status = Some(response.status);
         self.response_json = None;
         self.response_data = Some(response);

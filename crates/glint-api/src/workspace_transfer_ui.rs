@@ -32,10 +32,10 @@ mod tests {
             host.group_name.update(cx, |e, cx| e.set_value("beta", cx));
             host.save_group(cx);
             host.add_variable(cx);
-            host.variable_rows[1][0]
+            host.variables.rows[1][0]
                 .name
                 .update(cx, |e, cx| e.set_value("secret", cx));
-            host.variable_rows[1][0]
+            host.variables.rows[1][0]
                 .value
                 .update(cx, |e, cx| e.set_value("unsaved environment value", cx));
             host.body
@@ -47,14 +47,15 @@ mod tests {
         assert!(window.debug_bounds("workspace-transfer-dialog").is_some());
         host.read_with(window, |host, _| {
             assert_eq!(
-                host.workspace_transfer.as_ref().unwrap().selected,
+                host.workspaces.transfer.as_ref().unwrap().selected,
                 Contents::all()
             )
         });
         click(window, "transfer-select-all");
         host.read_with(window, |host, _| {
             assert!(
-                host.workspace_transfer
+                host.workspaces
+                    .transfer
                     .as_ref()
                     .unwrap()
                     .selected
@@ -87,7 +88,7 @@ mod tests {
             assert!(window.debug_bounds("workspace-transfer-dialog").is_some());
             host.read_with(window, |host, _| {
                 assert!(
-                    host.workspace_transfer.as_ref().unwrap().mode
+                    host.workspaces.transfer.as_ref().unwrap().mode
                         == if query.starts_with("导出") {
                             Mode::Export
                         } else {
@@ -104,11 +105,12 @@ mod tests {
             host.update(cx, |host, cx| {
                 host.set_workspace_import(file, loaded, cx);
                 // Test that replacing a live workspace is rejected without creating one.
-                host.ws_active = true;
+                host.ws.active = true;
                 host.import_workspace_archive(window, cx);
                 assert_eq!(host.workspace.storage.workspaces().unwrap().len(), 1);
                 assert!(
-                    host.workspace_transfer
+                    host.workspaces
+                        .transfer
                         .as_ref()
                         .unwrap()
                         .error
@@ -116,9 +118,9 @@ mod tests {
                         .unwrap()
                         .contains("先结束")
                 );
-                host.ws_active = false;
+                host.ws.active = false;
                 assert_ne!(
-                    host.workspace_transfer_name.read(cx).value(),
+                    host.workspaces.transfer_name.read(cx).value(),
                     host.workspace_label()
                 );
             })
@@ -126,7 +128,8 @@ mod tests {
         click(window, "transfer-section-Requests");
         host.read_with(window, |host, _| {
             let selected = host
-                .workspace_transfer
+                .workspaces
+                .transfer
                 .as_ref()
                 .unwrap()
                 .selected
@@ -137,10 +140,10 @@ mod tests {
         click(window, "submit-workspace-transfer");
         host.read_with(window, |host, cx| {
             assert_ne!(host.workspace.storage.workspace_id, "default");
-            assert!(host.workspace_transfer.is_none());
+            assert!(host.workspaces.transfer.is_none());
             assert_eq!(host.snapshot(cx).body, "unsaved migration body");
             assert_eq!(
-                host.workspace.environment_inputs[1].variables[0].value,
+                host.workspace.environments[1].variables.variables[0].value,
                 "unsaved environment value"
             );
         });
@@ -181,23 +184,24 @@ impl Workbench {
         window.focus(&self.focus, cx);
     }
     pub(super) fn prepare_workspace_transfer(&mut self, mode: Mode, cx: &mut Context<Self>) {
-        if self.request_binding.is_some() || self.workspace_transfer_task.is_some() {
+        if self.request_binding.is_some() || self.workspaces.transfer_task.is_some() {
             return;
         }
-        self.show_workspaces = false;
-        self.workspace_transfer = Some(TransferDialog {
+        self.workspaces.show = false;
+        self.workspaces.transfer = Some(TransferDialog {
             mode,
             selected: Contents::all(),
             archive: None,
             path: None,
             error: None,
         });
-        self.workspace_transfer_name
+        self.workspaces
+            .transfer_name
             .update(cx, |entry, cx| entry.set_value("", cx));
         cx.notify();
     }
     fn transfer_error(&mut self, error: String, cx: &mut Context<Self>) {
-        if let Some(dialog) = &mut self.workspace_transfer {
+        if let Some(dialog) = &mut self.workspaces.transfer {
             dialog.error = Some(error);
         }
         cx.notify();
@@ -236,7 +240,7 @@ impl Workbench {
         Archive::new(self.workspace_label(), &data, selected, calls)
     }
     fn choose_workspace_archive(&mut self, cx: &mut Context<Self>) {
-        if self.workspace_transfer_task.is_some() {
+        if self.workspaces.transfer_task.is_some() {
             return;
         }
         let picker = cx.prompt_for_paths(gpui::PathPromptOptions {
@@ -245,10 +249,10 @@ impl Workbench {
             multiple: false,
             prompt: Some("选择 Glint API 工作区迁移文件".into()),
         });
-        if let Some(dialog) = &mut self.workspace_transfer {
+        if let Some(dialog) = &mut self.workspaces.transfer {
             dialog.error = None;
         }
-        self.workspace_transfer_task = Some(cx.spawn(async move |this, cx| {
+        self.workspaces.transfer_task = Some(cx.spawn(async move |this, cx| {
             let result = async {
                 let paths = picker
                     .await
@@ -266,12 +270,12 @@ impl Workbench {
             }
             .await;
             let _ = this.update(cx, |this, cx| {
-                this.workspace_transfer_task = None;
+                this.workspaces.transfer_task = None;
                 match result {
                     Ok(Some((path, archive))) => this.set_workspace_import(path, archive, cx),
                     Ok(None) => {}
                     Err(error) => {
-                        if let Some(dialog) = &mut this.workspace_transfer {
+                        if let Some(dialog) = &mut this.workspaces.transfer {
                             dialog.archive = None;
                             dialog.path = None;
                         }
@@ -308,9 +312,10 @@ impl Workbench {
             name = format!("{base}（导入 {suffix}）");
             suffix += 1;
         }
-        self.workspace_transfer_name
+        self.workspaces
+            .transfer_name
             .update(cx, |entry, cx| entry.set_value(name, cx));
-        if let Some(dialog) = &mut self.workspace_transfer {
+        if let Some(dialog) = &mut self.workspaces.transfer {
             dialog.selected = archive.contents.clone();
             dialog.archive = Some(Arc::new(archive));
             dialog.path = Some(path);
@@ -318,10 +323,10 @@ impl Workbench {
         }
     }
     fn export_workspace_archive(&mut self, cx: &mut Context<Self>) {
-        if self.workspace_transfer_task.is_some() {
+        if self.workspaces.transfer_task.is_some() {
             return;
         }
-        let Some(dialog) = &self.workspace_transfer else {
+        let Some(dialog) = &self.workspaces.transfer else {
             return;
         };
         let archive = match self.workspace_archive(dialog.selected.clone(), cx) {
@@ -351,10 +356,10 @@ impl Workbench {
             .map(PathBuf::from)
             .unwrap_or_default();
         let picker = cx.prompt_for_new_path(&directory, Some(&filename));
-        if let Some(dialog) = &mut self.workspace_transfer {
+        if let Some(dialog) = &mut self.workspaces.transfer {
             dialog.error = None;
         }
-        self.workspace_transfer_task = Some(cx.spawn(async move |this, cx| {
+        self.workspaces.transfer_task = Some(cx.spawn(async move |this, cx| {
             let result = async {
                 let path = picker
                     .await
@@ -371,10 +376,10 @@ impl Workbench {
             }
             .await;
             let _ = this.update(cx, |this, cx| {
-                this.workspace_transfer_task = None;
+                this.workspaces.transfer_task = None;
                 match result {
                     Ok(Some(path)) => {
-                        this.workspace_transfer = None;
+                        this.workspaces.transfer = None;
                         this.notice =
                             format!("工作区已导出至 {}", gpui_glint::paths::display_path(&path));
                         this.toasts.update(cx, |host, cx| {
@@ -390,10 +395,10 @@ impl Workbench {
         cx.notify();
     }
     pub(super) fn import_workspace_archive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.workspace_transfer_task.is_some() {
+        if self.workspaces.transfer_task.is_some() {
             return;
         }
-        let Some(dialog) = &self.workspace_transfer else {
+        let Some(dialog) = &self.workspaces.transfer else {
             return;
         };
         let Some(archive) = dialog.archive.clone() else {
@@ -401,13 +406,13 @@ impl Workbench {
             return;
         };
         let selected = dialog.selected.clone();
-        let name = self.workspace_transfer_name.read(cx).value().to_owned();
+        let name = self.workspaces.transfer_name.read(cx).value().to_owned();
         let result = (|| {
             // Validate before saving/switching; import is one SQLite transaction.
             let mut chosen = archive.selected(&selected)?;
             if selected.has(Section::Preferences) {
-                if self.update_state.busy()
-                    || matches!(self.update_state, update_ui::UpdateState::Ready { .. })
+                if self.update.state.busy()
+                    || matches!(self.update.state, update_ui::UpdateState::Ready { .. })
                 {
                     return Err(
                         "请先完成或取消应用更新，再导入工作区设置；也可取消勾选工作区设置".into(),
@@ -457,9 +462,9 @@ impl Workbench {
         &self,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
-        let dialog = self.workspace_transfer.as_ref()?;
+        let dialog = self.workspaces.transfer.as_ref()?;
         let importing = dialog.mode == Mode::Import;
-        let busy = self.workspace_transfer_task.is_some();
+        let busy = self.workspaces.transfer_task.is_some();
         let available = dialog
             .archive
             .as_ref()
@@ -514,7 +519,7 @@ impl Workbench {
                 form = form
                     .child(div().text_size(px(11.)).child(archive.summary()))
                     .child(div().child("新工作区名称"))
-                    .child(self.workspace_transfer_name.clone());
+                    .child(self.workspaces.transfer_name.clone());
             }
         }
         let mut options = div()
@@ -535,7 +540,7 @@ impl Workbench {
             if enabled {
                 checkbox = checkbox.on_change(move |checked, _, cx| {
                     let _ = owner.update(cx, |this, cx| {
-                        if let Some(dialog) = &mut this.workspace_transfer {
+                        if let Some(dialog) = &mut this.workspaces.transfer {
                             dialog.selected.set(section, checked);
                             dialog.error = None;
                         }
@@ -573,7 +578,7 @@ impl Workbench {
             .child(Button::new(if all { "取消全选" } else { "全选" }).kind(ButtonKind::Plain).size(ButtonSize::Mini).theme(self.theme).render()
                 .debug_selector(|| "transfer-select-all".into())
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    if this.workspace_transfer_task.is_none() && let Some(dialog) = &mut this.workspace_transfer {
+                    if this.workspaces.transfer_task.is_none() && let Some(dialog) = &mut this.workspaces.transfer {
                         dialog.selected = if all { Contents::default() } else { available.clone() }; cx.notify();
                     }
                 }))))
@@ -598,8 +603,8 @@ impl Workbench {
                         .render()
                         .debug_selector(|| "cancel-workspace-transfer".into())
                         .on_click(cx.listener(|this, _, window, cx| {
-                            if this.workspace_transfer_task.is_none() {
-                                this.workspace_transfer = None;
+                            if this.workspaces.transfer_task.is_none() {
+                                this.workspaces.transfer = None;
                                 window.focus(&this.focus, cx);
                                 cx.notify();
                             }
@@ -636,13 +641,13 @@ impl Workbench {
                 .priority(130)
                 .dismissible(!busy)
                 .focus_handles(if importing && dialog.archive.is_some() {
-                    vec![self.workspace_transfer_name.read(cx).focus_handle(cx)]
+                    vec![self.workspaces.transfer_name.read(cx).focus_handle(cx)]
                 } else {
                     vec![]
                 })
                 .on_close(cx.listener(|this, _, window, cx| {
-                    if this.workspace_transfer_task.is_none() {
-                        this.workspace_transfer = None;
+                    if this.workspaces.transfer_task.is_none() {
+                        this.workspaces.transfer = None;
                         window.focus(&this.focus, cx);
                         cx.notify();
                     }

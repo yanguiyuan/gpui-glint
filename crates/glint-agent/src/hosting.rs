@@ -76,7 +76,7 @@ impl AgentWorkspace {
                 window.focus(&self.focus, cx);
             }
             Page::Calendar => {
-                self.show_auxiliary_sidebar = true;
+                self.layout.show_auxiliary_sidebar = true;
                 self.refresh_calendar(cx);
                 window.focus(&self.focus, cx);
             }

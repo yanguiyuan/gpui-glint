@@ -213,7 +213,7 @@ impl AgentWorkspace {
                             this.save(cx);
                             this.sync_context_usage(cx);
                             if this.history.active == id {
-                                scroll_follow::follow_if_at_bottom(&this.scroll);
+                                scroll_follow::follow_if_at_bottom(&this.layout.scroll);
                             }
                         }
                         Err(error) if this.history.active == id => {
@@ -225,7 +225,7 @@ impl AgentWorkspace {
                 });
             }),
         ));
-        scroll_follow::follow_if_at_bottom(&self.scroll);
+        scroll_follow::follow_if_at_bottom(&self.layout.scroll);
         self.sync_composer_run(cx);
         cx.notify();
     }

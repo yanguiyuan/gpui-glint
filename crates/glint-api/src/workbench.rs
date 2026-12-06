@@ -38,22 +38,8 @@ pub struct Workbench {
     pub(super) version_tag_edit: Option<(usize, String)>,
     pub(super) version_tag_input: Entity<TextEntry>,
     pub(super) toasts: Entity<ToastHost>,
-    pub(super) update_state: update_ui::UpdateState,
-    pub(super) update_task: Option<Task<()>>,
-    pub(super) show_update_details: bool,
-    pub(super) update_error: Option<String>,
-    pub(super) update_source_url: Entity<TextEntry>,
-    pub(super) update_source_key: Entity<TextEntry>,
-    pub(super) show_update_source_settings: bool,
-    pub(super) workspace_list: Vec<storage::WorkspaceInfo>,
-    pub(super) show_workspaces: bool,
-    pub(super) workspace_name_input: Entity<TextEntry>,
-    pub(super) workspace_edit: Option<String>,
-    pub(super) workspace_delete: Option<String>,
-    pub(super) workspace_error: Option<String>,
-    pub(super) workspace_transfer: Option<workspace_transfer_ui::TransferDialog>,
-    pub(super) workspace_transfer_task: Option<Task<()>>,
-    pub(super) workspace_transfer_name: Entity<TextEntry>,
+    pub(super) update: update_ui::State,
+    pub(super) workspaces: workspace_ui::State,
     pub(super) autosave_task: Option<Task<()>>,
     pub(super) focus: FocusHandle,
     pub(super) theme: ThemePreset,
@@ -85,67 +71,16 @@ pub struct Workbench {
     /// 标签页右键菜单：(请求下标, 鼠标位置)
     pub(super) tab_menu: Option<(usize, gpui::Point<gpui::Pixels>)>,
     pub(super) config: usize,
-    pub(super) plugin_catalog: Vec<gpui_glint::plugins::Plugin>,
-    pub(super) plugin_environment_settings: super::plugin_ui::EnvironmentSettingsCache,
-    /// Header action overrides keyed by `identity::action`, plus their cached detail-page editors.
-    pub(super) plugin_action_settings: plugins::HeaderActionSettings,
-    pub(super) plugin_setting_entries: super::plugin_ui::PluginSettingCache,
-    pub(super) disabled_plugins: HashSet<String>,
-    pub(super) approved_agent_plugins: HashSet<String>,
-    pub(super) plugin_errors: Vec<String>,
-    pub(super) registry_name: Entity<TextEntry>,
-    pub(super) registry_url: Entity<TextEntry>,
-    pub(super) registry_key: Entity<TextEntry>,
-    pub(super) registry_filter: Entity<TextEntry>,
-    pub(super) registry_sources: Vec<glint_plugin_registry::Source>,
-    pub(super) registry_releases: Vec<(
-        glint_plugin_registry::Source,
-        glint_plugin_registry::Release,
-    )>,
-    pub(super) registry_task: Option<Task<()>>,
-    pub(super) registry_message: Option<String>,
-    pub(super) show_registry_dialog: bool,
-    pub(super) registry_adding_source: bool,
+    pub(super) plugins: plugin_ui::State,
+    pub(super) registry: registry_ui::State,
     pub(super) response_tab: usize,
-    pub(super) curl_input: Entity<CodeCard>,
-    pub(super) show_curl_import: bool,
-    pub(super) curl_import_needs_focus: bool,
-    pub(super) curl_error: Option<String>,
+    pub(super) curl: curl_ui::State,
     pub(super) request_preview: Entity<CodeCard>,
     pub(super) trace_started: Option<Instant>,
     pub(super) activity: usize,
     pub(super) show_activity: bool,
-
-    pub(super) plugin_manager_tab: usize,
-    pub(super) selected_plugin_detail: Option<String>,
-    pub(super) host_plugin_detail: bool,
-    pub(super) editing_environment: usize,
-    pub(super) editing_variable_collection: Option<String>,
-    pub(super) revealed_variables: HashSet<(usize, u64)>,
-    pub(super) variable_delete: Option<(usize, u64)>,
-    pub(super) variable_search: Entity<TextEntry>,
-    pub(super) file_variable_name: Entity<TextEntry>,
-    pub(super) pending_file_variable: Option<String>,
-    pub(super) file_variable_table: Entity<DataTable>,
-    pub(super) variable_error: Option<String>,
-    pub(super) variable_rows: Vec<Vec<VariableInput>>,
-    pub(super) proxy_inputs: Vec<ProxyBindingInput>,
-    pub(super) profile_inputs: Vec<ProxyInput>,
-    pub(super) profile_names: Vec<Entity<TextEntry>>,
-    pub(super) editing_proxy: usize,
-
-    pub(super) proxy_tab: usize,
-    pub(super) proxy_settings_scroll: gpui::ScrollHandle,
-    pub(super) proxy_services: std::collections::HashMap<String, proxy_service::RunningProxy>,
-    pub(super) proxy_captures:
-        std::collections::HashMap<String, std::sync::Arc<proxy_service::CaptureStore>>,
-    pub(super) proxy_capture_panel: Entity<proxy_capture_ui::CapturePanel>,
-    pub(super) proxy_app_menu: bool,
-    pub(super) proxy_browsers: Vec<proxy_service::browser::Browser>,
-    pub(super) proxy_certificate_status: String,
-    pub(super) proxy_certificate_task: Option<Task<()>>,
-    pub(super) variable_table: Entity<DataTable>,
-    pub(super) next_variable_row: u64,
+    pub(super) variables: environment_ui::State,
+    pub(super) proxy: proxy_ui::State,
     pub(super) history_filter: usize,
     pub(super) selected_history: Option<(usize, usize)>,
     pub(super) history_delete: Option<(usize, usize)>,
@@ -216,48 +151,9 @@ pub struct Workbench {
         ),
     >,
 
-    pub(super) mcp_history_search: Entity<TextEntry>,
-    pub(super) mcp_history_filter: usize,
-    pub(super) mcp_history_rows: Vec<mcp_history::Summary>,
-    pub(super) mcp_history_total: usize,
-    pub(super) mcp_history_has_more: bool,
-    pub(super) mcp_history_before: Option<i64>,
-    pub(super) mcp_history_pages: Vec<Option<i64>>,
-    pub(super) mcp_history_selected: Option<mcp_history::Record>,
-    pub(super) mcp_history_detail: Entity<CodeCard>,
-    pub(super) mcp_history_tab: usize,
-    pub(super) mcp_history_error: Option<String>,
-    pub(super) mcp_server: Option<mcp::Server>,
-    pub(super) mcp_task: Option<Task<()>>,
-    pub(super) mcp_error: Option<String>,
-    pub(super) ws_background:
-        std::collections::HashMap<String, background_tasks_ui::WsSessionState>,
-    pub(super) ws_background_update: bool,
-    pub(super) show_background_tasks: bool,
-    pub(super) host_background_tasks: bool,
-    pub(super) background_task_inbox:
-        std::cell::RefCell<gpui_glint::components::BackgroundTaskInbox>,
-    pub(super) ws_environment: Option<environment::EnvironmentValues>,
-    pub(super) ws_sequence: u64,
-    pub(super) ws_history: Option<(String, String, Instant)>,
-    pub(super) ws_commands: Option<async_channel::Sender<websocket::Command>>,
-    pub(super) ws_connected: bool,
-    pub(super) ws_active: bool,
-    pub(super) ws_log: std::collections::VecDeque<websocket_ui::WsMessage>,
-    pub(super) ws_scroll: gpui::ScrollHandle,
-    pub(super) ws_detail_scroll: gpui::ScrollHandle,
-    pub(super) ws_selected: Option<u64>,
-    pub(super) ws_follow: bool,
-    pub(super) ws_follow_latest: bool,
-    pub(super) ws_raw: bool,
-    pub(super) ws_detail_tab: usize,
-    pub(super) ws_menu: Option<websocket_ui::WsMenu>,
-    pub(super) ws_decoder_select: Entity<Select>,
-    pub(super) ws_format_select: Entity<Select>,
-    pub(super) ws_decrypted: Option<Result<String, String>>,
-    pub(super) ws_decode_task: Option<Task<()>>,
-    pub(super) ws_decode_generation: u64,
-    pub(super) ws_output: Entity<CodeCard>,
+    pub(super) mcp_history: mcp_history_ui::State,
+    pub(super) background_tasks: background_tasks_ui::State,
+    pub(super) ws: websocket_ui::State,
     pub(super) sending: Option<Task<()>>,
     pub(super) presigned_upload_status: Option<presigned_upload::UploadStatus>,
     /// Request-local enable/disable override for `request.presigned-upload` plugins:
@@ -284,8 +180,8 @@ impl Workbench {
         this.start_mcp(cx);
         let report = updater::take_report();
         if let Some(report) = report {
-            this.show_update_details = true;
-            this.update_state = if report.success && report.version == updater::VERSION {
+            this.update.show_details = true;
+            this.update.state = if report.success && report.version == updater::VERSION {
                 update_ui::UpdateState::Current
             } else {
                 update_ui::UpdateState::Failed(if report.success {
@@ -323,29 +219,13 @@ impl Workbench {
     ) -> Self {
         let migrated_proxies = data.migrate_proxies();
         let workspace_list = storage.workspaces().expect("无法读取工作区列表");
-        let update_source = data.update_source;
-        let update_source_url = Self::entry(
-            update_source.as_ref().map(|s| s.url.as_str()).unwrap_or(""),
-            "留空使用默认 GitHub 源",
-            cx,
-        );
-        let update_source_key = Self::entry(
-            update_source
-                .as_ref()
-                .map(|s| s.public_key.as_str())
-                .unwrap_or(""),
-            "分发服务的可信公钥",
-            cx,
-        );
+        let update = update_ui::State::new(data.update_source.as_ref(), cx);
         let selected_environment = data.selected_environment;
-        let requests = data.requests;
-        let collections = data.collections;
-        let environment_names = data.environments;
-        let environment_inputs = data.variables;
-        let environment_count = environment_names.len();
+        let environment_count = data.environments.len();
         let group_name = Self::entry("", "名称", cx);
         let request_name = Self::entry("", "请求名称", cx);
-        let initial = requests
+        let initial = data
+            .requests
             .first()
             .map(|r| r.draft.clone())
             .unwrap_or_default();
@@ -387,7 +267,7 @@ impl Workbench {
         });
         let environment = cx.new(|cx| {
             Select::new(
-                environment_names
+                data.environments
                     .iter()
                     .enumerate()
                     .map(|(i, label)| SelectOption::new(i.to_string(), label.clone())),
@@ -410,18 +290,17 @@ impl Workbench {
                 .viewport()
         });
         let commands = cx.new(|cx| {
-            CommandPalette::with_placeholder(Self::command_items(&requests), "搜索命令或请求…", cx)
+            CommandPalette::with_placeholder(
+                Self::command_items(&data.requests),
+                "搜索命令或请求…",
+                cx,
+            )
         });
-        let file_variable_name = Self::entry("", "文件变量名（默认 upload）", cx);
-        let variable_search = Self::entry("", "搜索变量名称…", cx);
+        let (variables, variable_subs) = environment_ui::State::new(environment_count, cx);
         let response_search = Self::entry("", "搜索响应体…", cx);
-        let mut subscriptions = vec![];
+        let mut subscriptions = variable_subs;
         subscriptions.push(cx.observe(&response_search, |this: &mut Self, _, cx| {
             this.sync_response_search(false, cx);
-        }));
-        subscriptions.push(cx.observe(&variable_search, |this: &mut Self, _, cx| {
-            this.sync_variable_table(cx);
-            cx.notify();
         }));
         subscriptions.push(cx.observe(&filter, |this, _, cx| {
             this.sync_groups(cx);
@@ -634,60 +513,13 @@ impl Workbench {
                 },
             ));
         }
-        let variable_table = cx.new(|cx| {
-            DataTable::new(
-                cx,
-                [
-                    TableColumn::new("变量名称", 180.).flexible(),
-                    TableColumn::new("变量值", 240.).flexible(),
-                    // Compact cells reserve 8px on each side, plus a gap to row actions.
-                    TableColumn::new("类型", 106.),
-                    TableColumn::new("过期时间", 170.),
-                    TableColumn::new("", 76.),
-                ],
-                [],
-            )
-            .document()
-            .compact()
-            .empty_row("暂无环境变量。")
-            .add_row("添加一行")
-        });
-        subscriptions.push(cx.subscribe(
-            &variable_table,
-            |this: &mut Self, _, event: &TableEvent, cx| {
-                if let TableEvent::AddRow = event {
-                    this.add_variable(cx);
-                }
-            },
-        ));
-        let file_variable_table = cx.new(|cx| {
-            DataTable::new(
-                cx,
-                [
-                    TableColumn::new("变量名称", 135.).flexible(),
-                    TableColumn::new("文件路径", 240.).flexible(),
-                    TableColumn::new("字节数", 90.),
-                    TableColumn::new("SHA-256", 200.).flexible(),
-                    TableColumn::new("", 68.),
-                ],
-                [],
-            )
-            .document()
-            .compact()
-            .empty_row("暂无文件变量。")
-            .add_row("添加一行")
-        });
-        subscriptions.push(cx.subscribe(
-            &file_variable_table,
-            |this: &mut Self, _, event: &TableEvent, cx| {
-                if let TableEvent::AddRow = event {
-                    this.add_file_variable(cx);
-                }
-            },
-        ));
-        let tabs = if requests.is_empty() { vec![] } else { vec![0] };
-        let traces = data.traces;
-        let current_versions = requests
+        let tabs = if data.requests.is_empty() {
+            vec![]
+        } else {
+            vec![0]
+        };
+        let current_versions = data
+            .requests
             .iter()
             .map(|request| {
                 let fingerprint = request_fingerprint::Fingerprint::new(&request.draft);
@@ -698,122 +530,30 @@ impl Workbench {
                     .unwrap_or(0)
             })
             .collect();
-        let sent_requests = data.previews;
-        let (plugin_catalog, plugin_errors) = plugins::catalog();
-        let plugin_action_settings = storage.plugin_settings().expect("无法读取插件动作配置");
-        let disabled_plugins = storage.disabled_plugins().expect("无法读取插件启用状态");
-        let approved_agent_plugins = storage
-            .approved_agent_plugins()
-            .expect("无法读取 Agent 插件授权");
-        let available_plugins = plugin_catalog
+        let workspace =
+            crate::workspace_service::ApiWorkspace::from_stored(storage, data, None, true);
+        let plugins = plugin_ui::State::load(&workspace.storage);
+        let available_plugins = plugins
+            .catalog
             .iter()
-            .filter(|p| !disabled_plugins.contains(&p.family_identity()))
+            .filter(|p| !plugins.disabled.contains(&p.family_identity()))
             .cloned()
             .collect::<Vec<_>>();
-        let ws_format_select = cx.new(|cx| {
-            Select::new(
-                [
-                    SelectOption::new("pretty", "格式化"),
-                    SelectOption::new("raw", "原文"),
-                ],
-                cx,
-            )
-            .selected("pretty")
-            .width(90.)
-        });
-        subscriptions.push(cx.subscribe(
-            &ws_format_select,
-            |this: &mut Self, select, event: &SelectEvent, cx| {
-                let SelectEvent::Changed(value) = event;
-                this.ws_raw = value.as_ref() == "raw";
-                this.capture_draft(cx);
-                select.update(cx, |select, cx| {
-                    select.set_selected(Some(value.clone()), cx)
-                });
-                this.ws_sync_detail(cx);
-                cx.notify();
-            },
-        ));
-        let ws_decoder_select = cx.new(|cx| {
-            Select::new(websocket_ui::decoder_options(&available_plugins), cx)
-                .selected("")
-                .width(210.)
-        });
-        subscriptions.push(cx.subscribe(
-            &ws_decoder_select,
-            |this: &mut Self, select, event: &SelectEvent, cx| {
-                let SelectEvent::Changed(value) = event;
-                let binding = if value.is_empty() {
-                    None
-                } else {
-                    let Some((_, binding, _)) =
-                        websocket_ui::decoder_bindings(&this.enabled_plugin_catalog())
-                            .into_iter()
-                            .find(|(v, _, _)| v == value.as_ref())
-                    else {
-                        return;
-                    };
-                    Some(binding)
-                };
-                if let Some(request) = this.workspace.requests.get_mut(this.active) {
-                    request.draft.event_decoder = binding;
-                }
-                select.update(cx, |select, cx| {
-                    select.set_selected(Some(value.clone()), cx)
-                });
-                this.workspace.storage_dirty = true;
-                this.ws_invalidate_titles();
-                this.ws_select_sync(cx);
-                cx.notify();
-            },
-        ));
-        let registry_name = Self::entry("", "源名称，如 company", cx);
-        let registry_url = Self::entry("", "https://plugins.example.com", cx);
-        let registry_key = Self::entry("", "服务公钥（Base64，需从可信渠道确认）", cx);
-        let registry_filter = Self::entry("", "筛选远程插件：名称、ID、源或版本", cx);
-        subscriptions.push(cx.observe(&registry_filter, |_, _, cx| cx.notify()));
-        let registry_sources = plugins::registry_store()
-            .and_then(|store| store.sources())
-            .unwrap_or_default();
-        let proxy_certificate_status = proxy_listener_ui::certificate_status(&storage);
+        let (ws, ws_subs) = websocket_ui::State::new(&available_plugins, cx);
+        subscriptions.extend(ws_subs);
+        let (registry, registry_sub) = registry_ui::State::new(cx);
+        subscriptions.push(registry_sub);
+        let proxy = proxy_ui::State::new(&workspace.storage, cx);
         let mut this = Self {
-            workspace: crate::workspace_service::ApiWorkspace {
-                storage: storage,
-                storage_error: None,
-                storage_dirty: true,
-                requests: requests,
-                collections: collections,
-                environment_names: environment_names,
-                environment_inputs: environment_inputs,
-                proxies: data.proxies,
-                responses: data.responses,
-                traces: traces,
-                sent_requests: sent_requests,
-                sent_curls: data.curls,
-                update_source: update_source,
-            },
+            workspace,
             request_editors: Default::default(),
             request_binding: None,
             toasts: cx.new(|_| ToastHost::new()),
             host_shell: None,
             host_plugin_panel: None,
             page: crate::Page::Requests,
-            update_state: update_ui::UpdateState::Idle,
-            update_task: None,
-            show_update_details: false,
-            update_error: None,
-            update_source_url,
-            update_source_key,
-            show_update_source_settings: false,
-            workspace_list,
-            show_workspaces: false,
-            workspace_name_input: Self::entry("", "工作区名称", cx),
-            workspace_edit: None,
-            workspace_delete: None,
-            workspace_error: None,
-            workspace_transfer: None,
-            workspace_transfer_task: None,
-            workspace_transfer_name: Self::entry("", "导入后的工作区名称", cx),
+            update,
+            workspaces: workspace_ui::State::new(workspace_list, cx),
             autosave_task: None,
             focus: cx.focus_handle(),
             theme: ThemePreset::Moonstone,
@@ -856,62 +596,16 @@ impl Workbench {
             tabs,
             tab_menu: None,
             config: 0,
-            plugin_catalog,
-            plugin_environment_settings: Default::default(),
-            plugin_action_settings,
-            plugin_setting_entries: Default::default(),
-            disabled_plugins,
-            approved_agent_plugins,
-            plugin_errors,
-            registry_name,
-            registry_url,
-            registry_key,
-            registry_filter,
-            registry_sources,
-            registry_releases: vec![],
-            registry_task: None,
-            registry_message: None,
-            show_registry_dialog: false,
-            registry_adding_source: false,
+            plugins,
+            registry,
             response_tab: 0,
-            curl_input: cx.new(|cx| CodeCard::new(cx, "bash", "").show_header(false)),
-            show_curl_import: false,
-            curl_import_needs_focus: false,
-            curl_error: None,
+            curl: curl_ui::State::new(cx),
             request_preview,
             trace_started: None,
             activity: 0,
             show_activity: false,
-
-            plugin_manager_tab: 0,
-            selected_plugin_detail: None,
-            host_plugin_detail: false,
-            editing_variable_collection: None,
-            editing_environment: 0,
-            revealed_variables: HashSet::new(),
-            variable_delete: None,
-            variable_search,
-            file_variable_name,
-            pending_file_variable: None,
-            file_variable_table,
-            variable_error: None,
-            variable_rows: vec![vec![]; environment_count],
-            proxy_inputs: vec![],
-            profile_inputs: vec![],
-            profile_names: vec![],
-            editing_proxy: 0,
-
-            proxy_tab: 0,
-            proxy_settings_scroll: gpui::ScrollHandle::new(),
-            proxy_services: Default::default(),
-            proxy_captures: Default::default(),
-            proxy_capture_panel: cx.new(proxy_capture_ui::CapturePanel::new),
-            proxy_app_menu: false,
-            proxy_browsers: proxy_service::browser::discover(),
-            proxy_certificate_status,
-            proxy_certificate_task: None,
-            variable_table,
-            next_variable_row: 0,
+            variables,
+            proxy,
             history_filter: 0,
             selected_history: None,
             history_delete: None,
@@ -974,57 +668,9 @@ impl Workbench {
             #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
             html_windows: HashMap::new(),
 
-            mcp_history_search: Self::entry("", "搜索工具、客户端或错误…", cx),
-            mcp_history_filter: 0,
-            mcp_history_rows: vec![],
-            mcp_history_total: 0,
-            mcp_history_has_more: false,
-            mcp_history_before: None,
-            mcp_history_pages: vec![],
-            mcp_history_selected: None,
-            mcp_history_detail: cx.new(|cx| {
-                CodeCard::new(cx, "json", "")
-                    .read_only(true)
-                    .show_header(false)
-                    .viewport()
-            }),
-            mcp_history_tab: 0,
-            mcp_history_error: None,
-            mcp_server: None,
-            mcp_task: None,
-            mcp_error: None,
-            ws_background: Default::default(),
-            ws_background_update: false,
-            show_background_tasks: false,
-            host_background_tasks: false,
-            background_task_inbox: Default::default(),
-            ws_environment: None,
-            ws_sequence: 0,
-            ws_history: None,
-            ws_commands: None,
-            ws_connected: false,
-            ws_active: false,
-            ws_log: Default::default(),
-            ws_scroll: gpui::ScrollHandle::new(),
-            ws_detail_scroll: gpui::ScrollHandle::new(),
-            ws_selected: None,
-            ws_follow: true,
-            ws_follow_latest: true,
-            ws_raw: false,
-            ws_detail_tab: 0,
-            ws_menu: None,
-            ws_decoder_select,
-            ws_format_select,
-            ws_decrypted: None,
-            ws_decode_task: None,
-            ws_decode_generation: 0,
-            ws_output: cx.new(|cx| {
-                CodeCard::new(cx, "text", "")
-                    .read_only(true)
-                    .show_header(false)
-                    .prose(true)
-                    .viewport()
-            }),
+            mcp_history: mcp_history_ui::State::new(cx),
+            background_tasks: Default::default(),
+            ws,
             sending: None,
             presigned_upload_status: None,
             presigned_upload_overrides: HashMap::new(),
@@ -1035,12 +681,12 @@ impl Workbench {
         };
         let mut history_query = String::new();
         this.subscriptions.push(
-            cx.observe(&this.mcp_history_search, move |this, entry, cx| {
+            cx.observe(&this.mcp_history.search, move |this, entry, cx| {
                 let query = entry.read(cx).value().to_owned();
                 if query != history_query {
                     history_query = query;
-                    this.mcp_history_before = None;
-                    this.mcp_history_pages.clear();
+                    this.mcp_history.before = None;
+                    this.mcp_history.pages.clear();
                     this.reload_mcp_history(cx);
                 }
             }),

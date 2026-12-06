@@ -3,15 +3,18 @@
 use super::*;
 
 impl Workbench {
-    pub(super) fn command_items(requests: &[Request]) -> Vec<CommandItem> {
-        requests
-            .iter()
-            .enumerate()
-            .map(|(i, r)| {
-                CommandItem::new(i.to_string(), r.name.clone())
-                    .group("请求")
-                    .keywords(format!("{} {}", r.draft.method, r.draft.url))
-                    .icon(Icon::ApiDoc)
+    pub(super) fn command_items<R: crate::model::RequestSlice + ?Sized>(
+        requests: &R,
+    ) -> Vec<CommandItem> {
+        (0..requests.requests_len())
+            .filter_map(|i| {
+                let r = requests.request_at(i)?;
+                Some(
+                    CommandItem::new(i.to_string(), r.name.clone())
+                        .group("请求")
+                        .keywords(format!("{} {}", r.draft.method, r.draft.url))
+                        .icon(Icon::ApiDoc),
+                )
             })
             .chain([
                 CommandItem::new("import-curl", "从 cURL 导入请求")
@@ -46,7 +49,7 @@ impl Workbench {
     }
 
     pub(super) fn sync_commands(&mut self, cx: &mut Context<Self>) {
-        let items = Self::command_items(&self.workspace.requests)
+        let items = Self::command_items(&self.workspace.entries)
             .into_iter()
             .filter(|item| {
                 self.request_binding.is_none()

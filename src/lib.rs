@@ -17,9 +17,11 @@ mod apple;
 pub mod code_font;
 pub mod components;
 pub mod desktop;
+pub mod locale;
 pub mod paths;
 pub mod syntax;
 pub mod theme;
+pub use locale::{GlintLocale, UiLabels};
 
 /// Application-independent plugin contracts and optional JavaScript runtime.
 #[cfg(feature = "plugins")]

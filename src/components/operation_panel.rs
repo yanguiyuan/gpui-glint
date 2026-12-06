@@ -23,21 +23,15 @@ pub enum StatusTone {
 }
 
 impl StatusTone {
-    const fn token(self) -> u32 {
-        match self {
-            Self::Neutral => 0,
-            Self::Accent => 0x007aff,
-            Self::Success => 0x24864c,
-            Self::Warning => 0xb37716,
-            Self::Danger => 0xd9342b,
-        }
-    }
-
     /// Resolve this tone against a theme preset.
     pub fn color(self, theme: ThemePreset) -> u32 {
+        let tokens = theme.tokens();
         match self {
-            Self::Neutral => theme.palette().text_muted,
-            tone => theme.color(tone.token()),
+            Self::Neutral => tokens.text_muted,
+            Self::Accent => tokens.accent,
+            Self::Success => tokens.success,
+            Self::Warning => tokens.warning,
+            Self::Danger => tokens.danger,
         }
     }
 }

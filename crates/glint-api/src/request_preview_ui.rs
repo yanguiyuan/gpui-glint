@@ -28,7 +28,8 @@ impl Workbench {
         if let Some(editor) = self.shared_request_editor(index) {
             return editor.read(cx).request_window_snapshot(0, cx);
         }
-        let request = self.workspace.requests.get(index)?;
+        let record = self.workspace.record(index)?;
+        let request = &record.request;
         let active = index == self.active;
         let mut draft = if active {
             self.snapshot(cx)
@@ -45,9 +46,12 @@ impl Workbench {
         }
         let events = (draft.method == "WS").then(|| {
             let log = if active {
-                Some(&self.ws_log)
+                Some(&self.ws.log)
             } else {
-                self.ws_background.get(&request.id).map(|state| &state.log)
+                self.background_tasks
+                    .ws_background
+                    .get(&request.id)
+                    .map(|state| &state.log)
             };
             log.map(|log| {
                 log.iter()
@@ -64,14 +68,15 @@ impl Workbench {
             response: if active {
                 self.response_data.clone()
             } else {
-                self.workspace.responses.get(index).cloned().flatten()
+                record.response.clone()
             },
-            sent_request: self.workspace.sent_requests.get(index).cloned().flatten(),
+            sent_request: record.sent_request.clone(),
             events,
             error: if active {
                 self.error.clone()
             } else {
-                self.ws_background
+                self.background_tasks
+                    .ws_background
                     .get(&request.id)
                     .and_then(|state| state.error.clone())
             },
@@ -532,7 +537,8 @@ mod tests {
             host.environment.update(cx, |environment, cx| {
                 environment.set_selected(Some("1".into()), cx)
             });
-            host.workspace.environment_inputs[1]
+            host.workspace.environments[1]
+                .variables
                 .save(None, "openapi_baseurl", "https://global.test", false)
                 .unwrap();
             for (collection, url) in [("A", "https://a.test"), ("B", "https://b.test")] {
@@ -541,9 +547,9 @@ mod tests {
                     .save(None, "openapi_baseurl", url, false)
                     .unwrap();
             }
-            host.workspace.requests[0].draft.url =
+            host.workspace.entries[0].request.draft.url =
                 "{{openapi_baseurl}}/v7/recent_chats/tags".into();
-            host.workspace.requests[0].draft.params =
+            host.workspace.entries[0].request.draft.params =
                 vec![Pair::new("next", "{{openapi_baseurl}}/next", "")];
             host
         });
@@ -619,8 +625,8 @@ mod tests {
             host.save_group(cx);
             host.add_request(cx);
             host.add_request(cx);
-            host.workspace.requests[0].name = "First".into();
-            host.workspace.requests[0].draft.url = "https://example.com/first".into();
+            host.workspace.entries[0].request.name = "First".into();
+            host.workspace.entries[0].request.draft.url = "https://example.com/first".into();
             let draft = Draft {
                 url: "https://example.com/unsaved".into(),
                 body: "unsaved body".into(),
@@ -710,7 +716,7 @@ mod tests {
             host.body
                 .update(cx, |body, cx| body.set_content("changed", cx));
             host.response_data = None;
-            host.workspace.requests[active].draft.body = "changed stored draft".into();
+            host.workspace.entries[active].request.draft.body = "changed stored draft".into();
         });
         current
             .update(window, |preview, child_window, cx| {

@@ -1,6 +1,14 @@
 use super::*;
 use crate::go_definition::ProcessState;
-use gpui_glint::components::{BackgroundTask, BackgroundTaskState as State, BackgroundTasksMenu};
+use gpui_glint::components::{BackgroundTask, BackgroundTaskState, BackgroundTasksMenu};
+
+#[derive(Default)]
+pub struct State {
+    pub show: bool,
+    pub host: bool,
+    pub inbox: std::cell::RefCell<gpui_glint::components::BackgroundTaskInbox>,
+    pub refresh: Option<Task<()>>,
+}
 
 const GO_TASK_PREFIX: &str = "language-server:go:";
 const RUST_TASK_PREFIX: &str = "language-server:rust:";
@@ -49,7 +57,12 @@ mod tests {
         let detail = loop {
             window.run_until_parked();
             let current = task(window);
-            assert_eq!(current.state, State::Running, "{}", current.detail);
+            assert_eq!(
+                current.state,
+                BackgroundTaskState::Running,
+                "{}",
+                current.detail
+            );
             if current.detail.starts_with("PID ") {
                 break current.detail;
             }
@@ -114,7 +127,7 @@ mod tests {
             assert_eq!(agent.history.active, id);
             assert!(agent.history.sessions.iter().any(|s| s.draft == "当前草稿"));
             assert!(agent.session_busy(id));
-            assert!(!agent.show_background_tasks);
+            assert!(!agent.background_tasks.show);
         });
         agent.update(window, |agent, cx| {
             agent.run_mut(id).pending.take();
@@ -137,7 +150,7 @@ mod tests {
                     .find(|t| t.id == format!("session:{id}"))
                     .unwrap()
                     .state,
-                State::Completed
+                BackgroundTaskState::Completed
             );
         });
         let trigger = window.debug_bounds("background-tasks-trigger").unwrap();
@@ -161,7 +174,7 @@ mod tests {
 
 impl AgentWorkspace {
     pub(super) fn start_background_tasks_refresh(&mut self, cx: &mut Context<Self>) {
-        self.background_tasks_refresh = Some(cx.spawn(async move |this, cx| {
+        self.background_tasks.refresh = Some(cx.spawn(async move |this, cx| {
             let mut previous = Vec::new();
             loop {
                 cx.background_executor()
@@ -186,12 +199,13 @@ impl AgentWorkspace {
         }));
     }
     pub fn set_host_background_tasks(&mut self, hosted: bool) {
-        self.host_background_tasks = hosted;
+        self.background_tasks.host = hosted;
     }
     pub(super) fn notify_finished_background_tasks(&mut self, cx: &mut Context<Self>) {
         self.background_tasks(cx);
         let finished = self
-            .background_task_inbox
+            .background_tasks
+            .inbox
             .borrow_mut()
             .drain_finished_notifications();
         if finished.is_empty() {
@@ -200,19 +214,19 @@ impl AgentWorkspace {
         self.git_ui.toasts.update(cx, |toasts, cx| {
             for task in finished {
                 let (title, kind) = match task.state {
-                    State::Completed | State::Finished => (
+                    BackgroundTaskState::Completed | BackgroundTaskState::Finished => (
                         format!("后台任务已完成：{}", task.label),
                         gpui_glint::components::ToastKind::Success,
                     ),
-                    State::Failed => (
+                    BackgroundTaskState::Failed => (
                         format!("后台任务失败：{}", task.label),
                         gpui_glint::components::ToastKind::Error,
                     ),
-                    State::Cancelled => (
+                    BackgroundTaskState::Cancelled => (
                         format!("后台任务已停止：{}", task.label),
                         gpui_glint::components::ToastKind::Info,
                     ),
-                    State::Running => continue,
+                    BackgroundTaskState::Running => continue,
                 };
                 let description = if task.detail.is_empty() {
                     task.group
@@ -270,7 +284,7 @@ impl AgentWorkspace {
                 }),
         );
         tasks.extend(
-            command_runner::background_commands(&self.memory.anchor)
+            command_runner::background_commands(&self.memory_runtime.repository.anchor)
                 .into_iter()
                 .map(|run| BackgroundTask {
                     id: run
@@ -301,10 +315,10 @@ impl AgentWorkspace {
                 continue;
             };
             let (state, status) = match process {
-                ProcessState::Starting => (State::Running, "启动中".into()),
-                ProcessState::Running(pid) => (State::Running, format!("PID {pid}")),
-                ProcessState::Failed(error) => (State::Failed, error),
-                ProcessState::Finished => (State::Finished, "进程已退出".into()),
+                ProcessState::Starting => (BackgroundTaskState::Running, "启动中".into()),
+                ProcessState::Running(pid) => (BackgroundTaskState::Running, format!("PID {pid}")),
+                ProcessState::Failed(error) => (BackgroundTaskState::Failed, error),
+                ProcessState::Finished => (BackgroundTaskState::Finished, "进程已退出".into()),
             };
             tasks.push(BackgroundTask {
                 id: format!("{prefix}{}", root.to_string_lossy()),
@@ -315,11 +329,12 @@ impl AgentWorkspace {
                 state,
             });
         }
-        self.background_task_inbox
+        self.background_tasks
+            .inbox
             .borrow_mut()
             .update(tasks, |task| self.background_task_outcome(&task.id, cx))
     }
-    fn background_task_outcome(&self, id: &str, cx: &App) -> State {
+    fn background_task_outcome(&self, id: &str, cx: &App) -> BackgroundTaskState {
         if let Some(id) = id
             .strip_prefix("session:")
             .and_then(|s| Uuid::parse_str(s).ok())
@@ -332,17 +347,17 @@ impl AgentWorkspace {
                 .and_then(|s| s.messages.last())
                 .map(|message| {
                     if message.role == Role::Agent {
-                        State::Completed
+                        BackgroundTaskState::Completed
                     } else if message.role == Role::Notice && message.text.starts_with("请求失败")
                     {
-                        State::Failed
+                        BackgroundTaskState::Failed
                     } else if message.role == Role::Notice && message.text.contains("已停止") {
-                        State::Cancelled
+                        BackgroundTaskState::Cancelled
                     } else {
-                        State::Finished
+                        BackgroundTaskState::Finished
                     }
                 })
-                .unwrap_or(State::Finished);
+                .unwrap_or(BackgroundTaskState::Finished);
         }
         if let Some(root) = id.strip_prefix("action:") {
             return self.project_action_task_outcome(std::path::Path::new(root), cx);
@@ -355,9 +370,12 @@ impl AgentWorkspace {
             .and_then(|s| s.rsplit(':').next())
             .and_then(|s| Uuid::parse_str(s).ok())
         {
-            return command_runner::background_command_outcome(&self.memory.anchor, id);
+            return command_runner::background_command_outcome(
+                &self.memory_runtime.repository.anchor,
+                id,
+            );
         }
-        State::Finished
+        BackgroundTaskState::Finished
     }
     fn focus_background_project(&mut self, root: &std::path::Path, cx: &mut Context<Self>) {
         if self.history.active().project.as_deref() == Some(root) {
@@ -391,11 +409,11 @@ impl AgentWorkspace {
         let go_root = id
             .strip_prefix(GO_TASK_PREFIX)
             .or_else(|| id.strip_prefix(RUST_TASK_PREFIX));
-        if self.host_background_tasks && go_root.is_none() {
+        if self.background_tasks.host && go_root.is_none() {
             self.navigate(crate::Page::Chat, window, cx);
         }
         let mut opened = false;
-        self.show_background_tasks = false;
+        self.background_tasks.show = false;
         if let Some(root) = go_root {
             self.focus_go_server_project(PathBuf::from(root), window, cx);
             opened = true;
@@ -438,7 +456,8 @@ impl AgentWorkspace {
                 if let Ok(session) = Uuid::parse_str(session) {
                     if self.history.sessions.iter().any(|s| s.id == session) {
                         self.switch(session, cx);
-                        self.background_task_inbox
+                        self.background_tasks
+                            .inbox
                             .borrow_mut()
                             .acknowledge(&format!("command:{id}"));
                         cx.notify();
@@ -446,9 +465,10 @@ impl AgentWorkspace {
                     }
                 }
             }
-            if let Some(run) = command_runner::background_commands(&self.memory.anchor)
-                .into_iter()
-                .find(|run| run.id.to_string() == id)
+            if let Some(run) =
+                command_runner::background_commands(&self.memory_runtime.repository.anchor)
+                    .into_iter()
+                    .find(|run| run.id.to_string() == id)
             {
                 if let Some(id) = run
                     .session
@@ -463,7 +483,7 @@ impl AgentWorkspace {
             }
         }
         if opened {
-            self.background_task_inbox.borrow_mut().acknowledge(id);
+            self.background_tasks.inbox.borrow_mut().acknowledge(id);
         }
         cx.notify();
         opened
@@ -473,13 +493,13 @@ impl AgentWorkspace {
         let toggle = owner.clone();
         BackgroundTasksMenu::new(self.background_tasks(cx))
             .theme(self.theme)
-            .open(self.show_background_tasks)
+            .open(self.background_tasks.show)
             .on_select(move |id, window, cx| {
                 let _ = owner.update(cx, |this, cx| this.focus_background_task(id, window, cx));
             })
             .on_open_change(move |open, _, cx| {
                 let _ = toggle.update(cx, |this, cx| {
-                    this.show_background_tasks = open;
+                    this.background_tasks.show = open;
                     cx.notify();
                 });
             })

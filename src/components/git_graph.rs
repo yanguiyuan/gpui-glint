@@ -491,19 +491,19 @@ impl GitGraph {
         let p = self.theme.palette();
         let (background, foreground, border) = match kind {
             RefKind::Head => (
-                self.theme.color(0xdcecff),
-                self.theme.color(0x087bfa),
-                self.theme.color(0xdcecff),
+                self.theme.tokens().accent_tint,
+                self.theme.tokens().accent,
+                self.theme.tokens().accent_tint,
             ),
             RefKind::Local => (
-                self.theme.color(0xf0f2ee),
-                self.theme.color(0x4e5451),
-                self.theme.color(0xdfe4df),
+                self.theme.tokens().surface_hover,
+                self.theme.tokens().text_secondary,
+                self.theme.tokens().border_subtle,
             ),
             RefKind::Remote => (p.surface, p.text_muted, p.border),
             RefKind::Tag => (
-                self.theme.color(0xf3f5f8),
-                self.theme.color(0xb37716),
+                self.theme.tokens().surface_hover,
+                self.theme.tokens().warning,
                 p.border,
             ),
         };
@@ -554,17 +554,17 @@ impl GitGraph {
             .rounded(px(6.))
             .border_1()
             .border_color(rgb(if active {
-                self.theme.color(0x087bfa)
+                self.theme.tokens().accent
             } else {
                 p.border
             }))
             .bg(rgb(if active {
-                self.theme.color(0xdcecff)
+                self.theme.tokens().accent_tint
             } else {
                 p.surface
             }))
             .text_color(rgb(if active {
-                self.theme.color(0x087bfa)
+                self.theme.tokens().accent
             } else {
                 p.text_muted
             }))
@@ -747,12 +747,12 @@ impl GitGraph {
                 .child(format!("{} 个改动文件", details.files.len()))
                 .child(
                     div()
-                        .text_color(rgb(self.theme.color(0x24864c)))
+                        .text_color(rgb(self.theme.tokens().success))
                         .child(format!("+{additions}")),
                 )
                 .child(
                     div()
-                        .text_color(rgb(self.theme.color(0xd9342b)))
+                        .text_color(rgb(self.theme.tokens().danger))
                         .child(format!("−{deletions}")),
                 ),
         );
@@ -802,7 +802,7 @@ impl GitGraph {
                         d.child(
                             div()
                                 .text_size(px(10.))
-                                .text_color(rgb(self.theme.color(0x24864c)))
+                                .text_color(rgb(self.theme.tokens().success))
                                 .child(format!("+{count}")),
                         )
                     })
@@ -810,7 +810,7 @@ impl GitGraph {
                         d.child(
                             div()
                                 .text_size(px(10.))
-                                .text_color(rgb(self.theme.color(0xd9342b)))
+                                .text_color(rgb(self.theme.tokens().danger))
                                 .child(format!("−{count}")),
                         )
                     })
@@ -948,13 +948,13 @@ impl GitGraph {
                     .justify_center()
                     .rounded(px(5.))
                     .text_color(rgb(if copied {
-                        self.theme.color(0x087bfa)
+                        self.theme.tokens().accent
                     } else {
                         p.text_muted
                     }))
                     .hover(|s| s.bg(rgb(p.border)))
                     .child(Icon::Copy.render(12.).text_color(rgb(if copied {
-                        self.theme.color(0x087bfa)
+                        self.theme.tokens().accent
                     } else {
                         p.text_muted
                     })))
@@ -1036,12 +1036,12 @@ impl Render for GitGraph {
                     .p_2()
                     .rounded(px(8.))
                     .border_1()
-                    .border_color(rgb(self.theme.color(0xffdeda)))
-                    .bg(rgb(self.theme.color(0xffe9e7)))
+                    .border_color(rgb(self.theme.tokens().danger_tint_hover))
+                    .bg(rgb(self.theme.tokens().danger_tint))
                     .child(
                         div()
                             .text_size(px(11.5))
-                            .text_color(rgb(self.theme.color(0xd9342b)))
+                            .text_color(rgb(self.theme.tokens().danger))
                             .child(error.clone()),
                     )
                     .child(self.refresh_button(cx)),

@@ -68,7 +68,7 @@ pub use workbench::Workbench;
 use workbench::{GroupEdit, PairInput, TabCloseMode, TraceEntry};
 
 use environment::EnvironmentVariables;
-use environment_ui::{ProxyBindingInput, VariableInput};
+use environment_ui::ProxyBindingInput;
 use gpui::{
     App, AppContext, Bounds, ClipboardItem, Context, Entity, FocusHandle, Focusable, FontWeight,
     KeyBinding, Subscription, Task, TitlebarOptions, Window, WindowBounds, WindowOptions, div, img,
@@ -88,7 +88,6 @@ use gpui_glint::{
 };
 use http::{HttpResponse, PreparedRequest};
 use model::{BodyFormat, Draft, Pair, Record, Request, RequestGroups};
-use proxy_ui::ProxyInput;
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 

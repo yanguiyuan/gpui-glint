@@ -1,5 +1,7 @@
 //! Source highlighting shared by file previews, fenced blocks and diffs.
-use super::{TokenKind, tokens};
+use super::TokenKind;
+#[cfg(any(feature = "markdown", test))]
+use super::tokens;
 use std::{collections::BTreeMap, ops::Range};
 
 pub(super) fn ignore_file(source: &str) -> Vec<(Range<usize>, TokenKind)> {
@@ -39,6 +41,16 @@ pub(super) fn ignore_file(source: &str) -> Vec<(Range<usize>, TokenKind)> {
     tokens
 }
 
+#[cfg(not(feature = "markdown"))]
+pub(super) fn markdown(source: &str) -> Vec<(Range<usize>, TokenKind)> {
+    if source.is_empty() {
+        Vec::new()
+    } else {
+        vec![(0..source.len(), TokenKind::Plain)]
+    }
+}
+
+#[cfg(feature = "markdown")]
 pub(super) fn markdown(source: &str) -> Vec<(Range<usize>, TokenKind)> {
     use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
     let mut spans = Vec::new();
@@ -1253,14 +1265,17 @@ mod tests {
         ] {
             check(source, &makefile(source));
         }
-        let markdown = "```make\nall:\n\techo $@\n```\n";
-        let ranges = tokens(markdown, "md");
-        let start = markdown.find("$@").unwrap();
-        assert!(
-            ranges
-                .iter()
-                .any(|(r, k)| r.contains(&start) && *k == TokenKind::Type)
-        );
+        #[cfg(feature = "markdown")]
+        {
+            let markdown = "```make\nall:\n\techo $@\n```\n";
+            let ranges = tokens(markdown, "md");
+            let start = markdown.find("$@").unwrap();
+            assert!(
+                ranges
+                    .iter()
+                    .any(|(r, k)| r.contains(&start) && *k == TokenKind::Type)
+            );
+        }
     }
 
     #[test]
@@ -1477,17 +1492,21 @@ mod tests {
                 "missing {part}"
             );
         }
-        let markdown = "```ts\ninterface User { name: string; }\n```\n";
-        let ranges = tokens(markdown, "md");
-        check(markdown, &ranges);
-        let at = markdown.find("string").unwrap();
-        assert!(
-            ranges
-                .iter()
-                .any(|(r, k)| r.contains(&at) && *k == TokenKind::Type)
-        );
+        #[cfg(feature = "markdown")]
+        {
+            let markdown = "```ts\ninterface User { name: string; }\n```\n";
+            let ranges = tokens(markdown, "md");
+            check(markdown, &ranges);
+            let at = markdown.find("string").unwrap();
+            assert!(
+                ranges
+                    .iter()
+                    .any(|(r, k)| r.contains(&at) && *k == TokenKind::Type)
+            );
+        }
     }
 
+    #[cfg(feature = "markdown")]
     #[test]
     fn markdown_preserves_source_and_highlights_fenced_toml() {
         let source = "# 中文标题\n\n**强调** 和 `代码` [链接](https://example.com)\n\n```toml\nname = \"中文\" # note\n```\n";

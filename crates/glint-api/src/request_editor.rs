@@ -32,7 +32,7 @@ mod title_hit_tests {
 
 impl Workbench {
     pub(super) fn edit_request_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(request) = self.workspace.requests.get(self.active) else {
+        let Some(request) = self.workspace.request(self.active) else {
             return;
         };
         let name = request.name.clone();
@@ -60,7 +60,7 @@ impl Workbench {
             cx.notify();
             return;
         }
-        if let Some(request) = self.workspace.requests.get_mut(self.active) {
+        if let Some(request) = self.workspace.request_mut(self.active) {
             if request.name != name {
                 request.name = name;
                 self.workspace.storage_dirty = true;
@@ -165,7 +165,7 @@ impl Workbench {
                             .truncate()
                             .text_size(px(17.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(self.workspace.requests[self.active].name.clone()),
+                            .child(self.workspace.entries[self.active].request.name.clone()),
                     )
                     .child(
                         Icon::Pencil
@@ -182,10 +182,10 @@ impl Workbench {
     }
 
     pub(super) fn capture_draft(&mut self, cx: &App) {
-        if !self.workspace.requests.is_empty() {
+        if !self.workspace.is_empty() {
             let draft = self.snapshot(cx);
-            if self.workspace.requests[self.active].draft != draft {
-                self.workspace.requests[self.active].draft = draft;
+            if self.workspace.entries[self.active].request.draft != draft {
+                self.workspace.entries[self.active].request.draft = draft;
                 self.workspace.storage_dirty = true;
             }
         }
@@ -231,7 +231,10 @@ impl Workbench {
     }
 
     pub(super) fn restore_response(&mut self, cx: &mut Context<Self>) {
-        self.response_data = self.workspace.responses.get(self.active).cloned().flatten();
+        self.response_data = self
+            .workspace
+            .record(self.active)
+            .and_then(|record| record.response.clone());
         self.status = self.response_data.as_ref().map(|r| r.status);
         self.response_json = self.response_data.as_ref().and_then(|r| r.json.clone());
         self.sync_request_preview(cx);
@@ -254,17 +257,15 @@ impl Workbench {
                 .collect()
         };
         Draft {
-            websocket_follow_latest: self.ws_follow_latest,
-            websocket_raw: self.ws_raw,
+            websocket_follow_latest: self.ws.follow_latest,
+            websocket_raw: self.ws.raw,
             event_decoder: self
                 .workspace
-                .requests
-                .get(self.active)
+                .request(self.active)
                 .and_then(|r| r.draft.event_decoder.clone()),
             plugins: self
                 .workspace
-                .requests
-                .get(self.active)
+                .request(self.active)
                 .map(|r| r.draft.plugins.clone())
                 .unwrap_or_default(),
             method: self
@@ -316,23 +317,23 @@ impl Workbench {
 
     pub(super) fn load(&mut self, draft: &Draft, cx: &mut Context<Self>) {
         self.pair_delete = None;
-        if self.ws_active || self.ws_commands.is_some() {
+        if self.ws.active || self.ws.commands.is_some() {
             self.sending = None;
-            self.ws_commands = None;
-            self.ws_active = false;
+            self.ws.commands = None;
+            self.ws.active = false;
         }
         self.ws_finish_history("WS 已结束");
-        self.ws_history = None;
-        self.ws_connected = false;
-        self.ws_environment = None;
-        self.ws_follow_latest = draft.websocket_follow_latest;
-        self.ws_raw = draft.websocket_raw;
+        self.ws.history = None;
+        self.ws.connected = false;
+        self.ws.environment = None;
+        self.ws.follow_latest = draft.websocket_follow_latest;
+        self.ws.raw = draft.websocket_raw;
         self.clear_websocket_messages(cx);
-        self.ws_format_select.update(cx, |select, cx| {
+        self.ws.format_select.update(cx, |select, cx| {
             select.close(cx);
-            select.set_selected(Some(if self.ws_raw { "raw" } else { "pretty" }.into()), cx);
+            select.set_selected(Some(if self.ws.raw { "raw" } else { "pretty" }.into()), cx);
         });
-        if let Some(request) = self.workspace.requests.get_mut(self.active) {
+        if let Some(request) = self.workspace.request_mut(self.active) {
             request.draft.plugins = draft.plugins.clone();
             request.draft.event_decoder = draft.event_decoder.clone();
         }
@@ -417,10 +418,10 @@ impl Workbench {
         ) {
             self.page = crate::Page::Requests;
         }
-        if index >= self.workspace.requests.len() {
+        if index >= self.workspace.len() {
             return;
         }
-        if !self.workspace.requests.is_empty() {
+        if !self.workspace.is_empty() {
             self.capture_draft(cx);
         }
         self.park_websocket(cx);
@@ -432,14 +433,14 @@ impl Workbench {
         self.cancel_request_name(cx);
         self.active = index;
         if let Some(collection) = self.workspace.collections.iter().position(|collection| {
-            collection.collection == self.workspace.requests[index].collection
+            collection.collection == self.workspace.entries[index].request.collection
         }) {
             if self.current_collection != collection {
                 self.group_edit = None;
                 self.group_error = None;
             }
             self.current_collection = collection;
-            self.current_directory = self.workspace.requests[index].group.clone();
+            self.current_directory = self.workspace.entries[index].request.group.clone();
             let mut path = self.current_directory.as_str();
             loop {
                 self.collapsed_directories
@@ -455,7 +456,7 @@ impl Workbench {
         if !self.tabs.contains(&index) {
             self.tabs.push(index);
         }
-        let draft = self.workspace.requests[index].draft.clone();
+        let draft = self.workspace.entries[index].request.draft.clone();
         self.config = if matches!(draft.method.as_str(), "POST" | "PUT" | "PATCH" | "WS") {
             3
         } else {
@@ -472,7 +473,7 @@ impl Workbench {
             editor.update(cx, |editor, cx| editor.save(cx));
             return;
         }
-        if self.show_curl_import {
+        if self.curl.show_import {
             return;
         }
         if self.version_tag_edit.is_some() {
@@ -483,12 +484,12 @@ impl Workbench {
             editor.update(cx, |editor, cx| editor.save(cx));
             return;
         }
-        if self.workspace.requests.is_empty() {
+        if self.workspace.is_empty() {
             return;
         }
         let draft = self.snapshot(cx);
         self.duplicate_version = None;
-        let request = &self.workspace.requests[self.active];
+        let request = &self.workspace.entries[self.active].request;
         if let Some(index) = self.matching_version(self.active, &draft) {
             let record = &request.versions[index];
             self.duplicate_version = Some(version_history::DuplicateVersion {
@@ -522,7 +523,7 @@ impl Workbench {
         if !self.workspace.collections[self.current_collection].contains(&group) {
             return;
         }
-        let title = format!("新建请求 {}", self.workspace.requests.len() + 1);
+        let title = format!("新建请求 {}", self.workspace.len() + 1);
         let i = self
             .workspace
             .create_request(
@@ -535,14 +536,14 @@ impl Workbench {
             .expect("validated collection and directory");
         self.current_versions.push(0);
         if i == 0 {
-            self.load(&self.workspace.requests[0].draft.clone(), cx);
+            self.load(&self.workspace.entries[0].request.draft.clone(), cx);
         }
         self.choose(i, cx);
     }
 
     pub(super) fn delete_request(&mut self, index: usize, cx: &mut Context<Self>) {
         self.request_menu = None;
-        if let Some(request) = self.workspace.requests.get(index) {
+        if let Some(request) = self.workspace.request(index) {
             if let Some(shared) = self.request_editors.remove(&request.id) {
                 shared
                     .editor
@@ -553,7 +554,7 @@ impl Workbench {
         self.history_delete = None;
         self.version_tag_edit = None;
         self.tree_delete = None;
-        if index >= self.workspace.requests.len() {
+        if index >= self.workspace.len() {
             return;
         }
         self.cancel_request_name(cx);
@@ -561,8 +562,8 @@ impl Workbench {
         if index != self.active {
             self.park_websocket(cx);
         }
-        let deleted_id = self.workspace.requests[index].id.clone();
-        self.ws_background.remove(&deleted_id);
+        let deleted_id = self.workspace.entries[index].request.id.clone();
+        self.background_tasks.ws_background.remove(&deleted_id);
         // Any removal changes captured indices in a pending response task.
         if self.sending.take().is_some() {
             self.push_trace("删除请求，已取消等待中的请求", cx);
@@ -590,18 +591,21 @@ impl Workbench {
         self.selected_history = self
             .selected_history
             .and_then(|(i, record)| (i != index).then(|| (i - usize::from(i > index), record)));
-        if self.workspace.requests.is_empty() {
+        if self.workspace.is_empty() {
             self.active = 0;
         } else if removed_active {
             self.active = self
                 .tabs
                 .first()
                 .copied()
-                .unwrap_or(index.min(self.workspace.requests.len() - 1));
+                .unwrap_or(index.min(self.workspace.len() - 1));
             if !self.tabs.contains(&self.active) {
                 self.tabs.push(self.active);
             }
-            self.load(&self.workspace.requests[self.active].draft.clone(), cx);
+            self.load(
+                &self.workspace.entries[self.active].request.draft.clone(),
+                cx,
+            );
             self.config = 0;
         } else if self.active > index {
             self.active -= 1;

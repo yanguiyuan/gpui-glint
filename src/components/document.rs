@@ -2,10 +2,9 @@ use super::document_markdown::{self as md, Node};
 pub use super::document_markdown::{DocumentBlock, DocumentBlockKind};
 use super::inputs::checkbox_control_themed;
 use super::scroll_chain::ChainScroll;
-use super::{
-    CodeCard, CodeCardEvent, DataTable, Icon, MermaidDiagram, MermaidEvent, TableCell, TableColumn,
-    TableRow,
-};
+use super::{CodeCard, CodeCardEvent, DataTable, Icon, TableCell, TableColumn, TableRow};
+#[cfg(feature = "mermaid")]
+use super::{MermaidDiagram, MermaidEvent};
 use crate::theme::ThemePreset;
 use gpui::{
     Animation, AnimationExt as _, AppContext, ClipboardItem, Context, Entity, EventEmitter,
@@ -13,7 +12,9 @@ use gpui::{
     StrikethroughStyle, StyledText, Subscription, UnderlineStyle, Window, deferred, div, img,
     prelude::*, px, rgb, rgba,
 };
-use pulldown_cmark::{Alignment, CodeBlockKind, Event, Parser, Tag};
+#[cfg(feature = "mermaid")]
+use pulldown_cmark::CodeBlockKind;
+use pulldown_cmark::{Alignment, Event, Parser, Tag};
 gpui::actions!(glass_document, [DocumentUndo, DocumentRedo]);
 /// Register once, in addition to (or instead of) bind_code_card_keys.
 pub fn bind_document_editor_keys(cx: &mut gpui::App) {
@@ -27,8 +28,10 @@ pub fn bind_document_editor_keys(cx: &mut gpui::App) {
     ]);
 }
 use super::rich_text;
+#[cfg(feature = "mermaid")]
+use std::cell::RefCell;
 use std::{
-    cell::{Cell, RefCell},
+    cell::Cell,
     collections::{HashMap, HashSet},
     ops::Range,
     rc::Rc,
@@ -41,6 +44,7 @@ pub enum DocumentEvent {
     /// User edits to the document title, which is separate from Markdown and blocks.
     TitleChanged(SharedString),
     LinkActivated(SharedString),
+    #[cfg(feature = "mermaid")]
     Mermaid(MermaidEvent),
 }
 
@@ -63,12 +67,13 @@ enum Command {
     Ordered,
     Task,
     Code,
+    #[cfg(feature = "mermaid")]
     Mermaid,
     Table,
     Divider,
 }
 impl Command {
-    const ALL: [Self; 12] = [
+    const ALL: &'static [Self] = &[
         Self::Paragraph,
         Self::H1,
         Self::H2,
@@ -78,6 +83,7 @@ impl Command {
         Self::Ordered,
         Self::Task,
         Self::Code,
+        #[cfg(feature = "mermaid")]
         Self::Mermaid,
         Self::Table,
         Self::Divider,
@@ -93,6 +99,7 @@ impl Command {
             Self::Ordered => "有序列表",
             Self::Task => "待办事项",
             Self::Code => "代码块",
+            #[cfg(feature = "mermaid")]
             Self::Mermaid => "Mermaid 图表",
             Self::Table => "表格",
             Self::Divider => "分隔线",
@@ -106,6 +113,7 @@ impl Command {
             Self::Bullet | Self::Ordered => "list",
             Self::Task => "task todo",
             Self::Code => "code",
+            #[cfg(feature = "mermaid")]
             Self::Mermaid => "mermaid diagram flowchart 图表",
             Self::Table => "table",
             Self::Divider => "divider hr",
@@ -122,6 +130,7 @@ impl Command {
             Self::Ordered => "1. 列表项",
             Self::Task => "- [ ] 待办事项",
             Self::Code => "```go\n// 在这里编写代码\n```",
+            #[cfg(feature = "mermaid")]
             Self::Mermaid => "```mermaid\nflowchart LR\n    A[开始] --> B[结束]\n```",
             Self::Table => "| 名称 | 说明 |\n| --- | --- |\n| 项目 | 内容 |",
             Self::Divider => "---",
@@ -129,7 +138,9 @@ impl Command {
     }
     fn icon(self) -> Icon {
         match self {
-            Self::Code | Self::Mermaid => Icon::Code,
+            Self::Code => Icon::Code,
+            #[cfg(feature = "mermaid")]
+            Self::Mermaid => Icon::Code,
             Self::Table => Icon::Database,
             Self::Bullet | Self::Ordered | Self::Task => Icon::List,
             _ => Icon::Text,
@@ -140,6 +151,7 @@ struct BlockView {
     mode: (bool, bool),
     source: Entity<CodeCard>,
     table: Option<Entity<DataTable>>,
+    #[cfg(feature = "mermaid")]
     mermaid: Option<Entity<MermaidDiagram>>,
     inline: Vec<Entity<CodeCard>>,
     cell_editors: Vec<Entity<CodeCard>>,
@@ -282,6 +294,7 @@ pub struct DocumentEditor {
     blocks: Vec<DocumentBlock>,
     next_id: u64,
     views: HashMap<u64, BlockView>,
+    #[cfg(feature = "mermaid")]
     embedded_mermaids: RefCell<HashMap<String, Entity<MermaidDiagram>>>,
     history: Vec<Vec<DocumentBlock>>,
     future: Vec<Vec<DocumentBlock>>,
@@ -386,6 +399,7 @@ impl DocumentEditor {
             blocks: Vec::new(),
             next_id: 1,
             views: HashMap::new(),
+            #[cfg(feature = "mermaid")]
             embedded_mermaids: RefCell::new(HashMap::new()),
             history: Vec::new(),
             future: Vec::new(),
@@ -682,10 +696,12 @@ impl DocumentEditor {
             if let Some(table) = &view.table {
                 table.update(cx, |t, cx| t.set_theme(theme, cx));
             }
+            #[cfg(feature = "mermaid")]
             if let Some(diagram) = &view.mermaid {
                 diagram.update(cx, |diagram, cx| diagram.set_theme(theme, cx));
             }
         }
+        #[cfg(feature = "mermaid")]
         for diagram in self.embedded_mermaids.borrow().values() {
             diagram.update(cx, |diagram, cx| diagram.set_theme(theme, cx));
         }
@@ -821,10 +837,14 @@ impl DocumentEditor {
             let old_block = &previous[old_index];
             let kind = block.kind();
             let same_kind = old_block.kind() == kind;
+            #[cfg(feature = "mermaid")]
+            let no_mermaid = view.mermaid.is_none();
+            #[cfg(not(feature = "mermaid"))]
+            let no_mermaid = true;
             if same_kind
                 && kind == DocumentBlockKind::Code
                 && md::code(&old_block.markdown).0 == md::code(&block.markdown).0
-                && view.mermaid.is_none()
+                && no_mermaid
             {
                 let (_, source) = md::code(&block.markdown);
                 view.source
@@ -1398,7 +1418,8 @@ impl DocumentEditor {
             })
             .unwrap_or_default();
         Command::ALL
-            .into_iter()
+            .iter()
+            .copied()
             .filter(|c| c.label().contains(&query) || c.keyword().contains(&query))
             .collect()
     }
@@ -1446,6 +1467,7 @@ impl DocumentEditor {
                 .insert(block.id, Rc::new(RenderBlock::parse(block, &references)));
         }
         self.render_references = references;
+        #[cfg(feature = "mermaid")]
         if !self.embedded_mermaids.borrow().is_empty() {
             let mut sources = HashSet::new();
             for block in self.render_blocks.values() {
@@ -1500,6 +1522,7 @@ impl DocumentEditor {
             mode: (code, table_mode),
             source: editor,
             table: None,
+            #[cfg(feature = "mermaid")]
             mermaid: None,
             inline: Vec::new(),
             cell_editors: Vec::new(),
@@ -1785,7 +1808,7 @@ fn inline(
                 } else {
                     0x78788022
                 })));
-                current.color = Some(gpui::rgb_to_hsla(rgb(theme.color(0x343438))));
+                current.color = Some(gpui::rgb_to_hsla(rgb(theme.tokens().text)));
             }
             Node::Footnote(label) => text.push_str(&format!("[{label}]")),
             Node::Element(tag, children) => {
@@ -1799,7 +1822,7 @@ fn inline(
                         })
                     }
                     Tag::Link { .. } => {
-                        current.color = Some(gpui::rgb_to_hsla(rgb(theme.color(0x007aff))));
+                        current.color = Some(gpui::rgb_to_hsla(rgb(theme.tokens().accent)));
                         current.underline = Some(UnderlineStyle {
                             color: None,
                             thickness: px(1.),
@@ -2340,7 +2363,7 @@ impl DocumentEditor {
                         .border_color(if theme.is_dark() {
                             rgba(0xffffff25)
                         } else {
-                            rgb(theme.color(0xd2d6d4))
+                            rgb(theme.tokens().border_strong)
                         })
                         .rounded_r(px(8.))
                         .bg(rgba(if theme.is_dark() {
@@ -2456,7 +2479,7 @@ impl DocumentEditor {
                         .child(
                             div()
                                 .text_size(px(11.))
-                                .text_color(rgb(theme.color(0x8e8e93)))
+                                .text_color(rgb(theme.tokens().text_muted))
                                 .child(self.highlighted_text(if title.is_empty() {
                                     plain(children)
                                 } else {
@@ -2493,13 +2516,13 @@ impl DocumentEditor {
                             .min_w_0()
                             .rounded(px(8.))
                             .border_1()
-                            .border_color(rgb(theme.color(0xe5e5ea)))
+                            .border_color(rgb(theme.tokens().border_subtle))
                             .overflow_hidden();
                         for row in children {
                             if let Node::Element(row_tag, cells) = row {
                                 let header = matches!(row_tag, Tag::TableHead);
                                 let mut line = div().flex().bg(rgb(if header {
-                                    theme.color(0xf2f3f2)
+                                    theme.tokens().surface_hover
                                 } else {
                                     theme.palette().surface
                                 }));
@@ -2518,7 +2541,7 @@ impl DocumentEditor {
                                         .p_2()
                                         .border_r_1()
                                         .border_b_1()
-                                        .border_color(rgb(theme.color(0xe8eae8)))
+                                        .border_color(rgb(theme.tokens().surface_muted))
                                         .text_size(px(12.));
                                     if header {
                                         item = item.font_weight(FontWeight::SEMIBOLD);
@@ -2538,6 +2561,7 @@ impl DocumentEditor {
                         }
                         table
                     }
+                    #[cfg(feature = "mermaid")]
                     Tag::CodeBlock(CodeBlockKind::Fenced(info))
                         if info
                             .split_whitespace()
@@ -2564,7 +2588,7 @@ impl DocumentEditor {
                     Tag::CodeBlock(_) => div()
                         .p_3()
                         .rounded(px(8.))
-                        .bg(rgb(theme.color(0xf5f5f7)))
+                        .bg(rgb(theme.tokens().surface))
                         .font_family(crate::code_font::family())
                         .child(self.highlighted_text(plain(children))),
                     Tag::FootnoteDefinition(label) => div()
@@ -2589,7 +2613,7 @@ impl DocumentEditor {
             .p(px(6.))
             .rounded(px(10.))
             .border_1()
-            .border_color(rgb(theme.color(0xe0e3e0)))
+            .border_color(rgb(theme.tokens().border_subtle))
             .bg(rgb(theme.palette().surface))
             .shadow_lg()
             .flex()
@@ -2611,7 +2635,7 @@ impl DocumentEditor {
                     .px_2()
                     .py_1()
                     .text_size(px(11.))
-                    .text_color(rgb(theme.color(0x8e8e93)))
+                    .text_color(rgb(theme.tokens().text_muted))
                     .child("插入块 · ↑↓ 选择 · Enter 确认"),
             );
             let commands = self.commands();
@@ -2661,9 +2685,9 @@ impl DocumentEditor {
                         .py_1()
                         .rounded(px(5.))
                         .text_color(rgb(if action == "delete" {
-                            theme.color(0xff3b30)
+                            theme.tokens().danger_hover
                         } else {
-                            theme.color(0x303036)
+                            theme.tokens().text
                         }))
                         .flex()
                         .items_center()
@@ -2704,8 +2728,8 @@ impl DocumentEditor {
                     );
                 }
             }
-            popup = popup.child(div().h(px(1.)).my_1().bg(rgb(theme.color(0xe5e5ea))));
-            for command in Command::ALL {
+            popup = popup.child(div().h(px(1.)).my_1().bg(rgb(theme.tokens().border_subtle)));
+            for &command in Command::ALL {
                 popup = popup.child(
                     div()
                         .id(command.label())
@@ -3188,6 +3212,7 @@ fn is_inline(node: &Node) -> bool {
         _ => true,
     }
 }
+#[cfg(feature = "mermaid")]
 fn collect_mermaid_sources(nodes: &[Node], sources: &mut HashSet<String>) {
     for node in nodes {
         if let Node::Element(tag, children) = node {
@@ -3395,7 +3420,7 @@ impl DocumentEditor {
             .min_h_0()
             .text_size(px(14.))
             .line_height(px(24.))
-            .text_color(rgb(theme.color(0x303036)))
+            .text_color(rgb(theme.tokens().text))
             .child(rows)
             .into_any_element()
     }
@@ -3420,6 +3445,7 @@ impl DocumentEditor {
                 .source
                 .update(cx, |editor, cx| editor.set_read_only(self.preview, cx));
             let (language, source) = block.code.as_ref().expect("cached code block").clone();
+            #[cfg(feature = "mermaid")]
             if language.eq_ignore_ascii_case("mermaid") {
                 let source_editor = self.views[&id].source.clone();
                 let diagram = self
@@ -3447,6 +3473,11 @@ impl DocumentEditor {
                 content = content.child(diagram);
             } else {
                 self.views.get_mut(&id).unwrap().mermaid = None;
+                content = content.child(self.views[&id].source.clone());
+            }
+            #[cfg(not(feature = "mermaid"))]
+            {
+                let _ = (language, source);
                 content = content.child(self.views[&id].source.clone());
             }
         } else if kind == DocumentBlockKind::Table && self.source_mode != Some(id) {
@@ -3485,7 +3516,7 @@ impl DocumentEditor {
             .h(px(26.))
             .flex_shrink_0()
             .rounded(px(5.))
-            .text_color(rgb(theme.color(0x8e8e93)))
+            .text_color(rgb(theme.tokens().text_muted))
             .text_center()
             .opacity(
                 if !self.preview
@@ -3556,7 +3587,7 @@ impl DocumentEditor {
             .border_t_2()
             .border_color(rgba(0xffffff00))
             .drag_over::<BlockDrag>(move |style, _, _, _| {
-                style.border_color(rgb(theme.color(0x007aff)))
+                style.border_color(rgb(theme.tokens().accent))
             })
             .on_drop(cx.listener(move |this, drag: &BlockDrag, _, cx| {
                 if drag.owner == cx.entity_id() {
@@ -3909,7 +3940,7 @@ impl DocumentEditor {
             .flex_col()
             .gap_2()
             .text_size(px(11.))
-            .text_color(rgb(theme.color(0x6e7470)))
+            .text_color(rgb(theme.tokens().text_muted))
             .child(
                 div()
                     .flex()
@@ -3982,7 +4013,7 @@ impl DocumentEditor {
             })
             .text_size(px(14.))
             .line_height(px(24.))
-            .text_color(rgb(theme.color(0x303036)))
+            .text_color(rgb(theme.tokens().text))
             .flex()
             .flex_col()
             .gap(px(12.))
@@ -4132,7 +4163,7 @@ impl DocumentEditor {
                     .pl(px(54.))
                     .pr_5()
                     .py_3()
-                    .text_color(rgb(theme.color(0xaeaeb2)))
+                    .text_color(rgb(theme.tokens().text_muted))
                     .text_size(px(12.))
                     .cursor_pointer()
                     .on_drop(cx.listener(|this, drag: &BlockDrag, _, cx| {
@@ -4259,7 +4290,7 @@ impl DocumentEditor {
                                     .rounded(px(5.))
                                     .bg(rgb(self.theme.palette().canvas))
                                     .text_size(px(11.))
-                                    .text_color(rgb(theme.color(0x6e7470)))
+                                    .text_color(rgb(theme.tokens().text_muted))
                                     .cursor_pointer()
                                     .hover(move |s| s.bg(rgba(0x78788012)))
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -4294,7 +4325,7 @@ impl DocumentEditor {
                         .items_center()
                         .gap_2()
                         .text_size(px(10.))
-                        .text_color(rgb(theme.color(0x8e8e93)))
+                        .text_color(rgb(theme.tokens().text_muted))
                         .child(format!("{} 个块", self.blocks.len()))
                         .child(div().flex_1())
                         .when_some(status, |bar, message| {
@@ -4635,6 +4666,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "mermaid")]
     #[gpui::test]
     fn mermaid_rendering_reserves_space_before_following_headings(cx: &mut gpui::TestAppContext) {
         use super::*;
@@ -4856,6 +4888,7 @@ mod tests {
         block_leaves, continue_list_item, empty_item_paragraph, find_task_mark, list_item_line,
     };
 
+    #[cfg(feature = "mermaid")]
     #[test]
     fn mermaid_fences_preserve_source_and_find_nested_diagrams() {
         let source = "flowchart LR\n A[开始] --> B[结束]";

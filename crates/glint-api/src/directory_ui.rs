@@ -1036,7 +1036,7 @@ impl Workbench {
             self.page = crate::Page::Requests;
         }
         let groups = self.workspace.collections[collection].clone();
-        let catalog = self.plugin_catalog.clone();
+        let catalog = self.plugins.catalog.clone();
         let theme = self.theme;
         let completions = self.environment_completions_for(cx, Some(&groups.collection));
         let oauth_source = self.snapshot(cx).oauth;
@@ -1315,7 +1315,7 @@ mod tests {
                     },
                 ),
             );
-            let plugin = &host.plugin_catalog[0];
+            let plugin = &host.plugins.catalog[0];
             let binding = model::BeforeAction {
                 environment_bindings: Default::default(),
                 approval: gpui_glint::plugins::Approval::for_plugin(plugin),
@@ -1338,7 +1338,7 @@ mod tests {
             host.show_activity = false;
             host
         });
-        let original = host.read_with(window, |h, _| h.workspace.requests[0].draft.clone());
+        let original = host.read_with(window, |h, _| h.workspace.entries[0].request.draft.clone());
         let bounds = window
             .debug_bounds("request-directory:0:Parent/Child")
             .unwrap();
@@ -1384,7 +1384,7 @@ mod tests {
         let save = window.debug_bounds("save-directory-defaults").unwrap();
         window.simulate_click(save.center(), gpui::Modifiers::default());
         host.update(window, |h, cx| {
-            assert_eq!(h.workspace.requests[0].draft, original);
+            assert_eq!(h.workspace.entries[0].request.draft, original);
             assert!(
                 h.workspace.collections[0].defaults["Parent/Child"]
                     .sections
@@ -1398,7 +1398,7 @@ mod tests {
             assert!(child.token.is_empty());
             assert_eq!(child.headers, original.headers);
             assert_eq!(child.plugins, original.plugins);
-            assert_eq!(h.workspace.requests[1].versions[0].draft, child);
+            assert_eq!(h.workspace.entries[1].request.versions[0].draft, child);
             h.endpoint
                 .update(cx, |f, cx| f.set_text("{{child_baseurl}}/custom", cx));
             h.persist(cx);
@@ -1447,7 +1447,7 @@ mod tests {
             assert!(h.snapshot(cx).auth);
             assert_eq!(h.snapshot(cx).token, "{{token}}");
             assert_eq!(
-                h.workspace.requests[1].draft.url,
+                h.workspace.entries[1].request.draft.url,
                 "{{child_baseurl}}/custom"
             );
         });

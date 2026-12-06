@@ -148,16 +148,12 @@ pub struct AgentWorkspace {
     trajectory: trajectory::State,
     git_ui: git_ui::State,
     commands: commands::State,
-    right_sidebar_width: f32,
-    right_sidebar_resize: Option<(gpui::Pixels, f32)>,
+    layout: ConversationLayoutState,
     panel_repositories: panel_repositories::State,
     file_preview: file_preview::State,
     project_files: Entity<project_files::ProjectFiles>,
     terminal_ui: terminal_ui::State,
-    show_background_tasks: bool,
-    host_background_tasks: bool,
-    background_task_inbox: std::cell::RefCell<gpui_glint::components::BackgroundTaskInbox>,
-    background_tasks_refresh: Option<Task<()>>,
+    background_tasks: background_tasks_ui::State,
     project_actions: project_actions::State,
     ssh_ui: ssh_ui::State,
     channels: channels::ui::State,
@@ -170,14 +166,10 @@ pub struct AgentWorkspace {
     queued_requests: std::collections::HashMap<u64, (Uuid, provider::Config)>,
     group_list: Entity<GroupList>,
     session_context_menu: Option<project_ui::SessionContextMenu>,
-    calendar: Entity<Calendar>,
-    calendar_refresh: Option<Task<()>>,
+    schedule: schedule_ui::State,
 
     vault: Entity<glint_vault::VaultPage>,
     host_owns_vault: bool,
-    schedules: std::sync::Arc<std::sync::Mutex<schedules::ScheduleStore>>,
-    schedule_editor: schedule_ui::ScheduleEditor,
-    scheduler_task: Option<Task<()>>,
     subagent_ui: subagent_ui::State,
     markdown_views:
         std::cell::RefCell<std::collections::HashMap<String, app_tools_ui::MarkdownView>>,
@@ -206,11 +198,6 @@ pub struct AgentWorkspace {
     message_edit: Option<message_retry::Edit>,
     search: Entity<TextEntry>,
     _subscriptions: Vec<Subscription>,
-    scroll: ScrollHandle,
-    message_layout: MessageLayout,
-    conversation_layouts: Vec<(Uuid, ScrollHandle, MessageLayout)>,
-    show_sessions: bool,
-    show_auxiliary_sidebar: bool,
     workspace_picker: Option<project_ui::WorkspacePicker>,
     browser_project: Option<PathBuf>,
     browser_repositories: projects_page::Repositories,
@@ -218,26 +205,33 @@ pub struct AgentWorkspace {
     outline: Entity<outline::ConversationOutline>,
     titles: Entity<titles::TitleGenerator>,
     quick_reply_jobs: std::collections::HashMap<Uuid, Task<()>>,
-    save_sender: Option<async_channel::Sender<storage::SaveRequest>>,
-    save_worker: Option<Task<()>>,
-    save_delay: Option<Task<()>>,
-    save_revision: u64,
-    save_full_pending: bool,
-    dirty_sessions: std::collections::HashSet<Uuid>,
-    save_drafts_pending: std::collections::HashMap<Uuid, String>,
-    draft_attachments_pending: std::collections::HashMap<Uuid, storage::DraftAttachments>,
+    save: storage::SaveState,
     context_models: Option<Task<()>>,
     partners_ui: partner_ui::State,
     partner_worker: Option<Task<()>>,
-    memory: memory::Repository,
-    recall_runner: Entity<memory_recall::RecallRunner>,
+    memory_runtime: MemoryRuntime,
     memory_ui: memory_ui::State,
     skills_ui: skills_ui::State,
     mcp_ui: mcp_ui::State,
     external_agent_ui: external_agent_ui::State,
     project_context: project_context::State,
-    memory_task: Option<Task<()>>,
-    memory_last_probe: Option<std::time::Instant>,
+}
+
+struct ConversationLayoutState {
+    right_sidebar_width: f32,
+    right_sidebar_resize: Option<(gpui::Pixels, f32)>,
+    scroll: ScrollHandle,
+    message_layout: MessageLayout,
+    conversation_layouts: Vec<(Uuid, ScrollHandle, MessageLayout)>,
+    show_sessions: bool,
+    show_auxiliary_sidebar: bool,
+}
+
+struct MemoryRuntime {
+    repository: memory::Repository,
+    recall_runner: Entity<memory_recall::RecallRunner>,
+    task: Option<Task<()>>,
+    last_probe: Option<std::time::Instant>,
 }
 
 /// Measured rows keep their exact height while distant history is unmounted.
@@ -388,13 +382,7 @@ impl AgentWorkspace {
         let memory_ui = memory_ui::State::new(&memory, history.active().project.as_deref(), cx);
         let group_list =
             cx.new(|_| GroupList::new(project_ui::session_groups(&history, "", None)).theme(theme));
-        let calendar = cx.new(|cx| Calendar::new(cx).theme(theme));
-        let schedule_path = path.with_file_name("schedules.json");
-        let schedules = std::sync::Arc::new(std::sync::Mutex::new(
-            schedules::ScheduleStore::open(schedule_path.clone())
-                .unwrap_or_else(|_| schedules::ScheduleStore::unavailable(schedule_path)),
-        ));
-        let schedule_editor = schedule_ui::ScheduleEditor::new(cx);
+        let schedule = schedule_ui::State::new(&path, theme, cx);
         let draft = history.active().draft.clone();
         let external_agents =
             external_agent::ExternalAgentCatalog::load(&external_agent::config_path(&path))
@@ -483,8 +471,8 @@ impl AgentWorkspace {
         let mut subscriptions = vec![
             recall_subscription,
             cx.subscribe(&outline, |this, _, event: &outline::Jump, cx| {
-                this.message_layout.pin = None;
-                this.scroll.scroll_to_top_of_item(event.0);
+                this.layout.message_layout.pin = None;
+                this.layout.scroll.scroll_to_top_of_item(event.0);
                 cx.notify();
             }),
             cx.subscribe(&titles, |this, _, event: &titles::GeneratedTitle, cx| {
@@ -577,10 +565,10 @@ impl AgentWorkspace {
                     cx.notify();
                 }
             }),
-            cx.subscribe(&calendar, |this, _, event: &CalendarEvent, cx| {
+            cx.subscribe(&schedule.calendar, |this, _, event: &CalendarEvent, cx| {
                 match event {
                     CalendarEvent::DateSelected(_) => {
-                        this.schedule_editor.open = false;
+                        this.schedule.editor.open = false;
                     }
                     CalendarEvent::MonthChanged(_) => {}
                 }
@@ -720,7 +708,7 @@ impl AgentWorkspace {
                     }
                     ComposerEvent::ContextSelected { id, .. } if id.as_ref() == "manage-skills" => {
                         this.page = crate::Page::Settings;
-                        this.show_auxiliary_sidebar = true;
+                        this.layout.show_auxiliary_sidebar = true;
                         this.provider_settings.section = provider_ui::Section::Skills;
                         this.reload_skills(cx);
                         cx.notify();
@@ -773,8 +761,18 @@ impl AgentWorkspace {
         let mut workspace = Self {
             trajectory: Default::default(),
             commands: commands::State::new(cx),
-            right_sidebar_width: 480.,
-            right_sidebar_resize: None,
+            layout: ConversationLayoutState {
+                right_sidebar_width: 480.,
+                right_sidebar_resize: None,
+                scroll: ScrollHandle::new(),
+                message_layout: MessageLayout {
+                    pin: Some(PinnedEnd::new(opened_session)),
+                    ..Default::default()
+                },
+                conversation_layouts: Vec::new(),
+                show_sessions: true,
+                show_auxiliary_sidebar: true,
+            },
             panel_repositories: Default::default(),
             file_preview: file_preview::State::new(cx),
             project_files: {
@@ -788,10 +786,7 @@ impl AgentWorkspace {
                 })
             },
             terminal_ui: terminal_ui::State::new(history.terminal_default_position),
-            show_background_tasks: false,
-            host_background_tasks: false,
-            background_task_inbox: Default::default(),
-            background_tasks_refresh: None,
+            background_tasks: Default::default(),
             project_actions: project_actions::State::new(&path, cx),
             ssh_ui: ssh_ui::State::new(cx),
             channels: channels::ui::State::new(&path, cx),
@@ -801,10 +796,7 @@ impl AgentWorkspace {
             page: crate::Page::Chat,
             group_list,
             session_context_menu: None,
-            calendar,
-            calendar_refresh: None,
-            schedules,
-            schedule_editor,
+            schedule,
 
             host_owns_vault: vault.is_some(),
             vault: {
@@ -816,7 +808,6 @@ impl AgentWorkspace {
             },
             runs: Default::default(),
             idle_run: Default::default(),
-            scheduler_task: None,
             queued_requests: Default::default(),
             edits_ui: Default::default(),
             code_fonts: code_fonts_ui::State::new(&path, cx),
@@ -861,14 +852,6 @@ impl AgentWorkspace {
             composer,
             search,
             _subscriptions: subscriptions,
-            scroll: ScrollHandle::new(),
-            message_layout: MessageLayout {
-                pin: Some(PinnedEnd::new(opened_session)),
-                ..Default::default()
-            },
-            conversation_layouts: Vec::new(),
-            show_sessions: true,
-            show_auxiliary_sidebar: true,
             workspace_picker: None,
             browser_project: None,
             browser_repositories: Default::default(),
@@ -877,20 +860,16 @@ impl AgentWorkspace {
             outline,
             titles,
             quick_reply_jobs: Default::default(),
-            save_sender: None,
-            save_worker: None,
-            save_delay: None,
-            save_revision: 0,
-            save_full_pending: !path
-                .parent()
-                .is_some_and(|dir| dir.join("glint-agent.sqlite3").exists()),
-            dirty_sessions: Default::default(),
-            save_drafts_pending: Default::default(),
-            draft_attachments_pending: Default::default(),
+            save: storage::SaveState::new(&path),
             context_models: None,
             partners_ui: partner_ui::State::new(cx),
             partner_worker: None,
-            memory,
+            memory_runtime: MemoryRuntime {
+                repository: memory,
+                recall_runner,
+                task: None,
+                last_probe: None,
+            },
             memory_ui,
             skills_ui: skills_ui::State::new(theme, cx),
             mcp_ui: mcp_ui::State::new(theme, cx),
@@ -900,9 +879,6 @@ impl AgentWorkspace {
                 ui
             },
             project_context: Default::default(),
-            recall_runner,
-            memory_task: None,
-            memory_last_probe: None,
         };
         let weak = cx.entity().downgrade();
         workspace
@@ -1184,6 +1160,7 @@ impl AgentWorkspace {
     fn finish_run_ui(&mut self, id: Uuid, error: Option<String>, cx: &mut Context<Self>) {
         if let Some(schedule) = self.runs.remove(&id).and_then(|run| run.running_schedule) {
             let _ = self
+                .schedule
                 .schedules
                 .lock()
                 .map(|mut store| store.finish(schedule, error));
@@ -1202,7 +1179,8 @@ impl AgentWorkspace {
         self.page = crate::Page::Chat;
         self.provider_error = None;
         self.capture_draft(cx);
-        self.save_drafts_pending
+        self.save
+            .drafts_pending
             .insert(self.history.active, self.history.active().draft.clone());
         self.history.active = id;
         self.trajectory.close_detail();
@@ -1224,34 +1202,37 @@ impl AgentWorkspace {
     /// cold or invalidated layouts resolve the final extent during prepaint.
     fn open_conversation_at_latest(&mut self) {
         let active = self.history.active;
-        let previous = std::mem::take(&mut self.message_layout);
+        let previous = std::mem::take(&mut self.layout.message_layout);
         if let Some((id, _, _)) = previous.context {
-            self.conversation_layouts.retain(|entry| {
+            self.layout.conversation_layouts.retain(|entry| {
                 entry.0 != id && self.history.sessions.iter().any(|s| s.id == entry.0)
             });
-            self.conversation_layouts
-                .push((id, self.scroll.clone(), previous));
+            self.layout
+                .conversation_layouts
+                .push((id, self.layout.scroll.clone(), previous));
         }
         if let Some(index) = self
+            .layout
             .conversation_layouts
             .iter()
             .position(|entry| entry.0 == active)
         {
-            let (_, scroll, layout) = self.conversation_layouts.remove(index);
-            self.scroll = scroll;
-            self.message_layout = layout;
+            let (_, scroll, layout) = self.layout.conversation_layouts.remove(index);
+            self.layout.scroll = scroll;
+            self.layout.message_layout = layout;
             // Reuse measured geometry immediately, without showing the old reading position.
-            self.scroll
-                .set_offset(gpui::point(px(0.), -self.scroll.max_offset().y));
+            self.layout
+                .scroll
+                .set_offset(gpui::point(px(0.), -self.layout.scroll.max_offset().y));
         } else {
-            self.scroll = ScrollHandle::new();
+            self.layout.scroll = ScrollHandle::new();
         }
         // Bound retained geometry independently of the message/editor caches.
-        if self.conversation_layouts.len() > 8 {
-            self.conversation_layouts.remove(0);
+        if self.layout.conversation_layouts.len() > 8 {
+            self.layout.conversation_layouts.remove(0);
         }
-        self.scroll.scroll_to_bottom();
-        self.message_layout.pin = Some(PinnedEnd::new(active));
+        self.layout.scroll.scroll_to_bottom();
+        self.layout.message_layout.pin = Some(PinnedEnd::new(active));
     }
 
     /// Removes a session from the list. Deleting the active session falls
@@ -1265,7 +1246,9 @@ impl AgentWorkspace {
         self.capture_draft(cx);
         self.titles.update(cx, |titles, _| titles.cancel(id));
         self.quick_reply_jobs.remove(&id);
-        self.recall_runner.update(cx, |runner, _| runner.cancel(id));
+        self.memory_runtime
+            .recall_runner
+            .update(cx, |runner, _| runner.cancel(id));
         external_agent::acp::evict_session(id);
         images::release_previews(self.image_views.borrow_mut().remove_session(id), cx);
         let previous_active = self.history.active;
@@ -1470,7 +1453,7 @@ impl AgentWorkspace {
                         let _ = weak.update(cx, |this, cx| {
                             this.run_mut(id).compacting = true;
                             if this.history.active == id {
-                                scroll_follow::follow_if_at_bottom(&this.scroll);
+                                scroll_follow::follow_if_at_bottom(&this.layout.scroll);
                             }
                             cx.notify();
                         });
@@ -1582,7 +1565,7 @@ impl AgentWorkspace {
             .unwrap_or(&self.history.sessions[index]);
         let partner_id = request_session.partner_id;
         let group_member = request_session.channel_group_member;
-        let mut request_memory = self.memory.for_partner(partner_id);
+        let mut request_memory = self.memory_runtime.repository.for_partner(partner_id);
         request_memory.channel_group_member = group_member;
         request_memory.automatic_goal = partner_id.is_some()
             && (request_session.partner_goal.is_some() || request_session.wake_mode.is_some());
@@ -1640,7 +1623,8 @@ impl AgentWorkspace {
         let recall_enabled = !group_member
             && !is_external
             && self
-                .memory
+                .memory_runtime
+                .repository
                 .settings()
                 .map(|settings| settings.automatic_recall)
                 .unwrap_or(false);
@@ -1667,7 +1651,7 @@ impl AgentWorkspace {
             memory: request_memory.clone(),
             access: self.access.clone(),
             root: request_session.project.clone(),
-            schedules: self.schedules.clone(),
+            schedules: self.schedule.schedules.clone(),
             provider_id: config.id,
             model: config.model.clone(),
             events: events.clone(),
@@ -1785,7 +1769,9 @@ impl AgentWorkspace {
             self.process_panels
                 .borrow_mut()
                 .retain(|key, _| !key.starts_with(&prefix));
-            self.recall_runner.update(cx, |runner, _| runner.cancel(id));
+            self.memory_runtime
+                .recall_runner
+                .update(cx, |runner, _| runner.cancel(id));
             if self
                 .message_edit
                 .as_ref()
@@ -1816,7 +1802,7 @@ impl AgentWorkspace {
             .or_else(|| partner_id.map(|_| PathBuf::new()))
             .filter(|_| recall_enabled)
         {
-            self.recall_runner.update(cx, |runner, cx| {
+            self.memory_runtime.recall_runner.update(cx, |runner, cx| {
                 runner.generate(
                     id,
                     message_index,
@@ -1843,7 +1829,7 @@ impl AgentWorkspace {
         }
         self.save_session(id, cx);
         if self.history.active == id && self.subagent_ui.selected.is_none() {
-            scroll_follow::follow_if_at_bottom(&self.scroll);
+            scroll_follow::follow_if_at_bottom(&self.layout.scroll);
         }
         let task = cx.spawn(async move |weak, cx| {
             let result = request.response().await;
@@ -1988,7 +1974,7 @@ impl AgentWorkspace {
                 this.refresh_calendar(cx);
                 this.save_session(id, cx);
                 if this.history.active == id && this.subagent_ui.selected.is_none() {
-                    scroll_follow::follow_if_at_bottom(&this.scroll);
+                    scroll_follow::follow_if_at_bottom(&this.layout.scroll);
                 }
                 cx.notify();
             });
@@ -2015,7 +2001,9 @@ impl AgentWorkspace {
             external_agent::acp::evict_session(id);
             self.finish_subagent_records(id);
             self.finish_todos(id, cx);
-            self.recall_runner.update(cx, |runner, _| runner.cancel(id));
+            self.memory_runtime
+                .recall_runner
+                .update(cx, |runner, _| runner.cancel(id));
             let run = self.run_mut(id);
             run.thinking_timings.finish();
             generation::close_unfinished_tools(
@@ -2046,6 +2034,7 @@ impl AgentWorkspace {
             self.finish_run_ui(id, Some("用户已停止任务".into()), cx);
         } else if let Some(schedule) = self.runs.remove(&id).and_then(|run| run.running_schedule) {
             let _ = self
+                .schedule
                 .schedules
                 .lock()
                 .map(|mut store| store.finish(schedule, Some("用户已停止任务".into())));
@@ -2059,19 +2048,19 @@ impl AgentWorkspace {
             self.page = crate::Page::Chat;
         }
         if self.page == crate::Page::Settings {
-            self.show_auxiliary_sidebar = true;
+            self.layout.show_auxiliary_sidebar = true;
             window.focus(&self.provider_settings.search.focus_handle(cx), cx);
             cx.notify();
             return;
         }
-        self.show_sessions = true;
+        self.layout.show_sessions = true;
         window.focus(&self.search.focus_handle(cx), cx);
         cx.notify();
     }
 
     fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.page = crate::Page::Settings;
-        self.show_auxiliary_sidebar = true;
+        self.layout.show_auxiliary_sidebar = true;
         window.focus(&self.provider_settings.search.focus_handle(cx), cx);
         cx.notify();
     }
@@ -2164,12 +2153,13 @@ impl AgentWorkspace {
                     .on_click(cx.listener(|this, _, _, cx| {
                         if this.page == crate::Page::Settings || this.page == crate::Page::Calendar
                         {
-                            this.show_auxiliary_sidebar = !this.show_auxiliary_sidebar;
+                            this.layout.show_auxiliary_sidebar =
+                                !this.layout.show_auxiliary_sidebar;
                         } else {
                             if this.page == crate::Page::Vault {
                                 this.page = crate::Page::Chat;
                             }
-                            this.show_sessions = !this.show_sessions;
+                            this.layout.show_sessions = !this.layout.show_sessions;
                         }
                         cx.notify();
                     })),
@@ -2207,7 +2197,7 @@ impl AgentWorkspace {
             .when(show_project_tools, |bar| {
                 bar.child(self.command_palette_trigger("topbar-search", "agent-topbar-search", cx))
             })
-            .when(!self.host_background_tasks, |bar| {
+            .when(!self.background_tasks.host, |bar| {
                 bar.child(self.background_tasks_menu(cx))
             })
     }
@@ -2235,14 +2225,14 @@ impl AgentWorkspace {
                     .plain()
                     .theme(self.theme)
                     .render()
-                    .when(self.show_sessions, |s| {
+                    .when(self.layout.show_sessions, |s| {
                         s.bg(rgb(p.accent_tint)).text_color(rgb(p.accent))
                     })
                     .on_click(cx.listener(|this, _, _, cx| {
                         if this.page == crate::Page::Vault {
                             this.page = crate::Page::Chat;
                         }
-                        this.show_sessions = !this.show_sessions;
+                        this.layout.show_sessions = !this.layout.show_sessions;
                         cx.notify();
                     })),
             )
@@ -2709,7 +2699,7 @@ impl AgentWorkspace {
         let conversation = if self.trajectory.open {
             self.trajectory_page(cx)
         } else {
-            let viewport = self.scroll.bounds();
+            let viewport = self.layout.scroll.bounds();
             let outline_entries = self.outline_entries();
             let show_outline = outline_entries.len() >= 2
                 && (viewport.size.width == px(0.) || viewport.size.width >= px(680.));
@@ -2717,7 +2707,7 @@ impl AgentWorkspace {
                 outline.set(
                     session.id,
                     outline_entries,
-                    self.scroll.top_item(),
+                    self.layout.scroll.top_item(),
                     self.theme,
                     cx,
                 )
@@ -2736,15 +2726,16 @@ impl AgentWorkspace {
                 })
                 .map(|summary| summary.through);
             let layout_context = (session.id, self.theme, session.messages.len());
-            let offset = self.scroll.offset();
-            let resizing_sidebar = self.right_sidebar_resize.is_some();
+            let offset = self.layout.scroll.offset();
+            let resizing_sidebar = self.layout.right_sidebar_resize.is_some();
             let same_session_theme = self
+                .layout
                 .message_layout
                 .context
                 .is_some_and(|(id, theme, _)| id == session.id && theme == self.theme);
             let can_clip = same_session_theme
-                && (self.message_layout.width == viewport.size.width || resizing_sidebar)
-                && self.message_layout.measure_passes == 0
+                && (self.layout.message_layout.width == viewport.size.width || resizing_sidebar)
+                && self.layout.message_layout.measure_passes == 0
                 && viewport.size.height > px(0.);
             let mounted_messages = std::rc::Rc::new(std::cell::RefCell::new(Vec::with_capacity(
                 session.messages.len(),
@@ -2754,13 +2745,13 @@ impl AgentWorkspace {
             let mut messages = div()
                 .on_children_prepainted(move |_, _, cx| {
                     let _ = workspace.update(cx, |this, cx| {
-                        let width = this.scroll.bounds().size.width;
-                        let layout = &mut this.message_layout;
+                        let width = this.layout.scroll.bounds().size.width;
+                        let layout = &mut this.layout.message_layout;
                         let same_session_theme = layout.context.is_some_and(|(id, theme, _)| {
                             id == layout_context.0 && theme == layout_context.1
                         });
                         if !same_session_theme
-                            || (layout.width != width && this.right_sidebar_resize.is_none())
+                            || (layout.width != width && this.layout.right_sidebar_resize.is_none())
                         {
                             layout.context = Some(layout_context);
                             layout.width = width;
@@ -2774,18 +2765,18 @@ impl AgentWorkspace {
                         // layout and retries until it reports the end.
                         let mut pinned = false;
                         if let Some(pin) = &mut layout.pin {
-                            let extent = this.scroll.max_offset().y;
-                            let offset = this.scroll.offset().y;
+                            let extent = this.layout.scroll.max_offset().y;
+                            let offset = this.layout.scroll.offset().y;
                             if pin.session != layout_context.0
                                 || layout.measure_passes > 0
-                                || this.scroll.bounds().size.height <= px(0.)
+                                || this.layout.scroll.bounds().size.height <= px(0.)
                             {
                                 // Another page is on screen, or the rows are still
                                 // settling; the next pass decides.
                             } else if extent != pin.extent {
                                 // The transcript reflowed (window or new rows): keep
                                 // the newest message in view.
-                                this.scroll.scroll_to_bottom();
+                                this.layout.scroll.scroll_to_bottom();
                                 pin.extent = extent;
                                 pin.target = -extent;
                                 pin.settle = 2;
@@ -2803,16 +2794,17 @@ impl AgentWorkspace {
                             }
                         }
                         let mut needs_scroll_refresh = false;
-                        if this.scroll.offset() != offset {
+                        if this.layout.scroll.offset() != offset {
                             if !can_clip {
                                 needs_scroll_refresh = true;
                             } else {
-                                let cur_viewport = this.scroll.bounds();
-                                let cur_offset = this.scroll.offset();
+                                let cur_viewport = this.layout.scroll.bounds();
+                                let cur_offset = this.layout.scroll.offset();
                                 let flags = mounted_for_prepaint.borrow();
                                 for (index, &was_mounted) in flags.iter().enumerate() {
                                     if index + 1 < flags.len()
-                                        && let Some(bounds) = this.scroll.bounds_for_item(index)
+                                        && let Some(bounds) =
+                                            this.layout.scroll.bounds_for_item(index)
                                     {
                                         let now_nearby = bounds.bottom() + cur_offset.y
                                             >= cur_viewport.top() - px(600.)
@@ -2835,7 +2827,7 @@ impl AgentWorkspace {
                 })
                 .id("conversation")
                 .debug_selector(|| "agent-chat-conversation".into())
-                .track_scroll(&self.scroll)
+                .track_scroll(&self.layout.scroll)
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
@@ -2862,10 +2854,10 @@ impl AgentWorkspace {
                 .on_scroll_wheel(cx.listener(|this, _, _, cx| {
                     // Reader intent wins over the pending jump to the newest
                     // message of a freshly opened conversation.
-                    this.message_layout.pin = None;
+                    this.layout.message_layout.pin = None;
                     // Keep the outline's active tick tracking the scroll position.
                     this.outline.update(cx, |outline, cx| {
-                        outline.set_top(this.scroll.top_item(), cx)
+                        outline.set_top(this.layout.scroll.top_item(), cx)
                     });
                 }));
             if session.messages.is_empty() {
@@ -2874,7 +2866,7 @@ impl AgentWorkspace {
                 let tail_start = session.messages.len().saturating_sub(8);
                 for (index, message) in session.messages.iter().enumerate() {
                     if can_clip && index + 1 < session.messages.len() {
-                        if let Some(bounds) = self.scroll.bounds_for_item(index) {
+                        if let Some(bounds) = self.layout.scroll.bounds_for_item(index) {
                             let nearby = bounds.bottom() + offset.y >= viewport.top() - px(600.)
                                 && bounds.top() + offset.y <= viewport.bottom() + px(600.);
                             if !nearby {
@@ -2894,13 +2886,14 @@ impl AgentWorkspace {
                             }
                         }
                     } else if !can_clip
-                        && self.message_layout.context.is_none()
-                        && self.message_layout.pin.is_some()
+                        && self.layout.message_layout.context.is_none()
+                        && self.layout.message_layout.pin.is_some()
                         && index < tail_start
                     {
                         // Cold session switch: keep older off-screen messages as
                         // lightweight estimated spacers so only the newest tail mounts.
                         let est_height = self
+                            .layout
                             .scroll
                             .bounds_for_item(index)
                             .map(|b| b.size.height)
@@ -3280,9 +3273,10 @@ impl AgentWorkspace {
             } else if self.active_run().visible_transcript().is_empty() {
                 Some(self.subagent_waiting_label().to_owned())
             } else {
-                let viewport = self.scroll.bounds();
-                let offset_y = self.scroll.offset().y;
-                self.scroll
+                let viewport = self.layout.scroll.bounds();
+                let offset_y = self.layout.scroll.offset().y;
+                self.layout
+                    .scroll
                     .bounds_for_item(live_item_index)
                     .is_some_and(|bounds| bounds.top() + offset_y < viewport.top())
                     .then(|| {
@@ -3301,7 +3295,7 @@ impl AgentWorkspace {
                 .child(messages)
                 .when_some(sticky_working_label, |wrap, label| {
                     use gpui::AnimationExt as _;
-                    let scroll = self.scroll.clone();
+                    let scroll = self.layout.scroll.clone();
                     let dark =
                         self.theme.is_dark() && !gpui_glint::desktop::reduce_transparency(cx);
                     wrap.child(
@@ -3528,7 +3522,7 @@ impl AgentWorkspace {
                     .child(conversation)
                     .child(
                         gpui_glint::components::ScrollFade::new(p.workspace)
-                            .from_scroll(&self.scroll)
+                            .from_scroll(&self.layout.scroll)
                             .height(22.)
                             .render(),
                     ),
@@ -3597,9 +3591,14 @@ impl Render for AgentWorkspace {
             .read(cx)
             .is_open()
             .then(|| self.image_preview.clone().into_any_element());
-        let maximum = (f32::from(viewport.width) - if self.show_sessions { 706. } else { 446. })
-            .clamp(240., 1000.);
-        self.right_sidebar_width = self.right_sidebar_width.clamp(240., maximum);
+        let maximum = (f32::from(viewport.width)
+            - if self.layout.show_sessions {
+                706.
+            } else {
+                446.
+            })
+        .clamp(240., 1000.);
+        self.layout.right_sidebar_width = self.layout.right_sidebar_width.clamp(240., maximum);
         div()
             .relative()
             .size_full()
@@ -3632,16 +3631,16 @@ impl Render for AgentWorkspace {
                         cx.stop_propagation();
                         cx.notify();
                     }
-                    if let Some((start, width)) = this.right_sidebar_resize {
+                    if let Some((start, width)) = this.layout.right_sidebar_resize {
                         if event.dragging() {
                             let next =
                                 (width + f32::from(start - event.position.x)).clamp(240., maximum);
-                            if (this.right_sidebar_width - next).abs() >= 1. {
-                                this.right_sidebar_width = next;
+                            if (this.layout.right_sidebar_width - next).abs() >= 1. {
+                                this.layout.right_sidebar_width = next;
                                 cx.notify();
                             }
                         } else {
-                            this.right_sidebar_resize = None;
+                            this.layout.right_sidebar_resize = None;
                             cx.notify();
                         }
                         cx.stop_propagation();
@@ -3654,7 +3653,7 @@ impl Render for AgentWorkspace {
                     if this.edits_ui.navigation_resize.take().is_some() {
                         cx.notify();
                     }
-                    if this.right_sidebar_resize.take().is_some() {
+                    if this.layout.right_sidebar_resize.take().is_some() {
                         cx.notify();
                     }
                 }),
@@ -3665,7 +3664,7 @@ impl Render for AgentWorkspace {
                     if this.edits_ui.navigation_resize.take().is_some() {
                         cx.notify();
                     }
-                    if this.right_sidebar_resize.take().is_some() {
+                    if this.layout.right_sidebar_resize.take().is_some() {
                         cx.notify();
                     }
                 }),
@@ -3744,7 +3743,7 @@ impl Render for AgentWorkspace {
                                     || (self.terminal_ui.open && !self.terminal_ui.bottom),
                                 |body| {
                                     let p = self.theme.palette();
-                                    let dragging = self.right_sidebar_resize.is_some();
+                                    let dragging = self.layout.right_sidebar_resize.is_some();
                                     body.child(
                                         div()
                                             .id("agent-right-sidebar-resize")
@@ -3771,9 +3770,9 @@ impl Render for AgentWorkspace {
                                                 gpui::MouseButton::Left,
                                                 cx.listener(
                                                     |this, event: &gpui::MouseDownEvent, _, cx| {
-                                                        this.right_sidebar_resize = Some((
+                                                        this.layout.right_sidebar_resize = Some((
                                                             event.position.x,
-                                                            this.right_sidebar_width,
+                                                            this.layout.right_sidebar_width,
                                                         ));
                                                         cx.stop_propagation();
                                                         cx.notify();
@@ -3795,7 +3794,7 @@ impl Render for AgentWorkspace {
                             .when(self.git_ui.open, |body| {
                                 body.child(
                                     div()
-                                        .w(px(self.right_sidebar_width))
+                                        .w(px(self.layout.right_sidebar_width))
                                         .min_w(px(240.))
                                         .h_full()
                                         .flex_shrink_0()
@@ -3820,9 +3819,9 @@ impl Render for AgentWorkspace {
                     } else if self.page == crate::Page::Settings
                         || self.page == crate::Page::Calendar
                     {
-                        self.show_auxiliary_sidebar
+                        self.layout.show_auxiliary_sidebar
                     } else {
-                        self.show_sessions
+                        self.layout.show_sessions
                     },
                     sidebar_resize_handle: None,
                     theme: self.theme,

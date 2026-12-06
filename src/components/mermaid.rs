@@ -558,7 +558,7 @@ impl Render for MermaidDiagram {
                     .child(
                         div()
                             .text_size(px(12.))
-                            .text_color(rgb(theme.color(0xd95245)))
+                            .text_color(rgb(theme.tokens().danger_hover))
                             .child("Mermaid 无法渲染"),
                     )
                     .child(

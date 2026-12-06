@@ -15,21 +15,27 @@ impl Workbench {
     }
 
     pub(super) fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        self.mcp_history_search
+        self.mcp_history
+            .search
             .update(cx, |entry, cx| entry.set_theme(theme, cx));
-        self.mcp_history_detail
+        self.mcp_history
+            .detail
             .update(cx, |editor, cx| editor.set_theme(theme, cx));
-        self.ws_decoder_select
+        self.ws
+            .decoder_select
             .update(cx, |select, cx| select.set_theme(theme, cx));
-        self.ws_format_select
+        self.ws
+            .format_select
             .update(cx, |select, cx| select.set_theme(theme, cx));
-        self.ws_output
+        self.ws
+            .output
             .update(cx, |output, cx| output.set_theme(theme, cx));
         self.theme = theme;
         if self.directory_settings.is_some() {
             self.sync_reference_inputs(cx);
         }
-        self.curl_input
+        self.curl
+            .input
             .update(cx, |editor, cx| editor.set_theme(theme, cx));
         self.toasts.update(cx, |host, cx| host.set_theme(theme, cx));
         self.sync_groups(cx);
@@ -46,26 +52,27 @@ impl Workbench {
             &self.group_name,
             &self.request_name,
             &self.version_tag_input,
-            &self.workspace_name_input,
-            &self.workspace_transfer_name,
-            &self.file_variable_name,
+            &self.workspaces.name_input,
+            &self.workspaces.transfer_name,
+            &self.variables.file_name,
         ] {
             entry.update(cx, |e, cx| e.set_theme(theme, cx));
         }
-        self.variable_search
+        self.variables
+            .search
             .update(cx, |entry, cx| entry.set_theme(theme, cx));
-        for row in self.variable_rows.iter().flatten() {
+        for row in self.variables.rows.iter().flatten() {
             row.name.update(cx, |entry, cx| entry.set_theme(theme, cx));
             row.value.update(cx, |entry, cx| entry.set_theme(theme, cx));
             row.kind
                 .update(cx, |select, cx| select.set_theme(theme, cx));
         }
-        for input in &self.proxy_inputs {
+        for input in &self.proxy.inputs {
             input
                 .select
                 .update(cx, |select, cx| select.set_theme(theme, cx));
         }
-        for proxy in &self.profile_inputs {
+        for proxy in &self.proxy.profile_inputs {
             proxy
                 .table
                 .update(cx, |table, cx| table.set_theme(theme, cx));
@@ -81,10 +88,10 @@ impl Workbench {
                 row.value.update(cx, |entry, cx| entry.set_theme(theme, cx));
             }
         }
-        for index in 0..self.profile_inputs.len() {
+        for index in 0..self.proxy.profile_inputs.len() {
             self.sync_proxy_table(index, cx);
         }
-        for name in &self.profile_names {
+        for name in &self.proxy.profile_names {
             name.update(cx, |entry, cx| entry.set_theme(theme, cx));
         }
         self.sync_variable_table(cx);

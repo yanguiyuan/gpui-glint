@@ -961,7 +961,7 @@ impl AgentWorkspace {
                             ) && this.subagent_ui.selected.is_none()
                                 && id == this.history.active
                             {
-                                scroll_follow::follow_if_at_bottom(&this.scroll);
+                                scroll_follow::follow_if_at_bottom(&this.layout.scroll);
                             }
                             match event {
                                 tools::ToolEvent::SteeringApplied(blocks) => {
@@ -1629,7 +1629,7 @@ impl AgentWorkspace {
                         cx,
                     );
                 } else if record.call.name == "run_command" && record.result == "执行中…" {
-                    let anchor = self.memory.anchor.clone();
+                    let anchor = self.memory_runtime.repository.anchor.clone();
                     let session = self.history.active;
                     let call_id = record.call.id.clone();
                     let summary = presentation.summary.clone();
@@ -2395,7 +2395,7 @@ impl AgentWorkspace {
                 panel.set_content(
                     move |_, cx| {
                         let scroll = weak
-                            .update(cx, |this, _| this.scroll.clone())
+                            .update(cx, |this, _| this.layout.scroll.clone())
                             .unwrap_or_default();
                         let mut rows = rows.borrow_mut();
                         if !refreshed.replace(true) {
@@ -3351,7 +3351,7 @@ mod tests {
             preview.update(window, |_, cx| cx.notify());
             window.run_until_parked();
             host.update(window, |host, cx| {
-                host.scroll.scroll_to_bottom();
+                host.layout.scroll.scroll_to_bottom();
                 cx.notify();
             });
             preview.update(window, |_, cx| cx.notify());
@@ -3795,9 +3795,9 @@ mod tests {
         });
         panel.update(window, |panel, cx| panel.set_expanded(true, cx));
         window.run_until_parked();
-        if host.read_with(window, |host, _| host.scroll.offset().y) != px(0.) {
+        if host.read_with(window, |host, _| host.layout.scroll.offset().y) != px(0.) {
             host.update(window, |host, cx| {
-                host.scroll.scroll_to_bottom();
+                host.layout.scroll.scroll_to_bottom();
                 cx.notify();
             });
             window.run_until_parked();
@@ -3829,7 +3829,7 @@ mod tests {
         });
         window.run_until_parked();
         host.update(window, |host, cx| {
-            host.scroll.scroll_to_bottom();
+            host.layout.scroll.scroll_to_bottom();
             cx.notify();
         });
         window.run_until_parked();
@@ -4009,8 +4009,8 @@ mod tests {
             "return value starts collapsed"
         );
         host.update(window, |host, cx| {
-            host.message_layout.pin = None;
-            host.scroll.scroll_to_top_of_item(1);
+            host.layout.message_layout.pin = None;
+            host.layout.scroll.scroll_to_top_of_item(1);
             cx.notify();
         });
         window.run_until_parked();
@@ -4018,12 +4018,12 @@ mod tests {
         window.simulate_click(toggle.center(), gpui::Modifiers::default());
         window.run_until_parked();
         host.update(window, |host, cx| {
-            host.scroll.scroll_to_bottom();
+            host.layout.scroll.scroll_to_bottom();
             cx.notify();
         });
         window.run_until_parked();
         let live = window.debug_bounds("live-response").unwrap();
-        let viewport = host.read_with(window, |host, _| host.scroll.bounds());
+        let viewport = host.read_with(window, |host, _| host.layout.scroll.bounds());
         let composer = window.debug_bounds("agent-composer-panel").unwrap();
         assert!(
             live.bottom() <= viewport.bottom() + px(1.),
@@ -4036,7 +4036,7 @@ mod tests {
         // The newest thinking row now opens automatically. The older tool may
         // be outside the virtualized viewport at the bottom; scroll back to it.
         host.update(window, |host, cx| {
-            host.scroll.scroll_to_top_of_item(1);
+            host.layout.scroll.scroll_to_top_of_item(1);
             cx.notify();
         });
         window.run_until_parked();
@@ -4106,7 +4106,7 @@ mod tests {
         window.simulate_resize(size(px(1000.), px(640.)));
         window.run_until_parked();
         host.update(window, |host, cx| {
-            host.scroll.scroll_to_top_of_item(1);
+            host.layout.scroll.scroll_to_top_of_item(1);
             cx.notify();
         });
         window.run_until_parked();
@@ -4115,17 +4115,17 @@ mod tests {
             "sticky header must stay hidden while live-response top is visible"
         );
         host.update(window, |host, cx| {
-            host.scroll.scroll_to_bottom();
+            host.layout.scroll.scroll_to_bottom();
             cx.notify();
         });
         window.run_until_parked();
         let sticky = window
             .debug_bounds("sticky-working-header")
             .expect("sticky header must appear when scrolled past live-response top");
-        let viewport = host.read_with(window, |host, _| host.scroll.bounds());
+        let viewport = host.read_with(window, |host, _| host.layout.scroll.bounds());
         assert!(sticky.top() <= viewport.top() + px(2.));
         host.update(window, |host, cx| {
-            host.scroll.scroll_to_top_of_item(1);
+            host.layout.scroll.scroll_to_top_of_item(1);
             cx.notify();
         });
         window.run_until_parked();
@@ -4259,11 +4259,11 @@ mod tests {
         });
         window.simulate_resize(size(px(1440.), px(900.)));
         workspace.update(window, |workspace, cx| {
-            workspace.scroll.scroll_to_bottom();
+            workspace.layout.scroll.scroll_to_bottom();
             cx.notify();
         });
         window.run_until_parked();
-        let scroll = workspace.read_with(window, |workspace, _| workspace.scroll.clone());
+        let scroll = workspace.read_with(window, |workspace, _| workspace.layout.scroll.clone());
         let at_bottom = || scroll.max_offset().y + scroll.offset().y <= px(2.);
         assert!(scroll.max_offset().y > px(400.));
         assert!(at_bottom());
@@ -4353,7 +4353,7 @@ mod tests {
                 .unwrap()
                 .blocks = blocks;
             workspace.runs.remove(&workspace.history.active);
-            scroll_follow::follow_if_at_bottom(&workspace.scroll);
+            scroll_follow::follow_if_at_bottom(&workspace.layout.scroll);
             cx.notify();
         });
         window.run_until_parked();
@@ -4405,22 +4405,24 @@ mod tests {
                 .panel
                 .update(cx, |panel, cx| panel.set_expanded(true, cx));
             // Explicitly read the top; opening a process otherwise follows the end.
-            workspace.message_layout.pin = None;
-            workspace.scroll.scroll_to_top_of_item(0);
+            workspace.layout.message_layout.pin = None;
+            workspace.layout.scroll.scroll_to_top_of_item(0);
             cx.notify();
         });
         window.run_until_parked();
         assert!(window.debug_bounds("history-row-0").is_some());
         assert!(window.debug_bounds("history-spacer-299").is_some());
-        let height = workspace.read_with(window, |w, _| w.scroll.max_offset().y);
+        let height = workspace.read_with(window, |w, _| w.layout.scroll.max_offset().y);
         workspace.update(window, |w, cx| {
-            w.scroll.scroll_to_bottom();
+            w.layout.scroll.scroll_to_bottom();
             cx.notify();
         });
         window.run_until_parked();
         assert!(window.debug_bounds("history-spacer-0").is_some());
         assert!(window.debug_bounds("history-row-299").is_some());
-        workspace.read_with(window, |w, _| assert_eq!(w.scroll.max_offset().y, height));
+        workspace.read_with(window, |w, _| {
+            assert_eq!(w.layout.scroll.max_offset().y, height)
+        });
         workspace.update(window, |w, cx| {
             w.history.new_session_for(None);
             w.switch(w.history.active, cx);
@@ -4458,24 +4460,27 @@ mod tests {
         });
         window.simulate_resize(size(px(1440.), px(900.)));
         workspace.update(window, |this, cx| {
-            this.scroll.scroll_to_bottom();
+            this.layout.scroll.scroll_to_bottom();
             cx.notify();
         });
         window.run_until_parked();
         assert!(window.debug_bounds("message-spacer-0").is_some());
         workspace.update(window, |this, cx| {
-            this.scroll.scroll_to_top_of_item(0);
+            this.layout.scroll.scroll_to_top_of_item(0);
             cx.notify();
         });
         window.run_until_parked();
         assert!(window.debug_bounds("message-spacer-0").is_none());
-        let before = workspace.read_with(window, |this, _| this.scroll.max_offset().y);
+        let before = workspace.read_with(window, |this, _| this.layout.scroll.max_offset().y);
         window.simulate_resize(size(px(1000.), px(700.)));
         window.run_until_parked();
         workspace.read_with(window, |this, _| {
-            assert_eq!(this.message_layout.measure_passes, 0);
-            assert_eq!(this.message_layout.width, this.scroll.bounds().size.width);
-            assert!(this.scroll.max_offset().y > before);
+            assert_eq!(this.layout.message_layout.measure_passes, 0);
+            assert_eq!(
+                this.layout.message_layout.width,
+                this.layout.scroll.bounds().size.width
+            );
+            assert!(this.layout.scroll.max_offset().y > before);
         });
         let original = workspace.read_with(window, |this, _| this.history.active);
         workspace.update(window, |this, cx| {
@@ -4488,22 +4493,22 @@ mod tests {
         });
         window.run_until_parked();
         workspace.read_with(window, |this, _| {
-            assert_eq!(this.scroll.max_offset().y, px(0.))
+            assert_eq!(this.layout.scroll.max_offset().y, px(0.))
         });
         workspace.update(window, |this, cx| {
             this.switch(original, cx);
             assert_eq!(
-                this.message_layout.context.unwrap().0,
+                this.layout.message_layout.context.unwrap().0,
                 original,
                 "warm switch must reuse measured geometry before its first frame"
             );
-            assert_eq!(this.message_layout.measure_passes, 0);
-            assert!(this.scroll.bounds_for_item(0).is_some());
-            assert!(this.scroll.max_offset().y > px(400.));
+            assert_eq!(this.layout.message_layout.measure_passes, 0);
+            assert!(this.layout.scroll.bounds_for_item(0).is_some());
+            assert!(this.layout.scroll.max_offset().y > px(400.));
         });
         window.run_until_parked();
         workspace.read_with(window, |this, _| {
-            assert!(this.scroll.max_offset().y > px(400.))
+            assert!(this.layout.scroll.max_offset().y > px(400.))
         });
     }
 
@@ -4532,11 +4537,11 @@ mod tests {
         let assert_at_latest = move |window: &mut gpui::VisualTestContext| {
             view.read_with(window, |this, _| {
                 assert!(
-                    this.scroll.max_offset().y > px(400.),
+                    this.layout.scroll.max_offset().y > px(400.),
                     "the conversation needs more history than the viewport"
                 );
                 assert!(
-                    this.scroll.max_offset().y + this.scroll.offset().y <= px(2.),
+                    this.layout.scroll.max_offset().y + this.layout.scroll.offset().y <= px(2.),
                     "a conversation must open at its newest message, not its first task row"
                 );
             });
@@ -4570,7 +4575,7 @@ mod tests {
 
         // Scrolling away keeps the reader's position instead of pulling them
         // back to the end.
-        let viewport = workspace.read_with(window, |this, _| this.scroll.bounds());
+        let viewport = workspace.read_with(window, |this, _| this.layout.scroll.bounds());
         window.simulate_event(gpui::ScrollWheelEvent {
             position: viewport.center(),
             delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(600.))),
@@ -4579,11 +4584,11 @@ mod tests {
         window.run_until_parked();
         workspace.read_with(window, |this, _| {
             assert!(
-                this.message_layout.pin.is_none(),
+                this.layout.message_layout.pin.is_none(),
                 "scrolling cancels the pin"
             );
             assert!(
-                this.scroll.max_offset().y + this.scroll.offset().y > px(2.),
+                this.layout.scroll.max_offset().y + this.layout.scroll.offset().y > px(2.),
                 "the reader must keep the position they scrolled to"
             );
         });
@@ -4591,13 +4596,13 @@ mod tests {
         // Reading the top of a session and then switching away must not leak
         // that position into the next conversation.
         workspace.update(window, |this, cx| {
-            this.scroll.scroll_to_top_of_item(0);
+            this.layout.scroll.scroll_to_top_of_item(0);
             cx.notify();
         });
         window.run_until_parked();
         workspace.read_with(window, |this, _| {
             assert!(
-                this.scroll.max_offset().y + this.scroll.offset().y > px(400.),
+                this.layout.scroll.max_offset().y + this.layout.scroll.offset().y > px(400.),
                 "the reader is at the top of the conversation"
             );
         });
@@ -4615,7 +4620,7 @@ mod tests {
         window.run_until_parked();
         workspace.read_with(window, |this, _| {
             assert_eq!(
-                this.scroll.max_offset().y,
+                this.layout.scroll.max_offset().y,
                 px(0.),
                 "an empty session has nothing to scroll"
             );

@@ -6,6 +6,7 @@ pub use background_tasks::{
     BackgroundTask, BackgroundTaskInbox, BackgroundTaskState, BackgroundTasksMenu,
 };
 mod button;
+#[cfg(feature = "temporal")]
 mod calendar;
 mod closable_tabs;
 mod code_card;
@@ -31,17 +32,22 @@ mod json_folding;
 mod layout;
 mod plugin_card;
 mod selection_expand;
+#[cfg(feature = "temporal")]
 pub use calendar::{Calendar, CalendarEvent};
 mod pagination;
 pub use pagination::PaginationBar;
 mod resizable_divider;
 pub use resizable_divider::{DividerAxis, ResizableDivider};
+#[cfg(feature = "html")]
 mod html_reader;
 mod image_lightbox;
+#[cfg(feature = "mermaid")]
 mod mermaid;
 mod popover;
 mod project_selector;
+#[cfg(feature = "markdown")]
 mod rich_text;
+#[cfg(feature = "html")]
 pub use html_reader::HtmlReader;
 pub use image_lightbox::{ImageLightbox, ImageLightboxEvent, image_format_ext};
 mod scroll_fade;
@@ -79,6 +85,7 @@ pub use inputs::{
     Stepper, Switch, TokenInput, checkbox_control, checkbox_control_themed,
 };
 pub use layout::{AppLayout, ShellRenderer, WorkspaceSlots, window_drag_region};
+#[cfg(feature = "mermaid")]
 pub use mermaid::{MermaidDiagram, MermaidEvent, MermaidSvg, render_mermaid};
 pub use plugin_card::{
     plugin_card_details, plugin_details_back, plugin_group, plugin_meta_item, plugin_row,
@@ -105,8 +112,11 @@ pub use code_card::{CodeCard, CodeCardEvent, CodeColors, CodeSelection, bind_cod
 mod table;
 pub use table::{DataTable, TableAction, TableCell, TableColumn, TableEvent, TableRow};
 
+#[cfg(feature = "markdown")]
 mod document;
+#[cfg(feature = "markdown")]
 mod document_markdown;
+#[cfg(feature = "markdown")]
 pub use document::{
     DocumentBlock, DocumentBlockKind, DocumentEditor, DocumentEvent, DocumentTocStyle,
     bind_document_editor_keys,
@@ -116,22 +126,30 @@ mod toast;
 pub use toast::{
     Toast, ToastDismissReason, ToastEvent, ToastHost, ToastId, ToastKind, ToastPosition,
 };
+#[cfg(feature = "temporal")]
 mod date_picker;
+#[cfg(feature = "temporal")]
 pub use date_picker::{Date, DatePicker, DatePickerEvent};
 
 mod avatar;
 pub use avatar::{Avatar, AvatarGroup, AvatarShape};
 
+#[cfg(feature = "temporal")]
 mod time_picker;
+#[cfg(feature = "temporal")]
 pub use time_picker::{Time, TimePicker, TimePickerEvent};
+#[cfg(feature = "temporal")]
 mod range_picker;
+#[cfg(feature = "temporal")]
 pub use range_picker::{
     DateRange, DateRangePicker, DateRangePickerEvent, DateTime, DateTimeRange, DateTimeRangePicker,
     DateTimeRangePickerEvent, RangePicker, RangePickerEvent, TemporalValue, TimeRange,
     TimeRangePicker, TimeRangePickerEvent, ValueRange,
 };
 
+#[cfg(feature = "temporal")]
 mod datetime_picker;
+#[cfg(feature = "temporal")]
 pub use datetime_picker::{DateTimePicker, DateTimePickerEvent};
 
 mod command_palette;
@@ -161,7 +179,9 @@ pub use operation_panel::{OperationPanel, StatusTone};
 mod collapse_panel;
 pub use collapse_panel::{CollapsePanel, CollapsePanelContent, CollapsePanelEvent};
 
+#[cfg(feature = "diff")]
 mod diff_card;
+#[cfg(feature = "diff")]
 pub use diff_card::{
     DiffCard, DiffCardEvent, DiffColors, DiffLine, DiffLineKind, DiffStyle, PreparedDiff,
     diff_lines,

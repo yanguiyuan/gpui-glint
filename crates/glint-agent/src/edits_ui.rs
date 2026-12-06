@@ -803,7 +803,7 @@ impl AgentWorkspace {
         }
         self.open_edits(None, cx);
         self.edits_ui.workspace_mode = true;
-        self.right_sidebar_width = self.right_sidebar_width.max(400.);
+        self.layout.right_sidebar_width = self.layout.right_sidebar_width.max(400.);
         self.refresh_workspace_edits(cx);
     }
     fn undo_session_edits(&mut self, path: Option<PathBuf>, cx: &mut Context<Self>) {
@@ -1646,7 +1646,7 @@ impl AgentWorkspace {
         let mut body = div()
             .when(self.edits_ui.expanded, |body| body.w_full())
             .when(!self.edits_ui.expanded, |body| {
-                body.w(px(self.right_sidebar_width))
+                body.w(px(self.layout.right_sidebar_width))
             })
             .flex_shrink_0()
             .h_full()

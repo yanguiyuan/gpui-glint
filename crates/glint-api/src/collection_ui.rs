@@ -23,7 +23,7 @@ impl Workbench {
         }
         let list = model::tree_list(
             &self.workspace.collections,
-            &self.workspace.requests,
+            &self.workspace.entries,
             &self.collapsed_directories,
             self.filter.read(cx).value(),
         );
@@ -115,7 +115,7 @@ impl Workbench {
                     .debug_selector(|| "open-curl-import".into())
                     .on_click(cx.listener(|this, _, _, cx| this.open_curl_import(cx))),
             );
-        for entry in plugins::collection_importers(&self.plugin_catalog, &self.disabled_plugins) {
+        for entry in plugins::collection_importers(&self.plugins.catalog, &self.plugins.disabled) {
             let item_id = format!("import-collection-{}", entry.key);
             let title = entry.title.clone();
             let action = entry.clone();
@@ -177,7 +177,7 @@ impl Workbench {
             multiple: false,
             prompt: Some(prompt.into()),
         });
-        let plugin_settings = self.plugin_action_settings.clone();
+        let plugin_settings = self.plugins.action_settings.clone();
         let title = entry.title.clone();
         cx.spawn(async move |this, cx| {
             let result = async {
@@ -288,7 +288,7 @@ impl Workbench {
                 draft,
                 Default::default(),
             ) {
-                self.workspace.requests[index].versions[0].detail =
+                self.workspace.entries[index].request.versions[0].detail =
                     format!("通过「{source_title}」导入");
                 self.current_versions.push(0);
                 if first_index.is_none() {
@@ -307,7 +307,7 @@ impl Workbench {
         }
         if let Some(first) = first_index {
             if first == 0 {
-                self.load(&self.workspace.requests[0].draft.clone(), cx);
+                self.load(&self.workspace.entries[0].request.draft.clone(), cx);
             }
             self.choose(first, cx);
         }
@@ -453,28 +453,23 @@ impl Workbench {
                 let name = name.trim();
                 if name.is_empty() {
                     Err("请输入环境名称".into())
-                } else if self.workspace.environment_names.iter().any(|n| n == name) {
-                    Err("环境名称已存在".into())
                 } else {
-                    self.workspace.environment_names.push(name.to_owned());
-                    self.workspace
-                        .environment_inputs
-                        .push(EnvironmentVariables::default());
-                    self.variable_rows.push(vec![]);
-                    self.add_proxy_input(cx);
-                    self.editing_environment = self.workspace.environment_names.len() - 1;
-                    self.environment.update(cx, |select, cx| {
-                        select.set_options(
-                            self.workspace
-                                .environment_names
-                                .iter()
-                                .enumerate()
-                                .map(|(i, n)| SelectOption::new(i.to_string(), n.clone())),
-                            cx,
-                        )
-                    });
-                    self.sync_variable_table(cx);
-                    Ok(())
+                    self.workspace.create_environment(name).map(|index| {
+                        self.variables.rows.push(vec![]);
+                        self.add_proxy_input(cx);
+                        self.variables.editing_environment = index;
+                        self.environment.update(cx, |select, cx| {
+                            select.set_options(
+                                self.workspace
+                                    .environments
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(i, e)| SelectOption::new(i.to_string(), e.name.clone())),
+                                cx,
+                            )
+                        });
+                        self.sync_variable_table(cx);
+                    })
                 }
             }
             Some(GroupEdit::CreateCollection) => {
@@ -492,8 +487,8 @@ impl Workbench {
                 .ok_or("集合不存在或已重命名，请重新选择".to_owned())
                 .and_then(|index| self.workspace.rename_collection(index, &name))
                 .map(|_| {
-                    if self.editing_variable_collection.as_deref() == Some(old) {
-                        self.editing_variable_collection = Some(name.trim().into());
+                    if self.variables.editing_collection.as_deref() == Some(old) {
+                        self.variables.editing_collection = Some(name.trim().into());
                     }
                     self.notice = format!("已重命名集合为 {}", name.trim());
                 }),
@@ -511,7 +506,7 @@ impl Workbench {
                     };
                     let _ = model::move_node(
                         &mut self.workspace.collections,
-                        &mut self.workspace.requests,
+                        &mut self.workspace.entries,
                         &node,
                         &target,
                         model::Placement::Inside,

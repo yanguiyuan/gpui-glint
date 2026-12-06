@@ -179,9 +179,9 @@ impl Workbench {
             head = head.child(div().flex_1());
             let (request_id, method, url) = self.active_request_identity(cx);
             let upload_plugins = plugins::presigned_uploads(
-                &self.plugin_catalog,
-                &self.disabled_plugins,
-                &self.plugin_action_settings,
+                &self.plugins.catalog,
+                &self.plugins.disabled,
+                &self.plugins.action_settings,
             );
             for entry in upload_plugins {
                 if !self.presigned_upload_active(&request_id, &method, &url, &entry) {
@@ -237,7 +237,7 @@ impl Workbench {
             content.child(self.form_table.clone()).child(div().text_size(px(10.)).text_color(rgb(self.theme.palette().text_muted))
                 .child("仅发送已启用字段，支持同名字段和模板变量；无需手动编码。自动使用 application/x-www-form-urlencoded，显式 Content-Type 优先。"))
         } else if self.body_format == BodyFormat::Binary {
-            let request = &self.workspace.requests[self.active];
+            let request = &self.workspace.entries[self.active].request;
             let request_id = request.id.clone();
             let mut files = div().flex().flex_wrap().gap_2();
             if let Some(collection) = self
@@ -296,7 +296,7 @@ impl Workbench {
                 self.binary_body.as_ref(),
                 self.theme,
                 move |this: &mut Self, body, cx| {
-                    if this.workspace.requests[this.active].id == request_id {
+                    if this.workspace.entries[this.active].request.id == request_id {
                         match body {
                             Ok(body) => {
                                 if body.is_some() {
@@ -332,8 +332,7 @@ impl Workbench {
     pub(super) fn active_request_identity(&self, cx: &Context<Self>) -> (String, String, String) {
         let request_id = self
             .workspace
-            .requests
-            .get(self.active)
+            .request(self.active)
             .map(|r| r.id.clone())
             .unwrap_or_default();
         let endpoint = self.endpoint.read(cx).value();
@@ -364,11 +363,7 @@ impl Workbench {
     }
 
     fn presigned_upload_banner(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
-        let active_request_id = self
-            .workspace
-            .requests
-            .get(self.active)
-            .map(|r| r.id.as_str());
+        let active_request_id = self.workspace.request(self.active).map(|r| r.id.as_str());
         let upload = self
             .presigned_upload_status
             .as_ref()
@@ -514,9 +509,9 @@ impl Workbench {
             .child(self.extractors_table.clone());
 
         let upload_plugins = plugins::presigned_uploads(
-            &self.plugin_catalog,
-            &self.disabled_plugins,
-            &self.plugin_action_settings,
+            &self.plugins.catalog,
+            &self.plugins.disabled,
+            &self.plugins.action_settings,
         );
         if !upload_plugins.is_empty() {
             let (request_id, method, url) = self.active_request_identity(cx);
@@ -690,24 +685,24 @@ impl Workbench {
                         });
                     })
                     .render().debug_selector(|| "skip-tls-verification".into())))
-                .when(self.workspace.requests.get(self.active).is_some_and(|request| request.draft.method == "WS"), |settings| settings
+                .when(self.workspace.request(self.active).is_some_and(|request| request.draft.method == "WS"), |settings| settings
                     .child(self.request_setting_row("事件解密插件", "用于解密当前请求接收的 WebSocket 事件，配置随请求保存。",
-                        div().id("websocket-event-decoder").debug_selector(|| "websocket-event-decoder".into()).child(self.ws_decoder_select.clone())))
+                        div().id("websocket-event-decoder").debug_selector(|| "websocket-event-decoder".into()).child(self.ws.decoder_select.clone())))
                     .child(self.request_setting_row("跟随最新事件", "收到新事件时自动选中并滚动到最新一条；手动查看历史事件时临时暂停。",
-                        Switch::new("").checked(self.ws_follow_latest).theme(self.theme)
+                        Switch::new("").checked(self.ws.follow_latest).theme(self.theme)
                             .on_change({ let owner = cx.entity().downgrade(); move |follow, _, cx| { let _ = owner.update(cx, |this, cx| {
-                                this.ws_follow_latest = follow;
-                                this.ws_follow = follow;
+                                this.ws.follow_latest = follow;
+                                this.ws.follow = follow;
                                 if follow {
-                                    this.ws_selected = this.ws_log.back().map(|event| event.id);
-                                    this.ws_scroll.scroll_to_item(this.ws_log.len().saturating_sub(1));
+                                    this.ws.selected = this.ws.log.back().map(|event| event.id);
+                                    this.ws.scroll.scroll_to_item(this.ws.log.len().saturating_sub(1));
                                     this.ws_select_sync(cx);
                                 }
                                 this.capture_draft(cx);
                                 cx.notify();
                             }); } }).render().id("websocket-follow-setting").debug_selector(|| "websocket-follow-setting".into())))
                     .child(self.request_setting_row("事件显示格式", "选择事件体的默认显示格式，原始事件和解密结果共用此设置。",
-                        div().id("websocket-body-format").debug_selector(|| "websocket-body-format".into()).child(self.ws_format_select.clone()))))
+                        div().id("websocket-body-format").debug_selector(|| "websocket-body-format".into()).child(self.ws.format_select.clone()))))
                 .child(self.request_setting_row("连接超时", "建立连接时的最长等待时间。", div().text_size(px(12.)).child("10 秒")))
                 .child(self.request_setting_row("请求超时", "包含连接和接收响应的总等待时间。", div().text_size(px(12.)).child("30 秒")))
                 .child(self.request_setting_row("重定向", "保留服务器返回的原始 3xx 响应。", div().text_size(px(12.)).child("不自动跟随")))

@@ -15,7 +15,8 @@ mod tests {
                 cx,
             );
             let mut plugin = host
-                .plugin_catalog
+                .plugins
+                .catalog
                 .iter()
                 .find(|p| {
                     p.manifest
@@ -37,7 +38,7 @@ mod tests {
             let data = contribution.data.as_mut().unwrap();
             data["authorization_url"] = serde_json::json!("https://sso.example.test/authorize");
             data["token_url"] = serde_json::json!("https://sso.example.test/token");
-            host.plugin_catalog = vec![plugin];
+            host.plugins.catalog = vec![plugin];
             host.workspace
                 .collections
                 .push(RequestGroups::create_collection("API", &[]).unwrap());
@@ -79,7 +80,7 @@ mod tests {
             e.auth_profiles[0].snapshot(cx)
         });
         host.update(window, |h, cx| {
-            let id = h.plugin_catalog[0].identity();
+            let id = h.plugins.catalog[0].identity();
             h.set_plugin_enabled(&id, false, cx).unwrap();
         });
         window.run_until_parked();

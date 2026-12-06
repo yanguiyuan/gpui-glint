@@ -574,11 +574,11 @@ impl RequestGroups {
             names: vec![],
         })
     }
-    pub fn rename_collection(
+    pub fn rename_collection<R: RequestSlice + ?Sized>(
         index: usize,
         name: &str,
         collections: &mut [Self],
-        requests: &mut [Request],
+        requests: &mut R,
     ) -> Result<(), String> {
         let name = name.trim();
         if name.is_empty() {
@@ -597,11 +597,12 @@ impl RequestGroups {
             return Err("集合名称已存在".into());
         }
         collections[index].collection = name.into();
-        for request in requests
-            .iter_mut()
-            .filter(|request| request.collection == old)
-        {
-            request.collection = name.into();
+        for i in 0..requests.requests_len() {
+            if let Some(request) = requests.request_at_mut(i)
+                && request.collection == old
+            {
+                request.collection = name.into();
+            }
         }
         Ok(())
     }
@@ -682,11 +683,11 @@ impl RequestGroups {
         self.names.push(path.clone());
         Ok(path)
     }
-    pub fn rename(
+    pub fn rename<R: RequestSlice + ?Sized>(
         &mut self,
         old: &str,
         name: &str,
-        requests: &mut [Request],
+        requests: &mut R,
     ) -> Result<(), String> {
         if old.is_empty() || !self.names.iter().any(|folder| folder == old) {
             return Err("目录不存在".into());
@@ -730,16 +731,17 @@ impl RequestGroups {
                 (path, defaults)
             })
             .collect();
-        for request in requests
-            .iter_mut()
-            .filter(|r| r.collection == self.collection)
-        {
-            replace(&mut request.group);
+        for i in 0..requests.requests_len() {
+            if let Some(request) = requests.request_at_mut(i)
+                && request.collection == self.collection
+            {
+                replace(&mut request.group);
+            }
         }
         Ok(())
     }
     /// Remove a directory subtree while keeping its requests in the parent directory.
-    pub fn remove(&mut self, path: &str, requests: &mut [Request]) {
+    pub fn remove<R: RequestSlice + ?Sized>(&mut self, path: &str, requests: &mut R) {
         if path.is_empty() || !self.names.iter().any(|folder| folder == path) {
             return;
         }
@@ -750,14 +752,64 @@ impl RequestGroups {
             .retain(|folder, _| folder != path && !folder.starts_with(&prefix));
         self.defaults
             .retain(|folder, _| folder != path && !folder.starts_with(&prefix));
-        for request in requests
-            .iter_mut()
-            .filter(|r| r.collection == self.collection)
-        {
-            if request.group == path || request.group.starts_with(&prefix) {
+        for i in 0..requests.requests_len() {
+            if let Some(request) = requests.request_at_mut(i)
+                && request.collection == self.collection
+                && (request.group == path || request.group.starts_with(&prefix))
+            {
                 request.group = Self::parent(path).to_owned();
             }
         }
+    }
+}
+pub(crate) trait RequestSlice {
+    fn requests_len(&self) -> usize;
+    fn request_at(&self, index: usize) -> Option<&Request>;
+    fn request_at_mut(&mut self, index: usize) -> Option<&mut Request>;
+}
+impl RequestSlice for [Request] {
+    fn requests_len(&self) -> usize {
+        self.len()
+    }
+    fn request_at(&self, index: usize) -> Option<&Request> {
+        self.get(index)
+    }
+    fn request_at_mut(&mut self, index: usize) -> Option<&mut Request> {
+        self.get_mut(index)
+    }
+}
+impl<const N: usize> RequestSlice for [Request; N] {
+    fn requests_len(&self) -> usize {
+        self.len()
+    }
+    fn request_at(&self, index: usize) -> Option<&Request> {
+        self.get(index)
+    }
+    fn request_at_mut(&mut self, index: usize) -> Option<&mut Request> {
+        self.get_mut(index)
+    }
+}
+impl RequestSlice for Vec<Request> {
+    fn requests_len(&self) -> usize {
+        self.len()
+    }
+    fn request_at(&self, index: usize) -> Option<&Request> {
+        self.get(index)
+    }
+    fn request_at_mut(&mut self, index: usize) -> Option<&mut Request> {
+        self.get_mut(index)
+    }
+}
+impl RequestSlice for indexmap::IndexMap<String, crate::workspace_service::RequestRecord> {
+    fn requests_len(&self) -> usize {
+        self.len()
+    }
+    fn request_at(&self, index: usize) -> Option<&Request> {
+        self.get_index(index).map(|(_, record)| &record.request)
+    }
+    fn request_at_mut(&mut self, index: usize) -> Option<&mut Request> {
+        self.get_index_mut(index)
+            .map(|(_, record)| &mut record.request)
     }
 }
 /// Visible preorder rows of the request tree. Empty paths represent collection roots.
@@ -782,9 +834,9 @@ pub enum TreeNode {
 }
 pub use gpui_glint::components::TreeDropPlacement as Placement;
 
-pub fn siblings(
+pub fn siblings<R: RequestSlice + ?Sized>(
     collections: &[RequestGroups],
-    requests: &[Request],
+    requests: &R,
     collection: usize,
     parent: &str,
 ) -> Vec<TreeNode> {
@@ -797,25 +849,22 @@ pub fn siblings(
             collection,
             path: p.clone(),
         })
-        .chain(
-            requests
-                .iter()
-                .enumerate()
-                .filter(|(_, r)| r.collection == c.collection && r.group == parent)
-                .map(|(i, _)| TreeNode::Request(i)),
-        )
+        .chain((0..requests.requests_len()).filter_map(|i| {
+            let r = requests.request_at(i)?;
+            (r.collection == c.collection && r.group == parent).then_some(TreeNode::Request(i))
+        }))
         .collect::<Vec<_>>();
     nodes.sort_by_key(|node| match node {
         TreeNode::Directory { path, .. } => c.folder_order.get(path).copied().unwrap_or(0),
-        TreeNode::Request(i) => requests[*i].tree_order,
+        TreeNode::Request(i) => requests.request_at(*i).map_or(0, |r| r.tree_order),
     });
     nodes
 }
 
 /// Move metadata without reindexing requests, preserving tabs, responses and history.
-pub fn move_node(
+pub fn move_node<R: RequestSlice + ?Sized>(
     collections: &mut [RequestGroups],
-    requests: &mut [Request],
+    requests: &mut R,
     source: &TreeNode,
     target: &TreeNode,
     placement: Placement,
@@ -847,7 +896,7 @@ pub fn move_node(
             },
         ),
         TreeNode::Request(i) => {
-            let request = requests.get(*i).ok_or("请求不存在")?;
+            let request = requests.request_at(*i).ok_or("请求不存在")?;
             (
                 collections
                     .iter()
@@ -864,7 +913,7 @@ pub fn move_node(
     let destination_name = destination_collection.collection.clone();
     let moved = match source {
         TreeNode::Request(i) => {
-            let request = requests.get_mut(*i).ok_or("请求不存在")?;
+            let request = requests.request_at_mut(*i).ok_or("请求不存在")?;
             request.collection = destination_name;
             request.group = parent.clone();
             source.clone()
@@ -924,12 +973,14 @@ pub fn move_node(
                 collections[destination]
                     .folder_order
                     .insert(new.clone(), *order);
-                for request in requests
-                    .iter_mut()
-                    .filter(|r| r.collection == old_name && r.group == *old)
-                {
-                    request.collection = destination_name.clone();
-                    request.group = new.clone();
+                for i in 0..requests.requests_len() {
+                    if let Some(request) = requests.request_at_mut(i)
+                        && request.collection == old_name
+                        && request.group == *old
+                    {
+                        request.collection = destination_name.clone();
+                        request.group = new.clone();
+                    }
                 }
             }
             TreeNode::Directory {
@@ -953,7 +1004,11 @@ pub fn move_node(
     for (i, node) in nodes.iter().enumerate() {
         let order = (i as u64 + 1) * 1024;
         match node {
-            TreeNode::Request(index) => requests[*index].tree_order = order,
+            TreeNode::Request(index) => {
+                if let Some(request) = requests.request_at_mut(*index) {
+                    request.tree_order = order;
+                }
+            }
             TreeNode::Directory { path, .. } => {
                 collections[destination]
                     .folder_order
@@ -964,16 +1019,16 @@ pub fn move_node(
     Ok(moved)
 }
 
-pub fn tree_list(
+pub fn tree_list<R: RequestSlice + ?Sized>(
     collections: &[RequestGroups],
-    requests: &[Request],
+    requests: &R,
     collapsed: &std::collections::HashSet<(usize, String)>,
     query: &str,
 ) -> gpui_glint::components::TreeList {
     use gpui_glint::components::{TreeList, TreeListNode};
-    fn directory(
+    fn directory<R: RequestSlice + ?Sized>(
         collections: &[RequestGroups],
-        requests: &[Request],
+        requests: &R,
         collection: usize,
         path: &str,
     ) -> TreeListNode {
@@ -993,7 +1048,7 @@ pub fn tree_list(
                         directory(collections, requests, collection, &path)
                     }
                     TreeNode::Request(index) => {
-                        let r = &requests[index];
+                        let r = requests.request_at(index).expect("valid request index");
                         TreeListNode::leaf(format!("request-leaf:{index}"), r.name.clone())
                             .search_text(format!(
                                 "{} {} {} {}",
@@ -1034,9 +1089,9 @@ pub fn tree_entry(row: &gpui_glint::components::TreeListRow) -> TreeEntry {
     }
 }
 #[cfg(test)]
-pub fn tree_entries(
+pub fn tree_entries<R: RequestSlice + ?Sized>(
     collections: &[RequestGroups],
-    requests: &[Request],
+    requests: &R,
     collapsed: &std::collections::HashSet<(usize, String)>,
     query: &str,
 ) -> Vec<TreeEntry> {

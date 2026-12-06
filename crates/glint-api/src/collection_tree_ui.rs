@@ -57,7 +57,7 @@ impl Workbench {
             } else {
                 model::move_node(
                     &mut self.workspace.collections,
-                    &mut self.workspace.requests,
+                    &mut self.workspace.entries,
                     source,
                     target,
                     placement,
@@ -66,7 +66,7 @@ impl Workbench {
         } else {
             model::move_node(
                 &mut self.workspace.collections,
-                &mut self.workspace.requests,
+                &mut self.workspace.entries,
                 source,
                 target,
                 placement,
@@ -123,14 +123,17 @@ impl Workbench {
                     TreeNode::Directory { collection, path } => {
                         (collection, RequestGroups::parent(&path).to_owned())
                     }
-                    TreeNode::Request(index) => (
-                        self.workspace
-                            .collections
-                            .iter()
-                            .position(|c| c.collection == self.workspace.requests[index].collection)
-                            .unwrap(),
-                        self.workspace.requests[index].group.clone(),
-                    ),
+                    TreeNode::Request(index) => {
+                        let req = &self.workspace.entries[index].request;
+                        (
+                            self.workspace
+                                .collections
+                                .iter()
+                                .position(|c| c.collection == req.collection)
+                                .unwrap(),
+                            req.group.clone(),
+                        )
+                    }
                 };
                 loop {
                     self.collapsed_directories
@@ -168,8 +171,7 @@ impl Workbench {
             .strip_prefix("request-leaf:")
             .and_then(|s| s.parse::<usize>().ok())
         {
-            return (index < self.workspace.requests.len())
-                .then_some(model::TreeNode::Request(index));
+            return (index < self.workspace.len()).then_some(model::TreeNode::Request(index));
         }
         let (collection, path) = key.strip_prefix("request-directory:")?.split_once(':')?;
         let collection = collection.parse::<usize>().ok()?;
@@ -253,7 +255,7 @@ impl Workbench {
             model::TreeEntry::Request { index, depth } => (
                 model::TreeNode::Request(index),
                 depth,
-                self.workspace.requests[index].name.clone(),
+                self.workspace.entries[index].request.name.clone(),
                 None,
             ),
         };
@@ -308,7 +310,7 @@ impl Workbench {
                     )
             }
             model::TreeNode::Request(index) => {
-                let request = &self.workspace.requests[index];
+                let request = &self.workspace.entries[index].request;
                 item = item.selected(index == self.active).content(
                     div()
                         .flex()
@@ -477,9 +479,10 @@ impl Workbench {
                                         this.workspace.collections[collection].collection.clone();
                                     match this.set_variable_scope(Some(name), cx) {
                                         Ok(()) => {
-                                            this.editing_environment = this.selected_environment(cx)
+                                            this.variables.editing_environment =
+                                                this.selected_environment(cx)
                                         }
-                                        Err(error) => this.variable_error = Some(error),
+                                        Err(error) => this.variables.error = Some(error),
                                     }
                                     this.page = crate::Page::Environments;
                                     this.sync_variable_table(cx);

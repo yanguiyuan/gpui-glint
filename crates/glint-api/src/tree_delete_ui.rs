@@ -66,7 +66,7 @@ impl Workbench {
     fn duplicate_request(&mut self, index: usize, cx: &mut Context<Self>) {
         self.flush_request_editors(cx);
         self.capture_draft(cx);
-        let Some(source) = self.workspace.requests.get(index).cloned() else {
+        let Some(source) = self.workspace.request(index).cloned() else {
             return;
         };
         let base = format!("{} 副本", source.name);
@@ -74,15 +74,13 @@ impl Workbench {
         let mut suffix = 2;
         while self
             .workspace
-            .requests
-            .iter()
+            .requests_iter()
             .any(|r| r.collection == source.collection && r.group == source.group && r.name == name)
         {
             name = format!("{base} {suffix}");
             suffix += 1;
         }
-        let i = self.workspace.requests.len();
-        self.workspace.requests.push(Request {
+        let i = self.workspace.push_request(Request {
             id: model::new_id(),
             tree_order: 0,
             name: name.clone(),
@@ -105,15 +103,11 @@ impl Workbench {
         });
         let _ = model::move_node(
             &mut self.workspace.collections,
-            &mut self.workspace.requests,
+            &mut self.workspace.entries,
             &model::TreeNode::Request(i),
             &model::TreeNode::Request(index),
             model::Placement::After,
         );
-        self.workspace.responses.push(None);
-        self.workspace.traces.push(vec![]);
-        self.workspace.sent_requests.push(None);
-        self.workspace.sent_curls.push(None);
         self.current_versions.push(0);
         self.workspace.storage_dirty = true;
         self.choose(i, cx);
@@ -130,7 +124,10 @@ impl Workbench {
     ) -> gpui::AnyElement {
         let (title, description) = match &target {
             model::TreeNode::Request(index) => (
-                format!("删除请求「{}」？", self.workspace.requests[*index].name),
+                format!(
+                    "删除请求「{}」？",
+                    self.workspace.entries[*index].request.name
+                ),
                 "该请求及其版本、请求历史将一并删除。".to_owned(),
             ),
             model::TreeNode::Directory { path, .. } => (
@@ -189,7 +186,7 @@ impl Workbench {
                                         if let Some(group) =
                                             this.workspace.collections.get_mut(*collection)
                                         {
-                                            group.remove(path, &mut this.workspace.requests);
+                                            group.remove(path, &mut this.workspace.entries);
                                             this.collapsed_directories.retain(|(c, folder)| {
                                                 *c != *collection
                                                     || (folder != path
@@ -263,7 +260,7 @@ mod tests {
             let trigger = window.debug_bounds("delete-request:0").unwrap();
             window.simulate_click(trigger.center(), gpui::Modifiers::default());
             host.update(window, |host, _| {
-                assert_eq!(host.workspace.requests.len(), 1);
+                assert_eq!(host.workspace.len(), 1);
                 assert_eq!(host.tree_delete, Some(model::TreeNode::Request(0)));
             });
             assert!(window.debug_bounds("tree-delete-confirmation").is_some());
@@ -277,7 +274,7 @@ mod tests {
             }
             host.update(window, |host, _| {
                 assert!(host.tree_delete.is_none());
-                assert_eq!(host.workspace.requests.len(), 1);
+                assert_eq!(host.workspace.len(), 1);
             });
         }
         hover(window, "request-leaf:0");
@@ -293,7 +290,7 @@ mod tests {
         });
         window.simulate_click(confirm.center(), gpui::Modifiers::default());
         host.update(window, |host, cx| {
-            assert!(host.workspace.requests.is_empty());
+            assert!(host.workspace.is_empty());
             assert!(host.tree_delete.is_none());
             host.persist(cx);
         });
@@ -320,13 +317,13 @@ mod tests {
             host
         });
         let original = host.update(window, |host, cx| {
-            let mut draft = host.workspace.requests[0].draft.clone();
+            let mut draft = host.workspace.entries[0].request.draft.clone();
             draft.method = "POST".into();
             draft.url = "https://example.test/copied".into();
             draft.body = r#"{"message":"copy me"}"#.into();
             host.load(&draft, cx);
             host.capture_draft(cx);
-            host.workspace.requests[0].clone()
+            host.workspace.entries[0].request.clone()
         });
         hover(window, "request-leaf:0");
         let more = window.debug_bounds("request-more:0").unwrap();
@@ -344,11 +341,11 @@ mod tests {
         });
         window.simulate_click(copy.center(), gpui::Modifiers::default());
         host.update(window, |host, cx| {
-            assert_eq!(host.workspace.requests.len(), 2);
+            assert_eq!(host.workspace.len(), 2);
             assert_eq!(host.active, 1);
             assert!(host.request_menu.is_none());
             assert!(host.tree_delete.is_none());
-            let copy = &host.workspace.requests[1];
+            let copy = &host.workspace.entries[1].request;
             assert_ne!(copy.id, original.id);
             assert_eq!(copy.draft, original.draft);
             assert_eq!(copy.collection, original.collection);
@@ -359,7 +356,7 @@ mod tests {
             assert_ne!(copy.versions[0].id, original.versions[0].id);
             host.duplicate_request(0, cx);
             assert_eq!(
-                host.workspace.requests[2].name,
+                host.workspace.entries[2].request.name,
                 format!("{} 副本 2", original.name)
             );
             host.persist(cx);
@@ -397,7 +394,7 @@ mod tests {
             window.simulate_click(delete.center(), gpui::Modifiers::default());
             host.update(window, |host, _| {
                 assert!(host.workspace.collections[0].contains("folder/child"));
-                assert_eq!(host.workspace.requests[0].group, "folder/child");
+                assert_eq!(host.workspace.entries[0].request.group, "folder/child");
                 assert!(host.tree_menu.is_none());
                 assert!(host.tree_delete.is_some());
             });
@@ -416,8 +413,8 @@ mod tests {
         }
         host.update(window, |host, cx| {
             assert!(host.workspace.collections[0].names.is_empty());
-            assert_eq!(host.workspace.requests.len(), 1);
-            assert!(host.workspace.requests[0].group.is_empty());
+            assert_eq!(host.workspace.len(), 1);
+            assert!(host.workspace.entries[0].request.group.is_empty());
             assert!(host.tree_delete.is_none());
             host.persist(cx);
         });

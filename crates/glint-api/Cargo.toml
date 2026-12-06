@@ -45,6 +45,7 @@ rusqlite.workspace = true
 serde = { workspace = true, features = ["derive", "rc"] }
 serde_json_path = "0.7.2"
 serde_json = { workspace = true, features = ["preserve_order"] }
+indexmap.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "time", "net", "sync", "macros"] }
 uuid = { workspace = true, features = ["v4"] }
 tracing.workspace = true

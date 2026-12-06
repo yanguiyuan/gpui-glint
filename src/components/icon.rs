@@ -579,7 +579,7 @@ impl IconButton {
             .text_color(rgb(if plain {
                 p.text_muted
             } else {
-                theme.color(0x505661)
+                theme.tokens().text_secondary
             }))
             .cursor_pointer()
             .hover(move |style| {
@@ -593,8 +593,8 @@ impl IconButton {
                     style.text_color(rgb(p.text)).bg(hover_bg)
                 } else {
                     style
-                        .text_color(rgb(theme.color(0x0874e8)))
-                        .bg(rgb(theme.color(0xf0f4f9)))
+                        .text_color(rgb(theme.tokens().accent_hover))
+                        .bg(rgb(theme.tokens().surface_hover))
                 }
             })
             .active(move |style| style.opacity(0.82))
@@ -604,8 +604,8 @@ impl IconButton {
         } else {
             button
                 .border_1()
-                .border_color(rgb(theme.color(0xd5dae2)))
-                .bg(rgb(theme.color(0xfafcff)))
+                .border_color(rgb(theme.tokens().border_strong))
+                .bg(rgb(theme.tokens().surface))
         }
     }
 }
@@ -990,6 +990,7 @@ mod tests {
         assert_eq!(next_frame(cx), 0);
     }
 
+    #[cfg(feature = "mermaid")]
     #[test]
     fn settings_gear_has_a_continuous_outline_at_toolbar_sizes() {
         let svg = GlintAssets
@@ -1048,6 +1049,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "mermaid")]
     #[test]
     fn channel_broadcast_icon_is_distinct_from_conversation_icon() {
         let render = |icon: Icon| {
@@ -1063,6 +1065,7 @@ mod tests {
         };
         assert_ne!(render(Icon::Radio), render(Icon::MessageCircle));
     }
+    #[cfg(feature = "mermaid")]
     #[test]
     fn save_icon_loads_and_renders() {
         let svg = GlintAssets
@@ -1075,6 +1078,7 @@ mod tests {
         assert!(pixels.pixels().iter().any(|pixel| pixel.alpha() > 0));
     }
 
+    #[cfg(feature = "mermaid")]
     #[test]
     fn open_and_closed_folder_icons_have_distinct_renderable_silhouettes() {
         let render = |icon: Icon| {
@@ -1091,6 +1095,7 @@ mod tests {
         assert_ne!(render(Icon::Folder), render(Icon::FolderOpen));
     }
 
+    #[cfg(feature = "mermaid")]
     #[test]
     fn git_conflict_icon_renders_and_differs_from_the_branch_icon() {
         let render = |icon: Icon| {
@@ -1137,6 +1142,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "mermaid")]
     #[test]
     fn language_aliases_load_renderable_embedded_icons() {
         let assets = GlintAssets;

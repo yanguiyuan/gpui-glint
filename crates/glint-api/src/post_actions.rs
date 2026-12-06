@@ -108,7 +108,8 @@ impl super::Workbench {
         // Preserve a globally marked secret when a rule first creates its local override.
         for rule in draft.extractors.iter().filter(|r| r.enabled) {
             if !local.variables.iter().any(|v| v.name == rule.key.trim()) {
-                if let Some(global) = self.workspace.environment_inputs[environment_index]
+                if let Some(global) = self.workspace.environments[environment_index]
+                    .variables
                     .variables
                     .iter()
                     .find(|v| v.name == rule.key.trim() && v.secret)
@@ -272,12 +273,23 @@ mod tests {
                     .unwrap(),
                 1
             );
-            assert!(host.workspace.environment_inputs[0].variables.is_empty());
-            assert_eq!(host.environment_values(1, Some("API")).0["token"], "abc");
-            assert!(host.workspace.environment_inputs[1].variables.is_empty());
-            assert!(host.variable_rows[1].is_empty());
             assert!(
-                !host.workspace.traces[0]
+                host.workspace.environments[0]
+                    .variables
+                    .variables
+                    .is_empty()
+            );
+            assert_eq!(host.environment_values(1, Some("API")).0["token"], "abc");
+            assert!(
+                host.workspace.environments[1]
+                    .variables
+                    .variables
+                    .is_empty()
+            );
+            assert!(host.variables.rows[1].is_empty());
+            assert!(
+                !host.workspace.entries[0]
+                    .traces
                     .last()
                     .unwrap()
                     .message
@@ -296,7 +308,12 @@ mod tests {
         reopened.update(window, |host, cx| {
             assert_eq!(host.snapshot(cx).extractors[0].value, "$.token");
             assert_eq!(host.environment_values(1, Some("API")).0["token"], "abc");
-            assert!(host.workspace.environment_inputs[1].variables.is_empty());
+            assert!(
+                host.workspace.environments[1]
+                    .variables
+                    .variables
+                    .is_empty()
+            );
         });
     }
 

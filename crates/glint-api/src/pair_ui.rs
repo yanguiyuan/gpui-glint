@@ -178,15 +178,18 @@ impl Workbench {
                     let target_select = if kind == 5 {
                         let collection = self
                             .workspace
-                            .requests
-                            .get(self.active)
+                            .request(self.active)
                             .map(|r| r.collection.as_str());
-                        let active_id = self.workspace.requests.get(self.active).map(|r| &r.id);
-                        let options: Vec<_> = self
-                            .trigger_requests
-                            .as_deref()
-                            .unwrap_or(&self.workspace.requests)
-                            .iter()
+                        let active_id = self.workspace.request(self.active).map(|r| &r.id);
+                        let trigger_snapshot;
+                        let requests_iter: Box<dyn Iterator<Item = &Request> + '_> =
+                            if let Some(requests) = self.trigger_requests.as_deref() {
+                                trigger_snapshot = requests;
+                                Box::new(trigger_snapshot.iter())
+                            } else {
+                                Box::new(self.workspace.requests_iter())
+                            };
+                        let options: Vec<_> = requests_iter
                             .filter(|r| {
                                 Some(&r.id) != active_id
                                     && Some(r.collection.as_str()) == collection

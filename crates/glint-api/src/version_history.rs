@@ -33,13 +33,13 @@ mod tests {
             host
         });
         let original = host.read_with(window, |h, _| {
-            h.workspace.requests[0].versions[1].draft.clone()
+            h.workspace.entries[0].request.versions[1].draft.clone()
         });
         for dismissal in ["cancel", "escape", "outside"] {
             host.update(window, |h, cx| {
                 h.load(&original, cx);
                 h.save(cx);
-                assert_eq!(h.workspace.requests[0].versions.len(), 2);
+                assert_eq!(h.workspace.entries[0].request.versions.len(), 2);
                 assert_eq!(h.current_versions[0], 0);
             });
             assert!(window.debug_bounds("duplicate-version-dialog").is_some());
@@ -60,7 +60,7 @@ mod tests {
             assert!(h.duplicate_version.is_none());
             assert_eq!(h.current_versions[0], 1);
             assert_eq!(h.snapshot(cx), original);
-            assert_eq!(h.workspace.requests[0].versions.len(), 2);
+            assert_eq!(h.workspace.entries[0].request.versions.len(), 2);
         });
         let reopened = window.update(|_, cx| {
             cx.new(|cx| Workbench::with_store(storage::Store::open(&path).unwrap(), cx))
@@ -68,7 +68,7 @@ mod tests {
         reopened.update(window, |h, cx| {
             assert_eq!(h.current_versions[0], 1);
             assert_eq!(h.snapshot(cx), original);
-            assert_eq!(h.workspace.requests[0].versions.len(), 2);
+            assert_eq!(h.workspace.entries[0].request.versions.len(), 2);
         });
     }
 
@@ -94,34 +94,40 @@ mod tests {
                 .update(cx, |e, cx| e.set_text("https://example.test/edited", cx));
             h.confirm_duplicate_version(cx);
             assert_eq!(h.snapshot(cx).url, "https://example.test/edited");
-            assert_eq!(h.workspace.requests[0].versions.len(), 1);
+            assert_eq!(h.workspace.entries[0].request.versions.len(), 1);
             h.save(cx);
-            let original = h.workspace.requests[0].versions[1].draft.clone();
+            let original = h.workspace.entries[0].request.versions[1].draft.clone();
             h.load(&original, cx);
             h.save(cx);
             // Legacy/imported histories can contain duplicates; a selected match wins.
-            let mut duplicate = h.workspace.requests[0].versions[1].clone();
+            let mut duplicate = h.workspace.entries[0].request.versions[1].clone();
             duplicate.id = model::new_id();
-            h.workspace.requests[0].versions.insert(0, duplicate);
+            h.workspace.entries[0].request.versions.insert(0, duplicate);
             h.confirm_duplicate_version(cx);
             assert_eq!(h.current_versions[0], 2);
             h.save(cx);
             assert_eq!(
                 h.duplicate_version.as_ref().unwrap().version_id,
-                h.workspace.requests[0].versions[2].id
+                h.workspace.entries[0].request.versions[2].id
             );
             let result = h
                 .mcp_call(
                     "glint_version_save",
-                    serde_json::json!({"request_id":h.workspace.requests[0].id,"tag":"must not overwrite"}),
+                    serde_json::json!({"request_id":h.workspace.entries[0].request.id,"tag":"must not overwrite"}),
                     cx,
                 )
                 .unwrap();
             assert_eq!(result["duplicate"], true);
             assert_eq!(result["confirmation_required"], false);
             assert!(h.duplicate_version.is_none());
-            assert_eq!(result["id"], h.workspace.requests[0].versions[2].id);
-            assert!(h.workspace.requests[0].versions.iter().all(|r| r.tag.is_empty()));
+            assert_eq!(result["id"], h.workspace.entries[0].request.versions[2].id);
+            assert!(
+                h.workspace.entries[0]
+                    .request
+                    .versions
+                    .iter()
+                    .all(|r| r.tag.is_empty())
+            );
         });
     }
 }
@@ -129,7 +135,7 @@ mod tests {
 impl Workbench {
     pub(super) fn matching_version(&self, request: usize, draft: &Draft) -> Option<usize> {
         let fingerprint = Fingerprint::new(draft);
-        let versions = &self.workspace.requests[request].versions;
+        let versions = &self.workspace.entries[request].request.versions;
         let selected = self.current_versions[request];
         if versions
             .get(selected)
@@ -144,7 +150,8 @@ impl Workbench {
     }
 
     pub(super) fn version_modified(&self, request: usize, draft: &Draft) -> bool {
-        self.workspace.requests[request]
+        self.workspace.entries[request]
+            .request
             .versions
             .get(self.current_versions[request])
             .is_none_or(|r| Fingerprint::new(&r.draft) != Fingerprint::new(draft))
@@ -164,14 +171,15 @@ impl Workbench {
     /// MCP writes are saved without opening a GUI confirmation or interrupting
     /// the active request. Reusing a version preserves its original provenance.
     pub(super) fn save_mcp_version(&mut self, request: usize) -> (usize, bool) {
+        let request_ref = &self.workspace.entries[request].request;
         if self
             .duplicate_version
             .as_ref()
-            .is_some_and(|pending| pending.request_id == self.workspace.requests[request].id)
+            .is_some_and(|pending| pending.request_id == request_ref.id)
         {
             self.duplicate_version = None;
         }
-        let draft = self.workspace.requests[request].draft.clone();
+        let draft = request_ref.draft.clone();
         if let Some(version) = self.matching_version(request, &draft) {
             self.current_versions[request] = version;
             (version, false)
@@ -188,8 +196,7 @@ impl Workbench {
         }
         let Some(record) = self
             .workspace
-            .requests
-            .get(self.active)
+            .request(self.active)
             .and_then(|r| r.versions.get(index))
             .cloned()
         else {
@@ -209,7 +216,7 @@ impl Workbench {
         self.response_data = None;
         self.status = None;
         self.error = None;
-        self.workspace.responses[self.active] = None;
+        self.workspace.entries[self.active].response = None;
         self.update_response(cx);
         self.workspace.storage_dirty = true;
         self.persist(cx);
@@ -222,8 +229,7 @@ impl Workbench {
         };
         let index = self
             .workspace
-            .requests
-            .get(self.active)
+            .request(self.active)
             .filter(|request| request.id == pending.request_id)
             .and_then(|request| {
                 request
@@ -233,8 +239,9 @@ impl Workbench {
             });
         if let Some(index) = index.filter(|&index| {
             Fingerprint::new(&self.snapshot(cx)) == pending.fingerprint
-                && Fingerprint::new(&self.workspace.requests[self.active].versions[index].draft)
-                    == pending.fingerprint
+                && Fingerprint::new(
+                    &self.workspace.entries[self.active].request.versions[index].draft,
+                ) == pending.fingerprint
         }) {
             self.restore_version(index, cx);
             self.activity = 0;
@@ -252,8 +259,7 @@ impl Workbench {
         let pending = self.duplicate_version.as_ref()?;
         let request = self
             .workspace
-            .requests
-            .get(self.active)
+            .request(self.active)
             .filter(|r| r.id == pending.request_id)?;
         let record = request
             .versions

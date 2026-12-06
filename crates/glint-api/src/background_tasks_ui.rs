@@ -1,5 +1,14 @@
 use super::*;
 
+#[derive(Default)]
+pub(super) struct State {
+    pub(super) ws_background: std::collections::HashMap<String, WsSessionState>,
+    pub(super) ws_background_update: bool,
+    pub(super) show: bool,
+    pub(super) host: bool,
+    pub(super) inbox: std::cell::RefCell<gpui_glint::components::BackgroundTaskInbox>,
+}
+
 pub(super) struct WsSessionState {
     pub(super) sequence: u64,
     pub(super) history: Option<(String, String, Instant)>,
@@ -61,42 +70,37 @@ impl WsSessionState {
 }
 impl Workbench {
     pub(super) fn swap_ws_state(&mut self, state: &mut WsSessionState) {
-        std::mem::swap(&mut self.ws_sequence, &mut state.sequence);
-        std::mem::swap(&mut self.ws_history, &mut state.history);
-        std::mem::swap(&mut self.ws_commands, &mut state.commands);
-        std::mem::swap(&mut self.ws_connected, &mut state.connected);
-        std::mem::swap(&mut self.ws_active, &mut state.active);
-        std::mem::swap(&mut self.ws_log, &mut state.log);
-        std::mem::swap(&mut self.ws_scroll, &mut state.scroll);
-        std::mem::swap(&mut self.ws_detail_scroll, &mut state.detail_scroll);
-        std::mem::swap(&mut self.ws_selected, &mut state.selected);
-        std::mem::swap(&mut self.ws_follow, &mut state.follow);
-        std::mem::swap(&mut self.ws_follow_latest, &mut state.follow_latest);
-        std::mem::swap(&mut self.ws_raw, &mut state.raw);
-        std::mem::swap(&mut self.ws_detail_tab, &mut state.detail_tab);
-        std::mem::swap(&mut self.ws_menu, &mut state.menu);
-        std::mem::swap(&mut self.ws_decrypted, &mut state.decrypted);
-        std::mem::swap(&mut self.ws_decode_task, &mut state.decode_task);
-        std::mem::swap(&mut self.ws_decode_generation, &mut state.decode_generation);
-        std::mem::swap(&mut self.ws_environment, &mut state.environment);
-        std::mem::swap(&mut self.ws_output, &mut state.output);
+        std::mem::swap(&mut self.ws.sequence, &mut state.sequence);
+        std::mem::swap(&mut self.ws.history, &mut state.history);
+        std::mem::swap(&mut self.ws.commands, &mut state.commands);
+        std::mem::swap(&mut self.ws.connected, &mut state.connected);
+        std::mem::swap(&mut self.ws.active, &mut state.active);
+        std::mem::swap(&mut self.ws.log, &mut state.log);
+        std::mem::swap(&mut self.ws.scroll, &mut state.scroll);
+        std::mem::swap(&mut self.ws.detail_scroll, &mut state.detail_scroll);
+        std::mem::swap(&mut self.ws.selected, &mut state.selected);
+        std::mem::swap(&mut self.ws.follow, &mut state.follow);
+        std::mem::swap(&mut self.ws.follow_latest, &mut state.follow_latest);
+        std::mem::swap(&mut self.ws.raw, &mut state.raw);
+        std::mem::swap(&mut self.ws.detail_tab, &mut state.detail_tab);
+        std::mem::swap(&mut self.ws.menu, &mut state.menu);
+        std::mem::swap(&mut self.ws.decrypted, &mut state.decrypted);
+        std::mem::swap(&mut self.ws.decode_task, &mut state.decode_task);
+        std::mem::swap(&mut self.ws.decode_generation, &mut state.decode_generation);
+        std::mem::swap(&mut self.ws.environment, &mut state.environment);
+        std::mem::swap(&mut self.ws.output, &mut state.output);
         std::mem::swap(&mut self.sending, &mut state.task);
         std::mem::swap(&mut self.notice, &mut state.notice);
         std::mem::swap(&mut self.error, &mut state.error);
     }
     pub(super) fn park_websocket(&mut self, cx: &mut Context<Self>) {
-        if !self.ws_active && self.ws_commands.is_none() && self.ws_log.is_empty() {
+        if !self.ws.active && self.ws.commands.is_none() && self.ws.log.is_empty() {
             return;
         }
-        let Some(id) = self
-            .workspace
-            .requests
-            .get(self.active)
-            .map(|r| r.id.clone())
-        else {
+        let Some(id) = self.workspace.request(self.active).map(|r| r.id.clone()) else {
             return;
         };
-        let http = if !self.ws_active {
+        let http = if !self.ws.active {
             self.sending.take()
         } else {
             None
@@ -104,21 +108,17 @@ impl Workbench {
         let mut state = WsSessionState::empty(self.theme, cx);
         self.swap_ws_state(&mut state);
         state.menu = None;
-        self.ws_background.insert(id, state);
+        self.background_tasks.ws_background.insert(id, state);
         self.sending = http;
     }
     pub(super) fn unpark_websocket(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self
-            .workspace
-            .requests
-            .get(self.active)
-            .map(|r| r.id.clone())
-        else {
+        let Some(id) = self.workspace.request(self.active).map(|r| r.id.clone()) else {
             return;
         };
-        if let Some(mut state) = self.ws_background.remove(&id) {
+        if let Some(mut state) = self.background_tasks.ws_background.remove(&id) {
             self.swap_ws_state(&mut state);
-            self.ws_output
+            self.ws
+                .output
                 .update(cx, |output, cx| output.set_theme(self.theme, cx));
             self.ws_refresh_decoder_select(cx);
             self.ws_sync_detail(cx);
@@ -137,35 +137,33 @@ impl Workbench {
         {
             return Some(editor.update(cx, |editor, cx| f(editor, cx)));
         }
-        let index = self
-            .workspace
-            .requests
-            .iter()
-            .position(|r| r.id == request_id)?;
+        let index = self.workspace.index_of_id(request_id)?;
         if index == self.active {
             return Some(f(self, cx));
         }
-        let mut state = self.ws_background.remove(request_id)?;
+        let mut state = self.background_tasks.ws_background.remove(request_id)?;
         let active = self.active;
         self.swap_ws_state(&mut state);
         self.active = index;
-        self.ws_background_update = true;
+        self.background_tasks.ws_background_update = true;
         let result = f(self, cx);
-        self.ws_background_update = false;
+        self.background_tasks.ws_background_update = false;
         self.active = active;
         self.swap_ws_state(&mut state);
-        self.ws_background.insert(request_id.to_owned(), state);
+        self.background_tasks
+            .ws_background
+            .insert(request_id.to_owned(), state);
         Some(result)
     }
     pub(super) fn websocket_variables(&self, cx: &App) -> environment::EnvironmentValues {
-        self.ws_environment
+        self.ws
+            .environment
             .clone()
             .unwrap_or_else(|| self.active_environment_values(cx))
     }
     pub(super) fn running_request_tasks(&self) -> Vec<(String, String)> {
         self.workspace
-            .requests
-            .iter()
+            .requests_iter()
             .enumerate()
             .filter_map(|(index, request)| {
                 if let Some(shared) = self.request_editors.get(&request.id) {
@@ -189,8 +187,8 @@ impl Workbench {
                     });
                 }
                 let label = if index == self.active {
-                    if self.ws_active {
-                        if self.ws_connected {
+                    if self.ws.active {
+                        if self.ws.connected {
                             "WS 已连接"
                         } else {
                             "WS 连接中 / 断开中"
@@ -201,7 +199,7 @@ impl Workbench {
                         return None;
                     }
                 } else {
-                    let state = self.ws_background.get(&request.id)?;
+                    let state = self.background_tasks.ws_background.get(&request.id)?;
                     if !state.active && !state.connected {
                         return None;
                     }
@@ -224,10 +222,8 @@ impl Workbench {
             .map(|(id, _)| BackgroundTask {
                 label: self
                     .workspace
-                    .requests
-                    .iter()
-                    .find(|r| r.id == id)
-                    .map(|r| r.name.clone())
+                    .record_by_id(&id)
+                    .map(|r| r.request.name.clone())
                     .unwrap_or_else(|| id.clone()),
                 id,
                 detail: String::new(),
@@ -237,7 +233,7 @@ impl Workbench {
             })
             .collect();
         tasks.extend(self.workspace.proxies.iter().filter_map(|profile| {
-            let service = self.proxy_services.get(&profile.id)?;
+            let service = self.proxy.services.get(&profile.id)?;
             Some(BackgroundTask {
                 id: format!("proxy:{}", profile.id),
                 label: profile.name.clone(),
@@ -257,7 +253,7 @@ impl Workbench {
                     .filter(|task| task.group == "API 请求"),
             );
         }
-        self.background_task_inbox.borrow_mut().update(tasks, |_| {
+        self.background_tasks.inbox.borrow_mut().update(tasks, |_| {
             gpui_glint::components::BackgroundTaskState::Finished
         })
     }
@@ -269,27 +265,29 @@ impl Workbench {
     ) -> bool {
         self.background_tasks(cx);
         let mut opened = false;
-        self.show_background_tasks = false;
+        self.background_tasks.show = false;
         if let Some(id) = id.strip_prefix("proxy:") {
             if let Some(index) = self.workspace.proxies.iter().position(|p| p.id == id) {
-                self.editing_proxy = index;
+                self.proxy.editing = index;
                 self.page = crate::Page::Proxies;
                 opened = true;
             }
-        } else if let Some(index) = self.workspace.requests.iter().position(|r| r.id == id) {
+        } else if let Some(index) = self.workspace.index_of_id(id) {
             self.choose(index, cx);
             self.page = crate::Page::Requests;
             opened = true;
         }
         if opened {
-            self.background_task_inbox
+            self.background_tasks
+                .inbox
                 .borrow_mut()
                 .acknowledge_transient(id);
             if let Some(shared) = self.request_editors.get(id) {
                 shared
                     .editor
                     .read(cx)
-                    .background_task_inbox
+                    .background_tasks
+                    .inbox
                     .borrow_mut()
                     .acknowledge_transient(id);
             }
@@ -298,20 +296,20 @@ impl Workbench {
         opened
     }
     pub fn set_host_background_tasks(&mut self, hosted: bool) {
-        self.host_background_tasks = hosted;
+        self.background_tasks.host = hosted;
     }
     pub(super) fn background_tasks_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let owner = cx.entity().downgrade();
         let toggle = owner.clone();
         gpui_glint::components::BackgroundTasksMenu::new(self.background_tasks(cx))
             .theme(self.theme)
-            .open(self.show_background_tasks)
+            .open(self.background_tasks.show)
             .on_select(move |id, window, cx| {
                 let _ = owner.update(cx, |this, cx| this.focus_background_task(id, window, cx));
             })
             .on_open_change(move |open, _, cx| {
                 let _ = toggle.update(cx, |this, cx| {
-                    this.show_background_tasks = open;
+                    this.background_tasks.show = open;
                     cx.notify();
                 });
             })
@@ -404,16 +402,17 @@ mod tests {
             host.connect_websocket(cx);
             host
         });
-        wait_for(&host, window, |host| host.ws_connected);
+        wait_for(&host, window, |host| host.ws.connected);
         let first = host.update(window, |host, cx| {
-            let first = host.workspace.requests[0].id.clone();
+            let first = host.workspace.entries[0].request.id.clone();
             host.choose(1, cx);
             host.connect_websocket(cx);
             first
         });
         wait_for(&host, window, |host| {
-            host.ws_connected
+            host.ws.connected
                 && host
+                    .background_tasks
                     .ws_background
                     .get(&first)
                     .is_some_and(|state| state.connected)
@@ -422,22 +421,26 @@ mod tests {
             host.mcp_call("glint_websocket_send", serde_json::json!({"request_id":first, "text":"background", "resolve_templates":false}), cx).unwrap();
         });
         wait_for(&host, window, |host| {
-            host.ws_background.get(&first).is_some_and(|state| {
-                state
-                    .log
-                    .iter()
-                    .any(|event| event.log_text().contains("first:background"))
-            })
+            host.background_tasks
+                .ws_background
+                .get(&first)
+                .is_some_and(|state| {
+                    state
+                        .log
+                        .iter()
+                        .any(|event| event.log_text().contains("first:background"))
+                })
         });
         host.update(window, |host, cx| {
             assert_eq!(host.active, 1);
             assert!(
-                host.ws_log
+                host.ws
+                    .log
                     .iter()
                     .all(|event| !event.log_text().contains("first:background"))
             );
             assert_eq!(host.running_request_tasks().len(), 2);
-            let second = host.workspace.requests[1].id.clone();
+            let second = host.workspace.entries[1].request.id.clone();
             host.mcp_call(
                 "glint_request_cancel",
                 serde_json::json!({"request_id":first}),
@@ -455,7 +458,7 @@ mod tests {
             host.running_request_tasks().is_empty()
         });
         host.update(window, |host, cx| {
-            for request in &host.workspace.requests {
+            for request in host.workspace.requests_iter() {
                 assert_eq!(request.history.len(), 1);
                 let record = &request.history[0];
                 assert_eq!(record.label, "WS 已断开");
@@ -471,9 +474,10 @@ mod tests {
             }
             host.persist(cx);
             host.choose(0, cx);
-            assert!(!host.ws_connected && !host.ws_active);
+            assert!(!host.ws.connected && !host.ws.active);
             assert!(
-                host.ws_log
+                host.ws
+                    .log
                     .iter()
                     .any(|event| event.log_text().contains("first:background"))
             );
@@ -489,7 +493,7 @@ mod tests {
         let row = window.debug_bounds(selector).unwrap();
         window.simulate_click(row.center(), gpui::Modifiers::default());
         host.read_with(window, |host, cx| {
-            assert_eq!(host.workspace.requests[host.active].id, first);
+            assert_eq!(host.workspace.entries[host.active].request.id, first);
             let tasks = host.background_tasks(cx);
             assert_eq!(tasks.len(), 1);
             assert_ne!(tasks[0].id, first);
@@ -535,33 +539,33 @@ mod tests {
             host
         });
         let (first, second, first_rx, second_rx) = host.update(window, |host, cx| {
-            let first = host.workspace.requests[0].id.clone();
-            let second = host.workspace.requests[1].id.clone();
+            let first = host.workspace.entries[0].request.id.clone();
+            let second = host.workspace.entries[1].request.id.clone();
             let (sender, first_rx) = async_channel::bounded(16);
-            host.ws_commands = Some(sender);
-            host.ws_active = true;
-            host.ws_connected = true;
+            host.ws.commands = Some(sender);
+            host.ws.active = true;
+            host.ws.connected = true;
             host.sending = Some(cx.spawn(async |_, _| std::future::pending::<()>().await));
             host.ws_push(websocket_ui::MessageKind::Received, "first-visible".into(), cx);
             host.choose(1, cx);
             assert!(!first_rx.is_closed());
-            assert!(host.ws_background[&first].connected);
-            assert!(host.ws_background[&first].task.is_some());
+            assert!(host.background_tasks.ws_background[&first].connected);
+            assert!(host.background_tasks.ws_background[&first].task.is_some());
             let (sender, second_rx) = async_channel::bounded(16);
-            host.ws_commands = Some(sender);
-            host.ws_active = true;
-            host.ws_connected = true;
+            host.ws.commands = Some(sender);
+            host.ws.active = true;
+            host.ws.connected = true;
             host.sending = Some(cx.spawn(async |_, _| std::future::pending::<()>().await));
             host.notice = "second notice".into();
             host.ws_push(websocket_ui::MessageKind::Received, "second-visible".into(), cx);
-            let second_output = host.ws_output.read(cx).content().to_string();
+            let second_output = host.ws.output.read(cx).content().to_string();
             host.with_ws_request(&first, cx, |host, cx| {
                 host.ws_push(websocket_ui::MessageKind::Received, "first-background".into(), cx);
                 host.notice = "first background notice".into();
             }).unwrap();
             assert_eq!(host.active, 1);
             assert_eq!(host.notice, "second notice");
-            assert_eq!(host.ws_output.read(cx).content(), second_output);
+            assert_eq!(host.ws.output.read(cx).content(), second_output);
             assert_eq!(host.running_request_tasks().len(), 2);
             let status = host.mcp_call("glint_request_status", serde_json::json!({"request_id":first}), cx).unwrap();
             assert_eq!(status["running"], true);
@@ -584,15 +588,16 @@ mod tests {
         window.simulate_click(row.center(), gpui::Modifiers::default());
         host.update(window, |host, cx| {
             assert_eq!(host.active, 0);
-            assert!(host.ws_connected && host.ws_active);
+            assert!(host.ws.connected && host.ws.active);
             assert!(host.sending.is_some());
             assert!(
-                host.ws_output
+                host.ws
+                    .output
                     .read(cx)
                     .content()
                     .contains("first-background")
             );
-            assert!(host.ws_background[&second].connected);
+            assert!(host.background_tasks.ws_background[&second].connected);
             assert!(!first_rx.is_closed() && !second_rx.is_closed());
             host.mcp_call(
                 "glint_request_cancel",
@@ -604,11 +609,11 @@ mod tests {
                 second_rx.try_recv().unwrap(),
                 websocket::Command::Close
             ));
-            assert!(host.ws_connected);
+            assert!(host.ws.connected);
             host.delete_request(1, cx);
             assert!(second_rx.is_closed());
             assert!(!first_rx.is_closed());
-            assert!(host.ws_connected && host.sending.is_some());
+            assert!(host.ws.connected && host.sending.is_some());
         });
     }
 }

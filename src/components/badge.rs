@@ -65,14 +65,14 @@ impl ContentBadge {
             .gap_2()
             .rounded(px(999.))
             .bg(rgb(theme.palette().surface))
-            .text_color(rgb(theme.color(0x505451)))
+            .text_color(rgb(theme.tokens().text_secondary))
             .text_size(px(13.))
             .child(self.content_type.icon().render(14.))
             .child(self.content_type.label())
             .child(
                 div()
                     .text_size(px(12.))
-                    .text_color(rgb(theme.color(0x929895)))
+                    .text_color(rgb(theme.tokens().text_muted))
                     .child(self.count.to_string()),
             )
     }
@@ -133,21 +133,21 @@ impl TagBadge {
         let compact = self.compact || matches!(self.kind, TagBadgeKind::Metadata);
         let (background, foreground, border, prefix) = match self.kind {
             TagBadgeKind::Tag => (
-                theme.color(0xf0f2ee),
-                theme.color(0x4e5451),
-                theme.color(0xdfe4df),
+                theme.tokens().surface_hover,
+                theme.tokens().text_secondary,
+                theme.tokens().border_subtle,
                 "# ",
             ),
             TagBadgeKind::Synced => (
-                theme.color(0xdcecff),
-                theme.color(0x087bfa),
-                theme.color(0xdcecff),
+                theme.tokens().accent_tint,
+                theme.tokens().accent,
+                theme.tokens().accent_tint,
                 "",
             ),
             TagBadgeKind::RealData => (
-                theme.color(0xe0f2e2),
-                theme.color(0x16833a),
-                theme.color(0xe0f2e2),
+                theme.tokens().success_tint,
+                theme.tokens().success,
+                theme.tokens().success_tint,
                 "",
             ),
             TagBadgeKind::Metadata => (
@@ -217,9 +217,14 @@ impl CountBadge {
     pub fn render(self) -> gpui::Div {
         let theme = self.theme;
         let (background, foreground, horizontal_padding, shadow) = match self.kind {
-            CountBadgeKind::Unread => (theme.color(0xff3d36), 0xffffff, 10., true),
-            CountBadgeKind::Muted => (theme.color(0xe8ebe7), theme.color(0x555b58), 9., false),
-            CountBadgeKind::Pro => (theme.color(0xd83bb4), 0xffffff, 12., true),
+            CountBadgeKind::Unread => (theme.tokens().danger_hover, 0xffffff, 10., true),
+            CountBadgeKind::Muted => (
+                theme.tokens().surface_muted,
+                theme.tokens().text_secondary,
+                9.,
+                false,
+            ),
+            CountBadgeKind::Pro => (0xd83bb4, 0xffffff, 12., true),
         };
         let badge = div()
             .h(px(25.))
@@ -299,14 +304,14 @@ impl OverlayBadge {
         let (background, foreground, border) = match self.kind {
             OverlayBadgeKind::Index => (0x292a35, 0xffffff, 0x494a55),
             OverlayBadgeKind::Rating => (
-                theme.color(0xf4f4f5),
-                theme.color(0x33343c),
-                theme.color(0xe2e3e7),
+                theme.tokens().surface_hover,
+                theme.tokens().text,
+                theme.tokens().border_subtle,
             ),
             OverlayBadgeKind::Media => (
-                theme.color(0xe0e0e8),
-                theme.color(0x4d4e57),
-                theme.color(0xf0f0f4),
+                theme.tokens().surface_muted,
+                theme.tokens().text_secondary,
+                theme.tokens().surface_hover,
             ),
         };
         let mut badge = div()
@@ -328,7 +333,11 @@ impl OverlayBadge {
             OverlayBadgeKind::Rating => {
                 badge = badge
                     .rounded(px(9.))
-                    .child(div().text_color(rgb(theme.color(0xff9500))).child("★"))
+                    .child(
+                        div()
+                            .text_color(rgb(theme.tokens().warning_bright))
+                            .child("★"),
+                    )
                     .child(self.label);
             }
             OverlayBadgeKind::Media => {
@@ -383,10 +392,10 @@ impl StatusBadge {
     pub fn render(self) -> gpui::Div {
         let theme = self.theme;
         let (label, color) = match self.status {
-            ReadStatus::Unread => ("未看", theme.color(0xaeb2b6)),
-            ReadStatus::Read => ("已看", theme.color(0x087bfa)),
-            ReadStatus::Partial => ("看到一半", theme.color(0xff9500)),
-            ReadStatus::Failed => ("转码失败", theme.color(0xff3d36)),
+            ReadStatus::Unread => ("未看", theme.tokens().text_muted),
+            ReadStatus::Read => ("已看", theme.tokens().accent),
+            ReadStatus::Partial => ("看到一半", theme.tokens().warning_bright),
+            ReadStatus::Failed => ("转码失败", theme.tokens().danger_hover),
         };
         div()
             .flex()

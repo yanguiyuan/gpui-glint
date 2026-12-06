@@ -251,7 +251,7 @@ impl AgentWorkspace {
                         });
                     })),
             )
-            .when(!self.host_background_tasks, |bar| {
+            .when(!self.background_tasks.host, |bar| {
                 bar.child(self.background_tasks_menu(cx))
             })
     }

@@ -2782,7 +2782,7 @@ impl AgentWorkspace {
         self.git_ui.open = false;
         self.terminal_ui.open = true;
         self.project_actions.panel = false;
-        self.right_sidebar_width = self.right_sidebar_width.max(500.);
+        self.layout.right_sidebar_width = self.layout.right_sidebar_width.max(500.);
         let tabs = self.terminal_tabs(&root);
         let terminal = self
             .terminal_ui
@@ -3071,7 +3071,7 @@ impl AgentWorkspace {
             tab_bar.trailing(controls).render(),
             self.theme,
             action_panel || self.terminal_ui.bottom,
-            self.right_sidebar_width,
+            self.layout.right_sidebar_width,
             if action_panel {
                 self.project_actions.panel
             } else {

@@ -490,7 +490,7 @@ impl State {
         cx.subscribe(&view, |this, _, event: &FilePreviewEvent, cx| match event {
             FilePreviewEvent::ExpandedChanged(expanded) => {
                 this.file_preview.expanded = *expanded;
-                this.right_sidebar_resize = None;
+                this.layout.right_sidebar_resize = None;
                 cx.notify();
             }
             FilePreviewEvent::CloseRequested => {
@@ -785,7 +785,7 @@ impl AgentWorkspace {
         self.page = crate::Page::Chat;
         self.git_ui.open = false;
         self.file_preview.expanded = false;
-        self.right_sidebar_width = self.right_sidebar_width.max(400.);
+        self.layout.right_sidebar_width = self.layout.right_sidebar_width.max(400.);
         self.open_file_preview(
             Target {
                 root: Some(root),
@@ -962,7 +962,7 @@ impl AgentWorkspace {
         div()
             .when(self.file_preview.expanded, |view| view.w_full())
             .when(!self.file_preview.expanded, |view| {
-                view.w(px(self.right_sidebar_width))
+                view.w(px(self.layout.right_sidebar_width))
             })
             .flex_shrink_0()
             .h_full()
@@ -1608,7 +1608,7 @@ mod tests {
             )
         });
         let handle = window.debug_bounds("agent-right-sidebar-resize").unwrap();
-        let start = host.read_with(window, |h, _| h.right_sidebar_width);
+        let start = host.read_with(window, |h, _| h.layout.right_sidebar_width);
         let from = handle.center();
         let to = point(from.x - px(100.), from.y);
         window.simulate_mouse_down(from, gpui::MouseButton::Left, Default::default());
@@ -1616,8 +1616,8 @@ mod tests {
         window.simulate_mouse_up(to, gpui::MouseButton::Left, Default::default());
         window.run_until_parked();
         host.read_with(window, |h, _| {
-            assert!(h.right_sidebar_width > start);
-            assert!(h.right_sidebar_resize.is_none());
+            assert!(h.layout.right_sidebar_width > start);
+            assert!(h.layout.right_sidebar_resize.is_none());
         });
         assert_eq!(std::fs::read_to_string(path).unwrap(), "read only\n");
     }

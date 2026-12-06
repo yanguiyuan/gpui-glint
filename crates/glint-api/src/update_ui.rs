@@ -1,6 +1,38 @@
 use super::*;
 use std::path::PathBuf;
 
+pub(super) struct State {
+    pub(super) state: UpdateState,
+    pub(super) task: Option<Task<()>>,
+    pub(super) show_details: bool,
+    pub(super) error: Option<String>,
+    pub(super) source_url: Entity<TextEntry>,
+    pub(super) source_key: Entity<TextEntry>,
+    pub(super) show_source_settings: bool,
+}
+
+impl State {
+    pub(super) fn new(source: Option<&updater::UpdateSource>, cx: &mut Context<Workbench>) -> Self {
+        Self {
+            state: UpdateState::Idle,
+            task: None,
+            show_details: false,
+            error: None,
+            source_url: Workbench::entry(
+                source.map(|s| s.url.as_str()).unwrap_or(""),
+                "留空使用默认 GitHub 源",
+                cx,
+            ),
+            source_key: Workbench::entry(
+                source.map(|s| s.public_key.as_str()).unwrap_or(""),
+                "分发服务的可信公钥",
+                cx,
+            ),
+            show_source_settings: false,
+        }
+    }
+}
+
 pub(super) enum UpdateState {
     Idle,
     Checking,
@@ -48,14 +80,14 @@ mod tests {
             bad.url = "http://example.com".into();
             assert!(!host.apply_update_source(Some(bad), cx));
             assert_eq!(host.workspace.update_source.as_ref(), Some(&source));
-            host.update_state = UpdateState::Checking;
+            host.update.state = UpdateState::Checking;
             assert!(!host.apply_update_source(None, cx));
-            host.update_state = UpdateState::Idle;
+            host.update.state = UpdateState::Idle;
         });
         let reopened = cx.new(|cx| Workbench::with_store(storage::Store::open(&path).unwrap(), cx));
         reopened.update(cx, |host, cx| {
             assert_eq!(host.workspace.update_source.as_ref(), Some(&source));
-            assert_eq!(host.update_source_url.read(cx).value(), source.url);
+            assert_eq!(host.update.source_url.read(cx).value(), source.url);
             assert!(host.apply_update_source(None, cx));
         });
         let reset = cx.new(|cx| Workbench::with_store(storage::Store::open(&path).unwrap(), cx));
@@ -81,13 +113,13 @@ mod tests {
                 .update(cx, |entry, cx| entry.set_value("Development", cx));
             host.save_group(cx);
             host.add_variable(cx);
-            host.variable_rows[1][0]
+            host.variables.rows[1][0]
                 .name
                 .update(cx, |entry, cx| entry.set_value("token", cx));
-            host.editing_environment = 0;
+            host.variables.editing_environment = 0;
             assert!(!host.update_can_restart(cx));
-            assert!(host.update_error.as_ref().unwrap().contains("未保存"));
-            host.variable_rows[1].clear();
+            assert!(host.update.error.as_ref().unwrap().contains("未保存"));
+            host.variables.rows[1].clear();
             assert!(host.update_can_restart(cx));
             host.editing_request_name = true;
             assert!(!host.update_can_restart(cx));
@@ -109,8 +141,8 @@ mod tests {
                 storage::Store::open(&directory.path().join("workspace.sqlite3")).unwrap(),
                 cx,
             );
-            host.update_state = UpdateState::Failed("离线".into());
-            host.show_update_details = true;
+            host.update.state = UpdateState::Failed("离线".into());
+            host.update.show_details = true;
             host
         });
         let trigger = window.debug_bounds("app-update-trigger").unwrap();
@@ -125,24 +157,24 @@ mod tests {
             details.top() < trigger.top(),
             "popover must extend above the bottom trigger"
         );
-        host.update(window, |host, _| assert!(host.update_task.is_none()));
+        host.update(window, |host, _| assert!(host.update.task.is_none()));
         let dismiss = window.debug_bounds("dismiss-app-update").unwrap();
         window.simulate_click(dismiss.center(), gpui::Modifiers::default());
         host.update(window, |host, _| {
-            assert!(!host.show_update_details);
-            assert!(host.update_task.is_none());
+            assert!(!host.update.show_details);
+            assert!(host.update.task.is_none());
         });
         let trigger = window.debug_bounds("app-update-trigger").unwrap();
         window.simulate_click(trigger.center(), gpui::Modifiers::default());
         host.update(window, |host, _| {
-            assert!(host.show_update_details);
-            assert!(host.update_task.is_none());
+            assert!(host.update.show_details);
+            assert!(host.update.task.is_none());
         });
         window.simulate_click(trigger.center(), gpui::Modifiers::default());
-        host.update(window, |host, _| assert!(!host.show_update_details));
+        host.update(window, |host, _| assert!(!host.update.show_details));
         window.simulate_click(trigger.center(), gpui::Modifiers::default());
         window.simulate_click(point(px(450.), px(100.)), gpui::Modifiers::default());
-        host.update(window, |host, _| assert!(!host.show_update_details));
+        host.update(window, |host, _| assert!(!host.update.show_details));
     }
 }
 impl UpdateState {
@@ -157,14 +189,14 @@ impl Workbench {
         mut source: Option<updater::UpdateSource>,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.update_state.busy() || matches!(self.update_state, UpdateState::Ready { .. }) {
-            self.update_error = Some("请先完成或取消当前更新操作".into());
+        if self.update.state.busy() || matches!(self.update.state, UpdateState::Ready { .. }) {
+            self.update.error = Some("请先完成或取消当前更新操作".into());
             cx.notify();
             return false;
         }
         if let Some(s) = &mut source {
             if let Err(error) = s.validate() {
-                self.update_error = Some(format!("更新源无效：{error}"));
+                self.update.error = Some(format!("更新源无效：{error}"));
                 cx.notify();
                 return false;
             }
@@ -184,12 +216,12 @@ impl Workbench {
         if let Some(error) = &self.workspace.storage_error {
             self.workspace.update_source = previous;
             self.workspace.storage_dirty = true;
-            self.update_error = Some(format!("保存更新源失败：{error}"));
+            self.update.error = Some(format!("保存更新源失败：{error}"));
             cx.notify();
             return false;
         }
-        self.update_error = None;
-        self.update_state = UpdateState::Idle;
+        self.update.error = None;
+        self.update.state = UpdateState::Idle;
         cx.notify();
         true
     }
@@ -198,14 +230,14 @@ impl Workbench {
         if self.host_shell.is_some() {
             return;
         }
-        if self.update_state.busy() || matches!(self.update_state, UpdateState::Ready { .. }) {
+        if self.update.state.busy() || matches!(self.update.state, UpdateState::Ready { .. }) {
             return;
         }
-        self.show_update_details |= manual;
-        self.update_error = None;
-        self.update_state = UpdateState::Checking;
+        self.update.show_details |= manual;
+        self.update.error = None;
+        self.update.state = UpdateState::Checking;
         let source = self.workspace.update_source.clone();
-        self.update_task = Some(cx.spawn(async move |this, cx| {
+        self.update.task = Some(cx.spawn(async move |this, cx| {
             let result = if let Some(source) = source {
                 updater::check_custom(source, &semver::Version::parse(updater::VERSION).unwrap())
                     .await
@@ -214,7 +246,7 @@ impl Workbench {
                 updater::check().await.map(|update| (update, None))
             };
             let _ = this.update(cx, |this, cx| {
-                this.update_state = match result {
+                this.update.state = match result {
                     Ok((Some(update), sequence)) => {
                         if let (Some(source), Some(sequence)) =
                             (&mut this.workspace.update_source, sequence)
@@ -223,7 +255,7 @@ impl Workbench {
                             this.workspace.storage_dirty = true;
                             this.persist(cx);
                         }
-                        this.show_update_details = true;
+                        this.update.show_details = true;
                         UpdateState::Available(update)
                     }
                     Ok((None, sequence)) => {
@@ -238,7 +270,7 @@ impl Workbench {
                     }
                     Err(error) => UpdateState::Failed(error),
                 };
-                this.update_task = None;
+                this.update.task = None;
                 cx.notify();
             });
         }));
@@ -262,8 +294,8 @@ impl Workbench {
                 .as_ref()
                 .map(|_| "工作区尚未保存成功，请处理保存错误后更新")
         };
-        self.update_error = reason.map(str::to_owned);
-        self.update_error.is_none()
+        self.update.error = reason.map(str::to_owned);
+        self.update.error.is_none()
     }
 
     pub(super) fn download_update(&mut self, update: updater::Update, cx: &mut Context<Self>) {
@@ -275,18 +307,18 @@ impl Workbench {
             cx.notify();
             return;
         }
-        self.update_state = UpdateState::Downloading {
+        self.update.state = UpdateState::Downloading {
             received: 0,
             total: update.size,
         };
-        self.update_task = Some(cx.spawn(async move |this, cx| {
+        self.update.task = Some(cx.spawn(async move |this, cx| {
             let (sender, receiver) = async_channel::bounded(32);
             let task = match updater::start_download(update.clone(), sender) {
                 Ok(task) => task,
                 Err(error) => {
                     let _ = this.update(cx, |this, cx| {
-                        this.update_state = UpdateState::Failed(error);
-                        this.update_task = None;
+                        this.update.state = UpdateState::Failed(error);
+                        this.update.task = None;
                         cx.notify();
                     });
                     return;
@@ -298,19 +330,19 @@ impl Workbench {
                     .update(cx, |this, cx| {
                         match event {
                             updater::DownloadEvent::Progress(received, total) => {
-                                this.update_state = UpdateState::Downloading { received, total };
+                                this.update.state = UpdateState::Downloading { received, total };
                             }
                             updater::DownloadEvent::Finished(result) => {
-                                this.update_task = None;
+                                this.update.task = None;
                                 match result {
                                     Ok(installer) => {
-                                        this.update_state = UpdateState::Ready {
+                                        this.update.state = UpdateState::Ready {
                                             update: update.clone(),
                                             installer,
                                         };
                                         this.install_update(cx);
                                     }
-                                    Err(error) => this.update_state = UpdateState::Failed(error),
+                                    Err(error) => this.update.state = UpdateState::Failed(error),
                                 }
                             }
                         }
@@ -333,12 +365,12 @@ impl Workbench {
         if !self.update_can_restart(cx) {
             return;
         }
-        let UpdateState::Ready { update, installer } = &self.update_state else {
+        let UpdateState::Ready { update, installer } = &self.update.state else {
             return;
         };
         match updater::launch_installer(update, installer) {
             Ok(()) => cx.quit(),
-            Err(error) => self.update_error = Some(error),
+            Err(error) => self.update.error = Some(error),
         }
     }
 
@@ -346,7 +378,7 @@ impl Workbench {
         let owner = cx.entity().downgrade();
         let trigger = IconButton::new(
             if matches!(
-                self.update_state,
+                self.update.state,
                 UpdateState::Available(_) | UpdateState::Ready { .. }
             ) {
                 Icon::Download
@@ -361,16 +393,16 @@ impl Workbench {
         .debug_selector(|| "app-update-trigger".into());
         Popover::new("app-update-popover", trigger, self.update_details(cx))
             .theme(self.theme)
-            .width(if self.show_update_source_settings {
+            .width(if self.update.show_source_settings {
                 420.
             } else {
                 340.
             })
             .right_of_trigger(30.)
-            .open(self.show_update_details)
+            .open(self.update.show_details)
             .on_open_change(move |open, _, cx| {
                 let _ = owner.update(cx, |this, cx| {
-                    this.show_update_details = open;
+                    this.update.show_details = open;
                     cx.notify();
                 });
             })
@@ -380,7 +412,7 @@ impl Workbench {
 
     fn update_details(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let p = self.theme.palette();
-        let text = match &self.update_state {
+        let text = match &self.update.state {
             UpdateState::Idle => format!("Glint API {}", updater::VERSION),
             UpdateState::Checking => "正在检查更新…".into(),
             UpdateState::Current => {
@@ -426,16 +458,16 @@ impl Workbench {
                             .render()
                             .debug_selector(|| "dismiss-app-update".into())
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.show_update_details = false;
+                                this.update.show_details = false;
                                 cx.notify();
                             })),
                     ),
             )
             .child(div().text_color(rgb(p.text_muted)).child(text))
-            .when_some(self.update_error.clone(), |el, error| {
+            .when_some(self.update.error.clone(), |el, error| {
                 el.child(div().text_color(rgb(p.text_muted)).child(error))
             });
-        match &self.update_state {
+        match &self.update.state {
             UpdateState::Available(update) => {
                 let update = update.clone();
                 panel = panel.child(
@@ -482,9 +514,9 @@ impl Workbench {
                         .theme(self.theme)
                         .render()
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.update_task = None;
-                            this.update_state = UpdateState::Idle;
-                            this.show_update_details = false;
+                            this.update.task = None;
+                            this.update.state = UpdateState::Idle;
+                            this.update.show_details = false;
                             cx.notify();
                         })),
                 );
@@ -523,7 +555,7 @@ impl Workbench {
                         )),
                 )
                 .child(
-                    Button::new(if self.show_update_source_settings {
+                    Button::new(if self.update.show_source_settings {
                         "收起更新源设置"
                     } else {
                         "更新源设置"
@@ -534,24 +566,24 @@ impl Workbench {
                     .render()
                     .debug_selector(|| "update-source-settings".into())
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.show_update_source_settings = !this.show_update_source_settings;
+                        this.update.show_source_settings = !this.update.show_source_settings;
                         cx.notify();
                     })),
                 ),
         );
-        if self.show_update_source_settings {
+        if self.update.show_source_settings {
             panel = panel.child(div().flex().flex_col().gap_2()
-                .child("分发源地址").child(self.update_source_url.clone()).child("可信 Ed25519 公钥").child(self.update_source_key.clone())
+                .child("分发源地址").child(self.update.source_url.clone()).child("可信 Ed25519 公钥").child(self.update.source_key.clone())
                 .child(div().text_size(px(10.)).text_color(rgb(p.text_muted)).child("自定义源覆盖 GitHub。请从可信渠道确认公钥；安装前仍会校验签名目录与文件摘要。"))
                 .child(Button::new("填入 gateway 分发源").kind(ButtonKind::Plain).size(ButtonSize::Mini).theme(self.theme).render().on_click(cx.listener(|this,_,_,cx|{
-                    this.update_source_url.update(cx,|e,cx|e.set_value("https://gateway.yanguiyuan.cn/plugins",cx));this.update_source_key.update(cx,|e,cx|e.set_value("x1+OcqKIYuboSgnxFik6ApNpjOU4HeJiD6nMgQSYIeQ=",cx));
+                    this.update.source_url.update(cx,|e,cx|e.set_value("https://gateway.yanguiyuan.cn/plugins",cx));this.update.source_key.update(cx,|e,cx|e.set_value("x1+OcqKIYuboSgnxFik6ApNpjOU4HeJiD6nMgQSYIeQ=",cx));
                 })))
                 .child(div().flex().gap_2()
                     .child(Button::new("保存并检查").size(ButtonSize::Mini).theme(self.theme).render().debug_selector(||"save-update-source".into()).on_click(cx.listener(|this,_,_,cx| {
-                        let url=this.update_source_url.read(cx).value().trim().trim_end_matches('/').to_owned();let key=this.update_source_key.read(cx).value().trim().to_owned();
-                        let source=(!url.is_empty()).then_some(updater::UpdateSource{url,public_key:key,minimum_sequence:0});if this.apply_update_source(source,cx){this.show_update_source_settings=false;this.check_for_updates(true,cx);}
+                        let url=this.update.source_url.read(cx).value().trim().trim_end_matches('/').to_owned();let key=this.update.source_key.read(cx).value().trim().to_owned();
+                        let source=(!url.is_empty()).then_some(updater::UpdateSource{url,public_key:key,minimum_sequence:0});if this.apply_update_source(source,cx){this.update.show_source_settings=false;this.check_for_updates(true,cx);}
                     })))
-                    .child(Button::new("恢复 GitHub").kind(ButtonKind::Plain).size(ButtonSize::Mini).theme(self.theme).render().debug_selector(||"reset-update-source".into()).on_click(cx.listener(|this,_,_,cx|{if this.apply_update_source(None,cx){this.update_source_url.update(cx,|e,cx|e.set_value("",cx));this.update_source_key.update(cx,|e,cx|e.set_value("",cx));cx.notify();}})))));
+                    .child(Button::new("恢复 GitHub").kind(ButtonKind::Plain).size(ButtonSize::Mini).theme(self.theme).render().debug_selector(||"reset-update-source".into()).on_click(cx.listener(|this,_,_,cx|{if this.apply_update_source(None,cx){this.update.source_url.update(cx,|e,cx|e.set_value("",cx));this.update.source_key.update(cx,|e,cx|e.set_value("",cx));cx.notify();}})))));
         }
         panel
     }

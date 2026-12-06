@@ -227,6 +227,7 @@ impl Render for ThemeSelector {
                 }
             }));
 
+        let locale = crate::desktop::locale(cx);
         let mut trigger = div()
             .id("theme-selector-trigger")
             .h(px(30.))
@@ -263,7 +264,7 @@ impl Render for ThemeSelector {
                     .text_ellipsis()
                     .text_size(px(13.))
                     .text_color(rgb(p.text))
-                    .child(selected.name()),
+                    .child(selected.name_in(locale)),
             )
             .child(Icon::disclosure(12., self.open).text_color(rgb(p.text_muted)));
 
@@ -322,13 +323,13 @@ impl Render for ThemeSelector {
                                         .text_size(px(12.))
                                         .font_weight(gpui::FontWeight::SEMIBOLD)
                                         .text_color(rgb(palette.text))
-                                        .child(theme.name()),
+                                        .child(theme.name_in(locale)),
                                 )
                                 .child(
                                     div()
                                         .text_size(px(10.))
                                         .text_color(rgb(palette.text_muted))
-                                        .child(theme.description()),
+                                        .child(theme.description_in(locale)),
                                 ),
                         )
                         .when(is_selected, |el| {

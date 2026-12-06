@@ -1,4 +1,4 @@
-use crate::theme::ThemePreset;
+use crate::{locale::GlintLocale, theme::ThemePreset};
 use gpui::{IntoElement, ParentElement, Styled, div, prelude::*, px, rgb};
 use std::rc::Rc;
 
@@ -9,6 +9,7 @@ pub struct PaginationBar {
     total_items: Option<u64>,
     current_count: usize,
     theme: ThemePreset,
+    locale: GlintLocale,
     page_sizes: &'static [usize],
     on_page_change: Option<Rc<dyn Fn(usize, &mut gpui::Window, &mut gpui::App)>>,
     on_page_size_change: Option<Rc<dyn Fn(usize, &mut gpui::Window, &mut gpui::App)>>,
@@ -22,6 +23,7 @@ impl PaginationBar {
             total_items: None,
             current_count,
             theme: ThemePreset::default(),
+            locale: GlintLocale::default(),
             page_sizes: &[25, 50, 100, 200],
             on_page_change: None,
             on_page_size_change: None,
@@ -35,6 +37,11 @@ impl PaginationBar {
 
     pub fn theme(mut self, theme: ThemePreset) -> Self {
         self.theme = theme;
+        self
+    }
+
+    pub fn locale(mut self, locale: GlintLocale) -> Self {
+        self.locale = locale;
         self
     }
 
@@ -63,18 +70,16 @@ impl PaginationBar {
 
     pub fn render(self) -> impl IntoElement {
         let p = self.theme.palette();
+        let locale = self.locale;
+        let labels = locale.labels();
         let total_pages = self.total_pages();
         let has_prev = self.page > 1;
         let has_next = match total_pages {
             Some(pages) => self.page < pages,
             None => self.current_count >= self.page_size,
         };
-        let summary = match (self.total_items, total_pages) {
-            (Some(total), Some(pages)) => {
-                format!("共 {total} 条 · 第 {} / {pages} 页", self.page)
-            }
-            _ => format!("第 {} 页 · 本页 {} 条", self.page, self.current_count),
-        };
+        let summary =
+            locale.pagination_summary(self.page, self.total_items, total_pages, self.current_count);
         let on_page_prev = self.on_page_change.clone();
         let on_page_next = self.on_page_change;
         let page = self.page;
@@ -114,7 +119,7 @@ impl PaginationBar {
                                 .font_weight(gpui::FontWeight::MEDIUM)
                         })
                         .when(!active, |d| d.hover(|s| s.bg(rgb(p.surface_subtle))))
-                        .child(format!("{size_opt}/页"))
+                        .child(locale.pagination_page_size(size_opt))
                         .on_click(move |_, window, cx| cb(size_opt, window, cx)),
                 );
             }
@@ -142,7 +147,7 @@ impl PaginationBar {
                             })
                     })
                     .when(!has_prev, |btn| btn.opacity(0.4))
-                    .child("‹ 上一页"),
+                    .child(labels.pagination_prev),
             )
             .child(
                 div()
@@ -164,7 +169,7 @@ impl PaginationBar {
                             })
                     })
                     .when(!has_next, |btn| btn.opacity(0.4))
-                    .child("下一页 ›"),
+                    .child(labels.pagination_next),
             );
 
         bar = bar.child(controls);

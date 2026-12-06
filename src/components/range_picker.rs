@@ -797,7 +797,7 @@ impl<T: TemporalValue> Render for RangePicker<T> {
                         .mt_2()
                         .text_size(px(11.))
                         .text_color(rgb(if draft.is_some() {
-                            theme.color(0xd9342b)
+                            theme.tokens().danger
                         } else {
                             p.text_muted
                         }))

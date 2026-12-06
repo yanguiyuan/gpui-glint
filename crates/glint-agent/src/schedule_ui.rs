@@ -4,6 +4,35 @@ use gpui_glint::components::{
     DatePicker, InputField, PromptEditor, SegmentOption, SegmentedControl,
 };
 
+pub struct State {
+    pub calendar: Entity<Calendar>,
+    pub calendar_refresh: Option<Task<()>>,
+    pub schedules: std::sync::Arc<std::sync::Mutex<schedules::ScheduleStore>>,
+    pub editor: ScheduleEditor,
+    pub scheduler_task: Option<Task<()>>,
+}
+
+impl State {
+    pub fn new(
+        path: &std::path::Path,
+        theme: ThemePreset,
+        cx: &mut Context<AgentWorkspace>,
+    ) -> Self {
+        let schedule_path = path.with_file_name("schedules.json");
+        let schedules = std::sync::Arc::new(std::sync::Mutex::new(
+            schedules::ScheduleStore::open(schedule_path.clone())
+                .unwrap_or_else(|_| schedules::ScheduleStore::unavailable(schedule_path)),
+        ));
+        Self {
+            calendar: cx.new(|cx| Calendar::new(cx).theme(theme)),
+            calendar_refresh: None,
+            schedules,
+            editor: ScheduleEditor::new(cx),
+            scheduler_task: None,
+        }
+    }
+}
+
 pub struct ScheduleEditor {
     pub open: bool,
     pub editing: Option<Uuid>,
@@ -63,13 +92,13 @@ impl AgentWorkspace {
             }
             Ok::<_, String>(titles)
         });
-        self.calendar_refresh = Some(cx.spawn(async move |weak, cx| {
+        self.schedule.calendar_refresh = Some(cx.spawn(async move |weak, cx| {
             let result = load.await;
             let _ = weak.update(cx, |this, cx| {
-                if let Some(task) = this.calendar_refresh.take() {
+                if let Some(task) = this.schedule.calendar_refresh.take() {
                     task.detach();
                 }
-                this.calendar.update(cx, |calendar, cx| {
+                this.schedule.calendar.update(cx, |calendar, cx| {
                     if let Ok(titles) = result {
                         calendar.set_markers(Default::default(), cx);
                         calendar.set_task_titles(titles, cx);
@@ -82,22 +111,26 @@ impl AgentWorkspace {
 
     fn new_schedule(&mut self, cx: &mut Context<Self>) {
         let date = self
+            .schedule
             .calendar
             .read(cx)
             .value()
             .unwrap_or_else(|| Local::now().date_naive());
-        self.schedule_editor.open = true;
-        self.schedule_editor.editing = None;
-        self.schedule_editor.repeat = 0;
-        self.schedule_editor.wake_mode = 0;
-        self.schedule_editor.notice = None;
-        self.schedule_editor
+        self.schedule.editor.open = true;
+        self.schedule.editor.editing = None;
+        self.schedule.editor.repeat = 0;
+        self.schedule.editor.wake_mode = 0;
+        self.schedule.editor.notice = None;
+        self.schedule
+            .editor
             .title
             .update(cx, |entry, cx| entry.set_value("", cx));
-        self.schedule_editor
+        self.schedule
+            .editor
             .prompt
             .update(cx, |entry, cx| entry.set_value("", cx));
-        self.schedule_editor
+        self.schedule
+            .editor
             .date
             .update(cx, |entry, cx| entry.set_selected(Some(date), cx));
         cx.notify();
@@ -105,31 +138,34 @@ impl AgentWorkspace {
 
     pub(crate) fn edit_schedule(&mut self, id: Uuid, cx: &mut Context<Self>) {
         let task = self
+            .schedule
             .schedules
             .lock()
             .ok()
             .and_then(|store| store.tasks.iter().find(|task| task.id == id).cloned());
         if let Some(task) = task {
-            self.schedule_editor.open = true;
-            self.schedule_editor.editing = Some(id);
-            self.schedule_editor.wake_mode =
+            self.schedule.editor.open = true;
+            self.schedule.editor.editing = Some(id);
+            self.schedule.editor.wake_mode =
                 usize::from(task.wake_mode == schedules::WakeMode::Reflect);
-            self.schedule_editor.notice = None;
-            self.schedule_editor.repeat = match task.repeat {
+            self.schedule.editor.notice = None;
+            self.schedule.editor.repeat = match task.repeat {
                 schedules::Repeat::Once => 0,
                 schedules::Repeat::Daily => 1,
                 schedules::Repeat::Weekly => 2,
             };
-            self.schedule_editor
+            self.schedule
+                .editor
                 .title
                 .update(cx, |entry, cx| entry.set_value(task.title, cx));
-            self.schedule_editor
+            self.schedule
+                .editor
                 .prompt
                 .update(cx, |entry, cx| entry.set_value(task.prompt, cx));
-            self.schedule_editor.date.update(cx, |entry, cx| {
+            self.schedule.editor.date.update(cx, |entry, cx| {
                 entry.set_selected(Some(task.run_at.date_naive()), cx)
             });
-            self.schedule_editor.time.update(cx, |entry, cx| {
+            self.schedule.editor.time.update(cx, |entry, cx| {
                 entry.set_value(task.run_at.format("%H:%M").to_string(), cx)
             });
         }
@@ -139,13 +175,14 @@ impl AgentWorkspace {
     fn save_schedule(&mut self, cx: &mut Context<Self>) {
         let result = (|| {
             let date = self
-                .schedule_editor
+                .schedule
+                .editor
                 .date
                 .read(cx)
                 .value()
                 .ok_or("请选择日期")?;
             let time = chrono::NaiveTime::parse_from_str(
-                self.schedule_editor.time.read(cx).value().trim(),
+                self.schedule.editor.time.read(cx).value().trim(),
                 "%H:%M",
             )
             .map_err(|_| "时间格式应为 HH:MM")?;
@@ -153,9 +190,14 @@ impl AgentWorkspace {
                 .from_local_datetime(&date.and_time(time))
                 .single()
                 .ok_or("该本地时间无效或有歧义")?;
-            let mut store = self.schedules.lock().map_err(|_| "日程存储不可用")?;
+            let mut store = self
+                .schedule
+                .schedules
+                .lock()
+                .map_err(|_| "日程存储不可用")?;
             let existing = self
-                .schedule_editor
+                .schedule
+                .editor
                 .editing
                 .and_then(|id| store.tasks.iter().find(|task| task.id == id).cloned());
             if existing.as_ref().is_some_and(|task| task.running) {
@@ -180,14 +222,16 @@ impl AgentWorkspace {
                 last_error: None,
             });
             task.title = self
-                .schedule_editor
+                .schedule
+                .editor
                 .title
                 .read(cx)
                 .value()
                 .trim()
                 .to_owned();
             task.prompt = self
-                .schedule_editor
+                .schedule
+                .editor
                 .prompt
                 .read(cx)
                 .value()
@@ -195,12 +239,12 @@ impl AgentWorkspace {
                 .to_owned();
             task.run_at = run_at;
             task.enabled = true;
-            task.wake_mode = if self.schedule_editor.wake_mode == 1 {
+            task.wake_mode = if self.schedule.editor.wake_mode == 1 {
                 schedules::WakeMode::Reflect
             } else {
                 schedules::WakeMode::Work
             };
-            task.repeat = match self.schedule_editor.repeat {
+            task.repeat = match self.schedule.editor.repeat {
                 1 => schedules::Repeat::Daily,
                 2 => schedules::Repeat::Weekly,
                 _ => schedules::Repeat::Once,
@@ -210,12 +254,13 @@ impl AgentWorkspace {
         })();
         match result {
             Ok(date) => {
-                self.schedule_editor.open = false;
-                self.calendar
+                self.schedule.editor.open = false;
+                self.schedule
+                    .calendar
                     .update(cx, |calendar, cx| calendar.set_selected(date, cx));
                 self.refresh_calendar(cx);
             }
-            Err(error) => self.schedule_editor.notice = Some(error),
+            Err(error) => self.schedule.editor.notice = Some(error),
         }
         cx.notify();
     }
@@ -223,6 +268,7 @@ impl AgentWorkspace {
     pub fn calendar_sidebar(&self, cx: &mut Context<Self>) -> gpui::Div {
         let p = self.theme.palette();
         let date = self
+            .schedule
             .calendar
             .read(cx)
             .value()
@@ -234,6 +280,7 @@ impl AgentWorkspace {
             .overflow_y_scroll()
             .px_3();
         let tasks = self
+            .schedule
             .schedules
             .lock()
             .map(|store| {
@@ -373,7 +420,7 @@ impl AgentWorkspace {
                             .child("日程"),
                     )
                     .child(
-                        Button::new(if self.schedule_editor.open {
+                        Button::new(if self.schedule.editor.open {
                             "返回日历"
                         } else {
                             "新建任务"
@@ -381,8 +428,8 @@ impl AgentWorkspace {
                         .theme(self.theme)
                         .render()
                         .on_click(cx.listener(|this, _, _, cx| {
-                            if this.schedule_editor.open {
-                                this.schedule_editor.open = false;
+                            if this.schedule.editor.open {
+                                this.schedule.editor.open = false;
                                 cx.notify();
                             } else {
                                 this.new_schedule(cx);
@@ -390,8 +437,8 @@ impl AgentWorkspace {
                         })),
                     ),
             );
-        if self.schedule_editor.open {
-            let editor = &self.schedule_editor;
+        if self.schedule.editor.open {
+            let editor = &self.schedule.editor;
             for entry in [&editor.title, &editor.time] {
                 entry.update(cx, |entry, cx| entry.set_theme(self.theme, cx));
             }
@@ -405,18 +452,18 @@ impl AgentWorkspace {
             page=page.child(InputField::new("").label("任务名称").control(editor.title.clone()).theme(self.theme).render().w_full())
                 .child(div().rounded(px(8.)).border_1().border_color(rgb(p.border)).p_3().child(editor.prompt.clone()))
                 .child(div().flex().items_end().gap_3().child(editor.date.clone()).child(InputField::new("").label("本地时间").control(editor.time.clone()).theme(self.theme).render()))
-                .child(SegmentedControl::new([SegmentOption::new("执行任务"),SegmentOption::new("回顾整理")]).id("schedule-wake-mode").selected(editor.wake_mode).theme(self.theme).on_change({let weak=weak.clone(); move |index,_,cx|{let _=weak.update(cx,|this,cx|{this.schedule_editor.wake_mode=index;cx.notify();});}}).render())
+                .child(SegmentedControl::new([SegmentOption::new("执行任务"),SegmentOption::new("回顾整理")]).id("schedule-wake-mode").selected(editor.wake_mode).theme(self.theme).on_change({let weak=weak.clone(); move |index,_,cx|{let _=weak.update(cx,|this,cx|{this.schedule.editor.wake_mode=index;cx.notify();});}}).render())
                 .child(SegmentedControl::new([SegmentOption::new("一次"),SegmentOption::new("每天"),SegmentOption::new("每周")]).id("schedule-repeat").selected(editor.repeat).theme(self.theme)
-                    .on_change(move |index,_,cx|{let _=weak.update(cx,|this,cx|{this.schedule_editor.repeat=index;cx.notify();});}).render())
+                    .on_change(move |index,_,cx|{let _=weak.update(cx,|this,cx|{this.schedule.editor.repeat=index;cx.notify();});}).render())
                 .when_some(editor.notice.clone(),|page,message|page.child(div().text_color(rgb(0xd9342b)).child(message)))
                 .child(div().text_size(px(11.)).text_color(rgb(p.text_muted)).child("使用创建时的项目、供应商与模型。应用关闭期间不会执行；重新打开后补执行到期任务一次。"))
                 .child(div().flex().gap_3().child(Button::new("保存任务").theme(self.theme).render().on_click(cx.listener(|this,_,_,cx|this.save_schedule(cx))))
                     .when_some(editor.editing,|row,id|row.child(Button::new("删除任务").kind(ButtonKind::DangerTinted).theme(self.theme).render().on_click(cx.listener(move |this,_,_,cx|{
-                        let result=this.schedules.lock().map_err(|_|"日程存储不可用".to_owned()).and_then(|mut store|store.remove(id));
-                        match result {Ok(())=>{this.schedule_editor.open=false;this.refresh_calendar(cx);},Err(error)=>this.schedule_editor.notice=Some(error)} cx.notify();
+                        let result=this.schedule.schedules.lock().map_err(|_|"日程存储不可用".to_owned()).and_then(|mut store|store.remove(id));
+                        match result {Ok(())=>{this.schedule.editor.open=false;this.refresh_calendar(cx);},Err(error)=>this.schedule.editor.notice=Some(error)} cx.notify();
                     })))));
         } else {
-            page = page.child(self.calendar.clone());
+            page = page.child(self.schedule.calendar.clone());
         }
         div().size_full().child(
             div()
@@ -429,7 +476,7 @@ impl AgentWorkspace {
     }
 
     pub fn start_scheduler(&mut self, cx: &mut Context<Self>) {
-        self.scheduler_task = Some(cx.spawn(async move |weak, cx| {
+        self.schedule.scheduler_task = Some(cx.spawn(async move |weak, cx| {
             loop {
                 cx.background_executor()
                     .timer(std::time::Duration::from_secs(1))
@@ -440,7 +487,7 @@ impl AgentWorkspace {
                             return;
                         }
                         let due = this
-                            .schedules
+                            .schedule.schedules
                             .lock()
                             .map_err(|_| "日程存储不可用".to_owned())
                             .and_then(|mut store| {
@@ -497,13 +544,13 @@ impl AgentWorkspace {
                                             .clone()
                                             .unwrap_or_else(|| "无法启动任务".into());
                                         let _ = this
-                                            .schedules
+                                            .schedule.schedules
                                             .lock()
                                             .map(|mut store| store.finish(task.id, Some(error)));
                                         this.runs.remove(&id);
                                     }
                                 } else {
-                                    let _ = this.schedules.lock().map(|mut store| {
+                                    let _ = this.schedule.schedules.lock().map(|mut store| {
                                         store.finish(task.id, Some("未配置可用的供应商".into()))
                                     });
                                 }
@@ -512,7 +559,7 @@ impl AgentWorkspace {
                                 cx.notify();
                             }
                             Err(error) => {
-                                this.schedule_editor.notice = Some(error);
+                                this.schedule.editor.notice = Some(error);
                             }
                             Ok(None) => this.tick_memory(false, cx),
                         }

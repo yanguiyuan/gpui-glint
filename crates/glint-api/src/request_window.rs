@@ -222,7 +222,10 @@ mod tests {
         let path = directory.path().join("triggers.sqlite3");
         let (host, window) = cx.add_window_view(|_, cx| {
             let mut host = setup(&path, cx);
-            host.workspace.requests[0].id = "f29d4365-00db-4a66-b159-f8ae2d5eae64".into();
+            let new_key = "f29d4365-00db-4a66-b159-f8ae2d5eae64".to_owned();
+            let mut record = host.workspace.entries.shift_remove_index(0).unwrap().1;
+            record.request.id = new_key.clone();
+            host.workspace.entries.shift_insert(0, new_key, record);
             let mut extractor = Pair::new("access_token", "$.access_token", "");
             extractor.expires_in = "$.expires_in".into();
             host.load(
@@ -280,7 +283,7 @@ mod tests {
         let reopened =
             window.new(|cx| Workbench::with_store(storage::Store::open(&path).unwrap(), cx));
         reopened.read_with(window, |host, _| {
-            assert_eq!(host.workspace.requests[1].draft.triggers.len(), 1);
+            assert_eq!(host.workspace.entries[1].request.draft.triggers.len(), 1);
             let token = host.workspace.collections[0]
                 .environments
                 .values()
@@ -332,7 +335,9 @@ mod tests {
         assert!(host.read_with(window, |host, cx| {
             host.snapshot(cx).body.contains("from child")
         }));
-        let id = host.read_with(window, |host, _| host.workspace.requests[0].id.clone());
+        let id = host.read_with(window, |host, _| {
+            host.workspace.entries[0].request.id.clone()
+        });
         host.update(window, |host, cx| {
             let result = host.mcp_call("glint_request_update", serde_json::json!({"request_id":id,"draft":{"url":"https://example.test/shared"}}), cx).unwrap();
             assert_eq!(result["version_created"], true);
@@ -345,7 +350,7 @@ mod tests {
                 "https://example.test/shared"
             );
             assert_eq!(
-                editor.workspace.requests[0].versions[0].source,
+                editor.workspace.entries[0].request.versions[0].source,
                 model::VersionSource::Mcp
             );
         });
@@ -423,7 +428,7 @@ mod tests {
             h
         });
         wait_for(window, |window| {
-            host.read_with(window, |h, _| h.ws_connected)
+            host.read_with(window, |h, _| h.ws.connected)
         });
         let ws = open(&host, 0, window);
         let ws_window = child_for(&ws, window);
@@ -453,7 +458,7 @@ mod tests {
                 http.read_with(window, |h, _| {
                     h.sending.is_none() && h.response_data.as_ref().is_some_and(|r| r.status == 200)
                 }) && ws.read_with(window, |h, _| {
-                    h.ws_log
+                    h.ws.log
                         .iter()
                         .any(|message| message.log_text().contains(&format!("trigger-{event}")))
                 })
@@ -461,7 +466,7 @@ mod tests {
             host.read_with(window, |h, cx| {
                 assert_eq!(h.active, 2);
                 assert_eq!(h.snapshot(cx).body, "main stays here");
-                assert_eq!(h.workspace.responses[1].as_ref().unwrap().text, "ok");
+                assert_eq!(h.workspace.entries[1].response.as_ref().unwrap().text, "ok");
                 assert!(h.response_data.is_none());
             });
             if event == 1 {
@@ -469,22 +474,22 @@ mod tests {
                     .update(window, |_, window, _| window.remove_window())
                     .unwrap();
                 window.run_until_parked();
-                assert!(ws.read_with(window, |h, _| h.ws_connected));
+                assert!(ws.read_with(window, |h, _| h.ws.connected));
                 assert_eq!(open(&host, 0, window).entity_id(), ws.entity_id());
             }
         }
         ws.read_with(window, |h, _| {
             assert_eq!(
-                h.ws_log
+                h.ws.log
                     .iter()
                     .filter(|event| event.was_connected())
                     .count(),
                 1
             );
-            assert_eq!(h.workspace.requests[0].history.len(), 1);
+            assert_eq!(h.workspace.entries[0].request.history.len(), 1);
         });
         host.update(window, |h, cx| {
-            let id = h.workspace.requests[0].id.clone();
+            let id = h.workspace.entries[0].request.id.clone();
             h.mcp_call(
                 "glint_request_cancel",
                 serde_json::json!({"request_id":id}),
@@ -493,7 +498,7 @@ mod tests {
             .unwrap();
         });
         wait_for(window, |window| {
-            ws.read_with(window, |h, _| !h.ws_active && !h.ws_connected)
+            ws.read_with(window, |h, _| !h.ws.active && !h.ws.connected)
         });
         http_server.join().unwrap();
         ws_server.join().unwrap();
@@ -549,8 +554,11 @@ mod tests {
         host.read_with(window, |h, _| {
             assert_eq!(h.active, 1);
             assert!(h.response_data.is_none());
-            assert_eq!(h.workspace.responses[0].as_ref().unwrap().text, "promoted");
-            assert_eq!(h.workspace.requests[0].history.len(), 1);
+            assert_eq!(
+                h.workspace.entries[0].response.as_ref().unwrap().text,
+                "promoted"
+            );
+            assert_eq!(h.workspace.entries[0].request.history.len(), 1);
         });
         server.join().unwrap();
     }
@@ -622,8 +630,7 @@ impl Render for RequestWindow {
 impl Workbench {
     pub(super) fn shared_request_editor(&self, index: usize) -> Option<Entity<Self>> {
         self.workspace
-            .requests
-            .get(index)
+            .request(index)
             .and_then(|request| self.request_editors.get(&request.id))
             .map(|shared| shared.editor.clone())
     }
@@ -638,8 +645,7 @@ impl Workbench {
             Some(shared.editor.clone().update(cx, |editor, cx| f(editor, cx)))
         } else if self
             .workspace
-            .requests
-            .get(self.active)
+            .request(self.active)
             .is_some_and(|request| request.id == request_id)
         {
             Some(f(self, cx))
@@ -652,13 +658,13 @@ impl Workbench {
         if let Some(binding) = &mut self.request_binding {
             binding.detached = true;
         }
-        if let Some(commands) = self.ws_commands.take() {
+        if let Some(commands) = self.ws.commands.take() {
             let _ = commands.try_send(websocket::Command::Close);
         }
         self.sending = None;
-        self.ws_decode_task = None;
-        self.ws_connected = false;
-        self.ws_active = false;
+        self.ws.decode_task = None;
+        self.ws.connected = false;
+        self.ws.active = false;
         cx.notify();
     }
 
@@ -669,7 +675,7 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         self.tab_menu = None;
-        let Some(request) = self.workspace.requests.get(index) else {
+        let Some(request) = self.workspace.request(index) else {
             return;
         };
         let name = request.name.clone();
@@ -682,21 +688,27 @@ impl Workbench {
             if index == self.active {
                 self.html_preview = false;
             }
+            let record = &self.workspace.entries[index];
             let data = storage::Workspace {
-                requests: vec![self.workspace.requests[index].clone()],
+                requests: vec![record.request.clone()],
                 collections: self.workspace.collections.clone(),
                 selected_environment: self.selected_environment(cx),
-                environments: self.workspace.environment_names.clone(),
-                variables: self.workspace.environment_inputs.clone(),
+                environments: self.workspace.environment_names(),
+                variables: self
+                    .workspace
+                    .environments
+                    .iter()
+                    .map(|e| e.variables.clone())
+                    .collect(),
                 proxies: self.workspace.proxies.clone(),
-                traces: vec![self.workspace.traces[index].clone()],
+                traces: vec![record.traces.clone()],
                 responses: vec![if index == self.active {
                     self.response_data.clone()
                 } else {
-                    self.workspace.responses[index].clone()
+                    record.response.clone()
                 }],
-                previews: vec![self.workspace.sent_requests[index].clone()],
-                curls: vec![self.workspace.sent_curls[index].clone()],
+                previews: vec![record.sent_request.clone()],
+                curls: vec![record.sent_curl.clone()],
                 update_source: self.workspace.update_source.clone(),
             };
             let storage = match storage::Store::memory() {
@@ -707,27 +719,27 @@ impl Workbench {
                     return;
                 }
             };
-            let id = self.workspace.requests[index].id.clone();
+            let id = record.request.id.clone();
             let namespace = self.oauth_namespace.clone();
             let owner = cx.entity();
             let theme = self.theme;
             let config = if index == self.active {
                 self.config
             } else if matches!(
-                self.workspace.requests[index].draft.method.as_str(),
+                record.request.draft.method.as_str(),
                 "POST" | "PUT" | "PATCH" | "WS"
             ) {
                 3
             } else {
                 0
             };
-            let disabled_plugins = self.disabled_plugins.clone();
-            let plugin_catalog = self.plugin_catalog.clone();
-            let mut ws = self.ws_background.remove(&id);
+            let disabled_plugins = self.plugins.disabled.clone();
+            let plugin_catalog = self.plugins.catalog.clone();
+            let mut ws = self.background_tasks.ws_background.remove(&id);
             if index == self.active
-                && (self.ws_active || self.ws_commands.is_some() || !self.ws_log.is_empty())
+                && (self.ws.active || self.ws.commands.is_some() || !self.ws.log.is_empty())
             {
-                let http = if !self.ws_active {
+                let http = if !self.ws.active {
                     self.sending.take()
                 } else {
                     None
@@ -755,9 +767,10 @@ impl Workbench {
             let selected_version = self.current_versions[index];
             let storage_error = self.workspace.storage_error.clone();
             let browser_owner = owner.downgrade();
+            let requests_snapshot = self.workspace.requests_vec();
             let editor = cx.new(|cx| {
                 let mut editor = Self::with_workspace(storage, data, cx);
-                editor.trigger_requests = Some(self.workspace.requests.clone());
+                editor.trigger_requests = Some(requests_snapshot);
                 editor.sync_pair_tables(cx);
                 editor.request_binding = Some(Binding {
                     namespace: namespace.clone(),
@@ -775,8 +788,8 @@ impl Workbench {
                             .map_err(|_| "工作区已关闭，无法打开代理授权浏览器".to_owned())?
                     }));
                 editor.config = config;
-                editor.disabled_plugins = disabled_plugins;
-                editor.plugin_catalog = plugin_catalog;
+                editor.plugins.disabled = disabled_plugins;
+                editor.plugins.catalog = plugin_catalog;
                 editor.current_versions[0] = selected_version;
                 editor.trace_started = trace_started;
                 editor.error = error;
@@ -812,12 +825,12 @@ impl Workbench {
                 // not clone response bodies/history or serialize the workspace.
                 let current = editor.read(cx);
                 let running =
-                    current.sending.is_some() || current.ws_active || current.ws_connected;
+                    current.sending.is_some() || current.ws.active || current.ws.connected;
                 let transition = owner
                     .request_editors
                     .get(&observed_id)
                     .is_some_and(|shared| {
-                        shared.running != running || shared.connected != current.ws_connected
+                        shared.running != running || shared.connected != current.ws.connected
                     });
                 if transition && owner.sync_request_editor(&observed_id, cx) {
                     cx.notify();
@@ -870,7 +883,7 @@ impl Workbench {
     }
 
     pub(super) fn sync_request_editor(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
-        let Some(index) = self.workspace.requests.iter().position(|r| r.id == id) else {
+        let Some(index) = self.workspace.index_of_id(id) else {
             return false;
         };
         let Some(shared) = self.request_editors.get_mut(id) else {
@@ -884,19 +897,20 @@ impl Workbench {
         {
             return false;
         }
-        let mut request = editor.workspace.requests[0].clone();
+        let child_record = &editor.workspace.entries[0];
+        let mut request = child_record.request.clone();
         request.draft = editor.snapshot(cx);
         let selected_environment = editor.selected_environment(cx);
         let signature = serde_json::to_string(&(
             &request,
-            &editor.workspace.responses,
-            &editor.workspace.traces,
-            &editor.workspace.sent_requests,
-            &editor.workspace.sent_curls,
+            &child_record.response,
+            &child_record.traces,
+            &child_record.sent_request,
+            &child_record.sent_curl,
             editor.current_versions[0],
             editor.sending.is_some(),
-            editor.ws_active,
-            editor.ws_connected,
+            editor.ws.active,
+            editor.ws.connected,
             &editor.error,
             editor
                 .workspace
@@ -979,14 +993,15 @@ impl Workbench {
         let environment_changed = shared.selected_environment != selected_environment;
         shared.selected_environment = selected_environment;
         shared.signature = signature;
-        shared.running = editor.sending.is_some() || editor.ws_active || editor.ws_connected;
-        shared.websocket = editor.ws_active || editor.ws_connected;
-        shared.connected = editor.ws_connected;
-        self.workspace.requests[index] = request;
-        self.workspace.responses[index] = editor.response_data.clone();
-        self.workspace.traces[index] = editor.workspace.traces[0].clone();
-        self.workspace.sent_requests[index] = editor.workspace.sent_requests[0].clone();
-        self.workspace.sent_curls[index] = editor.workspace.sent_curls[0].clone();
+        shared.running = editor.sending.is_some() || editor.ws.active || editor.ws.connected;
+        shared.websocket = editor.ws.active || editor.ws.connected;
+        shared.connected = editor.ws.connected;
+        let entry = &mut self.workspace.entries[index];
+        entry.request = request;
+        entry.response = editor.response_data.clone();
+        entry.traces = child_record.traces.clone();
+        entry.sent_request = child_record.sent_request.clone();
+        entry.sent_curl = child_record.sent_curl.clone();
         self.current_versions[index] = editor.current_versions[0];
         if environment_changed {
             self.environment.update(cx, |select, cx| {
@@ -1008,56 +1023,57 @@ impl Workbench {
             return;
         }
         let selected = self.selected_environment(cx);
+        let requests_snapshot = self.workspace.requests_vec();
         let context = serde_json::to_string(&(
             self.workspace
-                .requests
-                .iter()
+                .requests_iter()
                 .map(|r| (&r.id, &r.name, &r.collection, &r.group, &r.draft))
                 .collect::<Vec<_>>(),
             &self.workspace.collections,
-            &self.workspace.environment_names,
-            &self.workspace.environment_inputs,
+            &self.workspace.environment_names(),
+            &self
+                .workspace
+                .environments
+                .iter()
+                .map(|e| &e.variables)
+                .collect::<Vec<_>>(),
             &self.workspace.proxies,
-            &self.disabled_plugins,
-            &self.plugin_catalog,
+            &self.plugins.disabled,
+            &self.plugins.catalog,
             selected,
         ))
         .unwrap();
         for (id, shared) in &mut self.request_editors {
-            let request = self
-                .workspace
-                .requests
-                .iter()
-                .find(|request| &request.id == id)
-                .unwrap();
+            let request = &self.workspace.record_by_id(id).unwrap().request;
             let current = shared.editor.read(cx);
-            let metadata_changed = current.workspace.requests[0].name != request.name
-                || current.workspace.requests[0].collection != request.collection
-                || current.workspace.requests[0].group != request.group
-                || current.workspace.requests[0].tree_order != request.tree_order;
+            let current_req = &current.workspace.entries[0].request;
+            let metadata_changed = current_req.name != request.name
+                || current_req.collection != request.collection
+                || current_req.group != request.group
+                || current_req.tree_order != request.tree_order;
             if shared.context == context && current.theme == self.theme && !metadata_changed {
                 continue;
             }
             shared.context = context.clone();
             shared.selected_environment = selected;
             shared.editor.update(cx, |editor, cx| {
-                editor.workspace.requests[0].name = request.name.clone();
-                editor.workspace.requests[0].collection = request.collection.clone();
-                editor.workspace.requests[0].group = request.group.clone();
-                editor.workspace.requests[0].tree_order = request.tree_order;
-                let environment_changed = editor.workspace.environment_names
-                    != self.workspace.environment_names
+                let target_req = &mut editor.workspace.entries[0].request;
+                target_req.name = request.name.clone();
+                target_req.collection = request.collection.clone();
+                target_req.group = request.group.clone();
+                target_req.tree_order = request.tree_order;
+                let environment_changed = editor.workspace.environments
+                    != self.workspace.environments
                     || editor.selected_environment(cx) != selected;
-                editor.trigger_requests = Some(self.workspace.requests.clone());
+                editor.trigger_requests = Some(requests_snapshot.clone());
                 editor.sync_pair_tables(cx);
                 editor.workspace.collections = self.workspace.collections.clone();
                 editor.sync_inherited_auth(cx);
                 editor.refresh_auth_profiles(cx);
-                editor.workspace.environment_names = self.workspace.environment_names.clone();
-                editor.workspace.environment_inputs = self.workspace.environment_inputs.clone();
+                editor.workspace.environments = self.workspace.environments.clone();
                 editor.workspace.proxies = self.workspace.proxies.clone();
-                editor.disabled_plugins = self.disabled_plugins.clone();
-                editor.plugin_catalog = self.plugin_catalog.clone();
+                editor.plugins.disabled = self.plugins.disabled.clone();
+                editor.plugins.catalog = self.plugins.catalog.clone();
                 if environment_changed {
                     editor.mcp_environment_options(selected, cx);
                 }

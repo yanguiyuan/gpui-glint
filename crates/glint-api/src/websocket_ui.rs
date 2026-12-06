@@ -1,5 +1,129 @@
 use super::*;
 
+pub(super) struct State {
+    pub(super) environment: Option<environment::EnvironmentValues>,
+    pub(super) sequence: u64,
+    pub(super) history: Option<(String, String, Instant)>,
+    pub(super) commands: Option<async_channel::Sender<websocket::Command>>,
+    pub(super) connected: bool,
+    pub(super) active: bool,
+    pub(super) log: std::collections::VecDeque<WsMessage>,
+    pub(super) scroll: gpui::ScrollHandle,
+    pub(super) detail_scroll: gpui::ScrollHandle,
+    pub(super) selected: Option<u64>,
+    pub(super) follow: bool,
+    pub(super) follow_latest: bool,
+    pub(super) raw: bool,
+    pub(super) detail_tab: usize,
+    pub(super) menu: Option<WsMenu>,
+    pub(super) decoder_select: Entity<Select>,
+    pub(super) format_select: Entity<Select>,
+    pub(super) decrypted: Option<Result<String, String>>,
+    pub(super) decode_task: Option<Task<()>>,
+    pub(super) decode_generation: u64,
+    pub(super) output: Entity<CodeCard>,
+}
+
+impl State {
+    pub(super) fn new(
+        available_plugins: &[gpui_glint::plugins::Plugin],
+        cx: &mut Context<Workbench>,
+    ) -> (Self, Vec<Subscription>) {
+        let format_select = cx.new(|cx| {
+            Select::new(
+                [
+                    SelectOption::new("pretty", "格式化"),
+                    SelectOption::new("raw", "原文"),
+                ],
+                cx,
+            )
+            .selected("pretty")
+            .width(90.)
+        });
+        let decoder_select = cx.new(|cx| {
+            Select::new(decoder_options(available_plugins), cx)
+                .selected("")
+                .width(210.)
+        });
+        let subscriptions = vec![
+            cx.subscribe(
+                &format_select,
+                |this: &mut Workbench, select, event: &SelectEvent, cx| {
+                    let SelectEvent::Changed(value) = event;
+                    this.ws.raw = value.as_ref() == "raw";
+                    this.capture_draft(cx);
+                    select.update(cx, |select, cx| {
+                        select.set_selected(Some(value.clone()), cx)
+                    });
+                    this.ws_sync_detail(cx);
+                    cx.notify();
+                },
+            ),
+            cx.subscribe(
+                &decoder_select,
+                |this: &mut Workbench, select, event: &SelectEvent, cx| {
+                    let SelectEvent::Changed(value) = event;
+                    let binding = if value.is_empty() {
+                        None
+                    } else {
+                        let Some((_, binding, _)) =
+                            decoder_bindings(&this.enabled_plugin_catalog())
+                                .into_iter()
+                                .find(|(v, _, _)| v == value.as_ref())
+                        else {
+                            return;
+                        };
+                        Some(binding)
+                    };
+                    if let Some(request) = this.workspace.request_mut(this.active) {
+                        request.draft.event_decoder = binding;
+                    }
+                    select.update(cx, |select, cx| {
+                        select.set_selected(Some(value.clone()), cx)
+                    });
+                    this.workspace.storage_dirty = true;
+                    this.ws_invalidate_titles();
+                    this.ws_select_sync(cx);
+                    cx.notify();
+                },
+            ),
+        ];
+        let output = cx.new(|cx| {
+            CodeCard::new(cx, "text", "")
+                .read_only(true)
+                .show_header(false)
+                .prose(true)
+                .viewport()
+        });
+        (
+            Self {
+                environment: None,
+                sequence: 0,
+                history: None,
+                commands: None,
+                connected: false,
+                active: false,
+                log: Default::default(),
+                scroll: gpui::ScrollHandle::new(),
+                detail_scroll: gpui::ScrollHandle::new(),
+                selected: None,
+                follow: true,
+                follow_latest: true,
+                raw: false,
+                detail_tab: 0,
+                menu: None,
+                decoder_select,
+                format_select,
+                decrypted: None,
+                decode_task: None,
+                decode_generation: 0,
+                output,
+            },
+            subscriptions,
+        )
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum WsMenu {
     Content,
@@ -108,12 +232,12 @@ impl Workbench {
         let mut options = decoder_options(&self.enabled_plugin_catalog());
         if let Some(binding) = self
             .workspace
-            .requests
-            .get(self.active)
+            .request(self.active)
             .and_then(|r| r.draft.event_decoder.as_ref())
         {
             if let Some(plugin) = self
-                .plugin_catalog
+                .plugins
+                .catalog
                 .iter()
                 .find(|p| p.identity() == binding.id && !self.plugin_enabled(p))
             {
@@ -128,24 +252,22 @@ impl Workbench {
         }
         let selected = self
             .workspace
-            .requests
-            .get(self.active)
+            .request(self.active)
             .and_then(|r| r.draft.event_decoder.as_ref())
             .map(|b| format!("{}#{}", b.id, b.action_id))
             .unwrap_or_default();
-        self.ws_decoder_select.update(cx, |select, cx| {
+        self.ws.decoder_select.update(cx, |select, cx| {
             select.set_options(options, cx);
             select.set_selected(Some(selected.into()), cx);
         });
     }
     pub(super) fn ws_select_sync(&mut self, cx: &mut Context<Self>) {
-        self.ws_decode_generation = self.ws_decode_generation.saturating_add(1);
-        self.ws_decrypted = None;
-        if self.ws_detail_tab == 1
+        self.ws.decode_generation = self.ws.decode_generation.saturating_add(1);
+        self.ws.decrypted = None;
+        if self.ws.detail_tab == 1
             || self
                 .workspace
-                .requests
-                .get(self.active)
+                .request(self.active)
                 .is_some_and(|request| request.draft.event_decoder.is_some())
         {
             self.ws_start_decode(cx);
@@ -154,40 +276,40 @@ impl Workbench {
         }
     }
     fn ws_start_decode(&mut self, cx: &mut Context<Self>) {
-        self.ws_decode_generation = self.ws_decode_generation.saturating_add(1);
-        self.ws_decrypted = None;
-        if self.ws_decode_task.is_some() {
+        self.ws.decode_generation = self.ws.decode_generation.saturating_add(1);
+        self.ws.decrypted = None;
+        if self.ws.decode_task.is_some() {
             self.ws_sync_detail(cx);
             return;
         }
         let Some(binding) = self
             .workspace
-            .requests
-            .get(self.active)
+            .request(self.active)
             .and_then(|r| r.draft.event_decoder.clone())
         else {
-            self.ws_decrypted = Some(Err(
+            self.ws.decrypted = Some(Err(
                 "请选择事件解密插件；WPS 插件读取当前环境的 wps_app_id、wps_app_key。".into(),
             ));
             self.ws_sync_detail(cx);
             return;
         };
         if !binding.enabled || self.plugin_identity_disabled(&binding.id) {
-            self.ws_decrypted = Some(Err("事件解密插件已禁用，请在插件管理中启用。".into()));
+            self.ws.decrypted = Some(Err("事件解密插件已禁用，请在插件管理中启用。".into()));
             self.ws_sync_detail(cx);
             return;
         }
         let Some(event) = self
-            .ws_log
+            .ws
+            .log
             .iter()
-            .find(|event| Some(event.id) == self.ws_selected)
+            .find(|event| Some(event.id) == self.ws.selected)
         else {
-            self.ws_decrypted = Some(Err("选择接收事件后查看解密结果。".into()));
+            self.ws.decrypted = Some(Err("选择接收事件后查看解密结果。".into()));
             self.ws_sync_detail(cx);
             return;
         };
         if event.kind != MessageKind::Received {
-            self.ws_decrypted = Some(Err(
+            self.ws.decrypted = Some(Err(
                 "仅对接收到的文本事件执行解密；状态、发送及二进制消息请查看原始事件。".into(),
             ));
             self.ws_sync_detail(cx);
@@ -196,17 +318,18 @@ impl Workbench {
         self.ws_decode_message(event.id, cx);
     }
     pub(super) fn ws_invalidate_titles(&mut self) {
-        for event in &mut self.ws_log {
+        for event in &mut self.ws.log {
             event.title = None;
             event.title_decoded = false;
         }
     }
     fn ws_decode_next(&mut self, cx: &mut Context<Self>) {
-        if self.ws_decode_task.is_some() {
+        if self.ws.decode_task.is_some() {
             return;
         }
         if let Some(id) = self
-            .ws_log
+            .ws
+            .log
             .iter()
             .find(|event| event.kind == MessageKind::Received && !event.title_decoded)
             .map(|event| event.id)
@@ -215,13 +338,12 @@ impl Workbench {
         }
     }
     fn ws_decode_message(&mut self, event_id: u64, cx: &mut Context<Self>) {
-        if self.ws_decode_task.is_some() {
+        if self.ws.decode_task.is_some() {
             return;
         }
         let Some(binding) = self
             .workspace
-            .requests
-            .get(self.active)
+            .request(self.active)
             .and_then(|request| request.draft.event_decoder.clone())
         else {
             return;
@@ -229,18 +351,18 @@ impl Workbench {
         if !binding.enabled || self.plugin_identity_disabled(&binding.id) {
             return;
         }
-        let Some(event) = self.ws_log.iter().find(|event| event.id == event_id) else {
+        let Some(event) = self.ws.log.iter().find(|event| event.id == event_id) else {
             return;
         };
         let payload = event.payload.clone();
-        let generation = self.ws_decode_generation;
+        let generation = self.ws.decode_generation;
         let catalog = self.enabled_plugin_catalog();
         let variables = self.websocket_variables(cx);
-        let request_id = self.workspace.requests[self.active].id.clone();
+        let request_id = self.workspace.entries[self.active].request.id.clone();
         let expected_binding = binding.clone();
         let expected_variables = variables.0.clone();
         self.ws_sync_detail(cx);
-        self.ws_decode_task = Some(cx.spawn(async move |this, cx| {
+        self.ws.decode_task = Some(cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move {
@@ -251,14 +373,13 @@ impl Workbench {
                 this.with_ws_request(&request_id, cx, |this, cx| {
                     if this
                         .workspace
-                        .requests
-                        .get(this.active)
+                        .request(this.active)
                         .and_then(|request| request.draft.event_decoder.as_ref())
                         != Some(&expected_binding)
                         || this.plugin_identity_disabled(&expected_binding.id)
                         || this.websocket_variables(cx).0 != expected_variables
                     {
-                        this.ws_decode_task = None;
+                        this.ws.decode_task = None;
                         this.ws_invalidate_titles();
                         this.ws_decode_next(cx);
                         return;
@@ -276,19 +397,18 @@ impl Workbench {
         result: Result<plugins::DecodedEvent, String>,
         cx: &mut Context<Self>,
     ) {
-        self.ws_decode_task = None;
-        if let Some(event) = self.ws_log.iter_mut().find(|event| event.id == event_id) {
+        self.ws.decode_task = None;
+        if let Some(event) = self.ws.log.iter_mut().find(|event| event.id == event_id) {
             event.title_decoded = true;
             event.title = result.as_ref().ok().and_then(|event| event.title.clone());
         }
-        if let Some((request_id, record_id, _)) = &self.ws_history {
+        if let Some((request_id, record_id, _)) = &self.ws.history {
             if let Some(event) = self
                 .workspace
-                .requests
-                .iter_mut()
-                .find(|request| &request.id == request_id)
-                .and_then(|request| {
-                    request
+                .record_by_id_mut(request_id)
+                .and_then(|entry| {
+                    entry
+                        .request
                         .history
                         .iter_mut()
                         .find(|record| &record.id == record_id)
@@ -305,10 +425,10 @@ impl Workbench {
                 self.workspace.storage_dirty = true;
             }
         }
-        if self.ws_decode_generation == generation && self.ws_selected == Some(event_id) {
-            self.ws_decrypted = Some(result.map(|event| event.data));
+        if self.ws.decode_generation == generation && self.ws.selected == Some(event_id) {
+            self.ws.decrypted = Some(result.map(|event| event.data));
             self.ws_sync_detail(cx);
-        } else if self.ws_detail_tab == 1 && self.ws_decrypted.is_none() {
+        } else if self.ws.detail_tab == 1 && self.ws.decrypted.is_none() {
             self.ws_start_decode(cx);
         }
         self.ws_decode_next(cx);
@@ -319,12 +439,12 @@ impl Workbench {
         let owner = cx.entity().downgrade();
         SegmentedControl::new([SegmentOption::new("原始事件"), SegmentOption::new("解密后")])
             .id("websocket-detail-tab")
-            .selected(self.ws_detail_tab)
+            .selected(self.ws.detail_tab)
             .theme(self.theme)
             .on_change(move |tab, _, cx| {
                 let _ = owner.update(cx, |this, cx| {
-                    this.ws_menu = None;
-                    this.ws_detail_tab = tab;
+                    this.ws.menu = None;
+                    this.ws.detail_tab = tab;
                     this.ws_refresh_decoder_select(cx);
                     this.ws_select_sync(cx);
                     cx.notify();
@@ -338,8 +458,8 @@ impl Workbench {
         let p = self.theme.palette();
         let item = |label: &str, selector: &'static str| {
             let disabled = selector == "websocket-copy-payload"
-                && (self.ws_selected.is_none()
-                    || (self.ws_detail_tab == 1 && !matches!(self.ws_decrypted, Some(Ok(_)))));
+                && (self.ws.selected.is_none()
+                    || (self.ws.detail_tab == 1 && !matches!(self.ws.decrypted, Some(Ok(_)))));
             let icon = match selector {
                 "websocket-clear" => Icon::Trash,
                 "websocket-decode-retry" => Icon::Refresh,
@@ -354,12 +474,13 @@ impl Workbench {
         };
         let separator = || div().my_1().h(px(1.)).bg(rgb(p.border));
         let content = {
-            let copy_label = if self.ws_detail_tab == 1 {
+            let copy_label = if self.ws.detail_tab == 1 {
                 "复制解密结果"
             } else if self
-                .ws_log
+                .ws
+                .log
                 .iter()
-                .find(|event| Some(event.id) == self.ws_selected)
+                .find(|event| Some(event.id) == self.ws.selected)
                 .is_some_and(|event| event.kind == MessageKind::Binary)
             {
                 "复制 Base64"
@@ -373,36 +494,37 @@ impl Workbench {
                 .child(
                     item(copy_label, "websocket-copy-payload").on_click(cx.listener(
                         |this, _, _, cx| {
-                            let text = if this.ws_detail_tab == 1 {
-                                match &this.ws_decrypted {
+                            let text = if this.ws.detail_tab == 1 {
+                                match &this.ws.decrypted {
                                     Some(Ok(text)) => Some(text.clone()),
                                     _ => None,
                                 }
                             } else {
-                                this.ws_log
+                                this.ws
+                                    .log
                                     .iter()
-                                    .find(|event| Some(event.id) == this.ws_selected)
+                                    .find(|event| Some(event.id) == this.ws.selected)
                                     .map(|event| event.payload.clone())
                             };
                             if let Some(text) = text {
                                 cx.write_to_clipboard(ClipboardItem::new_string(text));
-                                this.notice = if this.ws_detail_tab == 1 {
+                                this.notice = if this.ws.detail_tab == 1 {
                                     "已复制解密结果"
                                 } else {
                                     "已复制事件原文"
                                 }
                                 .into();
                             }
-                            this.ws_menu = None;
+                            this.ws.menu = None;
                             cx.notify();
                         },
                     )),
                 )
-                .when(self.ws_detail_tab == 1, |menu| {
+                .when(self.ws.detail_tab == 1, |menu| {
                     menu.child(separator()).child(
                         item("重新解密", "websocket-decode-retry").on_click(cx.listener(
                             |this, _, _, cx| {
-                                this.ws_menu = None;
+                                this.ws.menu = None;
                                 this.ws_start_decode(cx);
                                 cx.notify();
                             },
@@ -416,7 +538,7 @@ impl Workbench {
                 .on_click(cx.listener(|this, _, _, cx| this.clear_websocket_messages(cx))),
         );
         let kind = WsMenu::Content;
-        let open = self.ws_menu == Some(kind);
+        let open = self.ws.menu == Some(kind);
         let owner = cx.entity().downgrade();
         DropdownMenu::new(
             "websocket-actions-menu",
@@ -436,9 +558,9 @@ impl Workbench {
             let _ = owner.update(cx, |this, cx| {
                 // An outside click from the other menu must not close the newly opened one.
                 if open {
-                    this.ws_menu = Some(kind);
-                } else if this.ws_menu == Some(kind) {
-                    this.ws_menu = None;
+                    this.ws.menu = Some(kind);
+                } else if this.ws.menu == Some(kind) {
+                    this.ws.menu = None;
                 }
                 cx.notify();
             });
@@ -450,7 +572,7 @@ impl Workbench {
         self.ws_push(MessageKind::Status, text, cx);
     }
     pub(super) fn ws_push(&mut self, kind: MessageKind, payload: String, cx: &mut Context<Self>) {
-        self.ws_sequence = self.ws_sequence.saturating_add(1);
+        self.ws.sequence = self.ws.sequence.saturating_add(1);
         let summary = if payload.is_empty() {
             "（空消息）".into()
         } else {
@@ -464,8 +586,8 @@ impl Workbench {
             }
             text
         };
-        self.ws_log.push_back(WsMessage {
-            id: self.ws_sequence,
+        self.ws.log.push_back(WsMessage {
+            id: self.ws.sequence,
             time: chrono::Local::now().format("%H:%M:%S").to_string(),
             kind,
             payload,
@@ -473,63 +595,68 @@ impl Workbench {
             title: None,
             title_decoded: false,
         });
-        while self.ws_log.len() > 500
+        while self.ws.log.len() > 500
             || self
-                .ws_log
+                .ws
+                .log
                 .iter()
                 .map(|event| event.payload.len())
                 .sum::<usize>()
                 > 8 * 1024 * 1024
         {
-            self.ws_log.pop_front();
+            self.ws.log.pop_front();
         }
         self.ws_record_event();
-        if self.ws_follow
+        if self.ws.follow
             || !self
-                .ws_log
+                .ws
+                .log
                 .iter()
-                .any(|event| Some(event.id) == self.ws_selected)
+                .any(|event| Some(event.id) == self.ws.selected)
         {
-            self.ws_selected = self.ws_log.back().map(|event| event.id);
+            self.ws.selected = self.ws.log.back().map(|event| event.id);
             self.ws_select_sync(cx);
-            if self.ws_follow {
-                self.ws_scroll
-                    .scroll_to_item(self.ws_log.len().saturating_sub(1));
+            if self.ws.follow {
+                self.ws
+                    .scroll
+                    .scroll_to_item(self.ws.log.len().saturating_sub(1));
             }
         }
         self.ws_decode_next(cx);
         cx.notify();
     }
     pub(super) fn ws_sync_detail(&mut self, cx: &mut Context<Self>) {
-        if !self.ws_background_update {
-            self.ws_format_select.update(cx, |select, cx| {
-                select.set_selected(Some(if self.ws_raw { "raw" } else { "pretty" }.into()), cx)
+        if !self.background_tasks.ws_background_update {
+            self.ws.format_select.update(cx, |select, cx| {
+                select.set_selected(Some(if self.ws.raw { "raw" } else { "pretty" }.into()), cx)
             });
         }
-        self.ws_detail_scroll
+        self.ws
+            .detail_scroll
             .set_offset(gpui::point(px(0.), px(0.)));
         let original = self
-            .ws_log
+            .ws
+            .log
             .iter()
-            .find(|event| Some(event.id) == self.ws_selected)
+            .find(|event| Some(event.id) == self.ws.selected)
             .map(|event| event.payload.as_str())
             .unwrap_or("");
-        let payload = if self.ws_detail_tab == 1 {
-            match &self.ws_decrypted {
+        let payload = if self.ws.detail_tab == 1 {
+            match &self.ws.decrypted {
                 Some(Ok(text)) | Some(Err(text)) => text.as_str(),
                 None => "正在解密事件…",
             }
         } else {
             original
         };
-        let formatted = if self.ws_raw {
+        let formatted = if self.ws.raw {
             None
         } else {
             serde_json::from_str::<serde_json::Value>(payload)
                 .ok()
                 .and_then(|json| serde_json::to_string_pretty(&json).ok())
         };
-        self.ws_output.update(cx, |output, cx| {
+        self.ws.output.update(cx, |output, cx| {
             output.set_prose(formatted.is_none(), cx);
             output.set_json_folding(formatted.is_some(), cx);
             output.set_language(if formatted.is_some() { "json" } else { "text" }, cx);
@@ -537,25 +664,26 @@ impl Workbench {
         });
     }
     pub(super) fn clear_websocket_messages(&mut self, cx: &mut Context<Self>) {
-        self.ws_decode_generation = self.ws_decode_generation.saturating_add(1);
-        self.ws_decode_task = None;
-        self.ws_decrypted = None;
-        self.ws_menu = None;
-        self.ws_log.clear();
-        self.ws_selected = None;
-        self.ws_follow = self.ws_follow_latest;
-        self.ws_output
+        self.ws.decode_generation = self.ws.decode_generation.saturating_add(1);
+        self.ws.decode_task = None;
+        self.ws.decrypted = None;
+        self.ws.menu = None;
+        self.ws.log.clear();
+        self.ws.selected = None;
+        self.ws.follow = self.ws.follow_latest;
+        self.ws
+            .output
             .update(cx, |output, cx| output.set_content("", cx));
         cx.notify();
     }
     fn ws_begin_history(&mut self, draft: &Draft, cx: &mut Context<Self>) {
         self.ws_finish_history("WS 已结束");
-        self.ws_history = None;
+        self.ws.history = None;
         self.clear_websocket_messages(cx);
-        if let Some(preview) = self.workspace.sent_requests.get_mut(self.active) {
-            *preview = None;
+        if let Some(entry) = self.workspace.record_mut(self.active) {
+            entry.sent_request = None;
         }
-        let Some(request) = self.workspace.requests.get(self.active) else {
+        let Some(request) = self.workspace.request(self.active) else {
             return;
         };
         let request_id = request.id.clone();
@@ -586,25 +714,25 @@ impl Workbench {
                 }),
             },
         );
-        self.ws_history = Some((request_id, record_id, Instant::now()));
+        self.ws.history = Some((request_id, record_id, Instant::now()));
         self.workspace.storage_dirty = true;
     }
     fn ws_record_event(&mut self) {
-        let Some((request_id, record_id, _)) = &self.ws_history else {
+        let Some((request_id, record_id, _)) = &self.ws.history else {
             return;
         };
-        let Some(event) = self.ws_log.back().cloned() else {
+        let Some(event) = self.ws.log.back().cloned() else {
             return;
         };
-        let Some(index) = self
+        let preview = self
             .workspace
-            .requests
-            .iter()
-            .position(|r| &r.id == request_id)
-        else {
+            .record_by_id(request_id)
+            .and_then(|entry| entry.sent_request.clone());
+        let Some(entry) = self.workspace.record_by_id_mut(request_id) else {
             return;
         };
-        let Some(record) = self.workspace.requests[index]
+        let Some(record) = entry
+            .request
             .history
             .iter_mut()
             .find(|r| &r.id == record_id)
@@ -614,11 +742,11 @@ impl Workbench {
         let Some(exchange) = &mut record.exchange else {
             return;
         };
-        exchange.preview = self.workspace.sent_requests[index].clone();
+        exchange.preview = preview;
         if event.kind == MessageKind::Error {
             exchange.error = Some(event.payload.clone());
             record.label = "WS 失败".into();
-        } else if self.ws_connected {
+        } else if self.ws.connected {
             record.label = "WS 已连接".into();
         }
         exchange.websocket_connected |= event.was_connected();
@@ -640,16 +768,15 @@ impl Workbench {
         self.workspace.storage_dirty = true;
     }
     pub(super) fn ws_finish_history(&mut self, label: &str) {
-        let Some((request_id, record_id, started)) = &self.ws_history else {
+        let Some((request_id, record_id, started)) = &self.ws.history else {
             return;
         };
         if let Some(record) = self
             .workspace
-            .requests
-            .iter_mut()
-            .find(|request| &request.id == request_id)
-            .and_then(|request| {
-                request
+            .record_by_id_mut(request_id)
+            .and_then(|entry| {
+                entry
+                    .request
                     .history
                     .iter_mut()
                     .find(|record| &record.id == record_id)
@@ -667,12 +794,13 @@ impl Workbench {
         }
     }
     pub(super) fn restore_ws_history(&mut self, events: &[WsMessage], cx: &mut Context<Self>) {
-        self.ws_history = None;
-        self.ws_log = events.iter().cloned().collect();
-        self.ws_sequence = self
-            .ws_sequence
+        self.ws.history = None;
+        self.ws.log = events.iter().cloned().collect();
+        self.ws.sequence = self
+            .ws
+            .sequence
             .max(events.iter().map(|event| event.id).max().unwrap_or(0));
-        self.ws_selected = self.ws_log.back().map(|event| event.id);
+        self.ws.selected = self.ws.log.back().map(|event| event.id);
         self.ws_select_sync(cx);
     }
 
@@ -691,8 +819,8 @@ impl Workbench {
         let environment_index = self.selected_environment(cx);
         let proxy = self.effective_proxy(environment_index);
         let variables = self.active_environment_values(cx);
-        self.ws_environment = Some(variables.clone());
-        let request_id = self.workspace.requests[self.active].id.clone();
+        self.ws.environment = Some(variables.clone());
+        let request_id = self.workspace.entries[self.active].request.id.clone();
         let prepared = PreparedRequest::new(&draft, &variables)
             .and_then(|request| self.oauth_attach(request, &draft, cx))
             .and_then(|request| request.with_proxy(&proxy))
@@ -702,7 +830,7 @@ impl Workbench {
                 }
                 plugins::validate_variables(
                     &self.enabled_before_actions(&draft.plugins),
-                    &self.plugin_catalog,
+                    &self.plugins.catalog,
                     &variables,
                 )?;
                 Ok(request)
@@ -714,26 +842,27 @@ impl Workbench {
                 self.notice = error.clone();
                 self.ws_push(MessageKind::Error, error, cx);
                 self.ws_finish_history("WS 失败");
-                self.ws_history = None;
+                self.ws.history = None;
                 return;
             }
         };
         self.capture_draft(cx);
         self.config = 3;
-        self.workspace.sent_curls[self.active] = None;
-        self.workspace.sent_requests[self.active] = Some(request.preview.clone());
+        let entry = &mut self.workspace.entries[self.active];
+        entry.sent_curl = None;
+        entry.sent_request = Some(request.preview.clone());
         self.sync_request_preview(cx);
         self.error = None;
-        self.workspace.responses[self.active] = None;
+        self.workspace.entries[self.active].response = None;
         self.response_data = None;
         self.response_json = None;
         self.status = None;
-        self.ws_connected = false;
-        self.ws_active = true;
+        self.ws.connected = false;
+        self.ws.active = true;
         self.notice = "正在连接 WebSocket…".into();
         self.ws_append(self.notice.clone(), cx);
         let ids = self.enabled_before_actions(&draft.plugins);
-        let catalog = self.plugin_catalog.clone();
+        let catalog = self.plugins.catalog.clone();
         self.sending = Some(cx.spawn(async move |this, cx| {
             let prepared = cx
                 .background_executor()
@@ -742,8 +871,9 @@ impl Workbench {
             if let Ok(request) = &prepared {
                 let _ = this.update(cx, |this, cx| {
                     this.with_ws_request(&request_id, cx, |this, cx| {
-                        this.workspace.sent_requests[this.active] = Some(request.preview.clone());
-                        if !this.ws_background_update {
+                        this.workspace.entries[this.active].sent_request =
+                            Some(request.preview.clone());
+                        if !this.background_tasks.ws_background_update {
                             this.sync_request_preview(cx);
                         }
                     });
@@ -754,7 +884,7 @@ impl Workbench {
                 Ok(session) => {
                     let _ = this.update(cx, |this, cx| {
                         this.with_ws_request(&request_id, cx, |this, cx| {
-                            this.ws_commands = Some(session.commands.clone());
+                            this.ws.commands = Some(session.commands.clone());
                             cx.notify();
                         });
                     });
@@ -764,7 +894,7 @@ impl Workbench {
                                 this.with_ws_request(&request_id, cx, |this, cx| {
                                     let (kind, payload) = match event {
                                         websocket::Event::Connected => {
-                                            this.ws_connected = true;
+                                            this.ws.connected = true;
                                             this.notice = "WebSocket 已连接".into();
                                             (MessageKind::Status, "已连接".into())
                                         }
@@ -814,10 +944,10 @@ impl Workbench {
             let _ = this.update(cx, |this, cx| {
                 this.with_ws_request(&request_id, cx, |this, cx| {
                     this.ws_finish_history("WS 已断开");
-                    this.ws_history = None;
-                    this.ws_connected = false;
-                    this.ws_active = false;
-                    this.ws_commands = None;
+                    this.ws.history = None;
+                    this.ws.connected = false;
+                    this.ws.active = false;
+                    this.ws.commands = None;
                     this.sending = None;
                     cx.notify();
                 });
@@ -830,25 +960,25 @@ impl Workbench {
             editor.update(cx, |editor, cx| editor.disconnect_websocket(cx));
             return;
         }
-        if self.ws_commands.is_none() || !self.ws_connected {
+        if self.ws.commands.is_none() || !self.ws.connected {
             self.sending = None;
-            self.ws_active = false;
-            self.ws_commands = None;
-            self.ws_connected = false;
+            self.ws.active = false;
+            self.ws.commands = None;
+            self.ws.connected = false;
             self.ws_finish_history("WS 已取消");
-            self.ws_history = None;
+            self.ws.history = None;
             self.notice = "已取消 WebSocket 连接".into();
             cx.notify();
             return;
         }
-        if let Some(sender) = &self.ws_commands {
+        if let Some(sender) = &self.ws.commands {
             if sender.try_send(websocket::Command::Close).is_err() {
                 self.sending = None;
-                self.ws_commands = None;
-                self.ws_active = false;
+                self.ws.commands = None;
+                self.ws.active = false;
             }
         }
-        self.ws_connected = false;
+        self.ws.connected = false;
         self.notice = "正在断开 WebSocket…".into();
         cx.notify();
     }
@@ -857,7 +987,7 @@ impl Workbench {
             editor.update(cx, |editor, cx| editor.send_websocket_message(cx));
             return;
         }
-        if !self.ws_connected {
+        if !self.ws.connected {
             return;
         }
         let draft = self.snapshot(cx);
@@ -868,7 +998,8 @@ impl Workbench {
                 if text.len() > 1024 * 1024 {
                     return Err("发送消息不能超过 1 MiB".into());
                 }
-                self.ws_commands
+                self.ws
+                    .commands
                     .as_ref()
                     .ok_or("WebSocket 尚未连接")?
                     .try_send(websocket::Command::Text(text))
@@ -880,11 +1011,12 @@ impl Workbench {
     }
     pub(super) fn websocket_panel(&self, cx: &mut Context<Self>) -> gpui::Div {
         let p = self.theme.palette();
-        let code_view = !self.ws_raw && self.ws_output.read(cx).json_valid() == Some(true);
+        let code_view = !self.ws.raw && self.ws.output.read(cx).json_valid() == Some(true);
         let selected = self
-            .ws_log
+            .ws
+            .log
             .iter()
-            .find(|event| Some(event.id) == self.ws_selected);
+            .find(|event| Some(event.id) == self.ws.selected);
         let mut list = div()
             .id("websocket-event-list")
             .debug_selector(|| "websocket-event-list".into())
@@ -893,12 +1025,12 @@ impl Workbench {
             .flex_shrink_0()
             .h_full()
             .overflow_y_scroll()
-            .track_scroll(&self.ws_scroll)
+            .track_scroll(&self.ws.scroll)
             .border_r_1()
             .border_color(rgb(p.border));
-        for event in &self.ws_log {
+        for event in &self.ws.log {
             let id = event.id;
-            let active = self.ws_selected == Some(id);
+            let active = self.ws.selected == Some(id);
             let color = match event.kind {
                 MessageKind::Received | MessageKind::Binary => p.accent,
                 MessageKind::Error => 0xd9342b,
@@ -940,8 +1072,8 @@ impl Workbench {
                             .child(event.title.as_ref().unwrap_or(&event.summary).clone()),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.ws_selected = Some(id);
-                        this.ws_follow = false;
+                        this.ws.selected = Some(id);
+                        this.ws.follow = false;
                         this.ws_select_sync(cx);
                         cx.notify();
                     })),
@@ -972,14 +1104,14 @@ impl Workbench {
                             .text_color(rgb(p.text_muted))
                             .child(format!(
                                 "{} · {} 条",
-                                if self.ws_connected {
+                                if self.ws.connected {
                                     "已连接"
                                 } else if self.sending.is_some() {
                                     "连接中 / 断开中"
                                 } else {
                                     "未连接"
                                 },
-                                self.ws_log.len()
+                                self.ws.log.len()
                             )),
                     )
                     .child(div().flex_1())
@@ -997,7 +1129,7 @@ impl Workbench {
                     )
                     .child(
                         Button::new("发送消息")
-                            .when(!self.ws_connected, |button| button.disabled())
+                            .when(!self.ws.connected, |button| button.disabled())
                             .size(ButtonSize::Mini)
                             .theme(self.theme)
                             .render()
@@ -1007,7 +1139,7 @@ impl Workbench {
                             ),
                     ),
             )
-            .child(if self.ws_log.is_empty() {
+            .child(if self.ws.log.is_empty() {
                 div()
                     .flex_1()
                     .px_5()
@@ -1069,7 +1201,7 @@ impl Workbench {
                                 .min_w_0()
                                 .when(!code_view, |body| {
                                     body.overflow_y_scroll()
-                                        .track_scroll(&self.ws_detail_scroll)
+                                        .track_scroll(&self.ws.detail_scroll)
                                 })
                                 .when(code_view, |body| body.flex().flex_col().overflow_hidden())
                                 .font_family("Menlo")
@@ -1082,7 +1214,7 @@ impl Workbench {
                                         .when(code_view, |area| {
                                             area.flex_1().min_h_0().flex().flex_col()
                                         })
-                                        .child(self.ws_output.clone()),
+                                        .child(self.ws.output.clone()),
                                 ),
                         ),
                 )
@@ -1122,19 +1254,19 @@ mod tests {
             assert_eq!(host.snapshot(cx).method, "WS");
             let saved = host.snapshot(cx);
             let (sender, receiver) = async_channel::bounded(16);
-            host.ws_commands = Some(sender);
-            host.ws_connected = true;
+            host.ws.commands = Some(sender);
+            host.ws.connected = true;
             host.send_websocket_message(cx);
             assert!(matches!(receiver.try_recv().unwrap(), websocket::Command::Text(text) if text == "你好"));
             host.disconnect_websocket(cx);
             assert!(matches!(receiver.try_recv().unwrap(), websocket::Command::Close));
-            assert!(!host.ws_connected);
+            assert!(!host.ws.connected);
             host.capture_draft(cx);
             host.persist(cx);
             host.load(&Draft::default(), cx);
-            assert!(host.ws_commands.is_none());
+            assert!(host.ws.commands.is_none());
             assert!(receiver.is_closed());
-            assert!(host.ws_log.is_empty());
+            assert!(host.ws.log.is_empty());
             host.load(&Draft { method: "WS".into(), url: "https://localhost/".into(), ..Draft::default() }, cx);
             host.send(cx);
             assert!(host.sending.is_none());
@@ -1179,11 +1311,11 @@ mod tests {
         let bounds = window.debug_bounds("websocket-event-1").unwrap();
         window.simulate_click(bounds.center(), gpui::Modifiers::default());
         host.update(window, |host, cx| {
-            assert!(!host.ws_follow);
-            assert!(host.ws_output.read(cx).content().contains("\n  \"event\""));
+            assert!(!host.ws.follow);
+            assert!(host.ws.output.read(cx).content().contains("\n  \"event\""));
             host.ws_push(MessageKind::Received, "later".into(), cx);
-            assert_eq!(host.ws_selected, Some(1));
-            assert!(host.ws_output.read(cx).content().contains("你好"));
+            assert_eq!(host.ws.selected, Some(1));
+            assert!(host.ws.output.read(cx).content().contains("你好"));
         });
         let list = window.debug_bounds("websocket-event-list").unwrap();
         let detail = window.debug_bounds("websocket-event-detail").unwrap();
@@ -1204,20 +1336,20 @@ mod tests {
         let bounds = window.debug_bounds("websocket-copy-payload").unwrap();
         window.simulate_click(bounds.center(), gpui::Modifiers::default());
         assert_eq!(window.read_from_clipboard().unwrap().text().unwrap(), raw);
-        let format = host.read_with(window, |host, _| host.ws_format_select.clone());
+        let format = host.read_with(window, |host, _| host.ws.format_select.clone());
         format.update(window, |_, cx| cx.emit(SelectEvent::Changed("raw".into())));
         host.update(window, |host, cx| {
-            assert_eq!(host.ws_output.read(cx).content(), raw)
+            assert_eq!(host.ws.output.read(cx).content(), raw)
         });
         let more = window.debug_bounds("websocket-content-trigger").unwrap();
         window.simulate_click(more.center(), gpui::Modifiers::default());
         let bounds = window.debug_bounds("websocket-clear").unwrap();
         window.simulate_click(bounds.center(), gpui::Modifiers::default());
         host.update(window, |host, cx| {
-            assert!(host.ws_log.is_empty());
-            assert_eq!(host.ws_selected, None);
-            assert_eq!(host.ws_sequence, 3);
-            assert!(host.ws_output.read(cx).content().is_empty());
+            assert!(host.ws.log.is_empty());
+            assert_eq!(host.ws.selected, None);
+            assert_eq!(host.ws.sequence, 3);
+            assert!(host.ws.output.read(cx).content().is_empty());
         });
     }
     #[gpui::test]
@@ -1235,8 +1367,8 @@ mod tests {
             let raw = r#"{"encrypted_data":"cipher"}"#;
             host.ws_push(MessageKind::Received, raw.into(), cx);
             host.ws_push(MessageKind::Received, raw.into(), cx);
-            let selected = host.ws_selected;
-            let generation = host.ws_decode_generation;
+            let selected = host.ws.selected;
+            let generation = host.ws.decode_generation;
             host.ws_finish_decode(
                 generation,
                 1,
@@ -1247,17 +1379,18 @@ mod tests {
                 cx,
             );
             assert_eq!(
-                host.ws_log[0].title.as_deref(),
+                host.ws.log[0].title.as_deref(),
                 Some("kso.app_chat · enter · 80545490")
             );
-            assert_eq!(host.ws_log[0].payload, raw);
-            assert_eq!(host.ws_selected, selected);
+            assert_eq!(host.ws.log[0].payload, raw);
+            assert_eq!(host.ws.selected, selected);
             host.ws_finish_decode(generation, 2, Ok("{}".to_string().into()), cx);
-            assert!(host.ws_log[1].title.is_none());
-            assert!(host.ws_log[1].summary.contains("cipher"));
+            assert!(host.ws.log[1].title.is_none());
+            assert!(host.ws.log[1].summary.contains("cipher"));
             host.ws_invalidate_titles();
             assert!(
-                host.ws_log
+                host.ws
+                    .log
                     .iter()
                     .all(|event| event.title.is_none() && !event.title_decoded)
             );
@@ -1271,7 +1404,7 @@ mod tests {
                 }),
                 cx,
             );
-            assert!(host.ws_log.is_empty());
+            assert!(host.ws.log.is_empty());
         });
     }
 
@@ -1303,8 +1436,8 @@ mod tests {
             host.clear_websocket_messages(cx);
             host.ws_push(MessageKind::Received, "after clear".into(), cx);
             host.ws_finish_history("WS 已断开");
-            host.ws_history = None;
-            let record = &host.workspace.requests[0].history[0];
+            host.ws.history = None;
+            let record = &host.workspace.entries[0].request.history[0];
             assert_eq!(record.exchange.as_ref().unwrap().websocket_events.len(), 4);
             assert_eq!(record.label, "WS 已断开");
             assert!(record.elapsed_ms.is_some());
@@ -1317,18 +1450,21 @@ mod tests {
         let record = window.debug_bounds("history-record-0").unwrap();
         window.simulate_click(record.center(), gpui::Modifiers::default());
         host.update(window, |host, cx| {
-            assert_eq!(host.ws_log.len(), 4);
-            assert!(!host.ws_connected && !host.ws_active);
-            assert!(host.ws_history.is_none());
-            assert!(host.ws_log[1].payload.contains("first"));
-            assert_eq!(host.ws_output.read(cx).content(), "after clear");
+            assert_eq!(host.ws.log.len(), 4);
+            assert!(!host.ws.connected && !host.ws.active);
+            assert!(host.ws.history.is_none());
+            assert!(host.ws.log[1].payload.contains("first"));
+            assert_eq!(host.ws.output.read(cx).content(), "after clear");
             let draft = host.snapshot(cx);
             host.ws_begin_history(&draft, cx);
             host.ws_push(MessageKind::Error, "connection failed".into(), cx);
             host.ws_finish_history("WS 已断开");
-            assert_eq!(host.workspace.requests[0].history[0].label, "WS 失败");
             assert_eq!(
-                host.workspace.requests[0].history[1]
+                host.workspace.entries[0].request.history[0].label,
+                "WS 失败"
+            );
+            assert_eq!(
+                host.workspace.entries[0].request.history[1]
                     .exchange
                     .as_ref()
                     .unwrap()
@@ -1337,15 +1473,15 @@ mod tests {
                 4
             );
             host.persist(cx);
-            host.workspace.requests[0].history.remove(0);
+            host.workspace.entries[0].request.history.remove(0);
             host.ws_push(MessageKind::Received, "ignored deleted record".into(), cx);
-            assert_eq!(host.workspace.requests[0].history.len(), 1);
+            assert_eq!(host.workspace.entries[0].request.history.len(), 1);
         });
         let reopened =
             window.new(|cx| Workbench::with_store(storage::Store::open(&path).unwrap(), cx));
         reopened.update(window, |host, _| {
-            assert_eq!(host.workspace.requests[0].history.len(), 2);
-            let events = &host.workspace.requests[0].history[1]
+            assert_eq!(host.workspace.entries[0].request.history.len(), 2);
+            let events = &host.workspace.entries[0].request.history[1]
                 .exchange
                 .as_ref()
                 .unwrap()
@@ -1383,7 +1519,7 @@ mod tests {
         let first = window.debug_bounds("websocket-event-1").unwrap();
         window.simulate_click(first.center(), gpui::Modifiers::default());
         host.update(window, |host, cx| {
-            assert!(!host.ws_follow);
+            assert!(!host.ws.follow);
             assert!(host.snapshot(cx).websocket_follow_latest);
         });
         let scroll = window.debug_bounds("request-config-scroll").unwrap();
@@ -1400,7 +1536,7 @@ mod tests {
         window.simulate_click(follow.center(), gpui::Modifiers::default());
         host.update(window, |host, _| {
             assert!(
-                !host.ws_follow_latest,
+                !host.ws.follow_latest,
                 "follow click {follow:?}, scroll {scroll:?}"
             )
         });
@@ -1409,18 +1545,18 @@ mod tests {
         window.simulate_keystrokes("end");
         window.simulate_keystrokes("enter");
         host.update(window, |host, cx| {
-            assert!(!host.ws_follow_latest);
-            assert!(host.ws_raw);
+            assert!(!host.ws.follow_latest);
+            assert!(host.ws.raw);
             host.clear_websocket_messages(cx);
-            assert!(!host.ws_follow);
+            assert!(!host.ws.follow);
             host.persist(cx);
             let saved = host.snapshot(cx);
             host.load(&Draft::default(), cx);
-            assert!(host.ws_follow);
-            assert!(!host.ws_raw);
+            assert!(host.ws.follow);
+            assert!(!host.ws.raw);
             host.load(&saved, cx);
-            assert!(!host.ws_follow);
-            assert!(host.ws_raw);
+            assert!(!host.ws.follow);
+            assert!(host.ws.raw);
         });
         let reopened =
             window.new(|cx| Workbench::with_store(storage::Store::open(&path).unwrap(), cx));
@@ -1450,26 +1586,28 @@ mod tests {
         host.update(window, |host, cx| {
             let text = "文".repeat(30_000);
             host.ws_push(MessageKind::Received, text.clone(), cx);
-            assert_eq!(host.ws_log[0].payload, text);
-            assert_eq!(host.ws_output.read(cx).content(), text);
-            host.ws_follow = false;
+            assert_eq!(host.ws.log[0].payload, text);
+            assert_eq!(host.ws.output.read(cx).content(), text);
+            host.ws.follow = false;
             for _ in 0..500 {
                 host.ws_push(MessageKind::Status, "status".into(), cx);
             }
-            assert_eq!(host.ws_log.len(), 500);
-            assert_eq!(host.ws_log.front().unwrap().id, 2);
+            assert_eq!(host.ws.log.len(), 500);
+            assert_eq!(host.ws.log.front().unwrap().id, 2);
             assert!(
-                host.ws_log
+                host.ws
+                    .log
                     .iter()
-                    .any(|event| Some(event.id) == host.ws_selected)
+                    .any(|event| Some(event.id) == host.ws.selected)
             );
             host.clear_websocket_messages(cx);
             for _ in 0..9 {
                 host.ws_push(MessageKind::Received, "x".repeat(1024 * 1024), cx);
             }
-            assert_eq!(host.ws_log.len(), 8);
+            assert_eq!(host.ws.log.len(), 8);
             assert!(
-                host.ws_log
+                host.ws
+                    .log
                     .iter()
                     .map(|event| event.payload.len())
                     .sum::<usize>()
@@ -1508,8 +1646,8 @@ mod tests {
         // Bind through the same controlled Select event used by pointer/keyboard selection.
         let (select, value) = host.read_with(window, |host, _| {
             (
-                host.ws_decoder_select.clone(),
-                decoder_bindings(&host.plugin_catalog)
+                host.ws.decoder_select.clone(),
+                decoder_bindings(&host.plugins.catalog)
                     .into_iter()
                     .find(|(_, b, _)| b.id == "com.wps.event-decrypt")
                     .unwrap()
@@ -1518,24 +1656,30 @@ mod tests {
         });
         select.update(window, |_, cx| cx.emit(SelectEvent::Changed(value.into())));
         host.update(window, |host, cx| {
-            assert!(host.workspace.requests[0].draft.event_decoder.is_some());
-            host.ws_detail_tab = 1;
-            host.ws_decrypted = Some(Ok(r#"{"message":"decrypted"}"#.into()));
+            assert!(
+                host.workspace.entries[0]
+                    .request
+                    .draft
+                    .event_decoder
+                    .is_some()
+            );
+            host.ws.detail_tab = 1;
+            host.ws.decrypted = Some(Ok(r#"{"message":"decrypted"}"#.into()));
             host.ws_sync_detail(cx);
-            assert!(host.ws_output.read(cx).content().contains("decrypted"));
-            assert!(host.ws_log[0].payload.contains("ciphertext"));
-            host.ws_decode_generation = 9;
-            host.ws_detail_tab = 0;
+            assert!(host.ws.output.read(cx).content().contains("decrypted"));
+            assert!(host.ws.log[0].payload.contains("ciphertext"));
+            host.ws.decode_generation = 9;
+            host.ws.detail_tab = 0;
             host.ws_sync_detail(cx);
             host.ws_finish_decode(
                 8,
-                host.ws_selected.unwrap(),
+                host.ws.selected.unwrap(),
                 Ok("stale".to_string().into()),
                 cx,
             );
-            assert!(host.ws_output.read(cx).content().contains("ciphertext"));
-            assert!(!host.ws_output.read(cx).content().contains("stale"));
-            host.ws_detail_tab = 1;
+            assert!(host.ws.output.read(cx).content().contains("ciphertext"));
+            assert!(!host.ws.output.read(cx).content().contains("stale"));
+            host.ws.detail_tab = 1;
             host.ws_sync_detail(cx);
             host.persist(cx);
         });
@@ -1568,7 +1712,7 @@ mod tests {
         window.simulate_keystrokes("enter");
         window.simulate_keystrokes("escape");
         host.update(window, |host, cx| {
-            assert!(host.ws_menu.is_none());
+            assert!(host.ws.menu.is_none());
             assert!(host.snapshot(cx).event_decoder.is_some());
             host.persist(cx);
         });
@@ -1579,8 +1723,8 @@ mod tests {
                 host.snapshot(cx).event_decoder.unwrap().id,
                 "com.wps.event-decrypt"
             );
-            assert!(host.ws_decrypted.is_none());
-            assert!(host.ws_log.is_empty());
+            assert!(host.ws.decrypted.is_none());
+            assert!(host.ws.log.is_empty());
         });
     }
     #[gpui::test]
@@ -1611,9 +1755,9 @@ mod tests {
         });
         for tab in [0, 1] {
             host.update(window, |host, cx| {
-                host.ws_detail_tab = tab;
-                host.ws_raw = false;
-                host.ws_decrypted = Some(Ok(payload.into()));
+                host.ws.detail_tab = tab;
+                host.ws.raw = false;
+                host.ws.decrypted = Some(Ok(payload.into()));
                 host.ws_sync_detail(cx);
             });
             assert!(
@@ -1626,7 +1770,7 @@ mod tests {
             assert!(window.debug_bounds("json-fold-3").is_none());
             host.update(window, |host, cx| {
                 let json: serde_json::Value =
-                    serde_json::from_str(host.ws_output.read(cx).content()).unwrap();
+                    serde_json::from_str(host.ws.output.read(cx).content()).unwrap();
                 assert_eq!(json["data"]["items"].as_array().unwrap().len(), 2);
             });
             let more = window.debug_bounds("websocket-content-trigger").unwrap();
@@ -1640,11 +1784,11 @@ mod tests {
             let fold = window.debug_bounds("json-fold-2").unwrap();
             window.simulate_click(fold.center(), gpui::Modifiers::default());
             assert!(window.debug_bounds("json-fold-3").is_some());
-            let format = host.read_with(window, |host, _| host.ws_format_select.clone());
+            let format = host.read_with(window, |host, _| host.ws.format_select.clone());
             format.update(window, |_, cx| cx.emit(SelectEvent::Changed("raw".into())));
             assert!(window.debug_bounds("json-fold-2").is_none());
             host.update(window, |host, cx| {
-                assert_eq!(host.ws_output.read(cx).content(), payload)
+                assert_eq!(host.ws.output.read(cx).content(), payload)
             });
         }
     }

@@ -34,8 +34,8 @@ impl Workbench {
             .and_then(|path| mcp::Server::bind_with_options(path, hosted_workbench));
         match result {
             Ok((server, receiver)) => {
-                self.mcp_server = Some(server);
-                self.mcp_task = Some(cx.spawn(async move |this, cx| {
+                self.mcp_history.server = Some(server);
+                self.mcp_history.task = Some(cx.spawn(async move |this, cx| {
                     while let Ok(call) = receiver.recv().await {
                         let _ = this.update(cx, |this, cx| {
                             this.execute_mcp_call(call, cx);
@@ -44,7 +44,7 @@ impl Workbench {
                 }));
             }
             Err(error) => {
-                self.mcp_error = Some(error);
+                self.mcp_history.server_error = Some(error);
             }
         }
     }
@@ -55,9 +55,7 @@ impl Workbench {
     fn mcp_request_index(&self, args: &Value) -> Result<usize, String> {
         let id = text(args, "request_id")?;
         self.workspace
-            .requests
-            .iter()
-            .position(|r| r.id == id)
+            .index_of_id(id)
             .ok_or_else(|| "请求 ID 不存在，请刷新 workspace_get".into())
     }
     fn mcp_collection(&self, args: &Value) -> Result<usize, String> {
@@ -71,9 +69,9 @@ impl Workbench {
     fn mcp_environment(&self, args: &Value) -> Result<usize, String> {
         let environment = text(args, "environment")?;
         self.workspace
-            .environment_names
+            .environments
             .iter()
-            .position(|e| e == environment)
+            .position(|e| e.name == environment)
             .ok_or_else(|| "环境不存在".into())
     }
     fn mcp_idle(&self) -> Result<(), String> {
@@ -85,7 +83,7 @@ impl Workbench {
     }
     fn mcp_select(&mut self, index: usize, cx: &mut Context<Self>) -> Result<(), String> {
         if index != self.active {
-            if !self.ws_active {
+            if !self.ws.active {
                 self.mcp_idle()?;
             }
             self.choose(index, cx);
@@ -98,10 +96,10 @@ impl Workbench {
         self.environment.update(cx, |select, cx| {
             select.set_options(
                 self.workspace
-                    .environment_names
+                    .environments
                     .iter()
                     .enumerate()
-                    .map(|(i, n)| SelectOption::new(i.to_string(), n.clone())),
+                    .map(|(i, e)| SelectOption::new(i.to_string(), e.name.clone())),
                 cx,
             );
             select.set_selected(Some(selected.to_string().into()), cx);
@@ -127,10 +125,11 @@ impl Workbench {
     }
     fn mcp_status(&self, index: usize) -> Value {
         let active = index == self.active;
-        let response = self.workspace.responses[index].as_ref();
-        let background = self.ws_background.get(&self.workspace.requests[index].id);
-        json!({"request_id":self.workspace.requests[index].id,"active":active,"running":if active { self.sending.is_some() || self.ws_active } else { background.is_some_and(|state| state.active) },
-            "websocket_connected":if active { self.ws_connected } else { background.is_some_and(|state| state.connected) },"sse":response.is_some_and(HttpResponse::is_event_stream),
+        let record = &self.workspace.entries[index];
+        let response = record.response.as_ref();
+        let background = self.background_tasks.ws_background.get(&record.request.id);
+        json!({"request_id":record.request.id,"active":active,"running":if active { self.sending.is_some() || self.ws.active } else { background.is_some_and(|state| state.active) },
+            "websocket_connected":if active { self.ws.connected } else { background.is_some_and(|state| state.connected) },"sse":response.is_some_and(HttpResponse::is_event_stream),
             "status":response.map(|r| r.status),"bytes":response.map(|r| r.bytes),
             "notice":if active {Some(&self.notice)} else {None},"error":if active {self.error.as_ref()} else {None}})
     }
@@ -159,10 +158,10 @@ impl Workbench {
                 if let Ok(value) = &mut result {
                     if value.get("active").is_some() {
                         value["active"] = json!(
-                                self.workspace.requests.get(self.active).is_some_and(
-                                    |r| Some(r.id.as_str()) == args["request_id"].as_str()
-                                )
-                            );
+                            self.workspace.request(self.active).is_some_and(
+                                |r| Some(r.id.as_str()) == args["request_id"].as_str()
+                            )
+                        );
                     }
                 }
                 self.flush_request_editors(cx);
@@ -259,12 +258,12 @@ impl Workbench {
                 })
             }
             "workspace_get" => {
-                json!({"version":updater::VERSION,"workspace_id":self.workspace.storage.workspace_id,"workspace_name":self.workspace_label(),"active_request_id":self.workspace.requests.get(self.active).map(|r| &r.id),
-                "selected_environment":self.environment_name(self.selected_environment(cx)),"environments":self.workspace.environment_names,
+                json!({"version":updater::VERSION,"workspace_id":self.workspace.storage.workspace_id,"workspace_name":self.workspace_label(),"active_request_id":self.workspace.request(self.active).map(|r| &r.id),
+                "selected_environment":self.environment_name(self.selected_environment(cx)),"environments":self.workspace.environment_names(),
                 "collections":self.workspace.collections.iter().map(|c| json!({"name":c.collection,"directories":c.names})).collect::<Vec<_>>(),
-                "requests":self.workspace.requests.iter().map(|r| json!({"id":r.id,"name":r.name,"collection":r.collection,"path":r.group,"method":r.draft.method,"url":r.draft.url})).collect::<Vec<_>>(),
-                "running":!self.running_request_tasks().is_empty(),"background_tasks":self.running_request_tasks().into_iter().map(|(request_id,label)|json!({"request_id":request_id,"label":label})).collect::<Vec<_>>(),"notice":self.notice,"error":self.error,"storage_error":self.workspace.storage_error,"mcp_error":self.mcp_error,
-                "registry_running":self.registry_task.is_some()})
+                "requests":self.workspace.requests_iter().map(|r| json!({"id":r.id,"name":r.name,"collection":r.collection,"path":r.group,"method":r.draft.method,"url":r.draft.url})).collect::<Vec<_>>(),
+                "running":!self.running_request_tasks().is_empty(),"background_tasks":self.running_request_tasks().into_iter().map(|(request_id,label)|json!({"request_id":request_id,"label":label})).collect::<Vec<_>>(),"notice":self.notice,"error":self.error,"storage_error":self.workspace.storage_error,"mcp_error":self.mcp_history.server_error,
+                "registry_running":self.registry.task.is_some()})
             }
             "workspace_export" => {
                 json!({"workspace":self.mcp_workspace(cx),"redacted":!flag(&args,"include_secrets")})
@@ -283,33 +282,23 @@ impl Workbench {
                         .update(cx, |editor, cx| editor.detach_request_window(cx));
                 }
                 self.sending = None;
-                self.ws_background.clear();
-                self.ws_commands = None;
-                self.ws_active = false;
-                self.ws_connected = false;
-                self.workspace.requests = workspace.requests;
-                self.workspace.collections = workspace.collections;
-                self.workspace.environment_names = workspace.environments;
-                self.editing_variable_collection = None;
-                self.workspace.environment_inputs = workspace.variables;
-                self.workspace.proxies = workspace.proxies;
+                self.background_tasks.ws_background.clear();
+                self.ws.commands = None;
+                self.ws.active = false;
+                self.ws.connected = false;
+                let selected_environment = workspace.selected_environment;
+                self.workspace.replace_from_stored(workspace);
+                self.variables.editing_collection = None;
                 self.reset_proxy_profiles(cx);
-                self.workspace.traces = workspace.traces;
-                self.workspace.responses = workspace.responses;
-                self.workspace.sent_requests = workspace.previews;
-                self.workspace.sent_curls = workspace.curls;
-                self.workspace
-                    .sent_curls
-                    .resize(self.workspace.requests.len(), None);
                 self.active = 0;
                 self.current_collection = 0;
                 self.current_directory.clear();
-                self.tabs = if self.workspace.requests.is_empty() {
+                self.tabs = if self.workspace.is_empty() {
                     vec![]
                 } else {
                     vec![0]
                 };
-                self.current_versions = vec![0; self.workspace.requests.len()];
+                self.current_versions = vec![0; self.workspace.len()];
                 self.selected_history = None;
                 self.directory_settings = None;
                 self.group_edit = None;
@@ -318,17 +307,16 @@ impl Workbench {
                 self.version_tag_edit = None;
                 self.history_delete = None;
                 self.collapsed_directories.clear();
-                self.variable_rows = (0..self.workspace.environment_inputs.len())
+                self.variables.rows = (0..self.workspace.environments.len())
                     .map(|_| vec![])
                     .collect();
-                self.proxy_inputs.clear();
-                self.editing_environment = 0;
+                self.proxy.inputs.clear();
+                self.variables.editing_environment = 0;
                 self.reset_variable_rows(cx);
-                self.mcp_environment_options(workspace.selected_environment, cx);
+                self.mcp_environment_options(selected_environment, cx);
                 let draft = self
                     .workspace
-                    .requests
-                    .first()
+                    .request(0)
                     .map(|r| r.draft.clone())
                     .unwrap_or_default();
                 self.load(&draft, cx);
@@ -339,7 +327,7 @@ impl Workbench {
                 self.cancel_request_name(cx);
                 self.sync_commands(cx);
                 self.sync_groups(cx);
-                json!({"imported_requests":self.workspace.requests.len(),"imported_collections":self.workspace.collections.len()})
+                json!({"imported_requests":self.workspace.len(),"imported_collections":self.workspace.collections.len()})
             }
             "collection_create" => {
                 self.current_collection = self.workspace.create_collection(text(&args, "name")?)?;
@@ -351,8 +339,8 @@ impl Workbench {
                 let old = self.workspace.collections[index].collection.clone();
                 let next = text(&args, "name")?.trim().to_owned();
                 self.workspace.rename_collection(index, &next)?;
-                if self.editing_variable_collection.as_deref() == Some(&old) {
-                    self.editing_variable_collection = Some(next.clone());
+                if self.variables.editing_collection.as_deref() == Some(&old) {
+                    self.variables.editing_collection = Some(next.clone());
                 }
                 self.directory_settings = None;
                 self.sync_commands(cx);
@@ -364,8 +352,7 @@ impl Workbench {
                 let old = self.workspace.collections[index].collection.clone();
                 let indices = self
                     .workspace
-                    .requests
-                    .iter()
+                    .requests_iter()
                     .enumerate()
                     .filter_map(|(i, r)| (r.collection == old).then_some(i))
                     .collect::<Vec<_>>();
@@ -376,8 +363,8 @@ impl Workbench {
                     self.delete_request(i, cx);
                 }
                 self.workspace.collections.remove(index);
-                if self.editing_variable_collection.as_deref() == Some(&old) {
-                    self.editing_variable_collection = None;
+                if self.variables.editing_collection.as_deref() == Some(&old) {
+                    self.variables.editing_collection = None;
                     self.reset_variable_rows(cx);
                 }
                 self.directory_settings = None;
@@ -431,7 +418,8 @@ impl Workbench {
                             .map(|binding| {
                                 let identity = text(binding, "identity")?;
                                 let plugin = self
-                                    .plugin_catalog
+                                    .plugins
+                                    .catalog
                                     .iter()
                                     .find(|p| p.identity() == identity)
                                     .ok_or("已安装插件不存在")?;
@@ -483,7 +471,7 @@ impl Workbench {
                 {
                     model::move_node(
                         &mut self.workspace.collections.clone(),
-                        &mut self.workspace.requests.clone(),
+                        &mut self.workspace.requests_vec(),
                         &source,
                         &target,
                         placement,
@@ -521,8 +509,9 @@ impl Workbench {
                     self.load(&draft, cx);
                 }
                 self.choose(index, cx);
-                self.workspace.requests[index].versions[0].detail = "MCP 创建的初始版本".into();
-                json!({"request_id":self.workspace.requests[self.active].id,"saved":true,"version_created":true,"version":record_summary(&self.workspace.requests[self.active].versions[0])})
+                self.workspace.entries[index].request.versions[0].detail =
+                    "MCP 创建的初始版本".into();
+                json!({"request_id":self.workspace.entries[self.active].request.id,"saved":true,"version_created":true,"version":record_summary(&self.workspace.entries[self.active].request.versions[0])})
             }
             "request_get" => {
                 let i = self.mcp_request_index(&args)?;
@@ -539,7 +528,7 @@ impl Workbench {
                     .transpose()?;
                 let draft = args
                     .get("draft")
-                    .map(|patch| patch_draft(&self.workspace.requests[i].draft, patch))
+                    .map(|patch| patch_draft(&self.workspace.entries[i].request.draft, patch))
                     .transpose()?;
                 self.workspace.patch_request(i, title, draft.clone())?;
                 if let Some(draft) = draft {
@@ -547,12 +536,12 @@ impl Workbench {
                         self.load(&draft, cx);
                     }
                 }
-                json!({"request_id":self.workspace.requests[i].id})
+                json!({"request_id":self.workspace.entries[i].request.id})
             }
             "request_select" => {
                 let i = self.mcp_request_index(&args)?;
                 self.mcp_select(i, cx)?;
-                json!({"request_id":self.workspace.requests[i].id})
+                json!({"request_id":self.workspace.entries[i].request.id})
             }
             "request_delete" => {
                 self.mcp_idle()?;
@@ -562,12 +551,13 @@ impl Workbench {
             }
             "request_send" => {
                 let i = self.mcp_request_index(&args)?;
-                if i == self.active || !self.ws_active {
+                if i == self.active || !self.ws.active {
                     self.mcp_idle()?;
                 }
                 if self
+                    .background_tasks
                     .ws_background
-                    .get(&self.workspace.requests[i].id)
+                    .get(&self.workspace.entries[i].request.id)
                     .is_some_and(|state| state.active)
                 {
                     return Err("该请求的 WebSocket 已在后台运行".into());
@@ -581,7 +571,7 @@ impl Workbench {
                     self.mcp_environment_options(index, cx);
                 }
                 self.directory_settings = None;
-                self.show_curl_import = false;
+                self.curl.show_import = false;
                 self.send(cx);
                 if self.sending.is_none() {
                     return Err(self.error.clone().unwrap_or_else(|| self.notice.clone()));
@@ -591,13 +581,13 @@ impl Workbench {
             "request_cancel" => {
                 let i = self.mcp_request_index(&args)?;
                 if i != self.active {
-                    let id = self.workspace.requests[i].id.clone();
+                    let id = self.workspace.entries[i].request.id.clone();
                     self.with_ws_request(&id, cx, |this, cx| this.disconnect_websocket(cx))
                         .ok_or("该请求没有正在执行的操作")?;
                     return Ok(self.mcp_status(i));
                 }
                 if self.sending.is_some() {
-                    if self.ws_active {
+                    if self.ws.active {
                         self.disconnect_websocket(cx);
                     } else {
                         self.sending = None;
@@ -614,7 +604,7 @@ impl Workbench {
             }
             "request_preview" => {
                 let i = self.mcp_request_index(&args)?;
-                let source = &self.workspace.requests[i];
+                let source = &self.workspace.entries[i].request;
                 let mut draft = source.draft.clone();
                 if draft.auth_profile.is_some() {
                     self.workspace
@@ -629,29 +619,31 @@ impl Workbench {
                     &draft,
                     &self.environment_values(
                         self.selected_environment(cx),
-                        Some(&self.workspace.requests[i].collection),
+                        Some(&source.collection),
                     ),
                 )?
                 .with_proxy(&proxy)?;
                 if draft.oauth.is_some() {
                     request = request.with_oauth_token("[已隐藏]")?;
                 }
-                json!({"preview":request.preview,"curl":if self.workspace.requests[i].draft.method!="WS" {request.to_curl().ok()} else {None},"plugins_applied":false})
+                json!({"preview":request.preview,"curl":if source.draft.method!="WS" {request.to_curl().ok()} else {None},"plugins_applied":false})
             }
             "response_read" => {
                 let i = self.mcp_request_index(&args)?;
+                let record = &self.workspace.entries[i];
                 let response = if let Some(id) = args["record_id"].as_str() {
-                    self.workspace.requests[i]
+                    record
+                        .request
                         .history
                         .iter()
-                        .chain(&self.workspace.requests[i].versions)
+                        .chain(&record.request.versions)
                         .find(|r| r.id == id)
                         .ok_or("记录不存在")?
                         .exchange
                         .as_ref()
                         .and_then(|e| e.response.as_ref())
                 } else {
-                    self.workspace.responses[i].as_ref()
+                    record.response.as_ref()
                 }
                 .ok_or("尚无响应")?;
                 let mut offset = args["offset"].as_u64().unwrap_or(0) as usize;
@@ -675,21 +667,23 @@ impl Workbench {
             }
             "curl_export" => {
                 let i = self.mcp_request_index(&args)?;
-                json!({"curl":self.workspace.sent_curls[i].as_ref().ok_or("尚无已发送的 HTTP 请求快照")?})
+                json!({"curl":self.workspace.entries[i].sent_curl.as_ref().ok_or("尚无已发送的 HTTP 请求快照")?})
             }
             "traces_read" => {
                 let i = self.mcp_request_index(&args)?;
-                json!({"traces":self.workspace.traces[i],"preview":self.workspace.sent_requests[i]})
+                let entry = &self.workspace.entries[i];
+                json!({"traces":entry.traces,"preview":entry.sent_request})
             }
             "response_clear" => {
                 let i = self.mcp_request_index(&args)?;
                 if i == self.active {
                     self.mcp_idle()?;
                 }
-                self.workspace.responses[i] = None;
-                self.workspace.traces[i].clear();
-                self.workspace.sent_requests[i] = None;
-                self.workspace.sent_curls[i] = None;
+                let entry = &mut self.workspace.entries[i];
+                entry.response = None;
+                entry.traces.clear();
+                entry.sent_request = None;
+                entry.sent_curl = None;
                 if i == self.active {
                     self.restore_response(cx);
                     self.sync_request_preview(cx);
@@ -704,10 +698,11 @@ impl Workbench {
                 let (version, created) = self.save_mcp_version(i);
                 if created {
                     if let Some(tag) = args["tag"].as_str() {
-                        self.workspace.requests[i].versions[version].tag = tag.trim().into();
+                        self.workspace.entries[i].request.versions[version].tag = tag.trim().into();
                     }
                 }
-                let mut summary = record_summary(&self.workspace.requests[i].versions[version]);
+                let mut summary =
+                    record_summary(&self.workspace.entries[i].request.versions[version]);
                 summary["duplicate"] = json!(!created);
                 summary["confirmation_required"] = json!(false);
                 summary["saved"] = json!(true);
@@ -717,17 +712,12 @@ impl Workbench {
             "record_get" | "record_restore" | "record_tag" | "record_delete" => {
                 let i = self.mcp_request_index(&args)?;
                 let id = text(&args, "record_id")?;
-                let version = self.workspace.requests[i]
-                    .versions
-                    .iter()
-                    .position(|r| r.id == id);
-                let history = self.workspace.requests[i]
-                    .history
-                    .iter()
-                    .position(|r| r.id == id);
+                let request_ref = &self.workspace.entries[i].request;
+                let version = request_ref.versions.iter().position(|r| r.id == id);
+                let history = request_ref.history.iter().position(|r| r.id == id);
                 let record = version
-                    .map(|v| self.workspace.requests[i].versions[v].clone())
-                    .or_else(|| history.map(|h| self.workspace.requests[i].history[h].clone()))
+                    .map(|v| request_ref.versions[v].clone())
+                    .or_else(|| history.map(|h| request_ref.history[h].clone()))
                     .ok_or("版本或历史 ID 不存在")?;
                 match operation {
                     "record_get" => {
@@ -746,19 +736,19 @@ impl Workbench {
                         if let Some(v) = version {
                             self.current_versions[i] = v;
                             self.selected_history = None;
-                            self.workspace.responses[i] = None;
+                            self.workspace.entries[i].response = None;
                             self.error = None;
                             self.restore_response(cx);
                         }
                         if let Some(h) = history {
                             self.selected_history = Some((i, h));
-                            self.workspace.responses[i] =
+                            let entry = &mut self.workspace.entries[i];
+                            entry.response =
                                 record.exchange.as_ref().and_then(|e| e.response.clone());
-                            self.workspace.sent_requests[i] =
+                            entry.sent_request =
                                 record.exchange.as_ref().and_then(|e| e.preview.clone());
-                            self.workspace.sent_curls[i] =
-                                record.exchange.as_ref().and_then(|e| e.curl.clone());
-                            self.workspace.traces[i] = record
+                            entry.sent_curl = record.exchange.as_ref().and_then(|e| e.curl.clone());
+                            entry.traces = record
                                 .exchange
                                 .as_ref()
                                 .map(|e| e.traces.clone())
@@ -771,14 +761,14 @@ impl Workbench {
                     }
                     "record_tag" => {
                         let v = version.ok_or("仅版本支持标签")?;
-                        self.workspace.requests[i].versions[v].tag =
-                            optional_text(&args, "tag").trim().into();
-                        record_summary(&self.workspace.requests[i].versions[v])
+                        let request = &mut self.workspace.entries[i].request;
+                        request.versions[v].tag = optional_text(&args, "tag").trim().into();
+                        record_summary(&request.versions[v])
                     }
                     _ => {
                         self.duplicate_version = None;
                         if let Some(v) = version {
-                            self.workspace.requests[i].versions.remove(v);
+                            self.workspace.entries[i].request.versions.remove(v);
                             self.current_versions[i] = 0;
                         } else {
                             self.delete_history_record(i, history.unwrap(), cx);
@@ -791,7 +781,7 @@ impl Workbench {
                 let title = name(text(&args, "name")?)?;
                 let selected = self.selected_environment(cx);
                 self.workspace.create_environment(&title)?;
-                self.variable_rows.push(vec![]);
+                self.variables.rows.push(vec![]);
                 self.add_proxy_input(cx);
                 self.mcp_environment_options(selected, cx);
                 json!({"environment":title})
@@ -812,14 +802,14 @@ impl Workbench {
                         .cloned()
                         .unwrap_or_default()
                 } else {
-                    self.workspace.environment_inputs[i].clone()
+                    self.workspace.environments[i].variables.clone()
                 };
-                json!({"name":self.workspace.environment_names[i],"collection":scope,"variables":variables.variables,"proxy_id":self.workspace.environment_inputs[i].proxy_id,"proxy":self.effective_proxy(i),"available_proxies":self.workspace.proxies,"editor":if self.editing_variable_collection.as_deref()==scope { self.mcp_environment_editor(i,cx) } else { Value::Null }})
+                json!({"name":self.workspace.environments[i].name,"collection":scope,"variables":variables.variables,"proxy_id":self.workspace.environments[i].variables.proxy_id,"proxy":self.effective_proxy(i),"available_proxies":self.workspace.proxies,"editor":if self.variables.editing_collection.as_deref()==scope { self.mcp_environment_editor(i,cx) } else { Value::Null }})
             }
             "environment_select" => {
                 let i = self.mcp_environment(&args)?;
                 self.mcp_environment_options(i, cx);
-                json!({"environment":self.workspace.environment_names[i]})
+                json!({"environment":self.workspace.environments[i].name})
             }
             "environment_rename" | "environment_delete" => {
                 let i = self.mcp_environment(&args)?;
@@ -838,9 +828,9 @@ impl Workbench {
                     // Running HTTP post-actions capture environment indices.
                     self.mcp_idle()?;
                     self.workspace.delete_environment(i)?;
-                    self.variable_rows.remove(i);
-                    self.proxy_inputs.remove(i);
-                    self.editing_environment = 0;
+                    self.variables.rows.remove(i);
+                    self.proxy.inputs.remove(i);
+                    self.variables.editing_environment = 0;
                     self.mcp_environment_options(
                         if selected == i {
                             0
@@ -875,9 +865,9 @@ impl Workbench {
                 if operation == "environment_draft" {
                     self.set_variable_scope(scope.clone(), cx)?;
                     if text(&args, "action")? == "save" {
-                        self.editing_environment = i;
+                        self.variables.editing_environment = i;
                         self.save_environment_variables(cx);
-                        if let Some(error) = &self.variable_error {
+                        if let Some(error) = &self.variables.error {
                             return Err(error.clone());
                         }
                     } else {
@@ -958,8 +948,8 @@ impl Workbench {
                                 }) {
                                     return Err("代理不存在".into());
                                 }
-                                self.workspace.environment_inputs[i].proxy_id = id;
-                                self.workspace.environment_inputs[i].proxy = Default::default();
+                                self.workspace.environments[i].variables.proxy_id = id;
+                                self.workspace.environments[i].variables.proxy = Default::default();
                             } else {
                                 let proxy = environment::ProxySettings {
                                     enabled: flag(&args, "enabled"),
@@ -980,7 +970,8 @@ impl Workbench {
                                 if self.has_unsaved_proxies(cx) {
                                     return Err("代理管理中有未保存修改，请先保存或丢弃".into());
                                 }
-                                let id = self.workspace.environment_inputs[i]
+                                let id = self.workspace.environments[i]
+                                    .variables
                                     .proxy_id
                                     .clone()
                                     .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
@@ -993,19 +984,19 @@ impl Workbench {
                                         id: id.clone(),
                                         name: format!(
                                             "{} 代理 {}",
-                                            self.workspace.environment_names[i],
+                                            self.workspace.environments[i].name,
                                             &id[..8]
                                         ),
                                         settings: proxy,
                                     });
                                 }
-                                self.workspace.environment_inputs[i].proxy_id = Some(id);
-                                self.workspace.environment_inputs[i].proxy = Default::default();
+                                self.workspace.environments[i].variables.proxy_id = Some(id);
+                                self.workspace.environments[i].variables.proxy = Default::default();
                                 self.reset_proxy_profiles(cx);
                             }
                         }
                     }
-                    if self.editing_variable_collection == scope {
+                    if self.variables.editing_collection == scope {
                         self.reset_environment_rows(i, cx);
                     }
                 }
@@ -1014,18 +1005,18 @@ impl Workbench {
             }
             "websocket_send" | "websocket_read" | "websocket_clear" => {
                 let i = self.mcp_request_index(&args)?;
-                let request_id = self.workspace.requests[i].id.clone();
+                let request_id = self.workspace.entries[i].request.id.clone();
                 self.with_ws_request(&request_id, cx, |this, cx| -> Result<Value, String> {
                 Ok(match operation {
                     "websocket_send" => {
-                        if !this.ws_connected {
+                        if !this.ws.connected {
                             return Err("WebSocket 尚未连接".into());
                         }
                         let message = text(&args, "text")?;
                         let message = if args["resolve_templates"] != false {
                             template::TemplateResolver::for_request(
                                 &this.websocket_variables(cx),
-                                &if this.ws_background_update { this.workspace.requests[this.active].draft.clone() } else { this.snapshot(cx) },
+                                &if this.background_tasks.ws_background_update { this.workspace.entries[this.active].request.draft.clone() } else { this.snapshot(cx) },
                             )?
                             .resolve(message)?
                         } else {
@@ -1034,7 +1025,7 @@ impl Workbench {
                         if message.len() > 1024 * 1024 {
                             return Err("消息超过 1 MiB".into());
                         }
-                        this.ws_commands
+                        this.ws.commands
                             .as_ref()
                             .ok_or("WebSocket 未连接")?
                             .try_send(websocket::Command::Text(message))
@@ -1043,7 +1034,7 @@ impl Workbench {
                     }
                     "websocket_read" => {
                         let after = args["after"].as_u64().unwrap_or(0);
-                        json!({"connected":this.ws_connected,"next_after":this.ws_sequence,"messages":this.ws_log.iter().filter(|event| event.id > after).map(|event| event.mcp_value()).collect::<Vec<_>>()})
+                        json!({"connected":this.ws.connected,"next_after":this.ws.sequence,"messages":this.ws.log.iter().filter(|event| event.id > after).map(|event| event.mcp_value()).collect::<Vec<_>>()})
                     }
                     _ => {
                         this.clear_websocket_messages(cx);
@@ -1053,7 +1044,7 @@ impl Workbench {
                 }).ok_or("该请求没有 WebSocket 会话")??
             }
             "plugins_list" => {
-                json!({"plugins":self.plugin_catalog.iter().map(|p|json!({"identity":p.identity(),"manifest":p.manifest,"origin":p.origin,"enabled":self.plugin_enabled(p)})).collect::<Vec<_>>(),"errors":self.plugin_errors,"sources":self.registry_sources,"releases":self.registry_releases,"running":self.registry_task.is_some(),"message":self.registry_message})
+                json!({"plugins":self.plugins.catalog.iter().map(|p|json!({"identity":p.identity(),"manifest":p.manifest,"origin":p.origin,"enabled":self.plugin_enabled(p)})).collect::<Vec<_>>(),"errors":self.plugins.errors,"sources":self.registry.sources,"releases":self.registry.releases,"running":self.registry.task.is_some(),"message":self.registry.message})
             }
             "plugin_bind" | "plugin_bindings_reorder" => {
                 let i = self.mcp_request_index(&args)?;
@@ -1063,7 +1054,7 @@ impl Workbench {
                 if operation == "plugin_bind" {
                     let identity = text(&args, "identity")?;
                     let action = optional_text(&args, "action_id");
-                    let bindings = &mut self.workspace.requests[i].draft.plugins;
+                    let bindings = &mut self.workspace.entries[i].request.draft.plugins;
                     let existing = bindings
                         .iter()
                         .position(|b| b.id == identity && b.action_id == action);
@@ -1072,7 +1063,8 @@ impl Workbench {
                         bindings.remove(position);
                     } else {
                         let plugin = self
-                            .plugin_catalog
+                            .plugins
+                            .catalog
                             .iter()
                             .find(|p| p.identity() == identity)
                             .ok_or("已安装插件不存在")?;
@@ -1110,19 +1102,18 @@ impl Workbench {
                     let mut sorted = order.clone();
                     sorted.sort_unstable();
                     if sorted
-                        != (0..self.workspace.requests[i].draft.plugins.len()).collect::<Vec<_>>()
+                        != (0..self.workspace.entries[i].request.draft.plugins.len())
+                            .collect::<Vec<_>>()
                     {
                         return Err("order 必须包含所有现有索引且不重复".into());
                     }
-                    self.workspace.requests[i].draft.plugins = order
-                        .iter()
-                        .map(|&j| self.workspace.requests[i].draft.plugins[j].clone())
-                        .collect();
+                    let plugins = &mut self.workspace.entries[i].request.draft.plugins;
+                    *plugins = order.iter().map(|&j| plugins[j].clone()).collect();
                 }
-                json!({"bindings":self.workspace.requests[i].draft.plugins})
+                json!({"bindings":self.workspace.entries[i].request.draft.plugins})
             }
             "registry_source_add" | "registry_source_remove" => {
-                if self.registry_task.is_some() {
+                if self.registry.task.is_some() {
                     return Err("插件源操作正在执行".into());
                 }
                 let store = plugins::registry_store()?;
@@ -1135,21 +1126,22 @@ impl Workbench {
                     })?;
                 } else {
                     store.remove_source(text(&args, "name")?)?;
-                    self.registry_releases
+                    self.registry
+                        .releases
                         .retain(|(source, _)| source.name != optional_text(&args, "name"));
                 }
-                self.registry_sources = store.sources()?;
-                json!({"sources":self.registry_sources})
+                self.registry.sources = store.sources()?;
+                json!({"sources":self.registry.sources})
             }
             "registry_refresh" => {
-                if self.registry_task.is_some() {
+                if self.registry.task.is_some() {
                     return Err("插件源操作正在执行".into());
                 }
                 self.refresh_registry(cx);
                 json!({"started":true})
             }
             "plugin_install" | "plugin_uninstall" => {
-                if self.registry_task.is_some() {
+                if self.registry.task.is_some() {
                     return Err("插件源操作正在执行".into());
                 }
                 let source = text(&args, "source")?.to_owned();
@@ -1231,7 +1223,7 @@ impl Workbench {
             }
             "update_status" => self.mcp_update_status(),
             "update_download" => {
-                let update = match &self.update_state {
+                let update = match &self.update.state {
                     update_ui::UpdateState::Available(update) => update.clone(),
                     _ => return Err("没有可下载的更新".into()),
                 };
@@ -1242,16 +1234,16 @@ impl Workbench {
                 self.mcp_update_status()
             }
             "update_cancel" => {
-                self.update_task = None;
-                self.update_state = update_ui::UpdateState::Idle;
+                self.update.task = None;
+                self.update.state = update_ui::UpdateState::Idle;
                 json!({"cancelled":true})
             }
             "update_install" => {
-                if !matches!(self.update_state, update_ui::UpdateState::Ready { .. }) {
+                if !matches!(self.update.state, update_ui::UpdateState::Ready { .. }) {
                     return Err("更新尚未下载完成".into());
                 }
                 self.install_update(cx);
-                if let Some(error) = &self.update_error {
+                if let Some(error) = &self.update.error {
                     return Err(error.clone());
                 }
                 json!({"restarting":true})
@@ -1265,7 +1257,8 @@ impl Workbench {
             let (version, created) = self.save_mcp_version(i);
             result["saved"] = json!(true);
             result["version_created"] = json!(created);
-            result["version"] = record_summary(&self.workspace.requests[i].versions[version]);
+            result["version"] =
+                record_summary(&self.workspace.entries[i].request.versions[version]);
         }
         if !read_only {
             if !matches!(
@@ -1295,7 +1288,7 @@ impl Workbench {
     }
     fn mcp_update_status(&self) -> Value {
         use update_ui::UpdateState;
-        let state = match &self.update_state {
+        let state = match &self.update.state {
             UpdateState::Idle => json!({"state":"idle"}),
             UpdateState::Checking => json!({"state":"checking"}),
             UpdateState::Current => json!({"state":"current"}),
@@ -1310,7 +1303,7 @@ impl Workbench {
             }
             UpdateState::Failed(error) => json!({"state":"failed","error":error}),
         };
-        json!({"current_version":updater::VERSION,"update":state,"error":self.update_error})
+        json!({"current_version":updater::VERSION,"update":state,"error":self.update.error})
     }
 }
 
@@ -1398,7 +1391,7 @@ mod tests {
             call(host,"tree_move",json!({"source":{"request_id":id},"target":{"collection":"API","path":"A/B"},"placement":"inside"}),cx);
             call(host,"directory_rename",json!({"collection":"API","path":"A","name":"Renamed"}),cx);
             call(host,"request_delete",json!({"request_id":other}),cx);
-            assert_eq!(host.workspace.requests.len(),1);
+            assert_eq!(host.workspace.len(), 1);
             let read=call(host,"request_get",json!({"request_id":id}),cx);
             assert_eq!(read["path"],"Renamed/B");
             assert_eq!(read["id"],id);
@@ -1409,7 +1402,7 @@ mod tests {
         });
         let reopened = cx.new(|cx| Workbench::with_store(storage::Store::open(&path).unwrap(), cx));
         reopened.update(cx, |host, cx| {
-            assert_eq!(host.workspace.requests[0].id, request_id);
+            assert_eq!(host.workspace.entries[0].request.id, request_id);
             let record = call(
                 host,
                 "record_get",
@@ -1418,7 +1411,7 @@ mod tests {
             );
             assert_eq!(record["tag"], "baseline");
             assert_eq!(
-                host.workspace.environment_inputs[1].variables[0].value,
+                host.workspace.environments[1].variables.variables[0].value,
                 "new-secret"
             );
         });
@@ -1476,7 +1469,7 @@ mod tests {
             assert!(host.sending.is_some());
             call(host, "request_get", json!({"request_id":id}), cx);
             assert_eq!(
-                host.workspace.requests[host.active].id, second,
+                host.workspace.entries[host.active].request.id, second,
                 "reading another request must not change the active execution"
             );
             call(host, "request_cancel", json!({"request_id":second}), cx);
@@ -1491,30 +1484,30 @@ mod tests {
         host.update(cx,|host,cx|{
             call(host,"collection_create",json!({"name":"API"}),cx);
             let id=call(host,"request_create",json!({"collection":"API","name":"WS","draft":{"method":"WS","url":"ws://localhost/"}}),cx)["request_id"].as_str().unwrap().to_owned();
-            let plugin=host.plugin_catalog.iter().find(|p|p.manifest.id=="com.wps.kso1").unwrap();
+            let plugin=host.plugins.catalog.iter().find(|p|p.manifest.id=="com.wps.kso1").unwrap();
             let identity=plugin.identity();let action=plugin.manifest.contributions.first().map(|c|c.id.clone()).unwrap_or_default();
             let result=call(host,"plugin_bind",json!({"request_id":id,"identity":identity,"action_id":action}),cx);
             assert_eq!(result["bindings"][0]["enabled"],true);
             assert_eq!(result["version_created"],true);
             assert_eq!(result["version"]["source"],"mcp");
             assert!(!host.version_modified(host.active,&host.snapshot(cx)));
-            assert!(host.workspace.requests[0].draft.plugins[0].approval.matches(host.plugin_catalog.iter().find(|p|p.identity()==identity).unwrap()));
+            assert!(host.workspace.entries[0].request.draft.plugins[0].approval.matches(host.plugins.catalog.iter().find(|p|p.identity()==identity).unwrap()));
             call(host,"plugin_bind",json!({"request_id":id,"identity":identity,"action_id":action,"remove":true}),cx);
-            assert!(host.workspace.requests[0].draft.plugins.is_empty());
-            assert_eq!(host.workspace.requests[0].versions.len(),2);
+            assert!(host.workspace.entries[0].request.draft.plugins.is_empty());
+            assert_eq!(host.workspace.entries[0].request.versions.len(),2);
             assert_eq!(host.current_versions[0],1);
             assert!(!host.version_modified(host.active,&host.snapshot(cx)));
-            let (sender,receiver)=async_channel::bounded(16);host.ws_commands=Some(sender);host.ws_connected=true;host.ws_active=true;
+            let (sender,receiver)=async_channel::bounded(16);host.ws.commands=Some(sender);host.ws.connected=true;host.ws.active=true;
             call(host,"websocket_send",json!({"request_id":id,"text":"hello"}),cx);
             assert!(matches!(receiver.try_recv().unwrap(),websocket::Command::Text(text) if text=="hello"));
-            host.ws_sequence=7;host.ws_append("received".into(),cx);
+            host.ws.sequence=7;host.ws_append("received".into(),cx);
             let log=call(host,"websocket_read",json!({"request_id":id,"after":7}),cx);
             assert_eq!(log["messages"][0]["sequence"],8);
             assert!(call(host,"websocket_read",json!({"request_id":id,"after":8}),cx)["messages"].as_array().unwrap().is_empty());
             call(host,"websocket_clear",json!({"request_id":id}),cx);
-            assert_eq!(host.ws_sequence,8);
-            host.ws_active=false;host.ws_connected=false;host.ws_commands=None;
-            host.workspace.responses[0]=Some(HttpResponse{status:200,headers:vec![("Set-Cookie".into(),"secret-session".into())],text:"你好world".into(),bytes:11,json:None});
+            assert_eq!(host.ws.sequence,8);
+            host.ws.active=false;host.ws.connected=false;host.ws.commands=None;
+            host.workspace.entries[0].response=Some(HttpResponse{status:200,headers:vec![("Set-Cookie".into(),"secret-session".into())],text:"你好world".into(),bytes:11,json:None});
             let response=call(host,"response_read",json!({"request_id":id,"offset":1,"limit":4}),cx);
             assert_eq!(response["text"],"好w");assert_eq!(response["offset"],3);
             assert_eq!(response["headers"][0][1],"[REDACTED]");
@@ -1531,9 +1524,9 @@ mod tests {
         host.update(cx, |h, cx| {
             call(h, "collection_create", json!({"name":"API"}), cx);
             h.add_request(cx);
-            let id = h.workspace.requests[0].id.clone();
-            h.workspace.requests[0].versions[0].tag = "人工基线".into();
-            let baseline_id = h.workspace.requests[0].versions[0].id.clone();
+            let id = h.workspace.entries[0].request.id.clone();
+            h.workspace.entries[0].request.versions[0].tag = "人工基线".into();
+            let baseline_id = h.workspace.entries[0].request.versions[0].id.clone();
             let result = call(
                 h,
                 "request_update",
@@ -1543,7 +1536,7 @@ mod tests {
             assert_eq!(result["saved"], true);
             assert_eq!(result["version_created"], true);
             assert_eq!(result["version"]["source"], "mcp");
-            assert_eq!(h.workspace.requests[0].versions.len(), 2);
+            assert_eq!(h.workspace.entries[0].request.versions.len(), 2);
             assert!(!h.version_modified(0, &h.snapshot(cx)));
             let version_id = result["version"]["id"].clone();
             call(
@@ -1588,7 +1581,7 @@ mod tests {
                 json!({"request_id":id,"name":"renamed"}),
                 cx,
             );
-            assert_eq!(h.workspace.requests[0].versions.len(), 2);
+            assert_eq!(h.workspace.entries[0].request.versions.len(), 2);
             let stored = storage::Store::open(&path).unwrap().load().unwrap();
             assert_eq!(
                 stored.requests[0].versions[0].source,
@@ -1635,25 +1628,25 @@ mod tests {
             assert_eq!(updated["version_created"], true);
             assert_eq!(h.active, 1);
             assert_eq!(h.snapshot(cx), active_draft);
-            assert_eq!(h.workspace.requests[0].versions[0].draft.body, "inactive draft");
-            h.show_curl_import = true;
+            assert_eq!(h.workspace.entries[0].request.versions[0].draft.body, "inactive draft");
+            h.curl.show_import = true;
             h.version_tag_edit = Some((1,"v1".into()));
             let saved = call(h, "version_save", json!({"request_id":first["request_id"]}), cx);
             assert_eq!(saved["duplicate"], true);
             assert_eq!(saved["confirmation_required"], false);
             assert_eq!(h.active, 1);
-            assert!(h.show_curl_import);
+            assert!(h.curl.show_import);
             assert!(h.version_tag_edit.is_some());
             assert!(h.duplicate_version.is_none());
-            h.show_curl_import = false;
+            h.curl.show_import = false;
             h.version_tag_edit = None;
-            let saved = call(h, "version_save", json!({"request_id":h.workspace.requests[1].id,"tag":"explicit save"}), cx);
+            let saved = call(h, "version_save", json!({"request_id":h.workspace.entries[1].request.id,"tag":"explicit save"}), cx);
             assert_eq!(saved["source"], "mcp");
             assert_eq!(saved["version_created"], true);
             assert_eq!(saved["tag"], "explicit save");
             let imported = call(h, "curl_import", json!({"collection":"API","name":"imported","curl":"curl https://example.test/import"}), cx);
             assert_eq!(imported["version"]["source"], "mcp");
-            assert_eq!(h.workspace.requests[2].versions.len(), 1);
+            assert_eq!(h.workspace.entries[2].request.versions.len(), 1);
         });
     }
 
@@ -1667,14 +1660,14 @@ mod tests {
             );
             call(&mut h, "collection_create", json!({"name":"API"}), cx);
             h.add_request(cx);
-            let id = h.workspace.requests[0].id.clone();
+            let id = h.workspace.entries[0].request.id.clone();
             call(
                 &mut h,
                 "request_update",
                 json!({"request_id":id,"draft":{"body":"MCP body"}}),
                 cx,
             );
-            let record = h.workspace.requests[0].versions[0].id.clone();
+            let record = h.workspace.entries[0].request.versions[0].id.clone();
             call(
                 &mut h,
                 "record_tag",
@@ -1688,9 +1681,9 @@ mod tests {
         assert!(window.debug_bounds("version-source-0").is_some());
         assert!(window.debug_bounds("version-source-1").is_none());
         host.update(window, |h, cx| {
-            assert_eq!(h.workspace.requests[0].versions[0].tag, "自定义标签");
+            assert_eq!(h.workspace.entries[0].request.versions[0].tag, "自定义标签");
             assert_eq!(
-                h.workspace.requests[0].versions[0].source,
+                h.workspace.entries[0].request.versions[0].source,
                 model::VersionSource::Mcp
             );
             assert!(!h.version_modified(0, &h.snapshot(cx)));

@@ -191,7 +191,7 @@ impl Render for SelectField {
         let p = self.theme.palette();
         let focused = self.focus.contains_focused(window, cx) && !self.disabled;
         let border = if self.error.is_some() {
-            theme.color(0xff3b30)
+            theme.tokens().danger_hover
         } else if focused {
             p.accent
         } else {
@@ -211,7 +211,7 @@ impl Render for SelectField {
                 el.shadow(vec![BoxShadow {
                     inset: false,
                     color: gpui::rgb_to_hsla(rgb(if self.error.is_some() {
-                        theme.color(0xffc6c1)
+                        theme.tokens().danger_tint_hover
                     } else {
                         p.accent_tint
                     })),
@@ -256,7 +256,7 @@ impl Render for SelectField {
                 el.child(
                     div()
                         .text_size(px(11.))
-                        .text_color(rgb(theme.color(0xff3b30)))
+                        .text_color(rgb(theme.tokens().danger_hover))
                         .child(error),
                 )
             })

@@ -129,6 +129,7 @@ impl AgentWorkspace {
                         .debug_selector(move || selector.clone())
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let result = this
+                                .schedule
                                 .schedules
                                 .lock()
                                 .map_err(|_| "日程存储不可用".to_string())
@@ -161,7 +162,7 @@ impl AgentWorkspace {
                         .render()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.page = crate::Page::Calendar;
-                            this.show_auxiliary_sidebar = true;
+                            this.layout.show_auxiliary_sidebar = true;
                             this.edit_schedule(id, cx);
                             this.refresh_calendar(cx);
                             cx.notify();

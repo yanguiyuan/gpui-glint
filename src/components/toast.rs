@@ -220,9 +220,9 @@ impl Render for ToastHost {
             let id = e.id;
             let (color, symbol) = match e.toast.kind {
                 ToastKind::Info => (p.accent, "i"),
-                ToastKind::Success => (theme.color(0x24864c), "✓"),
-                ToastKind::Warning => (theme.color(0xb37716), "!"),
-                ToastKind::Error => (theme.color(0xd9342b), "×"),
+                ToastKind::Success => (theme.tokens().success, "✓"),
+                ToastKind::Warning => (theme.tokens().warning, "!"),
+                ToastKind::Error => (theme.tokens().danger, "×"),
             };
             let mut text = div()
                 .flex_1()

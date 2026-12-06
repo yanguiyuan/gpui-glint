@@ -8,8 +8,7 @@ impl Workbench {
         let tag = self.version_tag_input.read(cx).value().trim().to_owned();
         if let Some(record) = self
             .workspace
-            .requests
-            .get_mut(request)
+            .request_mut(request)
             .and_then(|r| r.versions.iter_mut().find(|r| r.label == label))
         {
             if record.tag != tag {
@@ -136,8 +135,7 @@ impl Workbench {
                     if open {
                         let tag = this
                             .workspace
-                            .requests
-                            .get(target.0)
+                            .request(target.0)
                             .and_then(|r| r.versions.iter().find(|r| r.label == target.1))
                             .map(|r| r.tag.clone())
                             .unwrap_or_default();
@@ -202,9 +200,12 @@ mod tests {
         window.simulate_keystrokes("enter");
         host.update(window, |h, cx| {
             assert!(h.version_tag_edit.is_none());
-            assert_eq!(h.workspace.requests[0].versions.len(), 2);
-            assert_eq!(h.workspace.requests[0].versions[1].label, "v1");
-            assert_eq!(h.workspace.requests[0].versions[1].tag, "联调通过 ✅");
+            assert_eq!(h.workspace.entries[0].request.versions.len(), 2);
+            assert_eq!(h.workspace.entries[0].request.versions[1].label, "v1");
+            assert_eq!(
+                h.workspace.entries[0].request.versions[1].tag,
+                "联调通过 ✅"
+            );
             assert_eq!(h.snapshot(cx), latest);
             assert_eq!(h.current_versions[0], 0);
         });
@@ -231,7 +232,10 @@ mod tests {
             }
             host.update(window, |h, cx| {
                 assert!(h.version_tag_edit.is_none());
-                assert_eq!(h.workspace.requests[0].versions[1].tag, "联调通过 ✅");
+                assert_eq!(
+                    h.workspace.entries[0].request.versions[1].tag,
+                    "联调通过 ✅"
+                );
                 assert_eq!(h.snapshot(cx), latest);
             });
         }
@@ -249,7 +253,7 @@ mod tests {
         assert!(time.right() <= row.right());
         assert!(tag.right() <= time.left());
         host.update(window, |h, cx| {
-            assert_eq!(h.workspace.requests[0].versions[1].tag, long_tag);
+            assert_eq!(h.workspace.entries[0].request.versions[1].tag, long_tag);
             assert_eq!(h.snapshot(cx), latest);
         });
         click(window, "version-tag-1");

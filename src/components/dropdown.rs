@@ -204,12 +204,12 @@ impl Render for GroupedDropdown {
             .gap_2()
             .rounded(px(8.))
             .border_1()
-            .border_color(rgb(theme.color(0xd5dae2)))
-            .bg(rgb(theme.color(0xfafcff)))
-            .text_color(rgb(theme.color(0x48484a)))
+            .border_color(rgb(theme.tokens().border_strong))
+            .bg(rgb(theme.tokens().surface))
+            .text_color(rgb(theme.tokens().text_secondary))
             .text_size(px(13.))
             .cursor_pointer()
-            .hover(move |style| style.bg(rgb(theme.color(0xf0f4f9))))
+            .hover(move |style| style.bg(rgb(theme.tokens().surface_hover)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|_, _, _, cx| {
@@ -252,13 +252,13 @@ impl Render for GroupedDropdown {
                 .border_color(if theme.is_dark() {
                     rgba(theme.glass_line())
                 } else {
-                    rgb(theme.color(0xe4e6e9))
+                    rgb(theme.tokens().border_subtle)
                 })
                 .bg(
                     if theme.is_dark() && !crate::desktop::reduce_transparency(cx) {
                         rgba(theme.menu_material())
                     } else {
-                        rgb(theme.color(0xfbfbfd))
+                        rgb(theme.tokens().surface)
                     },
                 )
                 .shadow_lg()
@@ -283,7 +283,7 @@ impl Render for GroupedDropdown {
                     menu = menu.child(div().mx_1().my_1().h(px(1.)).bg(if theme.is_dark() {
                         rgba(0xffffff14)
                     } else {
-                        rgb(theme.color(0xe3e5e8))
+                        rgb(theme.tokens().border_subtle)
                     }));
                 }
 
@@ -293,7 +293,7 @@ impl Render for GroupedDropdown {
                         .pt_1()
                         .pb_1()
                         .text_size(px(11.5))
-                        .text_color(rgb(theme.color(0x8e8e93)))
+                        .text_color(rgb(theme.tokens().text_muted))
                         .child(group.title.clone()),
                 );
 
@@ -313,16 +313,16 @@ impl Render for GroupedDropdown {
                         .rounded(px(6.))
                         .text_size(px(13.))
                         .text_color(rgb(if selected {
-                            theme.color(0x0874e8)
+                            theme.tokens().accent_hover
                         } else {
-                            theme.color(0x48484a)
+                            theme.tokens().text_secondary
                         }))
                         .cursor_pointer()
                         .hover(move |style| {
                             style.bg(if theme.is_dark() {
                                 rgba(0xffffff14)
                             } else {
-                                rgb(theme.color(0xf0f2f4))
+                                rgb(theme.tokens().surface_hover)
                             })
                         })
                         .on_mouse_down(

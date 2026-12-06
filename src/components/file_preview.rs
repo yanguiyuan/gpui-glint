@@ -1,7 +1,9 @@
 //! Reusable read-only file/directory preview. The host supplies data and performs I/O.
+#[cfg(feature = "markdown")]
+use super::DocumentEditor;
 use super::{
-    CodeCard, CodeCardEvent, CodeSelection, DocumentEditor, Icon, IconButton, Popover,
-    SegmentOption, SegmentedControl, Skeleton, TextEntry, context_menu_surface_with_preferences,
+    CodeCard, CodeCardEvent, CodeSelection, Icon, IconButton, Popover, SegmentOption,
+    SegmentedControl, Skeleton, TextEntry, context_menu_surface_with_preferences,
 };
 use crate::paths::display_path;
 use crate::theme::ThemePreset;
@@ -357,8 +359,10 @@ pub struct FilePreview {
     loading_path: Option<String>,
     source_language: String,
     markdown_available: bool,
+    #[cfg(feature = "markdown")]
     markdown_task: Option<gpui::Task<()>>,
     theme: ThemePreset,
+    #[cfg(feature = "markdown")]
     markdown: Option<Entity<DocumentEditor>>,
     markdown_preview: bool,
     scroll: gpui::ScrollHandle,
@@ -418,8 +422,10 @@ impl FilePreview {
             loading_path: None,
             source_language: String::new(),
             markdown_available: false,
+            #[cfg(feature = "markdown")]
             markdown_task: None,
             theme: ThemePreset::default(),
+            #[cfg(feature = "markdown")]
             markdown: None,
             markdown_preview: false,
             scroll: Default::default(),
@@ -563,6 +569,7 @@ impl FilePreview {
                 Page::Pdf(preview) => preview.update(cx, |view, cx| view.theme(theme, cx)),
                 _ => (),
             }
+            #[cfg(feature = "markdown")]
             if let Some(markdown) = &self.markdown {
                 markdown.update(cx, |view, cx| view.set_theme(theme, cx));
             }
@@ -598,7 +605,10 @@ impl FilePreview {
             self.folders.clear();
             self.navigation_scroll = Default::default();
         }
-        self.markdown_task = None;
+        #[cfg(feature = "markdown")]
+        {
+            self.markdown_task = None;
+        }
         self.loading_path = Some(path);
         #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
         if self.markdown_preview && self.browser.is_some() {
@@ -611,7 +621,11 @@ impl FilePreview {
             Page::Photo(_) | Page::Pdf(_) => true,
             _ => false,
         };
-        if can_hold && (!self.markdown_preview || self.markdown.is_some()) {
+        #[cfg(feature = "markdown")]
+        let has_markdown_view = self.markdown.is_some();
+        #[cfg(not(feature = "markdown"))]
+        let has_markdown_view = false;
+        if can_hold && (!self.markdown_preview || has_markdown_view) {
             cx.notify();
             true
         } else {
@@ -628,7 +642,10 @@ impl FilePreview {
         self.clear_html();
         self.page = Page::Loading;
         self.markdown_available = false;
-        self.markdown = None;
+        #[cfg(feature = "markdown")]
+        {
+            self.markdown = None;
+        }
         self.markdown_preview = false;
         self.subscriptions.clear();
         self.parent = None;
@@ -639,12 +656,15 @@ impl FilePreview {
             self.path = path;
             self.parent = None;
         }
-        self.markdown_task = None;
+        #[cfg(feature = "markdown")]
+        {
+            self.markdown_task = None;
+            self.markdown = None;
+        }
         self.markdown_available = false;
         self.clear_html();
         self.open_breadcrumb = None;
         self.page = Page::Error(message);
-        self.markdown = None;
         self.markdown_preview = false;
         cx.notify();
     }
@@ -753,7 +773,11 @@ impl FilePreview {
         cx: &mut Context<Self>,
     ) {
         self.loading_path = None;
-        self.markdown_task = None;
+        #[cfg(feature = "markdown")]
+        {
+            self.markdown_task = None;
+            self.markdown = None;
+        }
         self.markdown_available = false;
         if parent.is_none() {
             self.navigation = None;
@@ -761,7 +785,6 @@ impl FilePreview {
         self.path = path;
         self.open_breadcrumb = None;
         self.parent = parent;
-        self.markdown = None;
         self.markdown_preview = false;
         self.subscriptions.clear();
         self.clear_html();
@@ -803,7 +826,10 @@ impl FilePreview {
         cx: &mut Context<Self>,
     ) {
         self.loading_path = None;
-        self.markdown_task = None;
+        #[cfg(feature = "markdown")]
+        {
+            self.markdown_task = None;
+        }
         self.open_breadcrumb = None;
         let language = crate::syntax::global()
             .language_for_path(&path)
@@ -822,15 +848,22 @@ impl FilePreview {
         {
             self.html = Some(text.clone());
         }
-        self.markdown_available =
-            matches!(language.to_ascii_lowercase().as_str(), "md" | "markdown")
-                || std::path::Path::new(&path)
-                    .extension()
-                    .and_then(|ext| ext.to_str())
-                    .is_some_and(|ext| {
-                        ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown")
-                    });
-        self.markdown = None;
+        #[cfg(feature = "markdown")]
+        {
+            self.markdown_available =
+                matches!(language.to_ascii_lowercase().as_str(), "md" | "markdown")
+                    || std::path::Path::new(&path)
+                        .extension()
+                        .and_then(|ext| ext.to_str())
+                        .is_some_and(|ext| {
+                            ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown")
+                        });
+            self.markdown = None;
+        }
+        #[cfg(not(feature = "markdown"))]
+        {
+            self.markdown_available = false;
+        }
         self.markdown_preview = false;
         self.saved_content = text;
         self.source_language = language;
@@ -1051,6 +1084,7 @@ impl FilePreview {
         }
         self.markdown_preview = preview && self.has_rendered_preview();
         if self.markdown_preview {
+            #[cfg(feature = "markdown")]
             if self.markdown_available && self.markdown.is_none() && self.markdown_task.is_none() {
                 let source = self.saved_content.clone();
                 self.markdown_task = Some(cx.spawn(async move |weak, cx| {
@@ -1071,7 +1105,10 @@ impl FilePreview {
                 }));
             }
         } else {
-            self.markdown_task = None;
+            #[cfg(feature = "markdown")]
+            {
+                self.markdown_task = None;
+            }
             self.ensure_source_editor(cx);
         }
         cx.notify();
@@ -1921,7 +1958,11 @@ impl FilePreview {
         cx: &mut Context<Self>,
     ) {
         self.loading_path = None;
-        self.markdown_task = None;
+        #[cfg(feature = "markdown")]
+        {
+            self.markdown_task = None;
+            self.markdown = None;
+        }
         self.markdown_available = false;
         self.set_navigation(path.clone(), entries.clone(), false, cx);
         self.path = path;
@@ -1929,7 +1970,6 @@ impl FilePreview {
         self.parent = parent;
         self.clear_html();
         self.page = Page::Directory(entries);
-        self.markdown = None;
         self.markdown_preview = false;
         self.subscriptions.clear();
         self.scroll = Default::default();
@@ -2522,6 +2562,7 @@ impl Render for FilePreview {
                     .size_full()
                     .object_fit(gpui::ObjectFit::Contain),
             ),
+            #[cfg(feature = "markdown")]
             Page::File(_) if self.markdown_preview && self.markdown.is_some() => {
                 body.flex().child(self.markdown.as_ref().unwrap().clone())
             }
@@ -3045,6 +3086,7 @@ mod tests {
         });
     }
 
+    #[cfg(feature = "markdown")]
     #[gpui::test]
     fn rendered_markdown_loads_without_a_source_editor(cx: &mut gpui::TestAppContext) {
         let (view, window) = cx.add_window_view(|_, cx| FilePreview::new(cx));
@@ -3072,6 +3114,7 @@ mod tests {
         });
     }
 
+    #[cfg(feature = "markdown")]
     #[gpui::test]
     fn markdown_preview_is_read_only_and_resets_for_other_files(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {

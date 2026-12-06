@@ -7,7 +7,7 @@ use std::rc::Rc;
 impl Workbench {
     pub(super) fn trace_view(&self) -> gpui::Stateful<gpui::Div> {
         let p = self.theme.palette();
-        let entries = &self.workspace.traces[self.active];
+        let entries = &self.workspace.entries[self.active].traces;
         let mut body = div()
             .id("execution-trace-scroll")
             .flex_1()
@@ -274,7 +274,7 @@ impl Workbench {
         }
         for (row, entry) in plugins::header_menu(
             &self.enabled_plugin_catalog(),
-            &self.plugin_action_settings,
+            &self.plugins.action_settings,
             &name,
             &value,
             self.status,
@@ -322,7 +322,7 @@ impl Workbench {
         };
         let status = self.status;
         let catalog = self.enabled_plugin_catalog();
-        let settings = self.plugin_action_settings.clone();
+        let settings = self.plugins.action_settings.clone();
         let variables = self.active_environment_values(cx);
         let header = name.clone();
         self.notice = "正在执行响应头插件动作…".into();
@@ -455,9 +455,8 @@ impl Workbench {
     pub(super) fn sync_request_preview(&mut self, cx: &mut Context<Self>) {
         let content = self
             .workspace
-            .sent_requests
-            .get(self.active)
-            .and_then(|s| s.as_ref())
+            .record(self.active)
+            .and_then(|record| record.sent_request.as_ref())
             .cloned()
             .unwrap_or_default();
         self.request_preview
@@ -468,9 +467,8 @@ impl Workbench {
         let p = self.theme.palette();
         let content = self
             .workspace
-            .sent_requests
-            .get(self.active)
-            .and_then(|s| s.clone());
+            .record(self.active)
+            .and_then(|record| record.sent_request.clone());
         let mut view = div().flex_1().min_h_0().flex().flex_col();
         if let Some(content) = content {
             view = view
@@ -601,7 +599,7 @@ impl Workbench {
     }
 
     pub(super) fn response_panel(&self, cx: &mut Context<Self>) -> gpui::Div {
-        if self.snapshot(cx).method == "WS" || self.ws_active {
+        if self.snapshot(cx).method == "WS" || self.ws.active {
             return self.websocket_panel(cx);
         }
         let p = self.theme.palette();
@@ -637,9 +635,8 @@ impl Workbench {
                 .theme(self.theme)
                 .when(
                     self.workspace
-                        .sent_curls
-                        .get(self.active)
-                        .and_then(|c| c.as_ref())
+                        .record(self.active)
+                        .and_then(|record| record.sent_curl.as_ref())
                         .is_none(),
                     |button| button.disabled(),
                 )
@@ -667,7 +664,8 @@ impl Workbench {
                         self.trace_started
                             .filter(|_| self.sending.is_some())
                             .map(|started| started.elapsed().as_millis())
-                            .or_else(|| self.workspace.requests[self.active]
+                            .or_else(|| self.workspace.entries[self.active]
+                                .request
                                 .history
                                 .get(
                                     self.selected_history
@@ -981,7 +979,7 @@ mod tests {
             host
         });
         host.update(window, |host, cx| {
-            host.plugin_catalog = vec![header_plugin()];
+            host.plugins.catalog = vec![header_plugin()];
             host.response_data = Some(HttpResponse {
                 status: 302,
                 headers: vec![

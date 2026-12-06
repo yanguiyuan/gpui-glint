@@ -100,7 +100,10 @@ impl Focusable for CommandPalette {
 }
 impl CommandPalette {
     pub fn new(items: impl IntoIterator<Item = CommandItem>, cx: &mut Context<Self>) -> Self {
-        Self::with_placeholder(items, "搜索命令…", cx)
+        let placeholder = crate::desktop::locale(cx)
+            .labels()
+            .palette_search_placeholder;
+        Self::with_placeholder(items, placeholder, cx)
     }
 
     pub fn with_placeholder(
@@ -108,6 +111,7 @@ impl CommandPalette {
         placeholder: impl Into<SharedString>,
         cx: &mut Context<Self>,
     ) -> Self {
+        let all_category = crate::desktop::locale(cx).labels().palette_all_category;
         let search = cx.new(|cx| TextEntry::new(cx, placeholder, "").font_size(15.));
         let subscription = cx.observe(&search, |this, _, cx| {
             this.active = this
@@ -144,7 +148,7 @@ impl CommandPalette {
             open: false,
             origin: None,
             categories: vec![],
-            category: "全部".into(),
+            category: all_category.into(),
             _search_subscription: subscription,
         }
     }
@@ -189,7 +193,10 @@ impl CommandPalette {
         cx: &mut Context<Self>,
     ) {
         self.categories = categories.into_iter().collect();
-        self.category = "全部".into();
+        self.category = crate::desktop::locale(cx)
+            .labels()
+            .palette_all_category
+            .into();
         *self.matches.borrow_mut() = None;
         cx.notify();
     }
@@ -253,6 +260,7 @@ impl CommandPalette {
         {
             return indices.clone();
         }
+        let all_category = crate::desktop::locale(cx).labels().palette_all_category;
         let indices: Vec<_> = self
             .search_terms
             .iter()
@@ -260,6 +268,7 @@ impl CommandPalette {
             .filter(|(index, (label, keywords))| {
                 (self.categories.is_empty()
                     || self.category.as_ref() == "全部"
+                    || self.category.as_ref() == all_category
                     || self.items[*index].category == self.category)
                     && (label.contains(&query) || keywords.contains(&query))
             })
@@ -519,13 +528,14 @@ impl Render for CommandPalette {
             }
             self.scroll_pending = false;
         }
+        let labels = crate::desktop::locale(cx).labels();
         let list = if rows.is_empty() {
             div()
                 .p_5()
                 .text_center()
                 .text_size(px(13.))
                 .text_color(rgb(p.text_muted))
-                .child("没有匹配的结果")
+                .child(labels.palette_empty)
                 .into_any_element()
         } else {
             let row_height = self.row_height();
@@ -706,9 +716,16 @@ impl Render for CommandPalette {
                     .text_color(rgb(p.text_muted))
                     .children(
                         [
-                            ("↑↓", "选择"),
-                            ("↵", "执行"),
-                            ("Esc", if self.open { "关闭" } else { "清空" }),
+                            ("↑↓", labels.palette_hint_select),
+                            ("↵", labels.palette_hint_execute),
+                            (
+                                "Esc",
+                                if self.open {
+                                    labels.palette_hint_close
+                                } else {
+                                    labels.palette_hint_clear
+                                },
+                            ),
                         ]
                         .into_iter()
                         .map(|(key, label)| {

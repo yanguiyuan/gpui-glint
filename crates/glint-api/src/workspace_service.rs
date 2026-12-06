@@ -3,10 +3,38 @@ use crate::{
     environment,
     environment::EnvironmentVariables,
     http::HttpResponse,
-    model::{Draft, Request, RequestGroups},
+    model::{Draft, Request, RequestGroups, RequestSlice},
     storage, updater,
 };
+use indexmap::IndexMap;
 use serde_json::{Value, json};
+
+#[derive(Clone)]
+pub(crate) struct RequestRecord {
+    pub request: Request,
+    pub response: Option<HttpResponse>,
+    pub traces: Vec<TraceEntry>,
+    pub sent_request: Option<String>,
+    pub sent_curl: Option<String>,
+}
+
+impl RequestRecord {
+    pub fn new(request: Request) -> Self {
+        Self {
+            request,
+            response: None,
+            traces: Vec::new(),
+            sent_request: None,
+            sent_curl: None,
+        }
+    }
+}
+
+#[derive(Clone, Default, PartialEq)]
+pub(crate) struct EnvironmentEntry {
+    pub name: String,
+    pub variables: EnvironmentVariables,
+}
 
 pub(crate) struct Invocation {
     pub metadata: CallMetadata,
@@ -20,15 +48,10 @@ pub(crate) struct ApiWorkspace {
     pub storage: storage::Store,
     pub storage_error: Option<String>,
     pub storage_dirty: bool,
-    pub requests: Vec<Request>,
+    pub entries: IndexMap<String, RequestRecord>,
     pub collections: Vec<RequestGroups>,
-    pub environment_names: Vec<String>,
-    pub environment_inputs: Vec<EnvironmentVariables>,
+    pub environments: Vec<EnvironmentEntry>,
     pub proxies: Vec<environment::ProxyProfile>,
-    pub responses: Vec<Option<HttpResponse>>,
-    pub traces: Vec<Vec<TraceEntry>>,
-    pub sent_requests: Vec<Option<String>>,
-    pub sent_curls: Vec<Option<String>>,
     pub update_source: Option<updater::UpdateSource>,
 }
 
@@ -59,16 +82,200 @@ impl ToolCommand {
 }
 
 impl ApiWorkspace {
-    pub fn delete_request(&mut self, index: usize) -> Result<Request, String> {
-        if index >= self.requests.len() {
-            return Err("请求不存在".into());
+    pub fn from_stored(
+        storage: storage::Store,
+        ws: storage::Workspace,
+        storage_error: Option<String>,
+        storage_dirty: bool,
+    ) -> Self {
+        let mut traces = ws.traces.into_iter();
+        let mut responses = ws.responses.into_iter();
+        let mut previews = ws.previews.into_iter();
+        let mut curls = ws.curls.into_iter();
+        let mut entries = IndexMap::with_capacity(ws.requests.len());
+        for mut request in ws.requests {
+            if request.id.is_empty() || entries.contains_key(&request.id) {
+                request.id = fresh_request_id(&entries);
+            }
+            let id = request.id.clone();
+            entries.insert(
+                id,
+                RequestRecord {
+                    request,
+                    response: responses.next().flatten(),
+                    traces: traces.next().unwrap_or_default(),
+                    sent_request: previews.next().flatten(),
+                    sent_curl: curls.next().flatten(),
+                },
+            );
         }
-        self.responses.remove(index);
-        self.traces.remove(index);
-        self.sent_requests.remove(index);
-        self.sent_curls.remove(index);
+        let mut variables = ws.variables.into_iter();
+        let environments = ws
+            .environments
+            .into_iter()
+            .map(|name| EnvironmentEntry {
+                name,
+                variables: variables.next().unwrap_or_default(),
+            })
+            .collect();
+        Self {
+            storage,
+            storage_error,
+            storage_dirty,
+            entries,
+            collections: ws.collections,
+            environments,
+            proxies: ws.proxies,
+            update_source: ws.update_source,
+        }
+    }
+
+    pub fn to_stored(&self, selected_environment: usize) -> storage::Workspace {
+        let count = self.entries.len();
+        let mut requests = Vec::with_capacity(count);
+        let mut traces = Vec::with_capacity(count);
+        let mut responses = Vec::with_capacity(count);
+        let mut previews = Vec::with_capacity(count);
+        let mut curls = Vec::with_capacity(count);
+        for record in self.entries.values() {
+            requests.push(record.request.clone());
+            traces.push(record.traces.clone());
+            responses.push(record.response.clone());
+            previews.push(record.sent_request.clone());
+            curls.push(record.sent_curl.clone());
+        }
+        storage::Workspace {
+            update_source: self.update_source.clone(),
+            selected_environment,
+            requests,
+            collections: self.collections.clone(),
+            environments: self.environment_names(),
+            variables: self
+                .environments
+                .iter()
+                .map(|entry| entry.variables.clone())
+                .collect(),
+            proxies: self.proxies.clone(),
+            traces,
+            responses,
+            previews,
+            curls,
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn record(&self, index: usize) -> Option<&RequestRecord> {
+        self.entries.get_index(index).map(|(_, record)| record)
+    }
+
+    pub fn record_mut(&mut self, index: usize) -> Option<&mut RequestRecord> {
+        self.entries.get_index_mut(index).map(|(_, record)| record)
+    }
+
+    pub fn request(&self, index: usize) -> Option<&Request> {
+        self.record(index).map(|record| &record.request)
+    }
+
+    pub fn request_mut(&mut self, index: usize) -> Option<&mut Request> {
+        self.record_mut(index).map(|record| &mut record.request)
+    }
+
+    pub fn record_by_id(&self, id: &str) -> Option<&RequestRecord> {
+        self.entries.get(id)
+    }
+
+    pub fn record_by_id_mut(&mut self, id: &str) -> Option<&mut RequestRecord> {
+        self.entries.get_mut(id)
+    }
+
+    pub fn index_of_id(&self, id: &str) -> Option<usize> {
+        self.entries.get_index_of(id)
+    }
+
+    pub fn requests_iter(&self) -> impl ExactSizeIterator<Item = &Request> {
+        self.entries.values().map(|record| &record.request)
+    }
+
+    pub fn requests_vec(&self) -> Vec<Request> {
+        self.requests_iter().cloned().collect()
+    }
+
+    pub fn replace_from_stored(&mut self, ws: storage::Workspace) {
+        let mut traces = ws.traces.into_iter();
+        let mut responses = ws.responses.into_iter();
+        let mut previews = ws.previews.into_iter();
+        let mut curls = ws.curls.into_iter();
+        self.entries.clear();
+        self.entries.reserve(ws.requests.len());
+        for mut request in ws.requests {
+            if request.id.is_empty() || self.entries.contains_key(&request.id) {
+                request.id = fresh_request_id(&self.entries);
+            }
+            let id = request.id.clone();
+            self.entries.insert(
+                id,
+                RequestRecord {
+                    request,
+                    response: responses.next().flatten(),
+                    traces: traces.next().unwrap_or_default(),
+                    sent_request: previews.next().flatten(),
+                    sent_curl: curls.next().flatten(),
+                },
+            );
+        }
+        let mut variables = ws.variables.into_iter();
+        self.environments = ws
+            .environments
+            .into_iter()
+            .map(|name| EnvironmentEntry {
+                name,
+                variables: variables.next().unwrap_or_default(),
+            })
+            .collect();
+        self.collections = ws.collections;
+        self.proxies = ws.proxies;
         self.storage_dirty = true;
-        Ok(self.requests.remove(index))
+    }
+
+    pub fn push_request(&mut self, request: Request) -> usize {
+        self.push_record(RequestRecord::new(request))
+    }
+
+    pub fn push_record(&mut self, mut record: RequestRecord) -> usize {
+        if record.request.id.is_empty() || self.entries.contains_key(&record.request.id) {
+            record.request.id = fresh_request_id(&self.entries);
+        }
+        let id = record.request.id.clone();
+        let (index, _) = self.entries.insert_full(id, record);
+        index
+    }
+
+    pub fn environment(&self, index: usize) -> Option<&EnvironmentEntry> {
+        self.environments.get(index)
+    }
+
+    pub fn environment_names(&self) -> Vec<String> {
+        self.environments
+            .iter()
+            .map(|entry| entry.name.clone())
+            .collect()
+    }
+
+    pub fn delete_request(&mut self, index: usize) -> Result<Request, String> {
+        self.entries
+            .shift_remove_index(index)
+            .map(|(_, record)| {
+                self.storage_dirty = true;
+                record.request
+            })
+            .ok_or_else(|| "请求不存在".into())
     }
 
     pub fn append_version(
@@ -77,7 +284,9 @@ impl ApiWorkspace {
         draft: Draft,
         source: crate::model::VersionSource,
     ) {
-        let request = &mut self.requests[index];
+        let Some(request) = self.entries.request_at_mut(index) else {
+            return;
+        };
         request.draft = draft.clone();
         request.versions.insert(
             0,
@@ -107,14 +316,15 @@ impl ApiWorkspace {
         if name.is_empty() {
             return Err("名称不能为空".into());
         }
-        if self.environment_names.iter().any(|n| n == name) {
+        if self.environments.iter().any(|entry| entry.name == name) {
             return Err("环境名称已存在".into());
         }
-        self.environment_names.push(name.into());
-        self.environment_inputs
-            .push(EnvironmentVariables::default());
+        self.environments.push(EnvironmentEntry {
+            name: name.into(),
+            variables: EnvironmentVariables::default(),
+        });
         self.storage_dirty = true;
-        Ok(self.environment_names.len() - 1)
+        Ok(self.environments.len() - 1)
     }
 
     pub fn rename_environment(&mut self, index: usize, name: &str) -> Result<(), String> {
@@ -126,24 +336,25 @@ impl ApiWorkspace {
             return Err("名称不能为空".into());
         }
         if self
-            .environment_names
+            .environments
             .iter()
             .enumerate()
-            .any(|(i, n)| i != index && n == name)
+            .any(|(i, entry)| i != index && entry.name == name)
         {
             return Err("环境名称已存在".into());
         }
         let old = self
-            .environment_names
+            .environments
             .get(index)
             .ok_or("环境不存在")?
+            .name
             .clone();
         for collection in &mut self.collections {
             if let Some(variables) = collection.environments.remove(&old) {
                 collection.environments.insert(name.into(), variables);
             }
         }
-        self.environment_names[index] = name.into();
+        self.environments[index].name = name.into();
         self.storage_dirty = true;
         Ok(())
     }
@@ -152,13 +363,12 @@ impl ApiWorkspace {
         if index == 0 {
             return Err("不能修改内置的不使用环境项".into());
         }
-        if index >= self.environment_names.len() {
+        if index >= self.environments.len() {
             return Err("环境不存在".into());
         }
-        let name = self.environment_names.remove(index);
-        self.environment_inputs.remove(index);
+        let entry = self.environments.remove(index);
         for collection in &mut self.collections {
-            collection.environments.remove(&name);
+            collection.environments.remove(&entry.name);
         }
         self.storage_dirty = true;
         Ok(())
@@ -219,8 +429,7 @@ impl ApiWorkspace {
         if !groups.contains(group) {
             return Err("目录不存在".into());
         }
-        let index = self.requests.len();
-        self.requests.push(Request {
+        let index = self.push_request(Request {
             id: crate::model::new_id(),
             tree_order: 0,
             name: title.into(),
@@ -243,7 +452,7 @@ impl ApiWorkspace {
         });
         crate::model::move_node(
             &mut self.collections,
-            &mut self.requests,
+            &mut self.entries,
             &crate::model::TreeNode::Request(index),
             &crate::model::TreeNode::Directory {
                 collection,
@@ -251,27 +460,11 @@ impl ApiWorkspace {
             },
             crate::model::Placement::Inside,
         )?;
-        self.responses.push(None);
-        self.traces.push(vec![]);
-        self.sent_requests.push(None);
-        self.sent_curls.push(None);
         self.storage_dirty = true;
         Ok(index)
     }
     pub fn snapshot(&self, selected_environment: usize) -> storage::Workspace {
-        storage::Workspace {
-            update_source: self.update_source.clone(),
-            selected_environment,
-            requests: self.requests.clone(),
-            collections: self.collections.clone(),
-            environments: self.environment_names.clone(),
-            variables: self.environment_inputs.clone(),
-            proxies: self.proxies.clone(),
-            traces: self.traces.clone(),
-            responses: self.responses.clone(),
-            previews: self.sent_requests.clone(),
-            curls: self.sent_curls.clone(),
-        }
+        self.to_stored(selected_environment)
     }
 
     pub fn save(&mut self, selected_environment: usize) {
@@ -290,7 +483,7 @@ impl ApiWorkspace {
     }
 
     pub fn rename_collection(&mut self, index: usize, name: &str) -> Result<(), String> {
-        RequestGroups::rename_collection(index, name, &mut self.collections, &mut self.requests)?;
+        RequestGroups::rename_collection(index, name, &mut self.collections, &mut self.entries)?;
         self.storage_dirty = true;
         Ok(())
     }
@@ -319,7 +512,7 @@ impl ApiWorkspace {
         self.collections
             .get_mut(collection)
             .ok_or("集合不存在")?
-            .rename(path, name, &mut self.requests)?;
+            .rename(path, name, &mut self.entries)?;
         self.storage_dirty = true;
         Ok(())
     }
@@ -329,7 +522,7 @@ impl ApiWorkspace {
         if path.is_empty() || !groups.contains(path) {
             return Err("目录不存在；删除集合请使用 collection_delete".into());
         }
-        groups.remove(path, &mut self.requests);
+        groups.remove(path, &mut self.entries);
         self.storage_dirty = true;
         Ok(())
     }
@@ -350,7 +543,7 @@ impl ApiWorkspace {
                 }
             })
             .transpose()?;
-        let request = self.requests.get_mut(index).ok_or("请求不存在")?;
+        let request = self.request_mut(index).ok_or("请求不存在")?;
         if let Some(title) = title {
             request.name = title;
         }
@@ -362,12 +555,21 @@ impl ApiWorkspace {
     }
 
     pub fn request_summary(&self, index: usize) -> Result<Value, String> {
-        let request = self.requests.get(index).ok_or("请求不存在")?;
+        let request = self.request(index).ok_or("请求不存在")?;
         let record = |record: &crate::model::Record| json!({"id":record.id,"tag":record.tag,"source":record.source,"label":record.label,"time":record.time,"detail":record.detail,"environment_name":record.environment_name,"elapsed_ms":record.elapsed_ms,"hash":crate::request_fingerprint::Fingerprint::new(&record.draft).hash});
         Ok(
             json!({"id":request.id,"name":request.name,"collection":request.collection,"path":request.group,"draft":request.draft,
             "versions":request.versions.iter().map(record).collect::<Vec<_>>(),"history":request.history.iter().map(record).collect::<Vec<_>>()}),
         )
+    }
+}
+
+fn fresh_request_id(entries: &IndexMap<String, RequestRecord>) -> String {
+    loop {
+        let candidate = crate::model::new_id();
+        if !entries.contains_key(&candidate) {
+            return candidate;
+        }
     }
 }
 
@@ -453,8 +655,9 @@ pub(crate) fn patch_draft(base: &Draft, patch: &Value) -> Result<Draft, String> 
 impl ApiWorkspace {
     pub fn log_secrets(&self) -> Vec<String> {
         let mut values = self
-            .environment_inputs
+            .environments
             .iter()
+            .map(|entry| &entry.variables)
             .chain(
                 self.collections
                     .iter()
@@ -467,7 +670,7 @@ impl ApiWorkspace {
                     .map(|v| v.value.clone())
             })
             .collect::<Vec<_>>();
-        for request in &self.requests {
+        for request in self.requests_iter() {
             values.push(request.draft.token.clone());
             values.extend(
                 request
@@ -537,21 +740,7 @@ mod tests {
     fn workspace(path: &std::path::Path) -> ApiWorkspace {
         let mut storage = storage::Store::open(path).unwrap();
         let data = storage.load().unwrap();
-        ApiWorkspace {
-            storage,
-            storage_error: None,
-            storage_dirty: false,
-            requests: data.requests,
-            collections: data.collections,
-            environment_names: data.environments,
-            environment_inputs: data.variables,
-            proxies: data.proxies,
-            responses: data.responses,
-            traces: data.traces,
-            sent_requests: data.previews,
-            sent_curls: data.curls,
-            update_source: data.update_source,
-        }
+        ApiWorkspace::from_stored(storage, data, None, false)
     }
 
     #[test]
@@ -577,7 +766,7 @@ mod tests {
                 .environments
                 .contains_key("Production")
         );
-        assert_eq!(api.environment_names.len(), api.environment_inputs.len());
+        assert_eq!(api.environments.len(), 1);
         api.create_directory(collection, "", "v1").unwrap();
         let draft = patch_draft(
             &Draft::default(),
@@ -593,28 +782,98 @@ mod tests {
                 crate::model::VersionSource::Mcp,
             )
             .unwrap();
-        let id = api.requests[request].id.clone();
+        let id = api.request(request).unwrap().id.clone();
+        assert_eq!(api.index_of_id(&id), Some(request));
+        assert!(api.record_by_id(&id).is_some());
         api.rename_collection(collection, "Renamed").unwrap();
         api.rename_directory(collection, "v1", "v2").unwrap();
-        assert_eq!(api.requests[request].collection, "Renamed");
-        assert_eq!(api.requests[request].group, "v2");
+        assert_eq!(api.request(request).unwrap().collection, "Renamed");
+        assert_eq!(api.request(request).unwrap().group, "v2");
         assert!(api.patch_request(request, Some("  ".into()), None).is_err());
-        assert_eq!(api.requests[request].name, "Create user");
+        assert_eq!(api.request(request).unwrap().name, "Create user");
         api.patch_request(request, Some("Updated".into()), None)
             .unwrap();
         api.delete_directory(collection, "v2").unwrap();
-        assert_eq!(api.requests[request].group, "");
+        assert_eq!(api.request(request).unwrap().group, "");
         assert_eq!(api.request_summary(request).unwrap()["id"], id);
         api.save(0);
         assert!(api.storage_error.is_none());
         assert!(!api.storage_dirty);
         drop(api);
         let api = workspace(&path);
-        assert_eq!(api.requests[0].id, id);
-        assert_eq!(api.requests[0].name, "Updated");
+        assert_eq!(api.request(0).unwrap().id, id);
+        assert_eq!(api.request(0).unwrap().name, "Updated");
         assert_eq!(
-            api.requests[0].versions[0].source,
+            api.request(0).unwrap().versions[0].source,
             crate::model::VersionSource::Mcp
+        );
+    }
+
+    #[test]
+    fn delete_request_preserves_indexmap_order_and_response_pairing() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut api = workspace(&directory.path().join("workspace.sqlite3"));
+        let collection = api.create_collection("Core").unwrap();
+        let first = api
+            .create_request(
+                collection,
+                "",
+                "First",
+                Draft::default(),
+                crate::model::VersionSource::Manual,
+            )
+            .unwrap();
+        let second = api
+            .create_request(
+                collection,
+                "",
+                "Second",
+                Draft::default(),
+                crate::model::VersionSource::Manual,
+            )
+            .unwrap();
+        let third = api
+            .create_request(
+                collection,
+                "",
+                "Third",
+                Draft::default(),
+                crate::model::VersionSource::Manual,
+            )
+            .unwrap();
+        api.record_mut(third).unwrap().sent_curl = Some("curl https://third".into());
+        api.record_mut(third).unwrap().traces.push(TraceEntry {
+            elapsed_ms: 12,
+            message: "third trace".into(),
+        });
+        let third_id = api.request(third).unwrap().id.clone();
+
+        let removed = api.delete_request(second).unwrap();
+        assert_eq!(removed.name, "Second");
+        assert!(api.record_by_id(&removed.id).is_none());
+        assert_eq!(api.len(), 2);
+        assert_eq!(api.request(first).unwrap().name, "First");
+        assert_eq!(api.index_of_id(&third_id), Some(1));
+        let third_record = api.record(1).unwrap();
+        assert_eq!(third_record.request.name, "Third");
+        assert_eq!(
+            third_record.sent_curl.as_deref(),
+            Some("curl https://third")
+        );
+        assert_eq!(third_record.traces.len(), 1);
+
+        let stored = api.to_stored(0);
+        assert_eq!(stored.requests.len(), 2);
+        assert_eq!(stored.curls[1].as_deref(), Some("curl https://third"));
+        let roundtrip = ApiWorkspace::from_stored(api.storage, stored, None, false);
+        assert_eq!(roundtrip.index_of_id(&third_id), Some(1));
+        assert_eq!(
+            roundtrip
+                .record_by_id(&third_id)
+                .unwrap()
+                .sent_curl
+                .as_deref(),
+            Some("curl https://third")
         );
     }
 

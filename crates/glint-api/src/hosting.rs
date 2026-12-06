@@ -39,8 +39,8 @@ mod tests {
             assert!(request.to_string().contains("https://example.test/new"));
             assert!(call("glint_collection_create", serde_json::json!({"name":42})).is_err());
             assert!(call("glint_missing_tool", serde_json::json!({})).is_err());
-            assert_eq!(host.workspace.requests[0].id, id);
-            assert_eq!(host.workspace.requests[0].name, "Updated by Agent");
+            assert_eq!(host.workspace.entries[0].request.id, id);
+            assert_eq!(host.workspace.entries[0].request.name, "Updated by Agent");
             assert!(host.execute_host_tool("expired".into(), "glint_collection_create".into(), serde_json::json!({"name":"Must not exist"}), Instant::now() - std::time::Duration::from_secs(1), cx).is_err());
             assert!(!host.workspace.collections.iter().any(|c| c.collection == "Must not exist"));
             let history = host.workspace.storage.mcp_call_page("Glint Workbench Agent", None, None, 100).unwrap();
@@ -93,7 +93,7 @@ mod tests {
             host.read_with(window, |host, _| {
                 assert_eq!(host.page(), page);
                 assert_eq!(host.endpoint.entity_id(), endpoint);
-                assert_eq!(host.workspace.requests.len(), 1);
+                assert_eq!(host.workspace.len(), 1);
             });
             assert_eq!(
                 window.debug_bounds("global-environment-selector").is_some(),
@@ -173,7 +173,7 @@ impl Workbench {
     }
 
     pub fn set_host_plugin_detail(&mut self, open: bool, cx: &mut Context<Self>) {
-        self.host_plugin_detail = open;
+        self.plugins.host_detail = open;
         cx.notify();
     }
 
@@ -207,11 +207,12 @@ impl Workbench {
         self.directory_settings = None;
         match page {
             Page::Environments => {
-                self.editing_environment = self.selected_environment(cx);
-                self.revealed_variables.clear();
-                self.variable_delete = None;
-                self.variable_error = None;
-                self.variable_search
+                self.variables.editing_environment = self.selected_environment(cx);
+                self.variables.revealed.clear();
+                self.variables.delete = None;
+                self.variables.error = None;
+                self.variables
+                    .search
                     .update(cx, |entry, cx| entry.set_value("", cx));
             }
             Page::Plugins => self.open_plugin_manager(cx),
@@ -311,10 +312,12 @@ mod channel_import_tests {
         });
         host.update(cx, |host, cx| {
             assert!(host.wps_channel_credentials(cx).is_err());
-            host.workspace.environment_inputs[0]
+            host.workspace.environments[0]
+                .variables
                 .save(None, "channel_ak", "fixture-ak", false)
                 .unwrap();
-            host.workspace.environment_inputs[0]
+            host.workspace.environments[0]
+                .variables
                 .save(None, "channel_sk", "fixture-sk", true)
                 .unwrap();
             host.execute_host_tool("collection".into(),"glint_collection_create".into(),serde_json::json!({"name":"WPS"}),std::time::Instant::now()+std::time::Duration::from_secs(30),cx).unwrap();
@@ -327,7 +330,7 @@ mod channel_import_tests {
             action
                 .environment_bindings
                 .insert("wps_app_key".into(), "channel_sk".into());
-            host.workspace.requests[host.active].draft.plugins = vec![action];
+            host.workspace.entries[host.active].request.draft.plugins = vec![action];
             assert_eq!(
                 host.wps_channel_credentials(cx).unwrap(),
                 ("fixture-ak".into(), "fixture-sk".into())

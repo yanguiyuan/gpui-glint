@@ -55,7 +55,8 @@ impl AgentWorkspace {
         }
         for session in &mut self.history.sessions {
             if session.partner_id == Some(id) {
-                self.recall_runner
+                self.memory_runtime
+                    .recall_runner
                     .update(cx, |runner, _| runner.cancel(session.id));
                 session.partner_id = None;
                 session.partner_goal = None;
@@ -71,7 +72,7 @@ impl AgentWorkspace {
                 self.select_partner(p, cx);
             }
         }
-        if let Ok(mut store) = self.schedules.lock() {
+        if let Ok(mut store) = self.schedule.schedules.lock() {
             let _ = store.refresh();
         }
         self.partners_ui.notice = Some("伙伴已删除，历史会话已保留。".into());

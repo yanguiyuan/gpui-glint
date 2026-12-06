@@ -8,7 +8,8 @@ use serde_json::{Value, json};
 
 impl Workbench {
     fn approved_agent_tools(&self) -> impl Iterator<Item = (&Plugin, &Contribution, String)> {
-        self.plugin_catalog
+        self.plugins
+            .catalog
             .iter()
             .filter(|plugin| self.plugin_enabled(plugin))
             .filter(|plugin| {
@@ -26,7 +27,7 @@ impl Workbench {
                     .iter()
                     .filter_map(move |contribution| {
                         (contribution.kind == AGENT_TOOL
-                            && self.approved_agent_plugins.contains(&fingerprint))
+                            && self.plugins.approved_agent.contains(&fingerprint))
                         .then(|| {
                             (
                                 plugin,
@@ -84,9 +85,9 @@ impl Workbench {
             .storage
             .set_agent_plugin_approved(&fingerprint, approved)?;
         if approved {
-            self.approved_agent_plugins.insert(fingerprint);
+            self.plugins.approved_agent.insert(fingerprint);
         } else {
-            self.approved_agent_plugins.remove(&fingerprint);
+            self.plugins.approved_agent.remove(&fingerprint);
         }
         cx.notify();
         Ok(())
@@ -120,7 +121,7 @@ mod tests {
             Workbench::with_store(store, cx)
         });
         host.update(cx, |host, cx| {
-            host.plugin_catalog = vec![plugin.clone()];
+            host.plugins.catalog = vec![plugin.clone()];
             assert!(host.agent_plugin_tool_catalog().is_empty());
             host.set_agent_tool_approval(fingerprint.clone(), true, cx)
                 .unwrap();
@@ -146,10 +147,10 @@ mod tests {
                 json!({"echo": "hello"})
             );
 
-            host.plugin_catalog[0].source.push_str("\n// changed");
+            host.plugins.catalog[0].source.push_str("\n// changed");
             assert!(host.agent_plugin_tool_catalog().is_empty());
             assert!(host.prepare_agent_plugin_tool(name, json!({})).is_err());
-            host.plugin_catalog[0] = plugin;
+            host.plugins.catalog[0] = plugin;
             host.set_agent_tool_approval(fingerprint, false, cx)
                 .unwrap();
             assert!(host.agent_plugin_tool_catalog().is_empty());

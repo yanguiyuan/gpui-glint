@@ -638,7 +638,7 @@ impl GroupList {
                                 .gap_2()
                                 .cursor_pointer()
                                 .text_color(rgb(if *menu_icon == Icon::Trash {
-                                    self.theme.color(0xd9342b)
+                                    self.theme.tokens().danger
                                 } else {
                                     p.text
                                 }))

@@ -36,10 +36,10 @@ impl ChangeStatus {
 
     fn color(self, theme: ThemePreset) -> u32 {
         match self {
-            Self::Added => theme.color(0x24864c),
-            Self::Deleted | Self::Conflict => theme.color(0xd9342b),
-            Self::Renamed => theme.color(0x087bfa),
-            Self::Modified => theme.color(0xb37716),
+            Self::Added => theme.tokens().success,
+            Self::Deleted | Self::Conflict => theme.tokens().danger,
+            Self::Renamed => theme.tokens().accent,
+            Self::Modified => theme.tokens().warning,
             Self::Untracked => theme.palette().text_muted,
         }
     }
@@ -602,8 +602,8 @@ impl ChangeNavigation {
             );
         }
         for (count, sign, tint) in [
-            (additions, "+", self.theme.color(0x24864c)),
-            (deletions, "−", self.theme.color(0xd9342b)),
+            (additions, "+", self.theme.tokens().success),
+            (deletions, "−", self.theme.tokens().danger),
         ] {
             if let Some(count) = count {
                 row = row.child(
@@ -956,10 +956,10 @@ impl Render for ChangeNavigation {
                             .p_2()
                             .rounded(px(8.))
                             .border_1()
-                            .border_color(rgb(self.theme.color(0xffdeda)))
-                            .bg(rgb(self.theme.color(0xffe9e7)))
+                            .border_color(rgb(self.theme.tokens().danger_tint_hover))
+                            .bg(rgb(self.theme.tokens().danger_tint))
                             .text_size(px(11.5))
-                            .text_color(rgb(self.theme.color(0xd9342b)))
+                            .text_color(rgb(self.theme.tokens().danger))
                             .child(error.clone())
                     }))
                     .when(self.loading && count == 0, |body| {

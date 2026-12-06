@@ -49,12 +49,11 @@ impl Workbench {
                     } else if self.page == crate::Page::Environments {
                         format!(
                             "环境管理 / {}",
-                            self.environment_name(self.editing_environment)
+                            self.environment_name(self.variables.editing_environment)
                         )
                     } else {
                         self.workspace
-                            .requests
-                            .get(self.active)
+                            .request(self.active)
                             .map(|request| {
                                 if request.group.is_empty() {
                                     request.collection.clone()
@@ -111,7 +110,7 @@ impl Workbench {
                         .child(self.environment.clone()),
                 )
             })
-            .when(!self.host_background_tasks, |bar| {
+            .when(!self.background_tasks.host, |bar| {
                 bar.child(self.background_tasks_menu(cx))
             })
             .when(request_controls, |bar| {
@@ -158,11 +157,12 @@ impl Workbench {
                     .render()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.page = crate::Page::Environments;
-                        this.editing_environment = this.selected_environment(cx);
-                        this.revealed_variables.clear();
-                        this.variable_delete = None;
-                        this.variable_error = None;
-                        this.variable_search
+                        this.variables.editing_environment = this.selected_environment(cx);
+                        this.variables.revealed.clear();
+                        this.variables.delete = None;
+                        this.variables.error = None;
+                        this.variables
+                            .search
                             .update(cx, |entry, cx| entry.set_value("", cx));
                         this.show_collection_menu = false;
                         cx.notify();
@@ -178,7 +178,7 @@ impl Workbench {
                     .debug_selector(|| "open-proxy-manager".into())
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.page = crate::Page::Proxies;
-                        this.variable_error = None;
+                        this.variables.error = None;
                         cx.notify();
                     })),
             )
@@ -245,7 +245,7 @@ impl Workbench {
                 .p_5()
                 .child("请求已删除、工作区已切换或主窗口已关闭。此窗口已停止编辑和执行。");
         }
-        if self.workspace.requests.is_empty() {
+        if self.workspace.is_empty() {
             return div()
                 .size_full()
                 .flex()
@@ -274,7 +274,7 @@ impl Workbench {
         let context_owner = select_owner.clone();
         let add_owner = select_owner.clone();
         let tabs = ClosableTabs::new(self.tabs.iter().map(|&i| {
-            let r = &self.workspace.requests[i];
+            let r = &self.workspace.entries[i].request;
             let method = if i == self.active {
                 &draft.method
             } else {
@@ -368,7 +368,7 @@ impl Workbench {
                             .child(self.endpoint.clone()),
                     )
                     .child(
-                        Button::new(if self.ws_commands.is_some() {
+                        Button::new(if self.ws.commands.is_some() {
                             "断开"
                         } else if self.sending.is_some() {
                             "取消  ×"
@@ -377,7 +377,7 @@ impl Workbench {
                         } else {
                             "发送  ↗"
                         })
-                        .when(self.ws_commands.is_some(), |button| {
+                        .when(self.ws.commands.is_some(), |button| {
                             button.kind(ButtonKind::Danger)
                         })
                         .theme(self.theme)
@@ -617,12 +617,12 @@ impl Render for Workbench {
             window.focus(&self.group_name.read(cx).focus_handle(cx), cx);
         }
         self.group_dialog_open = self.group_edit.is_some();
-        if self.curl_import_needs_focus && self.show_curl_import {
-            window.focus(&self.curl_input.read(cx).focus_handle(cx), cx);
-            self.curl_import_needs_focus = false;
+        if self.curl.import_needs_focus && self.curl.show_import {
+            window.focus(&self.curl.input.read(cx).focus_handle(cx), cx);
+            self.curl.import_needs_focus = false;
         }
-        if !self.show_registry_dialog
-            && [&self.registry_name, &self.registry_url, &self.registry_key]
+        if !self.registry.show_dialog
+            && [&self.registry.name, &self.registry.url, &self.registry.key]
                 .iter()
                 .any(|e| e.read(cx).focus_handle(cx).is_focused(window))
         {
@@ -638,9 +638,9 @@ impl Render for Workbench {
                 && self.page != crate::Page::Environments
                 && self.page != crate::Page::Plugins
                 && self.page != crate::Page::Mcp
-                && !self.show_curl_import
-                && !self.show_workspaces
-                && self.workspace_transfer.is_none()
+                && !self.curl.show_import
+                && !self.workspaces.show
+                && self.workspaces.transfer.is_none()
                 && self.group_edit.is_none()
                 && self.duplicate_version.is_none()
                 && self.directory_settings.is_none()
@@ -815,8 +815,8 @@ impl Render for Workbench {
                 if this.request_binding.is_some() {
                     cx.stop_propagation();
                 }
-                if this.show_workspaces
-                    || this.workspace_transfer.is_some()
+                if this.workspaces.show
+                    || this.workspaces.transfer.is_some()
                     || this.group_edit.is_some()
                     || this.duplicate_version.is_some()
                 {
@@ -827,7 +827,7 @@ impl Render for Workbench {
                     && this.page != crate::Page::Environments
                     && this.directory_settings.is_none()
                 {
-                    if this.ws_connected {
+                    if this.ws.connected {
                         this.send_websocket_message(cx);
                     } else {
                         this.send(cx);
@@ -842,8 +842,8 @@ impl Render for Workbench {
                 if this.request_binding.is_some() {
                     cx.stop_propagation();
                 }
-                if this.show_workspaces
-                    || this.workspace_transfer.is_some()
+                if this.workspaces.show
+                    || this.workspaces.transfer.is_some()
                     || this.group_edit.is_some()
                     || this.duplicate_version.is_some()
                 {
@@ -868,8 +868,8 @@ impl Render for Workbench {
                     cx.stop_propagation();
                 }
                 if this.group_edit.is_none()
-                    && !this.show_workspaces
-                    && this.workspace_transfer.is_none()
+                    && !this.workspaces.show
+                    && this.workspaces.transfer.is_none()
                     && this.page != crate::Page::Mcp
                     && this.page != crate::Page::Plugins
                     && this.page != crate::Page::Environments
@@ -898,35 +898,36 @@ impl Render for Workbench {
                     cx.stop_propagation();
                 }
                 if this.group_edit.is_none()
-                    && !this.show_workspaces
-                    && this.workspace_transfer.is_none()
-                    && !this.show_registry_dialog
-                    && !this.show_curl_import
+                    && !this.workspaces.show
+                    && this.workspaces.transfer.is_none()
+                    && !this.registry.show_dialog
+                    && !this.curl.show_import
                 {
                     this.open_commands(w, cx);
                 }
             }))
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-                if this.workspace_transfer.is_some() {
-                    if event.keystroke.key == "escape" && this.workspace_transfer_task.is_none() {
-                        this.workspace_transfer = None;
+                if this.workspaces.transfer.is_some() {
+                    if event.keystroke.key == "escape" && this.workspaces.transfer_task.is_none() {
+                        this.workspaces.transfer = None;
                         window.focus(&this.focus, cx);
                         cx.notify();
                         cx.stop_propagation();
                     }
                     return;
                 }
-                if this.show_workspaces {
+                if this.workspaces.show {
                     match event.keystroke.key.as_str() {
                         "escape" => {
-                            this.show_workspaces = false;
+                            this.workspaces.show = false;
                             window.focus(&this.focus, cx);
                             cx.notify();
                             cx.stop_propagation();
                         }
                         "enter"
                             if this
-                                .workspace_name_input
+                                .workspaces
+                                .name_input
                                 .read(cx)
                                 .focus_handle(cx)
                                 .is_focused(window) =>
@@ -938,18 +939,18 @@ impl Render for Workbench {
                     }
                     return;
                 }
-                if this.show_curl_import {
+                if this.curl.show_import {
                     if event.keystroke.key == "escape" {
-                        this.show_curl_import = false;
+                        this.curl.show_import = false;
                         window.focus(&this.focus, cx);
                         cx.stop_propagation();
                         cx.notify();
                     }
                     return;
                 }
-                if this.show_registry_dialog {
+                if this.registry.show_dialog {
                     if event.keystroke.key == "tab" {
-                        let fields = [&this.registry_name, &this.registry_url, &this.registry_key];
+                        let fields = [&this.registry.name, &this.registry.url, &this.registry.key];
                         let current = fields
                             .iter()
                             .position(|e| e.read(cx).focus_handle(cx).is_focused(window))
@@ -963,8 +964,8 @@ impl Render for Workbench {
                         cx.stop_propagation();
                     }
                     if event.keystroke.key == "escape" {
-                        if !this.registry_adding_source {
-                            this.show_registry_dialog = false;
+                        if !this.registry.adding_source {
+                            this.registry.show_dialog = false;
                             window.focus(&this.focus, cx);
                             cx.notify();
                         }
@@ -1003,8 +1004,8 @@ impl Render for Workbench {
                     cx.notify();
                     return;
                 }
-                if event.keystroke.key == "escape" && this.show_update_details {
-                    this.show_update_details = false;
+                if event.keystroke.key == "escape" && this.update.show_details {
+                    this.update.show_details = false;
                     cx.stop_propagation();
                     cx.notify();
                     return;

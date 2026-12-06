@@ -303,8 +303,8 @@ impl BackgroundTasksMenu {
                                 .text_size(px(10.))
                                 .text_color(rgb(match task.state {
                                     BackgroundTaskState::Running => p.accent,
-                                    BackgroundTaskState::Completed => self.theme.color(0x25845b),
-                                    BackgroundTaskState::Failed => self.theme.color(0xd9342b),
+                                    BackgroundTaskState::Completed => self.theme.tokens().success,
+                                    BackgroundTaskState::Failed => self.theme.tokens().danger,
                                     _ => p.text_muted,
                                 }))
                                 .child(task.state.label()),

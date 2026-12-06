@@ -1,4 +1,6 @@
-use gpui::{HighlightStyle, Hsla, rgba};
+#[cfg(any(feature = "markdown", test))]
+use gpui::HighlightStyle;
+use gpui::{Hsla, rgba};
 use std::ops::Range;
 
 /// Match without case sensitivity while retaining byte ranges in the original UTF-8 text.
@@ -35,6 +37,7 @@ pub fn color(dark: bool) -> Hsla {
 }
 
 /// Split existing style runs so search decoration preserves Markdown formatting.
+#[cfg(any(feature = "markdown", test))]
 pub fn apply_styles(
     text: &str,
     styles: Vec<(Range<usize>, HighlightStyle)>,

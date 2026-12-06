@@ -131,6 +131,8 @@ fn task_rows(height: f32, title_count: usize, total: usize) -> (usize, usize) {
 impl Render for Calendar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
         let p = self.theme.palette();
+        let locale = crate::desktop::locale(cx);
+        let labels = locale.labels();
         let today = Local::now().date_naive();
         let mut calendar = div()
             .w_full()
@@ -152,11 +154,9 @@ impl Render for Calendar {
                         div()
                             .flex_1()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(format!(
-                                "{} 年 {} 月",
-                                self.month.year(),
-                                self.month.month()
-                            )),
+                            .child(
+                                locale.calendar_month_year(self.month.year(), self.month.month()),
+                            ),
                     )
                     .child(
                         div()
@@ -164,7 +164,7 @@ impl Render for Calendar {
                             .px_2()
                             .py_1()
                             .cursor_pointer()
-                            .child("今天")
+                            .child(labels.calendar_today)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.set_selected(today, cx);
                                 cx.emit(CalendarEvent::DateSelected(today));
@@ -188,7 +188,7 @@ impl Render for Calendar {
                     ),
             );
         let mut weekdays = div().flex().border_b_1().border_color(rgb(p.border));
-        for label in ["一", "二", "三", "四", "五", "六", "日"] {
+        for label in labels.calendar_weekdays {
             weekdays = weekdays.child(
                 div()
                     .flex_1()
@@ -318,11 +318,12 @@ impl Render for Calendar {
                                                 .line_height(px(14.))
                                                 .w_full()
                                                 .text_ellipsis()
-                                                .child(if visible == 0 {
-                                                    format!("{remaining} 项任务")
-                                                } else {
-                                                    format!("另 {remaining} 项任务")
-                                                }),
+                                                .child(
+                                                    locale.calendar_more_tasks(
+                                                        remaining,
+                                                        visible > 0,
+                                                    ),
+                                                ),
                                         )
                                     }),
                             )

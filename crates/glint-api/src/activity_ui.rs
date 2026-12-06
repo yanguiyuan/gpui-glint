@@ -5,7 +5,7 @@ use super::*;
 impl Workbench {
     pub(super) fn activity_panel(&self, cx: &mut Context<Self>) -> gpui::Div {
         let p = self.theme.palette();
-        let Some(request) = self.workspace.requests.get(self.active) else {
+        let Some(request) = self.workspace.request(self.active) else {
             return div();
         };
         let records = if self.activity == 0 {
@@ -174,18 +174,16 @@ impl Workbench {
                             this.selected_history = Some((this.active, i));
                             this.load(&record.draft, cx);
                             let exchange = record.exchange.as_ref();
-                            this.workspace.sent_curls[this.active] =
-                                exchange.and_then(|e| e.curl.clone());
                             this.response_data = exchange.and_then(|e| e.response.clone());
                             this.response_json =
                                 this.response_data.as_ref().and_then(|r| r.json.clone());
                             this.status = this.response_data.as_ref().map(|r| r.status);
                             this.error = exchange.and_then(|e| e.error.clone());
-                            this.workspace.sent_requests[this.active] =
-                                exchange.and_then(|e| e.preview.clone());
-                            this.workspace.traces[this.active] =
-                                exchange.map(|e| e.traces.clone()).unwrap_or_default();
-                            this.workspace.responses[this.active] = this.response_data.clone();
+                            let entry = &mut this.workspace.entries[this.active];
+                            entry.sent_curl = exchange.and_then(|e| e.curl.clone());
+                            entry.sent_request = exchange.and_then(|e| e.preview.clone());
+                            entry.traces = exchange.map(|e| e.traces.clone()).unwrap_or_default();
+                            entry.response = this.response_data.clone();
                             this.sync_request_preview(cx);
                             this.update_response(cx);
                             if record.draft.method == "WS" {

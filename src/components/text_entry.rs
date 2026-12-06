@@ -766,7 +766,7 @@ impl Element for TextEntryElement {
             len: display_text.len(),
             font: style.font(),
             color: if placeholder {
-                gpui::rgb_to_hsla(rgb(theme.color(0x92979a)))
+                gpui::rgb_to_hsla(rgb(theme.tokens().text_muted))
             } else {
                 style.color
             },
@@ -877,7 +877,7 @@ impl Element for TextEntryElement {
                         ),
                         size(px(1.5), bounds.bottom() - bounds.top()),
                     ),
-                    rgb(theme.color(0x087bfa)),
+                    rgb(theme.tokens().accent),
                 )
             });
             (None, cursor)
@@ -898,9 +898,9 @@ impl Element for TextEntryElement {
                         ),
                     ),
                     if focused {
-                        rgb(theme.color(0x007aff))
+                        rgb(theme.tokens().accent)
                     } else {
-                        rgb(theme.color(0xe1e5e9))
+                        rgb(theme.tokens().border_subtle)
                     },
                 )),
                 None,
@@ -1084,7 +1084,7 @@ impl Render for TextEntry {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .line_height(px(self.font_size * 1.5))
             .text_size(px(self.font_size))
-            .text_color(rgb(theme.color(0x292d32)));
+            .text_color(rgb(theme.tokens().text));
         if self.fit_content && !self.masked {
             let style = window.text_style();
             let line = window.text_system().shape_line(

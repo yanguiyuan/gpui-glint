@@ -1,5 +1,5 @@
 //! Platform appearance preferences shared by Glint hosts and components.
-use crate::theme::ThemePreset;
+use crate::{locale::GlintLocale, theme::ThemePreset};
 use gpui::{App, Global};
 
 struct ReduceTransparency(bool);
@@ -7,6 +7,9 @@ impl Global for ReduceTransparency {}
 
 struct ActiveTheme(ThemePreset);
 impl Global for ActiveTheme {}
+
+struct ActiveLocale(GlintLocale);
+impl Global for ActiveLocale {}
 
 /// Returns the application-wide active theme preset shared across hosted workspaces.
 pub fn active_theme(cx: &App) -> ThemePreset {
@@ -18,6 +21,20 @@ pub fn active_theme(cx: &App) -> ThemePreset {
 pub fn set_active_theme(cx: &mut App, theme: ThemePreset) {
     if active_theme(cx) != theme || cx.try_global::<ActiveTheme>().is_none() {
         cx.set_global(ActiveTheme(theme));
+    }
+}
+
+/// Returns the application-wide UI locale shared across hosted workspaces and components.
+pub fn locale(cx: &App) -> GlintLocale {
+    cx.try_global::<ActiveLocale>()
+        .map_or_else(GlintLocale::default, |active| active.0)
+}
+
+/// Updates the application-wide UI locale when changed.
+pub fn set_locale(cx: &mut App, locale_value: GlintLocale) {
+    if locale(cx) != locale_value || cx.try_global::<ActiveLocale>().is_none() {
+        cx.set_global(ActiveLocale(locale_value));
+        cx.refresh_windows();
     }
 }
 

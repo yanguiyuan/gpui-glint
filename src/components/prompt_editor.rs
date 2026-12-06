@@ -1200,11 +1200,11 @@ impl Element for PromptEditorElement {
         let focused = input.focus_handle.is_focused(window);
         let style = window.text_style();
         let base_color = style.color;
-        let placeholder_color = rgb(theme.color(0x92979a));
+        let placeholder_color = rgb(theme.tokens().text_muted);
         let selection_color = if focused {
-            rgb(theme.color(0x007aff))
+            rgb(theme.tokens().accent)
         } else {
-            rgb(theme.color(0xe1e5e9))
+            rgb(theme.tokens().border_subtle)
         };
 
         let mut lines = Vec::new();
@@ -1255,14 +1255,14 @@ impl Element for PromptEditorElement {
                         point(bounds.left(), bounds.top()),
                         size(px(1.5), line_height),
                     ),
-                    rgb(theme.color(0x087bfa)),
+                    rgb(theme.tokens().accent),
                 )
             })
         } else {
             let selected = input.selected_range.clone();
             let marked = input.marked_range.clone();
             let mut mentions =
-                mention_ranges(&input.content, &input.highlights, theme.color(0x007aff));
+                mention_ranges(&input.content, &input.highlights, theme.tokens().accent);
             for (range, _, color) in &references {
                 mentions.retain(|(old, _)| old.end <= range.start || old.start >= range.end);
                 mentions.push((range.clone(), *color));
@@ -1503,7 +1503,7 @@ impl Element for PromptEditorElement {
                         point(bounds.left() + caret.x, bounds.top() + caret.y),
                         size(px(1.5), line_height),
                     ),
-                    rgb(theme.color(0x087bfa)),
+                    rgb(theme.tokens().accent),
                 ))
             } else {
                 None
@@ -1643,7 +1643,7 @@ impl Render for PromptEditor {
             }))
             .line_height(px(self.font_size * 1.5))
             .text_size(px(self.font_size))
-            .text_color(rgb(theme.color(0x292d32)))
+            .text_color(rgb(theme.tokens().text))
             .child(PromptEditorElement { input: cx.entity() })
             .when_some(popup, |root, (reference, bounds)| {
                 root.child(

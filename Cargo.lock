@@ -3391,6 +3391,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "indexmap",
  "keyring",
  "rand 0.9.5",
  "rcgen",

@@ -147,17 +147,23 @@ mod auth_profile_tests {
                 },
             );
             host.workspace.collections.push(groups);
-            host.workspace.environment_inputs[0]
+            host.workspace.environments[0]
+                .variables
                 .save(None, "app_id", "global-app", false)
                 .unwrap();
-            host.workspace.environment_inputs[0]
+            host.workspace.environments[0]
+                .variables
                 .save(None, "scope", "global-scope", false)
                 .unwrap();
-            host.workspace.environment_names.push("Dev".into());
             let mut dev = EnvironmentVariables::default();
             dev.save(None, "app_id", "dev-global-app", false).unwrap();
             dev.save(None, "scope", "dev-scope", false).unwrap();
-            host.workspace.environment_inputs.push(dev);
+            host.workspace
+                .environments
+                .push(crate::workspace_service::EnvironmentEntry {
+                    name: "Dev".into(),
+                    variables: dev,
+                });
             let mut local = EnvironmentVariables::default();
             local.save(None, "app_id", "collection-app", false).unwrap();
             host.workspace.collections[0]
@@ -288,15 +294,19 @@ impl Workbench {
     pub(super) fn oauth_secret_changed(&mut self, cx: &mut Context<Self>) {
         let secret = self.oauth.secret.read(cx).value().to_owned();
         if let Some(id) = self.snapshot(cx).auth_profile {
-            if let Some(request) = self.workspace.requests.get(self.active) {
+            if let Some((collection, group)) = self
+                .workspace
+                .request(self.active)
+                .map(|r| (r.collection.clone(), r.group.clone()))
+            {
                 if let Some(groups) = self
                     .workspace
                     .collections
                     .iter_mut()
-                    .find(|g| g.collection == request.collection)
+                    .find(|g| g.collection == collection)
                 {
                     let path = groups
-                        .auth_profiles(&request.group)
+                        .auth_profiles(&group)
                         .into_iter()
                         .find(|(_, p)| p.id == id)
                         .map(|(path, _)| path.to_owned());
@@ -325,7 +335,7 @@ impl Workbench {
             .update(cx, |field, cx| field.set_options(options, cx));
         let mode = self.oauth.inherited_mode;
         let mut options = Vec::new();
-        if let Some(request) = self.workspace.requests.get(self.active) {
+        if let Some(request) = self.workspace.request(self.active) {
             if let Some(groups) = self
                 .workspace
                 .collections
@@ -370,8 +380,7 @@ impl Workbench {
     fn change_auth_mode(&mut self, mode: usize, inherit: bool, cx: &mut Context<Self>) {
         let mode = if inherit && mode == 0 {
             self.workspace
-                .requests
-                .get(self.active)
+                .request(self.active)
                 .and_then(|r| {
                     let groups = self
                         .workspace
@@ -398,7 +407,7 @@ impl Workbench {
         let mut selected = ["none", "bearer", "oauth2"][mode].to_owned();
         if inherit {
             selected = "profile:".into();
-            if let Some(r) = self.workspace.requests.get(self.active) {
+            if let Some(r) = self.workspace.request(self.active) {
                 if let Some(g) = self
                     .workspace
                     .collections
@@ -433,7 +442,7 @@ impl Workbench {
             SelectOption::new("bearer", "Bearer（独立配置）"),
             SelectOption::new("oauth2", "OAuth 2.0（独立配置）"),
         ];
-        if let Some(request) = self.workspace.requests.get(self.active) {
+        if let Some(request) = self.workspace.request(self.active) {
             if let Some(groups) = self
                 .workspace
                 .collections
@@ -464,11 +473,7 @@ impl Workbench {
         if draft.auth_profile.is_none() {
             return Ok(());
         }
-        let request = self
-            .workspace
-            .requests
-            .get(self.active)
-            .ok_or("请求不存在")?;
+        let request = self.workspace.request(self.active).ok_or("请求不存在")?;
         self.workspace
             .collections
             .iter()
@@ -547,7 +552,7 @@ impl Workbench {
             cx.notify();
             return true;
         }
-        let request_id = self.workspace.requests[self.active].id.clone();
+        let request_id = self.workspace.entries[self.active].request.id.clone();
         let environment = self.selected_environment(cx);
         let proxy = self.effective_proxy(environment);
         self.notice = "检查 OAuth 授权及有效期…".into();
@@ -560,7 +565,7 @@ impl Workbench {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.sending = None;
-                if this.workspace.requests.get(this.active).map(|r| &r.id) != Some(&request_id)
+                if this.workspace.request(this.active).map(|r| &r.id) != Some(&request_id)
                     || this.selected_environment(cx) != environment
                     || this.snapshot(cx) != draft
                 {
@@ -1464,10 +1469,12 @@ mod tests {
         });
         host.update(window, |host, cx| {
             let environment = host.selected_environment(cx);
-            let id = host.workspace.environment_inputs[environment]
+            let id = host.workspace.environments[environment]
+                .variables
                 .save(None, "wps_app_id", "app-one", false)
                 .unwrap();
-            host.workspace.environment_inputs[environment]
+            host.workspace.environments[environment]
+                .variables
                 .save(None, "wps_app_secret", "secret-one", true)
                 .unwrap();
             host.oauth
@@ -1488,7 +1495,7 @@ mod tests {
             let draft = host.snapshot(cx);
             let request = PreparedRequest::new(
                 &draft,
-                &host.workspace.environment_inputs[environment].values(),
+                &host.workspace.environments[environment].variables.values(),
             )
             .unwrap();
             assert!(host.oauth_attach(request, &draft, cx).is_ok());
@@ -1499,14 +1506,15 @@ mod tests {
             host.oauth.pending_key = Some(key.clone());
             host.oauth_exchange_manual(cx); // No callback entered yet: retains this session.
             assert!(host.oauth.pending.is_some());
-            host.workspace.environment_inputs[environment]
+            host.workspace.environments[environment]
+                .variables
                 .save(Some(id), "wps_app_id", "app-two", false)
                 .unwrap();
             let changed = host.oauth_resolve(&host.oauth.snapshot(cx), cx).unwrap();
             assert_ne!(host.oauth_key(&changed, cx), key);
             let request = PreparedRequest::new(
                 &draft,
-                &host.workspace.environment_inputs[environment].values(),
+                &host.workspace.environments[environment].variables.values(),
             )
             .unwrap();
             assert!(host.oauth_attach(request, &draft, cx).is_err());
@@ -1520,7 +1528,9 @@ mod tests {
             host.oauth_authorize(cx);
             assert!(host.oauth.error.as_ref().unwrap().contains("Client Secret"));
             assert!(host.oauth.pending.is_none() && host.oauth.task.is_none());
-            host.workspace.environment_inputs[environment].remove(id);
+            host.workspace.environments[environment]
+                .variables
+                .remove(id);
             assert!(host.oauth_before_send(cx));
             assert!(host.oauth.error.as_ref().unwrap().contains("wps_app_id"));
             host.oauth_manage(false, cx);
@@ -1741,7 +1751,8 @@ mod preset_tests {
             assert!(config.client_id.is_empty());
             assert!(host.oauth.secret.read(cx).value().is_empty());
             assert!(!host.oauth.show_presets);
-            host.plugin_catalog
+            host.plugins
+                .catalog
                 .retain(|p| p.manifest.id != "com.wps.oauth");
             assert_eq!(host.snapshot(cx).oauth.as_ref(), Some(&config));
             cx.notify();

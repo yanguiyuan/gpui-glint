@@ -79,7 +79,7 @@ impl FormField {
     }
     pub fn render(self) -> AnyElement {
         let p = self.theme.palette();
-        let error_color = self.theme.color(0xd9342b);
+        let error_color = self.theme.tokens().danger;
         let invalid = self.error.is_some();
         let selector = self.id.clone();
         let label = div()
@@ -126,7 +126,7 @@ impl FormField {
                 .rounded(px(10.))
                 .bg(if self.focused {
                     rgb(if invalid {
-                        self.theme.color(0xffe9e7)
+                        self.theme.tokens().danger_tint
                     } else {
                         p.accent_tint
                     })
@@ -464,9 +464,9 @@ impl Form {
                     .px(px(10.))
                     .py(px(8.))
                     .rounded(px(7.))
-                    .bg(rgb(self.theme.color(0xffe9e7)))
+                    .bg(rgb(self.theme.tokens().danger_tint))
                     .text_size(px(11.))
-                    .text_color(rgb(self.theme.color(0xd9342b)))
+                    .text_color(rgb(self.theme.tokens().danger))
                     .child(div().flex_shrink_0().w(px(13.)).child("!"))
                     .child(div().flex_1().min_w_0().child(error)),
             );

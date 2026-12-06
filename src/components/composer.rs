@@ -1468,7 +1468,7 @@ impl Render for Composer {
                 }
             });
             let is_menu_open = self.open_chip.as_ref() == Some(&chip.id);
-            let tint = chip.tint.map(|t| theme.color(t));
+            let tint = chip.tint.map(|c| theme.tokens().resolve(c));
             let mut chip_element = div()
                 .id(SharedString::from(format!(
                     "glass-composer-chip-{}",
@@ -2565,7 +2565,10 @@ impl Composer {
             }
             for (index, entry) in entries.into_iter().enumerate() {
                 let selected = start_index + index == selected_index;
-                let entry_color = theme.color(entry.color.unwrap_or(p.accent));
+                let entry_color = entry
+                    .color
+                    .map(|c| theme.tokens().resolve(c))
+                    .unwrap_or(p.accent);
                 let description = entry
                     .description
                     .as_ref()

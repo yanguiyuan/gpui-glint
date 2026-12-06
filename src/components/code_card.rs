@@ -1,8 +1,10 @@
 mod source_syntax;
+#[cfg(feature = "markdown")]
 use super::rich_text::{Format, RichText, file_link_color};
 use super::text_completion::{CompletionKey, CompletionState, TextCompletion, completion_menu};
 use super::text_reference::{TextReference, TextReferenceResolver, reference_colors, references};
 use crate::theme::ThemePreset;
+#[cfg(any(feature = "markdown", test))]
 use gpui::AppContext;
 use gpui::prelude::FluentBuilder;
 use std::{
@@ -262,11 +264,16 @@ pub struct CodeCard {
     show_header: bool,
     inline_preview: Option<(usize, Option<u32>)>,
     prose: bool,
+    #[cfg(feature = "markdown")]
     rich: Option<RichText>,
+    #[cfg(feature = "markdown")]
     link_editor: Option<Entity<CodeCard>>,
     /// Project root used to expand relative link destinations in tooltips.
+    #[cfg(feature = "markdown")]
     link_root: Option<std::path::PathBuf>,
+    #[cfg(feature = "markdown")]
     link_fallback_roots: Vec<std::path::PathBuf>,
+    #[cfg(feature = "markdown")]
     link_tooltip_cache: std::cell::RefCell<std::collections::HashMap<String, String>>,
     wrap_width: Pixels,
     document_managed: bool,
@@ -430,6 +437,7 @@ impl CodeCard {
     }
     /// Hover labels for inline links: the destination expanded to an absolute
     /// path so the reader can see where a relative link points.
+    #[cfg(feature = "markdown")]
     fn link_tooltips(
         &self,
         rich: &super::rich_text::RichText,
@@ -535,7 +543,7 @@ impl CodeCard {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "markdown"))]
     pub(super) fn measured_widths(&self) -> (Pixels, Pixels, Pixels) {
         (
             self.scroll.bounds().size.width,
@@ -663,10 +671,15 @@ impl CodeCard {
             show_header: true,
             inline_preview: None,
             prose: false,
+            #[cfg(feature = "markdown")]
             rich: None,
+            #[cfg(feature = "markdown")]
             link_editor: None,
+            #[cfg(feature = "markdown")]
             link_root: None,
+            #[cfg(feature = "markdown")]
             link_fallback_roots: Vec::new(),
+            #[cfg(feature = "markdown")]
             link_tooltip_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
             wrap_width: px(0.),
             document_managed: false,
@@ -711,6 +724,7 @@ impl CodeCard {
         }
     }
 
+    #[cfg(feature = "markdown")]
     pub(super) fn rich_text(mut self, markdown: &str) -> Self {
         let rich = RichText::parse(markdown);
         self.content = rich.text.clone().into();
@@ -721,17 +735,20 @@ impl CodeCard {
     }
 
     /// Project root used to expand relative link destinations for tooltips.
+    #[cfg(feature = "markdown")]
     pub(super) fn link_root(mut self, root: Option<std::path::PathBuf>) -> Self {
         self.link_root = root;
         self
     }
 
     /// Fallback roots searched when a relative link does not exist under `link_root`.
+    #[cfg(feature = "markdown")]
     pub(super) fn link_fallback_roots(mut self, roots: Vec<std::path::PathBuf>) -> Self {
         self.link_fallback_roots = roots;
         self
     }
 
+    #[cfg(feature = "markdown")]
     pub(super) fn set_link_fallback_roots(
         &mut self,
         roots: Vec<std::path::PathBuf>,
@@ -745,6 +762,7 @@ impl CodeCard {
     }
 
     /// Update a streamed preview without replacing its entity or scroll state.
+    #[cfg(feature = "markdown")]
     pub(super) fn sync_rich_text(&mut self, markdown: &str, cx: &mut Context<Self>) {
         let rich = RichText::parse(markdown);
         if self.rich.as_ref() == Some(&rich) && self.content.as_ref() == rich.text {
@@ -766,6 +784,7 @@ impl CodeCard {
         self.last_lines.clear();
         cx.notify();
     }
+    #[cfg(feature = "markdown")]
     fn apply_format(
         &mut self,
         format: Option<Format>,
@@ -784,10 +803,16 @@ impl CodeCard {
         }
     }
     fn rich_bold(&mut self, _: &RichBold, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(feature = "markdown")]
         self.apply_format(Some(Format::Bold), window, cx);
+        #[cfg(not(feature = "markdown"))]
+        let _ = (window, cx);
     }
     fn rich_italic(&mut self, _: &RichItalic, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(feature = "markdown")]
         self.apply_format(Some(Format::Italic), window, cx);
+        #[cfg(not(feature = "markdown"))]
+        let _ = (window, cx);
     }
     /// Borderless, soft-wrapped multiline editor for document blocks and cells.
     pub fn prose(mut self, value: bool) -> Self {
@@ -1222,6 +1247,7 @@ impl CodeCard {
 
     pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
         self.set_dark(theme.is_dark(), cx);
+        #[cfg(feature = "markdown")]
         if let Some(editor) = &self.link_editor {
             editor.update(cx, |editor, cx| editor.set_theme(theme, cx));
         }
@@ -1271,10 +1297,12 @@ impl CodeCard {
         self.changed(cx);
     }
 
+    #[cfg(feature = "markdown")]
     pub(super) fn set_cursor_position(&mut self, offset: usize, cx: &mut Context<Self>) {
         self.move_to(offset.min(self.content.len()), cx);
     }
 
+    #[cfg(feature = "markdown")]
     pub(super) fn set_document_selection(
         &mut self,
         range: Option<Range<usize>>,
@@ -1282,7 +1310,10 @@ impl CodeCard {
     ) {
         if self.document_selection != range {
             self.document_selection = range;
-            self.link_editor = None;
+            #[cfg(feature = "markdown")]
+            {
+                self.link_editor = None;
+            }
             cx.notify();
         }
     }
@@ -1399,12 +1430,15 @@ impl CodeCard {
         self.selected_lines = None;
         self.layout_revision = self.layout_revision.wrapping_add(1);
         self.reveal_cursor = true;
+        #[cfg(feature = "markdown")]
         let value = if let Some(rich) = &mut self.rich {
             rich.update_text(&self.content);
             rich.markdown().into()
         } else {
             self.content.clone()
         };
+        #[cfg(not(feature = "markdown"))]
+        let value = self.content.clone();
         cx.emit(CodeCardEvent::Changed(value));
         cx.notify();
     }
@@ -1463,18 +1497,23 @@ impl CodeCard {
             return;
         }
         if self.block_editing {
-            cx.emit(CodeCardEvent::Split {
-                before: self
-                    .rich
+            #[cfg(feature = "markdown")]
+            let (before, after) = (
+                self.rich
                     .as_ref()
                     .map(|rich| rich.slice_markdown(0..self.selected_range.start))
                     .unwrap_or_else(|| self.content[..self.selected_range.start].to_owned()),
-                after: self
-                    .rich
+                self.rich
                     .as_ref()
                     .map(|rich| rich.slice_markdown(self.selected_range.end..self.content.len()))
                     .unwrap_or_else(|| self.content[self.selected_range.end..].to_owned()),
-            });
+            );
+            #[cfg(not(feature = "markdown"))]
+            let (before, after) = (
+                self.content[..self.selected_range.start].to_owned(),
+                self.content[self.selected_range.end..].to_owned(),
+            );
+            cx.emit(CodeCardEvent::Split { before, after });
             return;
         }
         self.soft_newline(&SoftNewline, _window, cx);
@@ -1794,10 +1833,13 @@ impl CodeCard {
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
         if !self.selected_range.is_empty() {
             let range = self.copy_selection_range();
+            #[cfg(feature = "markdown")]
             let text = self.rich.as_ref().map_or_else(
                 || self.content[range.clone()].to_string(),
                 |rich| rich.copy_text(range.clone()),
             );
+            #[cfg(not(feature = "markdown"))]
+            let text = self.content[range.clone()].to_string();
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
         }
     }
@@ -1816,7 +1858,10 @@ impl CodeCard {
         cx: &mut Context<Self>,
     ) {
         self.activate_window(window, cx);
-        self.link_editor = None;
+        #[cfg(feature = "markdown")]
+        {
+            self.link_editor = None;
+        }
         cx.emit(CodeCardEvent::Focused);
         self.is_selecting = true;
         window.focus(&self.focus_handle, cx);
@@ -1876,18 +1921,22 @@ impl CodeCard {
     fn on_mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         let click = self.is_selecting && self.selected_range.is_empty();
         self.is_selecting = false;
+        #[cfg(feature = "markdown")]
         if click && self.read_only && self.preview_links {
             if let Some(url) = self.link_url_at(event.position) {
                 cx.emit(CodeCardEvent::LinkActivated(url.into()));
                 cx.stop_propagation();
             }
         }
+        #[cfg(not(feature = "markdown"))]
+        let _ = (click, event);
         cx.notify();
     }
 
     /// Link destination under a pointer position. The icon drawn over the
     /// spaces that precede a link is part of the same target, but only when the
     /// click lands on the ink rather than the empty corners of the slot.
+    #[cfg(feature = "markdown")]
     fn link_url_at(&self, position: gpui::Point<Pixels>) -> Option<String> {
         let rich = self.rich.as_ref()?;
         let (start, line, bounds) = self
@@ -1939,8 +1988,11 @@ impl CodeCard {
         cx: &mut Context<Self>,
     ) {
         self.activate_window(window, cx);
+        #[cfg(feature = "markdown")]
         let hover =
             self.read_only && self.preview_links && self.link_url_at(event.position).is_some();
+        #[cfg(not(feature = "markdown"))]
+        let hover = false;
         if hover != self.hovered_preview_link {
             self.hovered_preview_link = hover;
             cx.notify();
@@ -2183,6 +2235,7 @@ impl TokenKind {
 /// Ranges are byte offsets, so Unicode and original whitespace are preserved.
 /// Syntax-colored ranges for one source snippet, as plain colors. Shared with
 /// `DiffCard` so both cards highlight identically.
+#[cfg(feature = "diff")]
 pub(crate) fn highlight_runs(
     source: &str,
     language: &str,
@@ -2965,11 +3018,13 @@ struct CodeLine {
 }
 
 /// A glyph-sized icon drawn over the spaces reserved before an inline link.
+#[cfg(feature = "markdown")]
 struct LinkIcon {
     bounds: Bounds<Pixels>,
     icon: super::Icon,
 }
 
+#[cfg(feature = "markdown")]
 fn file_link_icon(url: &str) -> super::Icon {
     let mut path = url.rsplit_once("#L").map_or(url, |(path, _)| path);
     for _ in 0..2 {
@@ -2997,6 +3052,7 @@ fn file_link_icon(url: &str) -> super::Icon {
 /// Size of the link glyph inside its reserved slot. It follows the body font
 /// size instead of the slot width, so a heading does not inflate the icon, and
 /// it is inset so the glyph never touches the surrounding text.
+#[cfg(feature = "markdown")]
 fn link_icon_size(font_size: Pixels, slot: Pixels) -> Pixels {
     (font_size * 0.76)
         .min(px(14.))
@@ -3008,6 +3064,7 @@ fn link_icon_size(font_size: Pixels, slot: Pixels) -> Pixels {
 /// `offset` is the link start measured from the beginning of `line`, and
 /// `slot` is the number of spaces reserved for the glyph, so the same geometry
 /// drives painting and hit testing.
+#[cfg(feature = "markdown")]
 fn link_icon_bounds(
     line: &EditorLine,
     offset: usize,
@@ -3039,6 +3096,7 @@ fn link_icon_bounds(
 
 /// Absolute destination for a link tooltip. Web URLs stay readable as-is;
 /// relative paths are joined to the project root and keep their line anchor.
+#[cfg(feature = "markdown")]
 fn link_tooltip_label(
     url: &str,
     root: Option<&std::path::Path>,
@@ -3088,7 +3146,9 @@ fn link_tooltip_label(
 
 struct LinePaint {
     inline_code_backgrounds: Vec<gpui::PaintQuad>,
+    #[cfg(feature = "markdown")]
     link_icons: Vec<LinkIcon>,
+    #[cfg(feature = "markdown")]
     file_link_underlines: Vec<gpui::PaintQuad>,
     search_highlights: Vec<gpui::PaintQuad>,
     cursor: Option<gpui::PaintQuad>,
@@ -3150,6 +3210,7 @@ impl Element for CodeLine {
         } else {
             CodeColors::LIGHT
         };
+        #[cfg(feature = "markdown")]
         let inline_code_backgrounds = input
             .rich
             .as_ref()
@@ -3173,6 +3234,8 @@ impl Element for CodeLine {
                     .collect()
             })
             .unwrap_or_default();
+        #[cfg(not(feature = "markdown"))]
+        let inline_code_backgrounds = Vec::new();
         let selection = ((focused || input.document_selection.is_some())
             && !selected.is_empty()
             && selection_start <= end
@@ -3194,8 +3257,11 @@ impl Element for CodeLine {
                     rgb(colors.selection),
                 )
             });
+        #[cfg(feature = "markdown")]
         let mut link_icons = Vec::new();
+        #[cfg(feature = "markdown")]
         let mut file_link_underlines = Vec::new();
+        #[cfg(feature = "markdown")]
         if let Some(rich) = &input.rich {
             let baseline = bounds.top()
                 + (self.line_height - self.line.ascent - self.line.descent) / 2.
@@ -3310,7 +3376,9 @@ impl Element for CodeLine {
         });
         LinePaint {
             inline_code_backgrounds,
+            #[cfg(feature = "markdown")]
             link_icons,
+            #[cfg(feature = "markdown")]
             file_link_underlines,
             cursor,
             selection,
@@ -3350,18 +3418,22 @@ impl Element for CodeLine {
         if let Some(selection) = paint.selection.take() {
             window.paint_quad(selection);
         }
-        let link_color = gpui::rgb_to_hsla(rgb(file_link_color(self.input.read(cx).dark)));
-        for icon in paint.link_icons.drain(..) {
-            let _ = window.paint_svg(
-                icon.bounds,
-                format!("glint-ui/icons/{}.svg", icon.icon.name()).into(),
-                None,
-                gpui::TransformationMatrix::unit(),
-                link_color,
-                cx,
-            );
+        #[cfg(feature = "markdown")]
+        {
+            let link_color = gpui::rgb_to_hsla(rgb(file_link_color(self.input.read(cx).dark)));
+            for icon in paint.link_icons.drain(..) {
+                let _ = window.paint_svg(
+                    icon.bounds,
+                    format!("glint-ui/icons/{}.svg", icon.icon.name()).into(),
+                    None,
+                    gpui::TransformationMatrix::unit(),
+                    link_color,
+                    cx,
+                );
+            }
         }
         self.line.paint(bounds.origin, self.line_height, window, cx);
+        #[cfg(feature = "markdown")]
         for underline in paint.file_link_underlines.drain(..) {
             window.paint_quad(underline);
         }
@@ -4750,7 +4822,10 @@ impl Render for CodeCard {
         }
         let refs = self.resolved_references();
         let focused = self.focus_handle.is_focused(window);
+        #[cfg(feature = "markdown")]
         let rich_mode = self.rich.is_some();
+        #[cfg(not(feature = "markdown"))]
+        let rich_mode = false;
         let font_size = if rich_mode {
             window.text_style().font_size.to_pixels(window.rem_size())
         } else {
@@ -4766,6 +4841,7 @@ impl Render for CodeCard {
         } else {
             px(LINE_HEIGHT)
         };
+        #[cfg(feature = "markdown")]
         let anchor = self
             .last_lines
             .iter()
@@ -4862,6 +4938,7 @@ impl Render for CodeCard {
                 px(560.)
             };
             let mut segments = Vec::new();
+            #[cfg(feature = "markdown")]
             let mut wrap_start = 0;
             for logical in self.content.split('\n') {
                 let mut text = logical;
@@ -4876,23 +4953,27 @@ impl Render for CodeCard {
                             underline: None,
                             strikethrough: None,
                         };
+                        #[cfg(feature = "markdown")]
+                        let measure_runs = self
+                            .rich
+                            .as_ref()
+                            .map(|rich| {
+                                rich.runs(
+                                    wrap_start..wrap_start + text.len(),
+                                    &font,
+                                    window.text_style().color,
+                                    self.dark,
+                                )
+                            })
+                            .unwrap_or_else(|| vec![run]);
+                        #[cfg(not(feature = "markdown"))]
+                        let measure_runs = vec![run];
                         let measured = EditorLine::shape(
                             window,
                             rich_mode,
                             text.to_owned().into(),
                             font_size,
-                            &self
-                                .rich
-                                .as_ref()
-                                .map(|rich| {
-                                    rich.runs(
-                                        wrap_start..wrap_start + text.len(),
-                                        &font,
-                                        window.text_style().color,
-                                        self.dark,
-                                    )
-                                })
-                                .unwrap_or_else(|| vec![run]),
+                            &measure_runs,
                             None,
                         );
                         if measured.width <= prose_width {
@@ -4916,6 +4997,7 @@ impl Render for CodeCard {
                         {
                             cut = space + 1;
                         }
+                        #[cfg(feature = "markdown")]
                         if let Some(rich) = &self.rich {
                             let wrap_at = wrap_start + cut;
                             // Keep the icon's spaces on the same row as the label.
@@ -4932,11 +5014,17 @@ impl Render for CodeCard {
                         }
                         segments.push((text[..cut].to_owned(), false));
                         text = &text[cut..];
-                        wrap_start += cut;
+                        #[cfg(feature = "markdown")]
+                        {
+                            wrap_start += cut;
+                        }
                     }
                 }
                 segments.push((text.to_owned(), true));
-                wrap_start += text.len() + 1;
+                #[cfg(feature = "markdown")]
+                {
+                    wrap_start += text.len() + 1;
+                }
             }
             for (text, newline) in segments {
                 let text = text.as_str();
@@ -4965,11 +5053,14 @@ impl Render for CodeCard {
                         })
                     })
                     .collect();
+                #[cfg(feature = "markdown")]
                 let runs = if let Some(rich) = &self.rich {
                     rich.runs(start..end, &font, window.text_style().color, self.dark)
                 } else {
                     reference_runs(runs, start, &refs, self.reference_theme())
                 };
+                #[cfg(not(feature = "markdown"))]
+                let runs = reference_runs(runs, start, &refs, self.reference_theme());
                 let line = EditorLine::shape(
                     window,
                     rich_mode,
@@ -5106,6 +5197,7 @@ impl Render for CodeCard {
                 line_height,
                 cx,
             );
+            #[cfg(feature = "markdown")]
             let link_tooltips = self
                 .rich
                 .as_ref()
@@ -5119,6 +5211,8 @@ impl Render for CodeCard {
                     )
                 })
                 .unwrap_or_default();
+            #[cfg(not(feature = "markdown"))]
+            let link_tooltips: Vec<gpui::AnyElement> = Vec::new();
             lines = lines.child(
                 row.children(reference_tooltips)
                     .children(link_tooltips)
@@ -5407,12 +5501,21 @@ impl Render for CodeCard {
                 .child(lines),
         );
         if self.prose {
+            #[cfg(feature = "markdown")]
             let mut container = div()
                 .relative()
                 .w_full()
                 .max_w_full()
                 .min_w_0()
                 .child(source);
+            #[cfg(not(feature = "markdown"))]
+            let container = div()
+                .relative()
+                .w_full()
+                .max_w_full()
+                .min_w_0()
+                .child(source);
+            #[cfg(feature = "markdown")]
             if rich_mode
                 && self.document_selection.is_none()
                 && !self.read_only
@@ -5661,6 +5764,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "markdown")]
     #[gpui::test]
     fn read_only_preview_links_activate_on_click_but_not_selection(cx: &mut gpui::TestAppContext) {
         let (editor, window) = cx.add_window_view(|_, cx| {
@@ -6605,6 +6709,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "markdown")]
     #[gpui::test]
     fn heading_line_height_grows_with_the_font_size(cx: &mut gpui::TestAppContext) {
         struct Heading(Entity<CodeCard>);
@@ -6634,6 +6739,7 @@ mod tests {
         });
     }
 
+    #[cfg(feature = "markdown")]
     #[gpui::test]
     fn prose_wraps_to_its_own_viewport_instead_of_the_window(cx: &mut gpui::TestAppContext) {
         struct NarrowEditor(Entity<CodeCard>);
@@ -6786,6 +6892,7 @@ mod tests {
         crate::code_font::set_family(Some(&original));
     }
 
+    #[cfg(feature = "markdown")]
     #[gpui::test]
     fn line_cache_reuses_layout_but_refreshes_for_formatting_content_and_width(
         cx: &mut gpui::TestAppContext,
@@ -6999,6 +7106,7 @@ mod tests {
         assert_eq!(events.borrow().as_slice(), &["json"]);
     }
 
+    #[cfg(feature = "markdown")]
     #[test]
     fn link_tooltip_strips_windows_verbatim_prefix() {
         let root = std::path::Path::new(r"\\?\D:\Workspace\IM");
@@ -7016,6 +7124,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "markdown")]
     #[test]
     fn link_tooltip_resolves_relative_links_against_fallback_roots() {
         let dir = tempfile::tempdir().unwrap();

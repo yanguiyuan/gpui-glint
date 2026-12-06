@@ -908,6 +908,7 @@ impl AgentWorkspace {
             }
             let entries = result.unwrap_or_default();
             let mut tasks = self
+                .schedule
                 .schedules
                 .lock()
                 .map(|mut s| {

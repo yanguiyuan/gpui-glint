@@ -73,7 +73,8 @@ impl Focusable for Select {
 }
 impl Select {
     pub fn new(options: impl IntoIterator<Item = SelectOption>, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| TextEntry::new(cx, "搜索选项…", ""));
+        let labels = crate::desktop::locale(cx).labels();
+        let search = cx.new(|cx| TextEntry::new(cx, labels.select_search_placeholder, ""));
         let subscription = cx.observe(&search, |this, _, cx| {
             this.scroll_pending = true;
             if !this
@@ -90,7 +91,7 @@ impl Select {
         Self {
             options: options.into_iter().collect(),
             selected: None,
-            placeholder: "请选择".into(),
+            placeholder: labels.select_placeholder.into(),
             searchable: false,
             disabled: false,
             open: false,
@@ -472,7 +473,7 @@ impl Render for Select {
                         .p_3()
                         .text_size(px(12.))
                         .text_color(rgb(p.text_muted))
-                        .child("没有匹配的选项"),
+                        .child(crate::desktop::locale(cx).labels().select_empty),
                 );
             }
             for i in visible {

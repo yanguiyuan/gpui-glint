@@ -246,11 +246,11 @@ impl TableCell {
                 } else {
                     rgba(0xffffffaa)
                 })
-                .text_color(rgb(theme.color(0x48484a)))
+                .text_color(rgb(theme.tokens().text_secondary))
                 .child(
                     kind.icon()
                         .render(12.)
-                        .text_color(rgb(theme.color(0x6e6e73))),
+                        .text_color(rgb(theme.tokens().text_muted)),
                 )
                 .child(highlighted()),
             CellContent::Status(color) => base
@@ -745,7 +745,7 @@ impl DataTable {
                 menu = menu.child(super::menu_separator(self.theme));
             }
             let color = action.color.unwrap_or(if danger {
-                theme.color(0xff3b30)
+                theme.tokens().danger_hover
             } else {
                 self.theme.palette().text
             });
@@ -764,9 +764,9 @@ impl DataTable {
                     .hover(move |style| {
                         style
                             .bg(rgb(if danger {
-                                theme.color(0xff3b30)
+                                theme.tokens().danger_hover
                             } else {
-                                theme.color(0x007aff)
+                                theme.tokens().accent
                             }))
                             .text_color(rgb(0xffffff))
                     })
@@ -1196,33 +1196,31 @@ impl DataTable {
         if let Some(action) = &row.primary {
             let row_id = row.id.clone();
             let action_id = action.id.clone();
-            actions = actions.child(
-                div()
-                    .id((row.id.clone(), 0usize))
-                    .size(px(24.))
-                    .rounded(px(5.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .opacity(if visible { 1. } else { 0. })
-                    .cursor_pointer()
-                    .hover(move |style| style.bg(rgba(0x78788016)))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|_, _, _, cx| cx.stop_propagation()),
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        window.focus(&this.focus, cx);
-                        this.action(row_id.clone(), action_id.clone(), cx);
-                    }))
-                    .child(
-                        action
-                            .icon
-                            .render(12.)
-                            .text_color(rgb(action.color.unwrap_or(theme.color(0x48484a)))),
-                    ),
-            );
+            actions =
+                actions.child(
+                    div()
+                        .id((row.id.clone(), 0usize))
+                        .size(px(24.))
+                        .rounded(px(5.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .opacity(if visible { 1. } else { 0. })
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(rgba(0x78788016)))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|_, _, _, cx| cx.stop_propagation()),
+                        )
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            window.focus(&this.focus, cx);
+                            this.action(row_id.clone(), action_id.clone(), cx);
+                        }))
+                        .child(action.icon.render(12.).text_color(rgb(
+                            action.color.unwrap_or(theme.tokens().text_secondary),
+                        ))),
+                );
         }
         if !row.actions.is_empty() {
             let row_id = row.id.clone();
@@ -1309,7 +1307,7 @@ impl Render for DataTable {
             .border_color(rgb(palette.border))
             .text_size(px(11.5))
             .font_weight(FontWeight::SEMIBOLD)
-            .text_color(rgb(theme.color(0x8e8e93)));
+            .text_color(rgb(theme.tokens().text_muted));
         for (index, column) in self.columns.iter().enumerate() {
             let mut cell = column
                 .container(self.compact)
@@ -1333,7 +1331,7 @@ impl Render for DataTable {
                     }))
                     .cursor_pointer()
                     .gap(px(4.))
-                    .hover(move |style| style.text_color(rgb(theme.color(0x007aff))))
+                    .hover(move |style| style.text_color(rgb(theme.tokens().accent)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.sort_column(index, cx);
                     }));
@@ -1512,7 +1510,7 @@ impl Render for DataTable {
             .border_t_1()
             .border_color(rgba(0x78788014))
             .text_size(px(12.))
-            .text_color(rgb(theme.color(0x8e8e93)))
+            .text_color(rgb(theme.tokens().text_muted))
             .child(format!(
                 "共 {} 项 · 已选 {} 项",
                 self.rows.len(),

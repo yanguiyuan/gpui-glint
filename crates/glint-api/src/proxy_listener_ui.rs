@@ -42,12 +42,12 @@ impl Workbench {
         self.proxy_directory().join("ca")
     }
     fn start_proxy_service(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
-        if self.proxy_certificate_task.is_some() {
+        if self.proxy.certificate_task.is_some() {
             return Err("请等待证书操作完成".into());
         }
-        let index = self.editing_proxy;
+        let index = self.proxy.editing;
         let id = self.workspace.proxies[index].id.clone();
-        if self.proxy_services.contains_key(&id) {
+        if self.proxy.services.contains_key(&id) {
             return Ok(());
         }
         let settings = self.profile_draft(index, cx)?;
@@ -59,23 +59,23 @@ impl Workbench {
         settings: environment::ProxySettings,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        if self.proxy_certificate_task.is_some() {
+        if self.proxy.certificate_task.is_some() {
             return Err("请等待证书操作完成".into());
         }
         let authority = Arc::new(proxy_service::ca::Authority::generate(
             &self.proxy_ca_directory(),
         )?);
-        self.proxy_certificate_status = format!(
+        self.proxy.certificate_status = format!(
             "{} · 有效期至 {}\nSHA-256 {}",
             authority.name, authority.expires, authority.fingerprint
         );
-        let captures = self.proxy_captures.entry(id.clone()).or_default().clone();
+        let captures = self.proxy.captures.entry(id.clone()).or_default().clone();
         let service = proxy_service::RunningProxy::start(settings, Some(authority), captures)?;
         self.notice = format!(
             "代理服务已启动：{}；修改代理配置后需停止并重新启动服务",
             service.endpoint()
         );
-        self.proxy_services.insert(id, service);
+        self.proxy.services.insert(id, service);
         cx.notify();
         Ok(())
     }
@@ -96,18 +96,19 @@ impl Workbench {
         if !settings.enabled {
             return Err("当前环境未启用代理".into());
         }
-        let id = self.workspace.environment_inputs[environment]
+        let id = self.workspace.environments[environment]
+            .variables
             .proxy_id
             .clone()
             .unwrap_or_else(|| format!("oauth-environment-{environment}"));
-        if let Some(service) = self.proxy_services.get(&id) {
+        if let Some(service) = self.proxy.services.get(&id) {
             if service.settings() != &settings {
                 return Err("代理配置已变更，请先在代理页重新启动服务".into());
             }
         } else {
             self.start_proxy_service_with(id.clone(), settings, cx)?;
         }
-        self.proxy_services[&id].route_browser(directory)
+        self.proxy.services[&id].route_browser(directory)
     }
     pub(super) fn open_oauth_browser(
         &mut self,
@@ -131,7 +132,8 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         let browser = self
-            .proxy_browsers
+            .proxy
+            .browsers
             .iter()
             .find(|b| b.name == "Google Chrome")
             .cloned()
@@ -150,28 +152,28 @@ impl Workbench {
         browser: proxy_service::browser::Browser,
         cx: &mut Context<Self>,
     ) {
-        self.proxy_app_menu = false;
+        self.proxy.app_menu = false;
         let result = self.start_proxy_service(cx).and_then(|_| {
             let directory = Self::proxy_browser_directory()?;
-            let service = &self.proxy_services[&self.workspace.proxies[self.editing_proxy].id];
+            let service = &self.proxy.services[&self.workspace.proxies[self.proxy.editing].id];
             let port = service.route_browser(&directory)?;
             proxy_service::browser::launch(&browser, &directory, port)
         });
         match result {
             Ok(()) => {
-                self.variable_error = None;
+                self.variables.error = None;
                 self.notice = format!(
                     "已打开 {} 的 Glint 代理窗口，现有代理浏览器窗口也会切换到此代理",
                     browser.name
                 );
             }
-            Err(error) => self.variable_error = Some(error),
+            Err(error) => self.variables.error = Some(error),
         }
         cx.notify();
     }
     fn proxy_browser_menu(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let mut content = div().flex().flex_col();
-        for (index, browser) in self.proxy_browsers.iter().enumerate() {
+        for (index, browser) in self.proxy.browsers.iter().enumerate() {
             let browser = browser.clone();
             content = content.child(
                 MenuItem::new(("proxy-browser", index), browser.name.clone())
@@ -183,14 +185,14 @@ impl Workbench {
                     })),
             );
         }
-        if self.proxy_browsers.is_empty() {
+        if self.proxy.browsers.is_empty() {
             content = content.child(div().p_2().child("未检测到 Chrome、Edge、Firefox 或 Brave"));
         }
         let owner = cx.entity().downgrade();
         DropdownMenu::new(
             "proxy-open-application-menu",
             Button::new("打开应用")
-                .disclosure(self.proxy_app_menu)
+                .disclosure(self.proxy.app_menu)
                 .kind(ButtonKind::Gray)
                 .size(ButtonSize::Small)
                 .theme(self.theme)
@@ -200,12 +202,12 @@ impl Workbench {
         )
         .width(240.)
         .theme(self.theme)
-        .open(self.proxy_app_menu)
+        .open(self.proxy.app_menu)
         .on_open_change(move |open, _, cx| {
             let _ = owner.update(cx, |this, cx| {
-                this.proxy_app_menu = open;
+                this.proxy.app_menu = open;
                 if open {
-                    this.proxy_browsers = proxy_service::browser::discover();
+                    this.proxy.browsers = proxy_service::browser::discover();
                 }
                 cx.notify();
             });
@@ -216,18 +218,18 @@ impl Workbench {
         if self.workspace.proxies.is_empty() {
             return self.proxy_settings_workspace(cx);
         }
-        let profile = &self.workspace.proxies[self.editing_proxy];
-        self.proxy_capture_panel.update(cx, |panel, cx| {
+        let profile = &self.workspace.proxies[self.proxy.editing];
+        self.proxy.capture_panel.update(cx, |panel, cx| {
             panel.bind_profile(
                 &profile.id,
-                self.proxy_captures.get(&profile.id).cloned(),
+                self.proxy.captures.get(&profile.id).cloned(),
                 cx,
             );
             panel.set_theme(self.theme, cx);
         });
         let owner = cx.entity().downgrade();
         let p = self.theme.palette();
-        let active_service = self.proxy_services.get(&profile.id);
+        let active_service = self.proxy.services.get(&profile.id);
         div()
             .flex_1()
             .min_w_0()
@@ -251,12 +253,12 @@ impl Workbench {
                         ])
                         .id("proxy-workspace-tabs")
                         .compact()
-                        .selected(self.proxy_tab)
+                        .selected(self.proxy.tab)
                         .theme(self.theme)
                         .on_change(move |tab, _, cx| {
                             let _ = owner.update(cx, |this, cx| {
-                                this.proxy_tab = tab;
-                                this.proxy_app_menu = false;
+                                this.proxy.tab = tab;
+                                this.proxy.app_menu = false;
                                 cx.notify();
                             });
                         })
@@ -288,8 +290,8 @@ impl Workbench {
                     )
                     .child(self.proxy_browser_menu(cx)),
             )
-            .when(self.proxy_tab == 1, |root| {
-                root.when_some(self.variable_error.clone(), |root, error| {
+            .when(self.proxy.tab == 1, |root| {
+                root.when_some(self.variables.error.clone(), |root, error| {
                     root.child(
                         div()
                             .px_6()
@@ -300,22 +302,22 @@ impl Workbench {
                     )
                 })
             })
-            .child(if self.proxy_tab == 0 {
+            .child(if self.proxy.tab == 0 {
                 self.proxy_settings_workspace(cx).into_any_element()
             } else {
                 div()
                     .flex_1()
                     .min_h_0()
                     .p_6()
-                    .child(self.proxy_capture_panel.clone())
+                    .child(self.proxy.capture_panel.clone())
                     .into_any_element()
             })
     }
     pub(super) fn proxy_listener_settings(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let index = self.editing_proxy;
-        let input = &self.profile_inputs[index];
+        let index = self.proxy.editing;
+        let input = &self.proxy.profile_inputs[index];
         let id = self.workspace.proxies[index].id.clone();
-        let running = self.proxy_services.get(&id);
+        let running = self.proxy.services.get(&id);
         let p = self.theme.palette();
         let owner = cx.entity().downgrade();
         let mut actions = div()
@@ -351,11 +353,11 @@ impl Workbench {
                 .render()
                 .debug_selector(|| "proxy-listener-toggle".into())
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    if this.proxy_services.remove(&id).is_some() {
+                    if this.proxy.services.remove(&id).is_some() {
                         this.notice = "代理服务已停止，现有连接已关闭".into();
-                        this.variable_error = None;
+                        this.variables.error = None;
                     } else if let Err(error) = this.start_proxy_service(cx) {
-                        this.variable_error = Some(error);
+                        this.variables.error = Some(error);
                     }
                     cx.notify();
                 })),
@@ -394,7 +396,7 @@ impl Workbench {
                         .kind(ButtonKind::Glass)
                         .size(ButtonSize::Small)
                         .theme(self.theme)
-                        .when(self.proxy_certificate_task.is_some(), |b| b.disabled())
+                        .when(self.proxy.certificate_task.is_some(), |b| b.disabled())
                         .render()
                         .debug_selector(move || selector.into())
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -468,7 +470,7 @@ impl Workbench {
                             .theme(self.theme)
                             .on_change(move |allow, _, cx| {
                                 let _ = owner.update(cx, |this, cx| {
-                                    this.profile_inputs[index].allow_lan = allow;
+                                    this.proxy.profile_inputs[index].allow_lan = allow;
                                     cx.notify();
                                 });
                             })
@@ -503,10 +505,10 @@ impl Workbench {
                     .gap_1()
                     .text_size(px(11.))
                     .text_color(rgb(p.text_muted))
-                    .child(if self.proxy_certificate_status.is_empty() {
+                    .child(if self.proxy.certificate_status.is_empty() {
                         "首次启动自动生成本地 CA，已有证书可导入 PEM 证书和未加密私钥。".into()
                     } else {
-                        self.proxy_certificate_status.clone()
+                        self.proxy.certificate_status.clone()
                     })
                     .child("解密 HTTPS 需信任此 CA：本机可一键安装，局域网设备导出公钥证书后安装；独立浏览器关闭后不改系统日常代理。"),
             );
@@ -519,11 +521,11 @@ impl Workbench {
             .child(cert_card)
     }
     fn proxy_certificate_action(&mut self, action: CertificateAction, cx: &mut Context<Self>) {
-        if self.proxy_certificate_task.is_some() {
+        if self.proxy.certificate_task.is_some() {
             return;
         }
-        if matches!(action, CertificateAction::Import) && !self.proxy_services.is_empty() {
-            self.variable_error = Some("请先停止所有代理服务，再导入替换 CA 证书".into());
+        if matches!(action, CertificateAction::Import) && !self.proxy.services.is_empty() {
+            self.variables.error = Some("请先停止所有代理服务，再导入替换 CA 证书".into());
             cx.notify();
             return;
         }
@@ -539,7 +541,7 @@ impl Workbench {
         };
         let destination = matches!(action, CertificateAction::Export)
             .then(|| cx.prompt_for_new_path(&self.proxy_directory(), Some("glint-proxy-ca.cer")));
-        self.proxy_certificate_task = Some(cx.spawn(async move |this, cx| {
+        self.proxy.certificate_task = Some(cx.spawn(async move |this, cx| {
             let result = async {
                 let import = if let Some(picker) = picker {
                     let paths = picker
@@ -602,11 +604,11 @@ impl Workbench {
             }
             .await;
             let _ = this.update(cx, |this, cx| {
-                this.proxy_certificate_task = None;
+                this.proxy.certificate_task = None;
                 match result {
                     Ok(Some(status)) => {
-                        this.proxy_certificate_status = status;
-                        this.variable_error = None;
+                        this.proxy.certificate_status = status;
+                        this.variables.error = None;
                         this.notice = match action {
                             CertificateAction::Install => "已安装代理 CA，请重启代理浏览器",
                             CertificateAction::Export => "已导出公开 CA 证书",
@@ -616,7 +618,7 @@ impl Workbench {
                         .into();
                     }
                     Ok(None) => {}
-                    Err(error) => this.variable_error = Some(error),
+                    Err(error) => this.variables.error = Some(error),
                 }
                 cx.notify();
             });
@@ -667,16 +669,17 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let host = cx.new(|cx| oauth_proxy_workspace(directory.path(), cx));
         host.update(cx, |host, cx| {
-            host.editing_proxy = 1;
+            host.proxy.editing = 1;
             let port = host.prepare_oauth_proxy(1, directory.path(), cx).unwrap();
             assert_eq!(
                 host.prepare_oauth_proxy(1, directory.path(), cx).unwrap(),
                 port
             );
-            assert_eq!(host.editing_proxy, 1);
-            assert_eq!(host.proxy_services.len(), 1);
+            assert_eq!(host.proxy.editing, 1);
+            assert_eq!(host.proxy.services.len(), 1);
             assert!(
-                host.proxy_services
+                host.proxy
+                    .services
                     .contains_key(&host.workspace.proxies[0].id)
             );
             host.workspace.proxies[0].settings.skip_tls_verification = true;
@@ -773,17 +776,17 @@ mod tests {
             host
         });
         let (endpoint, port) = host.update(window, |host, cx| {
-            assert!(host.proxy_services.is_empty());
-            host.profile_inputs[0]
+            assert!(host.proxy.services.is_empty());
+            host.proxy.profile_inputs[0]
                 .listener_port
                 .update(cx, |entry, cx| entry.set_value("invalid", cx));
             assert!(host.start_proxy_service(cx).unwrap_err().contains("端口"));
-            host.profile_inputs[0]
+            host.proxy.profile_inputs[0]
                 .listener_port
                 .update(cx, |entry, cx| entry.set_value("", cx));
             host.start_proxy_service(cx).unwrap();
-            assert!(host.proxy_certificate_status.contains("SHA-256"));
-            let service = &host.proxy_services[&host.workspace.proxies[0].id];
+            assert!(host.proxy.certificate_status.contains("SHA-256"));
+            let service = &host.proxy.services[&host.workspace.proxies[0].id];
             assert_ne!(service.address.port(), 0);
             assert_eq!(host.profile_draft(0, cx).unwrap().listener.port, 0);
             assert!(service.address.ip().is_loopback());
@@ -807,13 +810,13 @@ mod tests {
         assert_eq!(result, "captured");
         origin_task.join().unwrap();
         host.update(window, |host, cx| {
-            host.proxy_tab = 1;
+            host.proxy.tab = 1;
             cx.notify();
         });
         assert!(window.debug_bounds("proxy-capture-page").is_some());
         assert!(window.debug_bounds("table-empty-state").is_none());
         let captures = host.read_with(window, |host, _| {
-            host.proxy_captures[&host.workspace.proxies[0].id].clone()
+            host.proxy.captures[&host.workspace.proxies[0].id].clone()
         });
         assert_eq!(captures.summaries().len(), 1);
         let other = host.update(window, |host, _| {
@@ -827,7 +830,7 @@ mod tests {
                 host.switch_workspace(&other, window, cx).unwrap()
             })
         });
-        host.read_with(window, |host, _| assert!(host.proxy_services.is_empty()));
+        host.read_with(window, |host, _| assert!(host.proxy.services.is_empty()));
         // Drop requests asynchronously on the proxy runtime; eventually no listener remains.
         for _ in 0..100 {
             if std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {

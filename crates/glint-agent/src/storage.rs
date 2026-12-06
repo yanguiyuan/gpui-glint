@@ -7,6 +7,34 @@ pub(super) struct DraftAttachments {
     pub references: Vec<ComposerReference>,
 }
 
+pub(super) struct SaveState {
+    pub sender: Option<async_channel::Sender<SaveRequest>>,
+    pub worker: Option<Task<()>>,
+    pub delay: Option<Task<()>>,
+    pub revision: u64,
+    pub full_pending: bool,
+    pub dirty_sessions: std::collections::HashSet<Uuid>,
+    pub drafts_pending: std::collections::HashMap<Uuid, String>,
+    pub draft_attachments_pending: std::collections::HashMap<Uuid, DraftAttachments>,
+}
+
+impl SaveState {
+    pub fn new(path: &std::path::Path) -> Self {
+        Self {
+            sender: None,
+            worker: None,
+            delay: None,
+            revision: 0,
+            full_pending: !path
+                .parent()
+                .is_some_and(|dir| dir.join("glint-agent.sqlite3").exists()),
+            dirty_sessions: Default::default(),
+            drafts_pending: Default::default(),
+            draft_attachments_pending: Default::default(),
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct SaveRequest {
     pub history: Option<History>,
@@ -122,22 +150,22 @@ impl AgentWorkspace {
     pub fn start_storage(&mut self, cx: &mut Context<Self>) {
         let (sender, receiver) = async_channel::unbounded::<SaveRequest>();
         let (results, completed) = async_channel::unbounded();
-        self.save_sender = Some(sender);
+        self.save.sender = Some(sender);
         let path = self.path.clone();
         cx.background_executor()
             .spawn(async move {
                 write_requests(receiver, path, results).await;
             })
             .detach();
-        self.save_worker = Some(cx.spawn(async move |weak, cx| {
+        self.save.worker = Some(cx.spawn(async move |weak, cx| {
             while let Ok((revision, result)) = completed.recv().await {
                 let _ = weak.update(cx, |this, cx| {
                     // A failed full snapshot must be retried as a full save,
                     // even when a newer draft revision is already pending.
                     if result.is_err() {
-                        this.save_full_pending = true;
+                        this.save.full_pending = true;
                     }
-                    if revision == this.save_revision {
+                    if revision == this.save.revision {
                         let error = result
                             .err()
                             .map(|error| format!("会话保存失败：{error}。修改尚未写入磁盘。"));
@@ -154,11 +182,11 @@ impl AgentWorkspace {
             for id in sessions {
                 this.stop_session(id, false, cx);
             }
-            this.save_delay = None;
+            this.save.delay = None;
             let (send, receive) = tokio::sync::oneshot::channel();
             if this.storage_readable {
                 this.capture_draft(cx);
-                this.save_full_pending = true;
+                this.save.full_pending = true;
                 this.enqueue_save(Some(send));
             }
             let anchor = this.path.clone();
@@ -170,7 +198,7 @@ impl AgentWorkspace {
         self._subscriptions.push(cx.on_release(|this, _| {
             crate::command_runner::cancel_anchor(&this.path);
             if this.storage_readable {
-                this.save_full_pending = true;
+                this.save.full_pending = true;
                 this.enqueue_save(None);
             }
         }));
@@ -179,12 +207,12 @@ impl AgentWorkspace {
     pub fn save(&mut self, cx: &mut Context<Self>) {
         #[cfg(target_os = "macos")]
         crate::macos_desktop::recent_projects(self, cx);
-        self.save_full_pending = true;
+        self.save.full_pending = true;
         self.save_draft(cx);
     }
 
     pub fn save_session(&mut self, id: Uuid, cx: &mut Context<Self>) {
-        self.dirty_sessions.insert(id);
+        self.save.dirty_sessions.insert(id);
         self.save_draft(cx);
     }
 
@@ -192,10 +220,11 @@ impl AgentWorkspace {
         if !self.storage_readable {
             return;
         }
-        self.save_drafts_pending
+        self.save
+            .drafts_pending
             .insert(self.history.active, self.history.active().draft.clone());
-        self.save_revision += 1;
-        self.save_delay = Some(cx.spawn(async move |weak, cx| {
+        self.save.revision += 1;
+        self.save.delay = Some(cx.spawn(async move |weak, cx| {
             cx.background_executor()
                 .timer(std::time::Duration::from_millis(300))
                 .await;
@@ -208,7 +237,7 @@ impl AgentWorkspace {
             return;
         }
         let session = self.history.active();
-        self.draft_attachments_pending.insert(
+        self.save.draft_attachments_pending.insert(
             session.id,
             DraftAttachments {
                 images: session.draft_images.clone(),
@@ -219,22 +248,22 @@ impl AgentWorkspace {
     }
 
     fn enqueue_save(&mut self, complete: Option<tokio::sync::oneshot::Sender<()>>) {
-        if let Some(sender) = &self.save_sender {
-            let (history, dirty_sessions, session_order) = if self.save_full_pending {
-                self.dirty_sessions.clear();
-                self.draft_attachments_pending.clear();
+        if let Some(sender) = &self.save.sender {
+            let (history, dirty_sessions, session_order) = if self.save.full_pending {
+                self.save.dirty_sessions.clear();
+                self.save.draft_attachments_pending.clear();
                 (Some(self.history.clone()), Vec::new(), Vec::new())
-            } else if !self.dirty_sessions.is_empty() {
+            } else if !self.save.dirty_sessions.is_empty() {
                 let dirty: Vec<_> = self
                     .history
                     .sessions
                     .iter()
                     .enumerate()
-                    .filter(|(_, s)| self.dirty_sessions.contains(&s.id))
+                    .filter(|(_, s)| self.save.dirty_sessions.contains(&s.id))
                     .map(|(ordinal, s)| (ordinal, s.clone()))
                     .collect();
                 let order: Vec<_> = self.history.sessions.iter().map(|s| s.id).collect();
-                self.dirty_sessions.clear();
+                self.save.dirty_sessions.clear();
                 (None, dirty, order)
             } else {
                 (None, Vec::new(), Vec::new())
@@ -243,14 +272,14 @@ impl AgentWorkspace {
                 history,
                 dirty_sessions,
                 session_order,
-                drafts: self.save_drafts_pending.drain().collect(),
-                draft_attachments: std::mem::take(&mut self.draft_attachments_pending),
+                drafts: self.save.drafts_pending.drain().collect(),
+                draft_attachments: std::mem::take(&mut self.save.draft_attachments_pending),
                 navigation: Some((self.history.active, self.history.preferred_partner)),
                 access_mode: Some(self.history.access_mode),
-                revision: self.save_revision,
+                revision: self.save.revision,
                 complete,
             });
-            self.save_full_pending = false;
+            self.save.full_pending = false;
         }
     }
 }
@@ -268,8 +297,8 @@ mod tests {
             cx.new(|cx| AgentWorkspace::with_path(directory.path().join("sessions.json"), cx));
         let (sender, receiver) = async_channel::unbounded();
         let (id, composer) = workspace.update(cx, |workspace, _| {
-            workspace.save_full_pending = false;
-            workspace.save_sender = Some(sender);
+            workspace.save.full_pending = false;
+            workspace.save.sender = Some(sender);
             (workspace.history.active, workspace.composer.clone())
         });
         let image = PastedImage::new(gpui::ImageFormat::Png, vec![1, 2, 3]);
@@ -312,14 +341,14 @@ mod tests {
             workspace
                 .composer
                 .update(cx, |composer, cx| composer.set_value("outgoing draft", cx));
-            workspace.save_full_pending = false;
-            workspace.save_sender = Some(sender);
+            workspace.save.full_pending = false;
+            workspace.save.sender = Some(sender);
             workspace.switch(second, cx);
             assert!(
-                !workspace.save_full_pending,
+                !workspace.save.full_pending,
                 "navigation must not request a historical snapshot"
             );
-            workspace.save_delay = None;
+            workspace.save.delay = None;
             workspace.enqueue_save(None);
             let request = receiver.try_recv().unwrap();
             assert!(request.history.is_none());
@@ -513,8 +542,8 @@ mod tests {
         let workspace = cx.new(|cx| AgentWorkspace::with_path(path.clone(), cx));
         let (sender, receiver) = async_channel::unbounded();
         let (new_id, composer) = workspace.update(cx, |workspace, cx| {
-            assert!(!workspace.save_full_pending);
-            workspace.save_sender = Some(sender);
+            assert!(!workspace.save.full_pending);
+            workspace.save.sender = Some(sender);
             workspace.history.new_default_session();
             let new_id = workspace.history.active;
             workspace.save_session(new_id, cx);

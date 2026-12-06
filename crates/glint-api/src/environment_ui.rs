@@ -1,6 +1,102 @@
 use super::*;
 use std::rc::Rc;
 
+pub(super) struct State {
+    pub(super) editing_environment: usize,
+    pub(super) editing_collection: Option<String>,
+    pub(super) revealed: HashSet<(usize, u64)>,
+    pub(super) delete: Option<(usize, u64)>,
+    pub(super) search: Entity<TextEntry>,
+    pub(super) file_name: Entity<TextEntry>,
+    pub(super) pending_file: Option<String>,
+    pub(super) file_table: Entity<DataTable>,
+    pub(super) error: Option<String>,
+    pub(super) rows: Vec<Vec<VariableInput>>,
+    pub(super) table: Entity<DataTable>,
+    pub(super) next_row: u64,
+}
+
+impl State {
+    pub(super) fn new(
+        environment_count: usize,
+        cx: &mut Context<Workbench>,
+    ) -> (Self, Vec<Subscription>) {
+        let search = Workbench::entry("", "搜索变量名称…", cx);
+        let file_name = Workbench::entry("", "文件变量名（默认 upload）", cx);
+        let table = cx.new(|cx| {
+            DataTable::new(
+                cx,
+                [
+                    TableColumn::new("变量名称", 180.).flexible(),
+                    TableColumn::new("变量值", 240.).flexible(),
+                    // Compact cells reserve 8px on each side, plus a gap to row actions.
+                    TableColumn::new("类型", 106.),
+                    TableColumn::new("过期时间", 170.),
+                    TableColumn::new("", 76.),
+                ],
+                [],
+            )
+            .document()
+            .compact()
+            .empty_row("暂无环境变量。")
+            .add_row("添加一行")
+        });
+        let file_table = cx.new(|cx| {
+            DataTable::new(
+                cx,
+                [
+                    TableColumn::new("变量名称", 135.).flexible(),
+                    TableColumn::new("文件路径", 240.).flexible(),
+                    TableColumn::new("字节数", 90.),
+                    TableColumn::new("SHA-256", 200.).flexible(),
+                    TableColumn::new("", 68.),
+                ],
+                [],
+            )
+            .document()
+            .compact()
+            .empty_row("暂无文件变量。")
+            .add_row("添加一行")
+        });
+        let subscriptions = vec![
+            cx.observe(&search, |this: &mut Workbench, _, cx| {
+                this.sync_variable_table(cx);
+                cx.notify();
+            }),
+            cx.subscribe(&table, |this: &mut Workbench, _, event: &TableEvent, cx| {
+                if let TableEvent::AddRow = event {
+                    this.add_variable(cx);
+                }
+            }),
+            cx.subscribe(
+                &file_table,
+                |this: &mut Workbench, _, event: &TableEvent, cx| {
+                    if let TableEvent::AddRow = event {
+                        this.add_file_variable(cx);
+                    }
+                },
+            ),
+        ];
+        (
+            Self {
+                editing_environment: 0,
+                editing_collection: None,
+                revealed: HashSet::new(),
+                delete: None,
+                search,
+                file_name,
+                pending_file: None,
+                file_table,
+                error: None,
+                rows: vec![vec![]; environment_count],
+                table,
+                next_row: 0,
+            },
+            subscriptions,
+        )
+    }
+}
+
 pub(super) struct ProxyBindingInput {
     pub(super) binding: Option<String>,
     pub(super) select: Entity<Select>,
@@ -20,7 +116,7 @@ impl Workbench {
         index: usize,
         collection: Option<&str>,
     ) -> environment::EnvironmentValues {
-        let mut values = self.workspace.environment_inputs[index].values();
+        let mut values = self.workspace.environments[index].variables.values();
         if let Some(collection) = collection.and_then(|name| {
             self.workspace
                 .collections
@@ -38,8 +134,7 @@ impl Workbench {
         self.environment_values(
             self.selected_environment(cx),
             self.workspace
-                .requests
-                .get(self.active)
+                .request(self.active)
                 .map(|r| r.collection.as_str()),
         )
     }
@@ -47,8 +142,7 @@ impl Workbench {
         self.environment_completions_for(
             cx,
             self.workspace
-                .requests
-                .get(self.active)
+                .request(self.active)
                 .map(|r| r.collection.as_str()),
         )
     }
@@ -68,7 +162,10 @@ impl Workbench {
             })
             .and_then(|c| c.environments.get(self.environment_name(index)));
         for (variables, scope) in [
-            (Some(&self.workspace.environment_inputs[index]), "全局变量"),
+            (
+                Some(&self.workspace.environments[index].variables),
+                "全局变量",
+            ),
             (local, "集合变量"),
         ] {
             if let Some(variables) = variables {
@@ -121,7 +218,7 @@ impl Workbench {
         completions
     }
     pub(super) fn editor_environment(&self, index: usize) -> EnvironmentVariables {
-        if let Some(name) = &self.editing_variable_collection {
+        if let Some(name) = &self.variables.editing_collection {
             self.workspace
                 .collections
                 .iter()
@@ -130,7 +227,7 @@ impl Workbench {
                 .cloned()
                 .unwrap_or_default()
         } else {
-            self.workspace.environment_inputs[index].clone()
+            self.workspace.environments[index].variables.clone()
         }
     }
     pub(super) fn scoped_environment_mut(
@@ -148,7 +245,7 @@ impl Workbench {
                 .ok_or("集合不存在")?;
             Ok(collection.environments.entry(environment).or_default())
         } else {
-            Ok(&mut self.workspace.environment_inputs[index])
+            Ok(&mut self.workspace.environments[index].variables)
         }
     }
     pub(super) fn set_variable_scope(
@@ -156,7 +253,7 @@ impl Workbench {
         collection: Option<String>,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        if self.editing_variable_collection == collection {
+        if self.variables.editing_collection == collection {
             return Ok(());
         }
         if self.has_unsaved_environment(cx) {
@@ -171,12 +268,12 @@ impl Workbench {
         }) {
             return Err("集合不存在".into());
         }
-        self.editing_variable_collection = collection;
+        self.variables.editing_collection = collection;
         self.reset_variable_rows(cx);
         Ok(())
     }
     pub(super) fn mcp_environment_editor(&self, index: usize, cx: &App) -> serde_json::Value {
-        let rows = self.variable_rows[index]
+        let rows = self.variables.rows[index]
             .iter()
             .map(|row| {
                 serde_json::json!({
@@ -185,7 +282,7 @@ impl Workbench {
                 })
             })
             .collect::<Vec<_>>();
-        let binding = &self.proxy_inputs[index].binding;
+        let binding = &self.proxy.inputs[index].binding;
         let proxy = binding
             .as_ref()
             .and_then(|id| self.workspace.proxies.iter().find(|p| &p.id == id))
@@ -201,8 +298,8 @@ impl Workbench {
         secret: bool,
         cx: &mut Context<Self>,
     ) -> VariableInput {
-        let id = self.next_variable_row;
-        self.next_variable_row += 1;
+        let id = self.variables.next_row;
+        self.variables.next_row += 1;
         let name = Self::entry(name, "变量名称", cx);
         let value = Self::entry(value, "变量值", cx);
         let theme = self.theme;
@@ -226,7 +323,7 @@ impl Workbench {
         let mut subscriptions = vec![];
         for entry in [&name, &value] {
             subscriptions.push(cx.observe(entry, |this: &mut Self, _, cx| {
-                this.variable_error = None;
+                this.variables.error = None;
                 cx.notify();
             }));
         }
@@ -237,7 +334,7 @@ impl Workbench {
                 select.update(cx, |select, cx| {
                     select.set_selected(Some(value.clone()), cx)
                 });
-                this.revealed_variables.clear();
+                this.variables.revealed.clear();
                 this.sync_variable_table(cx);
                 cx.notify();
             },
@@ -251,15 +348,16 @@ impl Workbench {
         }
     }
     pub(super) fn reset_variable_rows(&mut self, cx: &mut Context<Self>) {
-        while self.proxy_inputs.len() < self.workspace.environment_inputs.len() {
+        while self.proxy.inputs.len() < self.workspace.environments.len() {
             self.add_proxy_input(cx);
         }
-        for index in 0..self.workspace.environment_inputs.len() {
+        for index in 0..self.workspace.environments.len() {
             self.reset_environment_rows(index, cx);
         }
     }
     pub(super) fn add_proxy_input(&mut self, cx: &mut Context<Self>) {
-        let binding = self.workspace.environment_inputs[self.proxy_inputs.len()]
+        let binding = self.workspace.environments[self.proxy.inputs.len()]
+            .variables
             .proxy_id
             .clone();
         let options = self.proxy_binding_options();
@@ -282,7 +380,8 @@ impl Workbench {
                 return;
             }
             if let Some(input) = this
-                .proxy_inputs
+                .proxy
+                .inputs
                 .iter_mut()
                 .find(|input| input.select == select)
             {
@@ -290,11 +389,11 @@ impl Workbench {
                 select.update(cx, |select, cx| {
                     select.set_selected(Some(value.clone()), cx)
                 });
-                this.variable_error = None;
+                this.variables.error = None;
                 cx.notify();
             }
         });
-        self.proxy_inputs.push(ProxyBindingInput {
+        self.proxy.inputs.push(ProxyBindingInput {
             binding,
             select,
             _subscription: subscription,
@@ -307,12 +406,12 @@ impl Workbench {
         names: &[String],
         cx: &mut Context<Self>,
     ) {
-        if self.editing_variable_collection.as_deref() != Some(collection) {
+        if self.variables.editing_collection.as_deref() != Some(collection) {
             return;
         }
         let variables = self.editor_environment(index).variables;
         for variable in variables.iter().filter(|v| names.contains(&v.name)) {
-            if let Some(row) = self.variable_rows[index]
+            if let Some(row) = self.variables.rows[index]
                 .iter()
                 .find(|row| row.name.read(cx).value() == variable.name)
             {
@@ -320,31 +419,33 @@ impl Workbench {
                     .update(cx, |entry, cx| entry.set_value(variable.value.clone(), cx));
             } else {
                 let row = self.variable_input(&variable.name, &variable.value, variable.secret, cx);
-                self.variable_rows[index].push(row);
+                self.variables.rows[index].push(row);
             }
         }
         self.sync_variable_table(cx);
     }
     pub(super) fn reset_environment_rows(&mut self, index: usize, cx: &mut Context<Self>) {
-        self.proxy_inputs[index].binding =
-            self.workspace.environment_inputs[index].proxy_id.clone();
-        let binding = self.proxy_inputs[index].binding.clone().unwrap_or_default();
-        self.proxy_inputs[index].select.update(cx, |select, cx| {
+        self.proxy.inputs[index].binding = self.workspace.environments[index]
+            .variables
+            .proxy_id
+            .clone();
+        let binding = self.proxy.inputs[index].binding.clone().unwrap_or_default();
+        self.proxy.inputs[index].select.update(cx, |select, cx| {
             select.set_selected(Some(binding.into()), cx);
             select.close(cx);
         });
         let variables = self.editor_environment(index).variables;
-        self.variable_rows[index] = variables
+        self.variables.rows[index] = variables
             .iter()
             .map(|v| self.variable_input(&v.name, &v.value, v.secret, cx))
             .collect();
-        self.variable_delete = None;
-        self.variable_error = None;
-        self.revealed_variables.clear();
+        self.variables.delete = None;
+        self.variables.error = None;
+        self.variables.revealed.clear();
         self.sync_variable_table(cx);
     }
     fn variable_draft(&self, cx: &App) -> Vec<(String, String, bool)> {
-        self.variable_rows[self.editing_environment]
+        self.variables.rows[self.variables.editing_environment]
             .iter()
             .map(|row| {
                 (
@@ -360,22 +461,24 @@ impl Workbench {
     }
     pub(super) fn environment_dirty(&self, cx: &App) -> bool {
         let saved: Vec<_> = self
-            .editor_environment(self.editing_environment)
+            .editor_environment(self.variables.editing_environment)
             .variables
             .iter()
             .map(|v| (v.name.clone(), v.value.clone(), v.secret))
             .collect();
         self.variable_draft(cx) != saved
-            || self.proxy_inputs[self.editing_environment].binding
-                != self.workspace.environment_inputs[self.editing_environment].proxy_id
+            || self.proxy.inputs[self.variables.editing_environment].binding
+                != self.workspace.environments[self.variables.editing_environment]
+                    .variables
+                    .proxy_id
     }
     pub(super) fn has_unsaved_environment(&self, cx: &App) -> bool {
         self.workspace
-            .environment_inputs
+            .environments
             .iter()
             .enumerate()
             .any(|(index, saved)| {
-                let rows: Vec<_> = self.variable_rows[index]
+                let rows: Vec<_> = self.variables.rows[index]
                     .iter()
                     .map(|row| {
                         (
@@ -394,19 +497,20 @@ impl Workbench {
                     .iter()
                     .map(|v| (v.name.clone(), v.value.clone(), v.secret))
                     .collect();
-                let proxy = &self.proxy_inputs[index];
-                rows != variables || proxy.binding != saved.proxy_id
+                let proxy = &self.proxy.inputs[index];
+                rows != variables || proxy.binding != saved.variables.proxy_id
             })
     }
     pub(super) fn add_variable(&mut self, cx: &mut Context<Self>) {
-        if self.editing_environment == 0 && self.editing_variable_collection.is_none() {
+        if self.variables.editing_environment == 0 && self.variables.editing_collection.is_none() {
             return;
         }
         let row = self.variable_input("", "", false, cx);
-        self.variable_rows[self.editing_environment].push(row);
-        self.variable_search
+        self.variables.rows[self.variables.editing_environment].push(row);
+        self.variables
+            .search
             .update(cx, |entry, cx| entry.set_value("", cx));
-        self.variable_delete = None;
+        self.variables.delete = None;
         self.sync_variable_table(cx);
         cx.notify();
     }
@@ -415,17 +519,17 @@ impl Workbench {
         &mut self,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let editing = self.editing_environment;
-        let scope = self.editing_variable_collection.clone();
+        let editing = self.variables.editing_environment;
+        let scope = self.variables.editing_collection.clone();
         let drafts = (|| {
             let mut drafts = Vec::new();
-            for index in 0..self.workspace.environment_inputs.len() {
-                self.editing_environment = index;
+            for index in 0..self.workspace.environments.len() {
+                self.variables.editing_environment = index;
                 let mut environment = self.editor_environment(index);
                 let result = environment.replace(&self.variable_draft(cx)).and_then(|_| {
                     if scope.is_none() {
                         self.validate_proxy_binding(index)?;
-                        environment.proxy_id = self.proxy_inputs[index].binding.clone();
+                        environment.proxy_id = self.proxy.inputs[index].binding.clone();
                     }
                     Ok(())
                 });
@@ -436,28 +540,28 @@ impl Workbench {
             }
             Ok::<_, String>(drafts)
         })();
-        self.editing_environment = editing;
+        self.variables.editing_environment = editing;
         for (index, environment) in drafts?.into_iter().enumerate() {
             *self.scoped_environment_mut(index, scope.as_deref())? = environment;
         }
         self.workspace.storage_dirty = true;
-        self.variable_error = None;
+        self.variables.error = None;
         self.reset_variable_rows(cx);
         self.sync_reference_inputs(cx);
         Ok(())
     }
     pub(super) fn save_environment_variables(&mut self, cx: &mut Context<Self>) {
         let rows = self.variable_draft(cx);
-        let index = self.editing_environment;
-        let scope = self.editing_variable_collection.clone();
+        let index = self.variables.editing_environment;
+        let scope = self.variables.editing_collection.clone();
         match self.validate_proxy_binding(index).and_then(|_| {
             self.scoped_environment_mut(index, scope.as_deref())?
                 .replace(&rows)
         }) {
             Ok(()) => {
                 if scope.is_none() {
-                    self.workspace.environment_inputs[index].proxy_id =
-                        self.proxy_inputs[index].binding.clone();
+                    self.workspace.environments[index].variables.proxy_id =
+                        self.proxy.inputs[index].binding.clone();
                 }
                 self.workspace.storage_dirty = true;
                 self.reset_environment_rows(index, cx);
@@ -470,16 +574,16 @@ impl Workbench {
                 );
                 self.persist(cx);
             }
-            Err(error) => self.variable_error = Some(error),
+            Err(error) => self.variables.error = Some(error),
         }
         cx.notify();
     }
     pub(super) fn sync_variable_table(&mut self, cx: &mut Context<Self>) {
         let theme = self.theme;
         let p = theme.palette();
-        let environment = self.editing_environment;
-        let query = self.variable_search.read(cx).value().trim().to_lowercase();
-        let rows = self.variable_rows[environment]
+        let environment = self.variables.editing_environment;
+        let query = self.variables.search.read(cx).value().trim().to_lowercase();
+        let rows = self.variables.rows[environment]
             .iter()
             .filter(|row| row.name.read(cx).value().to_lowercase().contains(&query))
             .map(|row| {
@@ -524,7 +628,7 @@ impl Workbench {
                     .read(cx)
                     .value()
                     .is_some_and(|value| value.as_ref() == "secret");
-                let revealed = self.revealed_variables.contains(&(environment, id));
+                let revealed = self.variables.revealed.contains(&(environment, id));
                 let owner = cx.entity().downgrade();
                 let value_cell = TableCell::custom(move || {
                     let mut cell = div()
@@ -566,8 +670,8 @@ impl Workbench {
                             .on_click(move |_, _, cx| {
                                 cx.stop_propagation();
                                 let _ = owner.update(cx, |this, cx| {
-                                    if !this.revealed_variables.remove(&(environment, id)) {
-                                        this.revealed_variables.insert((environment, id));
+                                    if !this.variables.revealed.remove(&(environment, id)) {
+                                        this.variables.revealed.insert((environment, id));
                                     }
                                     this.sync_variable_table(cx);
                                     cx.notify();
@@ -581,7 +685,7 @@ impl Workbench {
                 let type_cell = TableCell::custom(move || div().w_full().child(kind.clone()));
                 let name = row.name.clone();
                 let label = name.read(cx).value().to_owned();
-                let open = self.variable_delete == Some((environment, id));
+                let open = self.variables.delete == Some((environment, id));
                 let owner = cx.entity().downgrade();
                 let actions = TableCell::custom(move || {
                     let copy_owner = owner.clone();
@@ -621,7 +725,7 @@ impl Workbench {
                                         .on_click(move |_, _, cx| {
                                             cx.stop_propagation();
                                             let _ = cancel_owner.update(cx, |this, cx| {
-                                                this.variable_delete = None;
+                                                this.variables.delete = None;
                                                 this.sync_variable_table(cx);
                                                 cx.notify();
                                             });
@@ -636,9 +740,9 @@ impl Workbench {
                                         .on_click(move |_, _, cx| {
                                             cx.stop_propagation();
                                             let _ = confirm_owner.update(cx, |this, cx| {
-                                                this.variable_rows[environment]
+                                                this.variables.rows[environment]
                                                     .retain(|row| row.id != id);
-                                                this.variable_delete = None;
+                                                this.variables.delete = None;
                                                 this.sync_variable_table(cx);
                                                 cx.notify();
                                             });
@@ -660,7 +764,7 @@ impl Workbench {
                     .open(open)
                     .on_open_change(move |open, _, cx| {
                         let _ = toggle_owner.update(cx, |this, cx| {
-                            this.variable_delete = open.then_some((environment, id));
+                            this.variables.delete = open.then_some((environment, id));
                             this.sync_variable_table(cx);
                             cx.notify();
                         });
@@ -698,7 +802,7 @@ impl Workbench {
                 .focus_handle(row.name.read(cx).focus_handle(cx))
             })
             .collect::<Vec<_>>();
-        self.variable_table.update(cx, |table, cx| {
+        self.variables.table.update(cx, |table, cx| {
             table.set_theme(theme, cx);
             table.set_rows(rows, cx);
         });
@@ -706,7 +810,7 @@ impl Workbench {
     }
     fn variable_scope_tabs(&self, cx: &mut Context<Self>) -> gpui::Div {
         let mut scopes = Vec::new();
-        if self.workspace.environment_names.len() > 1 {
+        if self.workspace.environments.len() > 1 {
             scopes.push((None, SegmentOption::new("全局变量")));
         }
         scopes.extend(self.workspace.collections.iter().map(|collection| {
@@ -717,7 +821,7 @@ impl Workbench {
         }));
         let selected = scopes
             .iter()
-            .position(|(scope, _)| *scope == self.editing_variable_collection)
+            .position(|(scope, _)| *scope == self.variables.editing_collection)
             .unwrap_or(usize::MAX);
         let options = scopes
             .iter()
@@ -745,7 +849,7 @@ impl Workbench {
                                 };
                                 let _ = owner.update(cx, |this, cx| {
                                     if let Err(error) = this.set_variable_scope(scope.clone(), cx) {
-                                        this.variable_error = Some(error);
+                                        this.variables.error = Some(error);
                                     }
                                     cx.notify();
                                 });
@@ -756,8 +860,7 @@ impl Workbench {
                     ),
             )
             .when(
-                self.workspace.environment_names.len() > 1
-                    && !self.workspace.collections.is_empty(),
+                self.workspace.environments.len() > 1 && !self.workspace.collections.is_empty(),
                 |tabs| {
                     tabs.child(
                         div()
@@ -780,7 +883,7 @@ impl Workbench {
     }
 
     pub(super) fn add_file_variable(&mut self, cx: &mut Context<Self>) {
-        let Some(collection) = self.editing_variable_collection.as_ref().and_then(|name| {
+        let Some(collection) = self.variables.editing_collection.as_ref().and_then(|name| {
             self.workspace
                 .collections
                 .iter()
@@ -788,7 +891,7 @@ impl Workbench {
         }) else {
             return;
         };
-        if self.pending_file_variable.as_ref() == Some(&collection.id) {
+        if self.variables.pending_file.as_ref() == Some(&collection.id) {
             return;
         }
         let mut name = "upload".to_owned();
@@ -797,8 +900,9 @@ impl Workbench {
             name = format!("upload_{number}");
             number += 1;
         }
-        self.pending_file_variable = Some(collection.id.clone());
-        self.file_variable_name
+        self.variables.pending_file = Some(collection.id.clone());
+        self.variables
+            .file_name
             .update(cx, |input, cx| input.set_value(name, cx));
         self.sync_file_variable_table(cx);
         cx.notify();
@@ -808,7 +912,7 @@ impl Workbench {
         let theme = self.theme;
         let owner = cx.entity().downgrade();
         let mut rows = Vec::new();
-        let collection = self.editing_variable_collection.as_ref().and_then(|name| {
+        let collection = self.variables.editing_collection.as_ref().and_then(|name| {
             self.workspace
                 .collections
                 .iter()
@@ -932,8 +1036,8 @@ impl Workbench {
                     ],
                 ));
             }
-            if self.pending_file_variable.as_ref() == Some(&collection.id) {
-                let name = self.file_variable_name.clone();
+            if self.variables.pending_file.as_ref() == Some(&collection.id) {
+                let name = self.variables.file_name.clone();
                 let scope = (workspace_id, collection.id.clone());
                 let pick_owner = owner.clone();
                 let value = TableCell::custom(move || {
@@ -949,11 +1053,11 @@ impl Workbench {
                             let scope = scope.clone();
                             let _ = owner.update(cx, |this, cx| {
                                 let name =
-                                    this.file_variable_name.read(cx).value().trim().to_owned();
+                                    this.variables.file_name.read(cx).value().trim().to_owned();
                                 if let Err(error) =
                                     EnvironmentVariables::default().save(None, &name, "", false)
                                 {
-                                    this.variable_error = Some(error);
+                                    this.variables.error = Some(error);
                                     cx.notify();
                                     return;
                                 }
@@ -979,7 +1083,7 @@ impl Workbench {
                             .size(px(22.))
                             .on_click(move |_, _, cx| {
                                 let _ = owner.update(cx, |this, cx| {
-                                    this.pending_file_variable = None;
+                                    this.variables.pending_file = None;
                                     this.sync_file_variable_table(cx);
                                     cx.notify();
                                 });
@@ -998,7 +1102,7 @@ impl Workbench {
                 ));
             }
         }
-        self.file_variable_table.update(cx, |table, cx| {
+        self.variables.file_table.update(cx, |table, cx| {
             table.set_theme(theme, cx);
             table.set_rows(rows, cx);
         });
@@ -1025,7 +1129,7 @@ impl Workbench {
             return;
         };
         if collection.file_variables.get(name) != previous_file {
-            self.variable_error = Some(format!("文件变量 {name} 已发生变化，请重试"));
+            self.variables.error = Some(format!("文件变量 {name} 已发生变化，请重试"));
             cx.notify();
             return;
         }
@@ -1037,15 +1141,15 @@ impl Workbench {
                 collection.file_variables.remove(name);
             }
             Err(error) => {
-                self.variable_error = Some(error);
+                self.variables.error = Some(error);
                 cx.notify();
                 return;
             }
         }
         if previous_file.is_none() {
-            self.pending_file_variable = None;
+            self.variables.pending_file = None;
         }
-        self.variable_error = None;
+        self.variables.error = None;
         self.workspace.storage_dirty = true;
         self.sync_file_variable_table(cx);
         self.sync_reference_inputs(cx);
@@ -1056,7 +1160,7 @@ impl Workbench {
 
     pub(super) fn environment_workspace(&self, cx: &mut Context<Self>) -> gpui::Div {
         let p = self.theme.palette();
-        if self.workspace.environment_names.len() <= 1 && self.workspace.collections.is_empty() {
+        if self.workspace.environments.len() <= 1 && self.workspace.collections.is_empty() {
             return div()
                 .size_full()
                 .flex()
@@ -1077,20 +1181,20 @@ impl Workbench {
                         })),
                 );
         }
-        if self.editing_environment == 0 && self.editing_variable_collection.is_none() {
+        if self.variables.editing_environment == 0 && self.variables.editing_collection.is_none() {
             return div()
                 .size_full()
                 .flex()
                 .items_center()
                 .justify_center()
                 .text_color(rgb(p.text_muted))
-                .child(if self.workspace.environment_names.len() <= 1 {
+                .child(if self.workspace.environments.len() <= 1 {
                     "选择任意集合来管理其变量，或创建请求环境。"
                 } else {
                     "请选择环境来管理全局变量；集合变量可单独设置。"
                 });
         }
-        let index = self.editing_environment;
+        let index = self.variables.editing_environment;
         let applied = self.selected_environment(cx) == index;
         let dirty = self.environment_dirty(cx);
         let mut body = div()
@@ -1111,7 +1215,8 @@ impl Workbench {
                             .child(format!(
                                 "{} · {}",
                                 self.environment_name(index),
-                                self.editing_variable_collection
+                                self.variables
+                                    .editing_collection
                                     .as_ref()
                                     .map(|name| format!("集合 {name}"))
                                     .unwrap_or_else(|| "全局".into())
@@ -1158,17 +1263,17 @@ impl Workbench {
                             .flex_1()
                             .text_size(px(10.))
                             .text_color(rgb(p.text_muted))
-                            .child(self.variable_rows[index].len().to_string()),
+                            .child(self.variables.rows[index].len().to_string()),
                     )
                     .child(
                         SearchInput::new("搜索变量名称…")
-                            .control(self.variable_search.clone())
+                            .control(self.variables.search.clone())
                             .width(190.)
                             .theme(self.theme)
                             .render(),
                     ),
             )
-            .child(self.variable_table.clone());
+            .child(self.variables.table.clone());
         body = body
             .child(
                 div()
@@ -1176,10 +1281,10 @@ impl Workbench {
                     .text_color(rgb(p.text_muted))
                     .child("点击单元格编辑 · 使用 {{变量名}} 引用 · 敏感值点击眼睛后编辑"),
             )
-            .when(self.editing_variable_collection.is_some(), |body| {
+            .when(self.variables.editing_collection.is_some(), |body| {
                 body.child(div().flex().flex_col().gap_2()
                     .child(div().font_weight(FontWeight::SEMIBOLD).child("集合文件变量"))
-                    .child(self.file_variable_table.clone())
+                    .child(self.variables.file_table.clone())
                     .child(div().text_size(px(10.)).text_color(rgb(p.text_muted))
                         .child("点击文件路径可替换。大小和校验值为选择时的快照，发送时重新读取本地文件。")))
             })
@@ -1197,8 +1302,8 @@ impl Workbench {
                     .child(div().text_size(px(10.)).text_color(rgb(p.text_muted))
                         .child("用于 URL、参数、请求头、Cookie、认证和请求体；同次发送复用相同表达式，时间为 UTC。"))
             )
-            .when(self.editing_variable_collection.is_none() && index != 0, |body| body.child(self.environment_proxy_binding(cx)))
-            .when_some(self.variable_error.clone(), |el, error| {
+            .when(self.variables.editing_collection.is_none() && index != 0, |body| body.child(self.environment_proxy_binding(cx)))
+            .when_some(self.variables.error.clone(), |el, error| {
                 el.child(
                     div()
                         .text_size(px(11.))
@@ -1281,8 +1386,8 @@ impl Workbench {
                                 if this.page == crate::Page::Environments {
                                     this.page = crate::Page::Requests;
                                 }
-                                this.revealed_variables.clear();
-                                this.variable_delete = None;
+                                this.variables.revealed.clear();
+                                this.variables.delete = None;
                                 cx.notify();
                             })),
                     ),
@@ -1311,9 +1416,8 @@ impl Workbench {
 impl Workbench {
     pub(super) fn environment_name(&self, index: usize) -> &str {
         self.workspace
-            .environment_names
-            .get(index)
-            .map(String::as_str)
+            .environment(index)
+            .map(|e| e.name.as_str())
             .unwrap_or("不使用环境")
     }
 
@@ -1321,8 +1425,7 @@ impl Workbench {
         self.request_reference_resolver(
             &self.snapshot(cx),
             self.workspace
-                .requests
-                .get(self.active)
+                .request(self.active)
                 .map(|request| request.collection.as_str()),
             cx,
         )
@@ -1420,7 +1523,7 @@ impl Workbench {
     pub(super) fn environment_sidebar(&self, cx: &mut Context<Self>) -> gpui::Div {
         let p = self.theme.palette();
         let applied = self.selected_environment(cx);
-        let env_count = self.workspace.environment_names.len().saturating_sub(1);
+        let env_count = self.workspace.environments.len().saturating_sub(1);
         let mut list = div().flex().flex_col().gap_2().px_2().pb_3();
         if env_count == 0 {
             list = list.child(
@@ -1431,8 +1534,9 @@ impl Workbench {
                     .child("暂无环境，点击右上角 + 创建"),
             );
         }
-        for (index, name) in self.workspace.environment_names.iter().enumerate().skip(1) {
-            let selected = self.editing_environment == index;
+        for (index, env_entry) in self.workspace.environments.iter().enumerate().skip(1) {
+            let name = &env_entry.name;
+            let selected = self.variables.editing_environment == index;
             let scoped = self.editor_environment(index);
             let base = scoped
                 .variables
@@ -1515,11 +1619,12 @@ impl Workbench {
                             .child(caption),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.editing_environment = index;
-                        this.revealed_variables.clear();
-                        this.variable_delete = None;
-                        this.variable_error = None;
-                        this.variable_search
+                        this.variables.editing_environment = index;
+                        this.variables.revealed.clear();
+                        this.variables.delete = None;
+                        this.variables.error = None;
+                        this.variables
+                            .search
                             .update(cx, |entry, cx| entry.set_value("", cx));
                         cx.notify();
                     })),
@@ -1547,7 +1652,7 @@ impl Workbench {
                     )
                     .child(div().flex_1())
                     .when(
-                        self.workspace.environment_names.len() > 1
+                        self.workspace.environments.len() > 1
                             || !self.workspace.collections.is_empty(),
                         |header| {
                             header.child(
@@ -1610,14 +1715,20 @@ mod scope_tests {
             }
             host.current_collection = 0;
             host.add_request(cx);
-            host.workspace.environment_names.push("Dev".into());
-            host.workspace.environment_inputs.push(Default::default());
-            host.variable_rows.push(vec![]);
+            host.workspace
+                .environments
+                .push(crate::workspace_service::EnvironmentEntry {
+                    name: "Dev".into(),
+                    variables: Default::default(),
+                });
+            host.variables.rows.push(vec![]);
             host.add_proxy_input(cx);
-            host.workspace.environment_inputs[1]
+            host.workspace.environments[1]
+                .variables
                 .save(None, "host", "https://global.test", false)
                 .unwrap();
-            host.workspace.environment_inputs[1]
+            host.workspace.environments[1]
+                .variables
                 .save(None, "token", "global-secret", true)
                 .unwrap();
             host.scoped_environment_mut(1, Some("A"))
@@ -1630,17 +1741,17 @@ mod scope_tests {
                 .unwrap();
             host.reset_variable_rows(cx);
             host.page = crate::Page::Environments;
-            host.editing_environment = 1;
+            host.variables.editing_environment = 1;
             host
         });
         host.update(window, |host, cx| {
             host.set_variable_scope(Some("B".into()), cx).unwrap();
             assert_eq!(host.current_collection, 0);
-            assert_eq!(host.editing_variable_collection.as_deref(), Some("B"));
+            assert_eq!(host.variables.editing_collection.as_deref(), Some("B"));
             host.set_variable_scope(Some("A".into()), cx).unwrap();
-            assert_eq!(host.editing_variable_collection.as_deref(), Some("A"));
+            assert_eq!(host.variables.editing_collection.as_deref(), Some("A"));
             assert_eq!(host.editor_environment(1).variables.len(), 2);
-            host.variable_rows[1][0]
+            host.variables.rows[1][0]
                 .value
                 .update(cx, |entry, cx| entry.set_value("https://unsaved.test", cx));
             assert_eq!(
@@ -1689,7 +1800,7 @@ mod scope_tests {
                 "global-secret"
             );
             assert_eq!(
-                host.workspace.environment_inputs[1].values().0["token"],
+                host.workspace.environments[1].variables.values().0["token"],
                 "global-secret"
             );
             let token = host.workspace.collections[0].environments["Dev"]
@@ -1713,7 +1824,12 @@ mod scope_tests {
             );
             host.apply_extractors(&draft, 0, "A", &response, cx)
                 .unwrap();
-            assert!(host.workspace.environment_inputs[0].variables.is_empty());
+            assert!(
+                host.workspace.environments[0]
+                    .variables
+                    .variables
+                    .is_empty()
+            );
             assert!(
                 !host
                     .environment_values(0, Some("B"))
@@ -1724,7 +1840,7 @@ mod scope_tests {
                 0,
                 "Renamed",
                 &mut host.workspace.collections,
-                &mut host.workspace.requests,
+                &mut host.workspace.entries,
             )
             .unwrap();
             assert_eq!(host.environment_values(1, Some("Renamed")).0["only_a"], "A");
