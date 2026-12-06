@@ -1,8 +1,9 @@
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, deferred, div, px, rgb, rgba,
+    Animation, AnimationExt as _, App, AppContext, Context, Entity, EventEmitter, FocusHandle,
+    Focusable, InteractiveElement, IntoElement, MouseButton, ParentElement, Render, ScrollHandle,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, deferred, div, px, rgb,
+    rgba,
 };
 
 use super::{Icon, TextEntry};
@@ -50,6 +51,9 @@ pub struct Select {
     searchable: bool,
     disabled: bool,
     open: bool,
+    was_open: bool,
+    closing_until: Option<std::time::Instant>,
+    closing_task: Option<gpui::Task<()>>,
     active: Option<usize>,
     scroll: ScrollHandle,
     scroll_pending: bool,
@@ -90,6 +94,9 @@ impl Select {
             searchable: false,
             disabled: false,
             open: false,
+            was_open: false,
+            closing_until: None,
+            closing_task: None,
             active: None,
             scroll: ScrollHandle::new(),
             scroll_pending: true,
@@ -291,6 +298,27 @@ fn next_option(enabled: &[usize], active: Option<usize>, key: &str) -> Option<us
 }
 impl Render for Select {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        const CLOSE: std::time::Duration = std::time::Duration::from_millis(120);
+        if self.open {
+            self.was_open = true;
+            self.closing_until = None;
+            self.closing_task = None;
+        } else if self.was_open {
+            self.was_open = false;
+            self.closing_until = Some(std::time::Instant::now() + CLOSE);
+            self.closing_task = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(CLOSE).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.closing_until = None;
+                    cx.notify();
+                });
+            }));
+        }
+        let closing = !self.open
+            && self
+                .closing_until
+                .is_some_and(|until| until > std::time::Instant::now());
+        let is_open_now = self.open;
         self.search
             .update(cx, |input, cx| input.set_theme(self.theme, cx));
         let p = self.theme.palette();
@@ -376,7 +404,7 @@ impl Render for Select {
                 }
             }))
             .child(trigger);
-        if self.open {
+        if (self.open || closing) {
             let mut menu = div()
                 .p(px(7.))
                 .rounded(px(10.))
@@ -386,11 +414,13 @@ impl Render for Select {
                 } else {
                     rgb(p.border)
                 })
-                .bg(if self.theme.is_dark() && !crate::desktop::reduce_transparency(cx) {
-                    rgba(self.theme.menu_material())
-                } else {
-                    rgb(p.surface)
-                })
+                .bg(
+                    if self.theme.is_dark() && !crate::desktop::reduce_transparency(cx) {
+                        rgba(self.theme.menu_material())
+                    } else {
+                        rgb(p.surface)
+                    },
+                )
                 .shadow_lg()
                 // Keep wheel events inside the popup from scrolling the page
                 // content behind it.
@@ -491,7 +521,21 @@ impl Render for Select {
                 .pt(px(36.))
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close(cx)))
                 .child(menu.child(list));
-            root = root.child(deferred(popup).with_priority(10));
+            root = root.child(
+                deferred(
+                    popup.with_animation(
+                        if is_open_now {
+                            "select-popup-enter"
+                        } else {
+                            "select-popup-enter-out"
+                        },
+                        Animation::new(std::time::Duration::from_millis(140))
+                            .with_easing(gpui::ease_out_quint()),
+                        move |el, t| el.opacity(if is_open_now { t } else { 1. - t }),
+                    ),
+                )
+                .with_priority(10),
+            );
         }
         root
     }

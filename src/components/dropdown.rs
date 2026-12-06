@@ -1,7 +1,8 @@
 use crate::theme::ThemePreset;
 use gpui::{
-    App, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, Window, deferred, div, px, rgb, rgba,
+    Animation, AnimationExt as _, App, Context, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, deferred, div,
+    px, rgb, rgba,
 };
 use std::rc::Rc;
 
@@ -61,6 +62,9 @@ pub struct GroupedDropdown {
     selected: Option<SharedString>,
     show_selected_in_trigger: bool,
     is_open: bool,
+    was_open: bool,
+    closing_until: Option<std::time::Instant>,
+    closing_task: Option<gpui::Task<()>>,
     open_on_start: bool,
     align_right: bool,
     show_selection: bool,
@@ -89,6 +93,9 @@ impl GroupedDropdown {
             selected: None,
             show_selected_in_trigger: false,
             is_open: false,
+            was_open: false,
+            closing_until: None,
+            closing_task: None,
             open_on_start: false,
             align_right: false,
             show_selection: true,
@@ -161,6 +168,27 @@ impl GroupedDropdown {
 
 impl Render for GroupedDropdown {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        const CLOSE: std::time::Duration = std::time::Duration::from_millis(120);
+        if self.is_open {
+            self.was_open = true;
+            self.closing_until = None;
+            self.closing_task = None;
+        } else if self.was_open {
+            self.was_open = false;
+            self.closing_until = Some(std::time::Instant::now() + CLOSE);
+            self.closing_task = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(CLOSE).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.closing_until = None;
+                    cx.notify();
+                });
+            }));
+        }
+        let closing = !self.is_open
+            && self
+                .closing_until
+                .is_some_and(|until| until > std::time::Instant::now());
+        let is_open_now = self.is_open;
         let theme = self.theme;
         if self.open_on_start {
             self.is_open = true;
@@ -210,7 +238,7 @@ impl Render for GroupedDropdown {
 
         let mut root = div().relative().flex().child(trigger);
 
-        if self.is_open {
+        if (self.is_open || closing) {
             let mut menu = div()
                 .id("glass-grouped-dropdown-menu-surface")
                 .absolute()
@@ -226,11 +254,13 @@ impl Render for GroupedDropdown {
                 } else {
                     rgb(theme.color(0xe4e6e9))
                 })
-                .bg(if theme.is_dark() && !crate::desktop::reduce_transparency(cx) {
-                    rgba(theme.menu_material())
-                } else {
-                    rgb(theme.color(0xfbfbfd))
-                })
+                .bg(
+                    if theme.is_dark() && !crate::desktop::reduce_transparency(cx) {
+                        rgba(theme.menu_material())
+                    } else {
+                        rgb(theme.color(0xfbfbfd))
+                    },
+                )
                 .shadow_lg()
                 // Keep wheel events inside the menu from scrolling the page
                 // content behind it.
@@ -325,7 +355,21 @@ impl Render for GroupedDropdown {
                 }
             }
 
-            root = root.child(deferred(menu).with_priority(10));
+            root = root.child(
+                deferred(
+                    menu.with_animation(
+                        if is_open_now {
+                            "dropdown-menu-enter"
+                        } else {
+                            "dropdown-menu-enter-out"
+                        },
+                        Animation::new(std::time::Duration::from_millis(140))
+                            .with_easing(gpui::ease_out_quint()),
+                        move |el, t| el.opacity(if is_open_now { t } else { 1. - t }),
+                    ),
+                )
+                .with_priority(10),
+            );
         }
 
         root

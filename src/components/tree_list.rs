@@ -203,16 +203,29 @@ impl TreeList {
             let select = self.on_select.clone();
             let toggle = row.branch.then(|| self.on_toggle.clone()).flatten();
             let id = row.id.clone();
-            item.render()
-                .on_click(move |_, window, cx| {
-                    if let Some(handler) = &select {
-                        handler(&id, window, cx);
-                    }
-                    if let Some(handler) = &toggle {
-                        handler(&id, window, cx);
-                    }
-                })
-                .into_any_element()
+            let element = item.render().on_click(move |_, window, cx| {
+                if let Some(handler) = &select {
+                    handler(&id, window, cx);
+                }
+                if let Some(handler) = &toggle {
+                    handler(&id, window, cx);
+                }
+            });
+            if row.depth == 0 {
+                return element.into_any_element();
+            }
+            let el = element;
+            // Element state is created when a row first appears, so rows
+            // revealed by expanding a branch fade in once; settled rows
+            // keep the finished animation and render unchanged.
+            gpui::AnimationExt::with_animation(
+                el,
+                SharedString::from(format!("tree-row-enter:{}", row.id)),
+                gpui::Animation::new(std::time::Duration::from_millis(160))
+                    .with_easing(gpui::ease_out_quint()),
+                |el, t| el.opacity(t),
+            )
+            .into_any_element()
         })
     }
 }

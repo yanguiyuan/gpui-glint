@@ -2,10 +2,12 @@ use super::Icon;
 use crate::theme::ThemePreset;
 use gpui::StatefulInteractiveElement;
 use gpui::{
-    Context, EventEmitter, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    Styled, Task, Window, deferred, div, px, rgb,
+    Animation, AnimationExt as _, Context, EventEmitter, InteractiveElement, IntoElement,
+    ParentElement, Render, SharedString, Styled, Task, Window, deferred, div, px, rgb,
 };
 use std::time::{Duration, Instant};
+
+const LEAVE_DURATION: Duration = Duration::from_millis(160);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ToastKind {
@@ -75,6 +77,8 @@ struct Entry {
     remaining: Option<Duration>,
     started: Option<Instant>,
     timer: Option<Task<()>>,
+    /// Fading out; already reported as dismissed and removed after the animation.
+    leaving: bool,
 }
 /// Mount once inside a relative, full-size application root. Notifications default to bottom right; configure with `position`.
 /// Automatic dismissal pauses while hovered, keeping longer messages readable.
@@ -129,11 +133,17 @@ impl ToastHost {
     }
     /// Currently visible notifications, in insertion order.
     pub fn toasts(&self) -> impl Iterator<Item = &Toast> {
-        self.entries.iter().map(|entry| &entry.toast)
+        self.entries
+            .iter()
+            .filter(|e| !e.leaving)
+            .map(|entry| &entry.toast)
     }
     pub fn push(&mut self, toast: Toast, cx: &mut Context<Self>) -> ToastId {
-        while self.entries.len() >= self.max_visible {
-            self.dismiss(self.entries[0].id, ToastDismissReason::Overflow, cx);
+        while self.entries.iter().filter(|e| !e.leaving).count() >= self.max_visible {
+            let Some(first) = self.entries.iter().find(|e| !e.leaving).map(|e| e.id) else {
+                break;
+            };
+            self.dismiss(first, ToastDismissReason::Overflow, cx);
         }
         self.next_id += 1;
         let id = ToastId(self.next_id);
@@ -143,26 +153,40 @@ impl ToastHost {
             toast,
             started: None,
             timer: None,
+            leaving: false,
         });
         self.resume(id, cx);
         cx.notify();
         id
     }
     pub fn dismiss(&mut self, id: ToastId, reason: ToastDismissReason, cx: &mut Context<Self>) {
-        if let Some(index) = self.entries.iter().position(|e| e.id == id) {
-            self.entries.remove(index);
+        if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id && !e.leaving) {
+            entry.leaving = true;
+            entry.started = None;
+            entry.timer = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(LEAVE_DURATION).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.entries.retain(|e| e.id != id);
+                    cx.notify();
+                });
+            }));
             cx.emit(ToastEvent::Dismissed { id, reason });
             cx.notify();
         }
     }
     pub fn clear(&mut self, cx: &mut Context<Self>) {
-        let ids: Vec<_> = self.entries.iter().map(|e| e.id).collect();
+        let ids: Vec<_> = self
+            .entries
+            .iter()
+            .filter(|e| !e.leaving)
+            .map(|e| e.id)
+            .collect();
         for id in ids {
             self.dismiss(id, ToastDismissReason::Closed, cx);
         }
     }
     fn pause(&mut self, id: ToastId) {
-        if let Some(e) = self.entries.iter_mut().find(|e| e.id == id) {
+        if let Some(e) = self.entries.iter_mut().find(|e| e.id == id && !e.leaving) {
             if let (Some(left), Some(start)) = (e.remaining, e.started.take()) {
                 e.remaining = Some(left.saturating_sub(start.elapsed()));
             }
@@ -170,7 +194,7 @@ impl ToastHost {
         }
     }
     fn resume(&mut self, id: ToastId, cx: &mut Context<Self>) {
-        let Some(e) = self.entries.iter_mut().find(|e| e.id == id) else {
+        let Some(e) = self.entries.iter_mut().find(|e| e.id == id && !e.leaving) else {
             return;
         };
         let Some(left) = e.remaining else { return };
@@ -215,9 +239,15 @@ impl Render for ToastHost {
                         .child(description.clone()),
                 );
             }
+            let leaving = e.leaving;
+            let slide_from = match self.position {
+                ToastPosition::BottomRight => 14.,
+                _ => -14.,
+            };
             stack = stack.child(
                 div()
                     .id(("glass-toast", id.0))
+                    .relative()
                     .p_3()
                     .flex()
                     .items_start()
@@ -263,6 +293,26 @@ impl Render for ToastHost {
                                 this.dismiss(id, ToastDismissReason::Closed, cx);
                             }))
                             .child(Icon::Close.render(12.)),
+                    )
+                    .with_animation(
+                        (
+                            if leaving {
+                                "glass-toast-leave"
+                            } else {
+                                "glass-toast-enter"
+                            },
+                            id.0,
+                        ),
+                        Animation::new(if leaving {
+                            LEAVE_DURATION
+                        } else {
+                            Duration::from_millis(220)
+                        })
+                        .with_easing(gpui::ease_out_quint()),
+                        move |card, t| {
+                            let t = if leaving { 1. - t } else { t };
+                            card.opacity(t).top(px(slide_from * (1. - t)))
+                        },
                     ),
             );
         }

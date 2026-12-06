@@ -3,13 +3,16 @@ use super::scroll_chain::ChainScroll;
 use crate::theme::ThemePreset;
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, Context, EventEmitter, InteractiveElement, IntoElement, ParentElement, Render,
-    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, div, px, rgb, rgba,
+    Animation, AnimationExt as _, AnyElement, App, Context, EventEmitter, InteractiveElement,
+    IntoElement, ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement,
+    Styled, Task, Window, canvas, div, px, rgb, rgba,
 };
 
 /// Builds the panel body on every frame, so hosts can stream updates into
 /// thinking text, code previews, or terminal output.
 pub type CollapsePanelContent = Box<dyn Fn(&mut Window, &mut App) -> AnyElement + 'static>;
+
+const TOGGLE_DURATION: std::time::Duration = std::time::Duration::from_millis(220);
 
 #[derive(Clone, Debug)]
 pub enum CollapsePanelEvent {
@@ -36,6 +39,13 @@ pub struct CollapsePanel {
     guard_line: bool,
     expandable: bool,
     theme: ThemePreset,
+    /// Bumped per toggle so each height animation restarts from zero.
+    toggle_generation: u64,
+    /// While set and in the future, the body is clipped to the animated height.
+    animating_until: Option<std::time::Instant>,
+    animation_task: Option<Task<()>>,
+    /// Natural body height, measured during paint.
+    body_height: std::rc::Rc<std::cell::Cell<f32>>,
 }
 
 impl EventEmitter<CollapsePanelEvent> for CollapsePanel {}
@@ -54,6 +64,10 @@ impl CollapsePanel {
             guard_line: false,
             expandable: true,
             theme: ThemePreset::default(),
+            toggle_generation: 0,
+            animating_until: None,
+            animation_task: None,
+            body_height: Default::default(),
         }
     }
 
@@ -169,6 +183,16 @@ impl CollapsePanel {
         }
         if self.expanded != expanded {
             self.expanded = expanded;
+            self.toggle_generation += 1;
+            self.animating_until = Some(std::time::Instant::now() + TOGGLE_DURATION);
+            self.animation_task = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(TOGGLE_DURATION).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.animating_until = None;
+                    this.animation_task = None;
+                    cx.notify();
+                });
+            }));
             cx.emit(CollapsePanelEvent::Toggled { expanded });
             cx.notify();
         }
@@ -295,8 +319,11 @@ impl Render for CollapsePanel {
             .flex_col()
             .child(trigger);
 
+        let animating = self
+            .animating_until
+            .is_some_and(|until| until > std::time::Instant::now());
         if self.expandable
-            && self.expanded
+            && (self.expanded || animating)
             && let Some(content) = &self.content
         {
             let body = div().py(px(2.)).flex_shrink_0();
@@ -312,7 +339,38 @@ impl Render for CollapsePanel {
                 // hanging it off a hairline.
                 body.pl(px(10.))
             };
-            root = root.child(body.child(content(window, cx)));
+            if animating {
+                let height = self.body_height.clone();
+                let measure = self.body_height.clone();
+                let opening = self.expanded;
+                let inner = body
+                    .relative()
+                    .child(
+                        canvas(
+                            move |bounds, _, _| measure.set(f32::from(bounds.size.height)),
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .size_full(),
+                    )
+                    .child(content(window, cx));
+                root = root.child(
+                    div()
+                        .w_full()
+                        .overflow_hidden()
+                        .child(inner)
+                        .with_animation(
+                            SharedString::from(format!("collapse-body-{}", self.toggle_generation)),
+                            Animation::new(TOGGLE_DURATION).with_easing(gpui::ease_in_out),
+                            move |wrapper, delta| {
+                                let t = if opening { delta } else { 1. - delta };
+                                wrapper.max_h(px((height.get() * t).max(0.)))
+                            },
+                        ),
+                );
+            } else {
+                root = root.child(body.child(content(window, cx)));
+            }
         }
         root
     }
@@ -333,13 +391,16 @@ mod tests {
     #[gpui::test]
     fn non_expandable_panel_does_not_toggle_and_hides_body(cx: &mut TestAppContext) {
         let (preview, window) = cx.add_window_view(|_, cx| {
-            Preview(
-                cx.new(|_| {
-                    CollapsePanel::new("Edited")
-                        .expandable(false)
-                        .content(|_, _| div().id("panel-body").child("Body content").into_any_element())
-                }),
-            )
+            Preview(cx.new(|_| {
+                CollapsePanel::new("Edited")
+                    .expandable(false)
+                    .content(|_, _| {
+                        div()
+                            .id("panel-body")
+                            .child("Body content")
+                            .into_any_element()
+                    })
+            }))
         });
         let panel = preview.read_with(window, |preview, _| preview.0.clone());
         assert!(!panel.read_with(window, |panel, _| panel.is_expanded()));

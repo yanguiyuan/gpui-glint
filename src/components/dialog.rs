@@ -1,5 +1,8 @@
 use crate::theme::ThemePreset;
-use gpui::{AnyElement, App, ElementId, FocusHandle, Window, div, prelude::*, px, rgb};
+use gpui::{
+    Animation, AnimationExt as _, AnyElement, App, ElementId, FocusHandle, Window, div, prelude::*,
+    px, rgb,
+};
 use std::rc::Rc;
 
 pub struct DialogDismiss;
@@ -66,8 +69,10 @@ impl Dialog {
         let keyboard = self.on_close;
         let dismissible = self.dismissible;
         let focus_handles = self.focus_handles;
+        let enter_id = ElementId::from((self.id.clone(), "enter"));
         let panel = div()
             .id(self.id)
+            .relative()
             .w(px(self.width))
             .max_w_full()
             .max_h_full()
@@ -128,7 +133,13 @@ impl Dialog {
                         }
                     }
                 })
-                .child(panel),
+                .child(panel)
+                .with_animation(
+                    enter_id,
+                    Animation::new(std::time::Duration::from_millis(180))
+                        .with_easing(gpui::ease_out_quint()),
+                    |overlay, t| overlay.opacity(t),
+                ),
         )
         .with_priority(self.priority)
         .into_any_element()

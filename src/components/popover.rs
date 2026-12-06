@@ -1,8 +1,9 @@
 use crate::theme::ThemePreset;
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    Anchor, AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, Window, anchored, deferred, div, px, rgb,
+    Anchor, Animation, AnimationExt as _, AnyElement, App, ElementId, InteractiveElement,
+    IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window, anchored, deferred,
+    div, px, rgb,
 };
 use std::{cell::Cell, rc::Rc};
 
@@ -230,7 +231,14 @@ impl Popover {
                                     },
                                 )
                                 .snap_to_window_with_margin(px(8.))
-                                .child(popup),
+                                .child(
+                                    popup.with_animation(
+                                        "popover-enter",
+                                        Animation::new(std::time::Duration::from_millis(140))
+                                            .with_easing(gpui::ease_out_quint()),
+                                        |el, t| el.opacity(t),
+                                    ),
+                                ),
                         ),
                 )
                 .with_priority(20),

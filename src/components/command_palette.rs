@@ -2,9 +2,10 @@ use super::{Icon, TextEntry};
 use crate::theme::{ThemePalette, ThemePreset};
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement,
-    Styled, Subscription, UniformListScrollHandle, Window, deferred, div, px, rgb, rgba,
+    AnimationExt as _, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, UniformListScrollHandle, Window, deferred,
+    div, px, rgb, rgba,
 };
 
 /// Stable command identity; shortcuts are display hints, dispatched by the application.
@@ -304,7 +305,13 @@ impl CommandPalette {
                             this.close(window, cx);
                         }),
                     )
-                    .child(cx.entity()),
+                    .child(cx.entity())
+                    .with_animation(
+                        "command-palette-enter",
+                        gpui::Animation::new(std::time::Duration::from_millis(140))
+                            .with_easing(gpui::ease_out_quint()),
+                        |el, t| el.opacity(t),
+                    ),
             )
             .with_priority(100)
             .into_any_element()
@@ -555,12 +562,17 @@ impl Render for CommandPalette {
             } else {
                 rgb(p.border)
             })
-            .bg(if theme.is_dark() && !crate::desktop::reduce_transparency(cx) {
-                rgba(theme.menu_material())
-            } else {
-                rgb(p.surface)
-            })
-            .when(theme.is_dark() && !crate::desktop::reduce_transparency(cx), |palette| palette.backdrop_blur(px(48.)))
+            .bg(
+                if theme.is_dark() && !crate::desktop::reduce_transparency(cx) {
+                    rgba(theme.menu_material())
+                } else {
+                    rgb(p.surface)
+                },
+            )
+            .when(
+                theme.is_dark() && !crate::desktop::reduce_transparency(cx),
+                |palette| palette.backdrop_blur(px(48.)),
+            )
             .shadow_lg()
             .overflow_hidden()
             .on_mouse_down(
