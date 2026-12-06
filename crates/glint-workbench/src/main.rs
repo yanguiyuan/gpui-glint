@@ -20,13 +20,27 @@ use gpui_glint::{
 };
 use navigation::{Action, Navigation, Route};
 
+#[derive(Clone, Default)]
+struct ShellTasksSlot(std::rc::Rc<std::cell::RefCell<Option<Entity<background_tasks::Tasks>>>>);
+
+impl ShellTasksSlot {
+    fn set(&self, tasks: Entity<background_tasks::Tasks>) {
+        *self.0.borrow_mut() = Some(tasks);
+    }
+
+    fn get(&self) -> Option<Entity<background_tasks::Tasks>> {
+        self.0.borrow().clone()
+    }
+}
+
 struct Workbench {
     vault: Entity<glint_vault::VaultPage>,
     _api_tools_task: gpui::Task<()>,
+    shell: ShellRenderer,
     api: Entity<glint_api::Workbench>,
     agent: Entity<glint_agent::AgentWorkspace>,
-    db: Entity<glint_db::DbWorkspace>,
-    markdown: Entity<glint_mdeditor::MarkdownWorkspace>,
+    db: Option<Entity<glint_db::DbWorkspace>>,
+    markdown: Option<Entity<glint_mdeditor::MarkdownWorkspace>>,
     navigation: Entity<Navigation>,
     route: Route,
     theme: ThemePreset,
@@ -40,9 +54,7 @@ impl Workbench {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let navigation = cx.new(|_| Navigation::default());
         let rail = navigation.clone();
-        let task_menu = std::rc::Rc::new(std::cell::RefCell::new(
-            None::<Entity<background_tasks::Tasks>>,
-        ));
+        let task_menu = ShellTasksSlot::default();
         let shell_tasks = task_menu.clone();
         let shell: ShellRenderer = std::rc::Rc::new(move |mut slots| {
             slots.topbar = div()
@@ -59,7 +71,7 @@ impl Workbench {
                         .child("Glint Workbench"),
                 )
                 .child(div().flex_1().min_w_0().h_full().child(slots.topbar))
-                .when_some(shell_tasks.borrow().clone(), |bar, tasks| {
+                .when_some(shell_tasks.get(), |bar, tasks| {
                     bar.child(div().flex_shrink_0().pr_3().child(tasks))
                 })
                 .into_any_element();
@@ -68,20 +80,15 @@ impl Workbench {
                 .navigation_rail_width(46.)
                 .into_any_element()
         });
+        gpui_glint::desktop::set_active_theme(cx, ThemePreset::Moonstone);
         let vault = cx.new(|cx| {
             glint_vault::VaultPage::new(glint_vault::default_path(), ThemePreset::Moonstone, cx)
         });
         let api = cx.new(|cx| {
             glint_api::Workbench::hosted_with_vault(shell.clone(), Some(vault.clone()), cx)
         });
-        let db = cx.new(|cx| glint_db::DbWorkspace::hosted(shell.clone(), cx));
-        let markdown = cx.new(|cx| {
-            let mut markdown = glint_mdeditor::MarkdownWorkspace::hosted(shell.clone(), cx);
-            markdown.set_host_theme(ThemePreset::Moonstone, cx);
-            markdown
-        });
         let (tools, api_tools_task, plugin_catalog_subscription) =
-            api_tools::ApiTools::connect(&api, &db, cx);
+            api_tools::ApiTools::connect(&api, cx);
         let agent = cx.new(|cx| {
             let mut agent = glint_agent::AgentWorkspace::hosted_with_vault(
                 shell.clone(),
@@ -101,30 +108,10 @@ impl Workbench {
         });
         agent.update(cx, |agent, _| agent.set_host_background_tasks(true));
         let toc_style = agent.read(cx).host_toc_style();
-        markdown.update(cx, |markdown, cx| {
-            markdown.set_host_toc_style(toc_style, cx);
-        });
-        let workbench = cx.entity().downgrade();
-        let agent_handle = agent.clone();
-        markdown.update(cx, |markdown, _| {
-            markdown.set_send_to_agent(std::rc::Rc::new(move |title, content, window, cx| {
-                let _ = workbench.update(cx, |this, cx| {
-                    this.dispatch(
-                        Action::Navigate(Route::Agent(glint_agent::Page::Chat)),
-                        window,
-                        cx,
-                    );
-                });
-                agent_handle.update(cx, |agent, cx| {
-                    agent.attach_document_context(&title, &content, window, cx);
-                });
-            }));
-        });
         let task_owner = cx.entity().downgrade();
-        *task_menu.borrow_mut() =
-            Some(cx.new(|cx| {
-                background_tasks::Tasks::new(api.clone(), agent.clone(), task_owner, cx)
-            }));
+        task_menu.set(
+            cx.new(|cx| background_tasks::Tasks::new(api.clone(), agent.clone(), task_owner, cx)),
+        );
         #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
         {
             let api_owner = api.downgrade();
@@ -199,25 +186,10 @@ impl Workbench {
                     this.terminal_running = terminal_running;
                     if toc_style != this.toc_style {
                         this.toc_style = toc_style;
-                        this.markdown
-                            .update(cx, |md, cx| md.set_host_toc_style(toc_style, cx));
+                        if let Some(markdown) = &this.markdown {
+                            markdown.update(cx, |md, cx| md.set_host_toc_style(toc_style, cx));
+                        }
                     }
-                    this.sync_theme(theme, cx);
-                    this.sync_navigation(cx);
-                    cx.notify();
-                }
-            }),
-            cx.observe(&db, |this, _, cx| {
-                let theme = this.db.read(cx).host_theme();
-                if theme != this.theme {
-                    this.sync_theme(theme, cx);
-                    this.sync_navigation(cx);
-                    cx.notify();
-                }
-            }),
-            cx.observe(&markdown, |this, _, cx| {
-                let theme = this.markdown.read(cx).host_theme();
-                if theme != this.theme {
                     this.sync_theme(theme, cx);
                     this.sync_navigation(cx);
                     cx.notify();
@@ -227,10 +199,11 @@ impl Workbench {
         Self {
             vault,
             _api_tools_task: api_tools_task,
+            shell,
             api,
             agent,
-            db,
-            markdown,
+            db: None,
+            markdown: None,
             navigation,
             route: Route::Agent(glint_agent::Page::Chat),
             theme: ThemePreset::Moonstone,
@@ -239,6 +212,74 @@ impl Workbench {
             terminal_running: false,
             _subscriptions: subscriptions,
         }
+    }
+
+    pub(crate) fn ensure_db(&mut self, cx: &mut Context<Self>) -> Entity<glint_db::DbWorkspace> {
+        if let Some(db) = &self.db {
+            return db.clone();
+        }
+        let db = cx.new(|cx| {
+            let mut db = glint_db::DbWorkspace::hosted(self.shell.clone(), cx);
+            db.set_host_theme(self.theme, cx);
+            db
+        });
+        let sub = cx.observe(&db, |this, _, cx| {
+            if let Some(db) = &this.db {
+                let theme = db.read(cx).host_theme();
+                if theme != this.theme {
+                    this.sync_theme(theme, cx);
+                    this.sync_navigation(cx);
+                    cx.notify();
+                }
+            }
+        });
+        self._subscriptions.push(sub);
+        self.db = Some(db.clone());
+        db
+    }
+
+    fn ensure_markdown(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Entity<glint_mdeditor::MarkdownWorkspace> {
+        if let Some(markdown) = &self.markdown {
+            return markdown.clone();
+        }
+        let workbench = cx.entity().downgrade();
+        let agent_handle = self.agent.clone();
+        let theme = self.theme;
+        let toc_style = self.toc_style;
+        let markdown = cx.new(|cx| {
+            let mut markdown = glint_mdeditor::MarkdownWorkspace::hosted(self.shell.clone(), cx);
+            markdown.set_host_theme(theme, cx);
+            markdown.set_host_toc_style(toc_style, cx);
+            markdown.set_send_to_agent(std::rc::Rc::new(move |title, content, window, cx| {
+                let _ = workbench.update(cx, |this, cx| {
+                    this.dispatch(
+                        Action::Navigate(Route::Agent(glint_agent::Page::Chat)),
+                        window,
+                        cx,
+                    );
+                });
+                agent_handle.update(cx, |agent, cx| {
+                    agent.attach_document_context(&title, &content, window, cx);
+                });
+            }));
+            markdown
+        });
+        let sub = cx.observe(&markdown, |this, _, cx| {
+            if let Some(markdown) = &this.markdown {
+                let theme = markdown.read(cx).host_theme();
+                if theme != this.theme {
+                    this.sync_theme(theme, cx);
+                    this.sync_navigation(cx);
+                    cx.notify();
+                }
+            }
+        });
+        self._subscriptions.push(sub);
+        self.markdown = Some(markdown.clone());
+        markdown
     }
 
     fn dispatch(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
@@ -260,6 +301,7 @@ impl Workbench {
                 if matches!(self.route, Route::Api(_)) {
                     self.api.update(cx, |api, cx| api.deactivate(window, cx));
                 }
+                self.ensure_db(cx);
                 self.route = Route::Db;
             }
             Action::Navigate(Route::Markdown) => {
@@ -267,7 +309,7 @@ impl Workbench {
                     self.api.update(cx, |api, cx| api.deactivate(window, cx));
                 }
                 self.route = Route::Markdown;
-                let focus = self.markdown.read(cx).focus.clone();
+                let focus = self.ensure_markdown(cx).read(cx).focus.clone();
                 window.focus(&focus, cx);
             }
             Action::NewSession => {
@@ -296,19 +338,12 @@ impl Workbench {
                     .update(cx, |agent, cx| agent.toggle_project_terminal(window, cx));
             }
             Action::ToggleTheme => {
-                self.theme = if self.theme.is_dark() {
+                let next = if self.theme.is_dark() {
                     ThemePreset::Moonstone
                 } else {
                     ThemePreset::DarkObsidian
                 };
-                self.api
-                    .update(cx, |api, cx| api.set_host_theme(self.theme, cx));
-                self.agent
-                    .update(cx, |agent, cx| agent.set_host_theme(self.theme, cx));
-                self.db
-                    .update(cx, |db, cx| db.set_host_theme(self.theme, cx));
-                self.markdown
-                    .update(cx, |md, cx| md.set_host_theme(self.theme, cx));
+                self.sync_theme(next, cx);
             }
         }
         self.sync_navigation(cx);
@@ -339,6 +374,7 @@ impl Workbench {
             return;
         }
         self.theme = theme;
+        gpui_glint::desktop::set_active_theme(cx, theme);
         self.api.update(cx, |api, cx| {
             if api.host_theme() != theme {
                 api.set_host_theme(theme, cx);
@@ -349,26 +385,30 @@ impl Workbench {
                 agent.set_host_theme(theme, cx);
             }
         });
-        self.db.update(cx, |db, cx| {
-            if db.host_theme() != theme {
-                db.set_host_theme(theme, cx);
-            }
-        });
-        self.markdown.update(cx, |md, cx| {
-            if md.host_theme() != theme {
-                md.set_host_theme(theme, cx);
-            }
-        });
+        if let Some(db) = &self.db {
+            db.update(cx, |db, cx| {
+                if db.host_theme() != theme {
+                    db.set_host_theme(theme, cx);
+                }
+            });
+        }
+        if let Some(markdown) = &self.markdown {
+            markdown.update(cx, |md, cx| {
+                if md.host_theme() != theme {
+                    md.set_host_theme(theme, cx);
+                }
+            });
+        }
     }
 }
 
 impl Render for Workbench {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div().size_full().child(match self.route {
             Route::Agent(_) => self.agent.clone().into_any_element(),
             Route::Api(_) => self.api.clone().into_any_element(),
-            Route::Db => self.db.clone().into_any_element(),
-            Route::Markdown => self.markdown.clone().into_any_element(),
+            Route::Db => self.ensure_db(cx).into_any_element(),
+            Route::Markdown => self.ensure_markdown(cx).into_any_element(),
         })
     }
 }
@@ -385,13 +425,16 @@ fn main() {
         println!("Glint Workbench {}", env!("CARGO_PKG_VERSION"));
         return;
     }
+    glint_runtime::logging::init("glint-workbench");
     let _instance = match glint_api::workbench_guard() {
         Ok(Some(guard)) => guard,
         Ok(None) => {
+            tracing::warn!("api workspace lock already held by another instance");
             eprintln!("API 工作区已由 Glint API 或 Glint Workbench 打开。");
             return;
         }
         Err(error) => {
+            tracing::error!(error = %error, "failed to acquire api workspace lock");
             eprintln!("无法锁定工作区：{error}");
             std::process::exit(1);
         }
@@ -427,7 +470,9 @@ fn main() {
             },
             |app, cx| {
                 app.api.update(cx, |api, cx| api.flush(cx));
-                app.markdown.update(cx, |markdown, cx| markdown.flush(cx))
+                app.markdown
+                    .as_ref()
+                    .is_none_or(|markdown| markdown.update(cx, |markdown, cx| markdown.flush(cx)))
             },
         );
         #[cfg(not(target_os = "macos"))]
@@ -446,17 +491,22 @@ fn open_workbench_window(cx: &mut App) -> gpui::WindowHandle<Workbench> {
                 title: Some("Glint Workbench".into()),
                 appears_transparent: true,
                 traffic_light_position: Some(point(px(16.), px(14.))),
-                ..Default::default()
             }),
             ..Default::default()
         },
         |window, cx| {
             let app = cx.new(|cx| Workbench::new(window, cx));
             let api = app.read(cx).api.downgrade();
-            let markdown = app.read(cx).markdown.downgrade();
+            let workbench = app.downgrade();
             window.on_window_should_close(cx, move |_, cx| {
                 let _ = api.update(cx, |api, cx| api.flush(cx));
-                markdown.update(cx, |md, cx| md.flush(cx)).unwrap_or(true)
+                workbench
+                    .update(cx, |app, cx| {
+                        app.markdown
+                            .as_ref()
+                            .is_none_or(|md| md.update(cx, |md, cx| md.flush(cx)))
+                    })
+                    .unwrap_or(true)
             });
             app.update(cx, |app, cx| {
                 app.dispatch(

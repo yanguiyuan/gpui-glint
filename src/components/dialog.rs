@@ -150,8 +150,12 @@ impl Dialog {
                     } else {
                         enter_id
                     },
-                    Animation::new(std::time::Duration::from_millis(if closing { 140 } else { 180 }))
-                        .with_easing(gpui::ease_out_quint()),
+                    Animation::new(std::time::Duration::from_millis(if closing {
+                        140
+                    } else {
+                        180
+                    }))
+                    .with_easing(gpui::ease_out_quint()),
                     move |overlay, t| overlay.opacity(if closing { 1. - t } else { t }),
                 ),
         )

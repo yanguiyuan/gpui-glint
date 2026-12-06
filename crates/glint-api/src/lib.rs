@@ -160,10 +160,12 @@ pub fn run() {
         eprintln!("{error}");
         std::process::exit(1);
     }
+    glint_runtime::logging::init("glint-api");
     let _instance_guard = match mcp::workbench_guard() {
         Ok(Some(guard)) => guard,
         Ok(None) => return,
         Err(error) => {
+            tracing::error!(error = %error, "failed to lock glint-api workbench");
             eprintln!("无法锁定 Glint API 工作台：{error}");
             std::process::exit(1);
         }

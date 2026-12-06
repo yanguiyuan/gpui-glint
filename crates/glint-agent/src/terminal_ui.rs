@@ -232,7 +232,7 @@ fn git_bash_startup(bash: &Path) -> Result<(Vec<String>, PathBuf), String> {
     ))
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 fn shell_options(root: &Path) -> Result<(tty::Options, String), String> {
     shell_options_with_command(root, None)
 }
@@ -422,6 +422,7 @@ struct Session {
     term: Arc<FairMutex<Term<Listener>>>,
     sender: EventLoopSender,
     listener: Listener,
+    #[allow(dead_code)] // Read in unit tests.
     label: String,
 }
 impl Drop for Session {
@@ -430,7 +431,7 @@ impl Drop for Session {
     }
 }
 impl Session {
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     fn start(
         root: &Path,
         theme: ThemePreset,

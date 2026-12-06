@@ -22,6 +22,7 @@ pub struct State {
     loading: bool,
     switching: bool,
     revision: u64,
+    refresh_task: Option<Task<()>>,
     graph_revision: u64,
     history_limit: usize,
     target: String,
@@ -169,6 +170,7 @@ impl State {
             loading: false,
             switching: false,
             revision: 0,
+            refresh_task: None,
             graph_revision: 0,
             history_limit: git_project::DEFAULT_HISTORY_LIMIT,
             target: "master".into(),
@@ -226,6 +228,7 @@ impl AgentWorkspace {
             self.git_ui.loading = false;
             self.git_ui.refreshed = None;
             self.git_ui.revision += 1;
+            self.git_ui.refresh_task = None;
             self.git_ui.target = "master".into();
             self.git_ui.graph_revision += 1;
             self.git_ui.graph.update(cx, |g, cx| g.reset(cx));
@@ -246,6 +249,7 @@ impl AgentWorkspace {
         }
         self.git_ui.refreshed = Some(Instant::now());
         let Some(root) = project else {
+            self.git_ui.refresh_task = None;
             return;
         };
         self.git_ui.revision += 1;
@@ -255,7 +259,7 @@ impl AgentWorkspace {
             Err(_) => return,
         };
         self.git_ui.loading = true;
-        cx.spawn(async move |weak, cx| {
+        self.git_ui.refresh_task = Some(cx.spawn(async move |weak, cx| {
             let result = job.result().await;
             let _ = weak.update(cx, |this, cx| {
                 if this.git_ui.revision != revision {
@@ -277,8 +281,7 @@ impl AgentWorkspace {
                 }
                 cx.notify();
             });
-        })
-        .detach();
+        }));
     }
     pub(crate) fn git_branch_selector(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         if self.git_ui.project != self.current_git_project() {

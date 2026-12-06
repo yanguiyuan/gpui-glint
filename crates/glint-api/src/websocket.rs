@@ -2,7 +2,7 @@
 use super::http::{PreparedRequest, client_builder};
 use async_channel::{Receiver, Sender};
 use futures_util::{SinkExt, StreamExt};
-use std::{sync::OnceLock, time::Duration};
+use std::time::Duration;
 use tokio_tungstenite::{
     WebSocketStream,
     tungstenite::{
@@ -35,17 +35,7 @@ impl Drop for Session {
 }
 
 pub fn start(request: PreparedRequest) -> Result<Session, String> {
-    static RUNTIME: OnceLock<Result<tokio::runtime::Runtime, String>> = OnceLock::new();
-    let runtime = RUNTIME
-        .get_or_init(|| {
-            tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(2)
-                .enable_all()
-                .build()
-                .map_err(|e| e.to_string())
-        })
-        .as_ref()
-        .map_err(Clone::clone)?;
+    let runtime = glint_runtime::tokio_runtime().map_err(|e| e.to_string())?;
     let (commands, receiver) = async_channel::bounded(16);
     let (sender, events) = async_channel::bounded(128);
     let task = runtime.spawn(async move {
@@ -452,7 +442,7 @@ mod tests {
                     .set_read_timeout(Some(Duration::from_secs(5)))
                     .unwrap();
                 let mut buffer = [0; 8192];
-                socket.read(&mut buffer).unwrap();
+                let _ = socket.read(&mut buffer).unwrap();
                 socket.write_all(response.as_bytes()).unwrap();
             });
             let session = start(prepare(format!("ws://{address}/"))).unwrap();

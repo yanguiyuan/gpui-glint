@@ -17,115 +17,6 @@ pub enum Action {
     ToggleTheme,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use gpui::{AppContext, Entity, Subscription, div, px};
-
-    struct Harness {
-        navigation: Entity<Navigation>,
-        last: Option<Action>,
-        _subscription: Subscription,
-    }
-
-    impl Render for Harness {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div().w(px(46.)).h(px(650.)).child(self.navigation.clone())
-        }
-    }
-
-    #[gpui::test]
-    fn unified_rail_dispatches_routes_and_shared_actions(cx: &mut gpui::TestAppContext) {
-        let (host, window) = cx.add_window_view(|_, cx| {
-            let navigation = cx.new(|_| Navigation::default());
-            let subscription =
-                cx.subscribe(&navigation, |this: &mut Harness, _, action: &Action, cx| {
-                    this.last = Some(*action);
-                    cx.notify();
-                });
-            Harness {
-                navigation,
-                last: None,
-                _subscription: subscription,
-            }
-        });
-        host.read_with(window, |host, cx| {
-            assert_eq!(
-                host.navigation.read(cx).route,
-                Route::Agent(glint_agent::Page::Chat)
-            );
-        });
-        let agent = window.debug_bounds("nav-agent").unwrap();
-        let calendar = window.debug_bounds("nav-calendar").unwrap();
-        let api = window.debug_bounds("nav-api").unwrap();
-        assert!(agent.top() < calendar.top());
-        assert!(calendar.top() < api.top());
-        for (selector, action) in [
-            (
-                "nav-projects",
-                Action::Navigate(Route::Agent(glint_agent::Page::Projects)),
-            ),
-            (
-                "nav-api",
-                Action::Navigate(Route::Api(glint_api::Page::Requests)),
-            ),
-            (
-                "nav-environments",
-                Action::Navigate(Route::Api(glint_api::Page::Environments)),
-            ),
-            (
-                "nav-proxies",
-                Action::Navigate(Route::Api(glint_api::Page::Proxies)),
-            ),
-            (
-                "nav-plugins",
-                Action::Navigate(Route::Api(glint_api::Page::Plugins)),
-            ),
-            (
-                "nav-history",
-                Action::Navigate(Route::Api(glint_api::Page::History)),
-            ),
-            (
-                "nav-mcp",
-                Action::Navigate(Route::Api(glint_api::Page::Mcp)),
-            ),
-            ("nav-db", Action::Navigate(Route::Db)),
-            ("nav-markdown", Action::Navigate(Route::Markdown)),
-            (
-                "nav-agent",
-                Action::Navigate(Route::Agent(glint_agent::Page::Chat)),
-            ),
-            (
-                "nav-partners",
-                Action::Navigate(Route::Agent(glint_agent::Page::Partners)),
-            ),
-            (
-                "nav-channels",
-                Action::Navigate(Route::Agent(glint_agent::Page::Channels)),
-            ),
-            (
-                "nav-calendar",
-                Action::Navigate(Route::Agent(glint_agent::Page::Calendar)),
-            ),
-            (
-                "nav-settings",
-                Action::Navigate(Route::Agent(glint_agent::Page::Settings)),
-            ),
-            (
-                "nav-vault",
-                Action::Navigate(Route::Api(glint_api::Page::Vault)),
-            ),
-            ("nav-new-session", Action::NewSession),
-            ("nav-terminal", Action::ToggleTerminal),
-            ("nav-theme", Action::ToggleTheme),
-        ] {
-            let bounds = window.debug_bounds(selector).unwrap();
-            window.simulate_click(bounds.center(), gpui::Modifiers::default());
-            host.read_with(window, |host, _| assert_eq!(host.last, Some(action)));
-        }
-    }
-}
-
 pub struct Navigation {
     route: Route,
     theme: ThemePreset,
@@ -290,5 +181,114 @@ impl Render for Navigation {
                 }),
             )
             .render(cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{AppContext, Entity, Subscription, div, px};
+
+    struct Harness {
+        navigation: Entity<Navigation>,
+        last: Option<Action>,
+        _subscription: Subscription,
+    }
+
+    impl Render for Harness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().w(px(46.)).h(px(650.)).child(self.navigation.clone())
+        }
+    }
+
+    #[gpui::test]
+    fn unified_rail_dispatches_routes_and_shared_actions(cx: &mut gpui::TestAppContext) {
+        let (host, window) = cx.add_window_view(|_, cx| {
+            let navigation = cx.new(|_| Navigation::default());
+            let subscription =
+                cx.subscribe(&navigation, |this: &mut Harness, _, action: &Action, cx| {
+                    this.last = Some(*action);
+                    cx.notify();
+                });
+            Harness {
+                navigation,
+                last: None,
+                _subscription: subscription,
+            }
+        });
+        host.read_with(window, |host, cx| {
+            assert_eq!(
+                host.navigation.read(cx).route,
+                Route::Agent(glint_agent::Page::Chat)
+            );
+        });
+        let agent = window.debug_bounds("nav-agent").unwrap();
+        let calendar = window.debug_bounds("nav-calendar").unwrap();
+        let api = window.debug_bounds("nav-api").unwrap();
+        assert!(agent.top() < calendar.top());
+        assert!(calendar.top() < api.top());
+        for (selector, action) in [
+            (
+                "nav-projects",
+                Action::Navigate(Route::Agent(glint_agent::Page::Projects)),
+            ),
+            (
+                "nav-api",
+                Action::Navigate(Route::Api(glint_api::Page::Requests)),
+            ),
+            (
+                "nav-environments",
+                Action::Navigate(Route::Api(glint_api::Page::Environments)),
+            ),
+            (
+                "nav-proxies",
+                Action::Navigate(Route::Api(glint_api::Page::Proxies)),
+            ),
+            (
+                "nav-plugins",
+                Action::Navigate(Route::Api(glint_api::Page::Plugins)),
+            ),
+            (
+                "nav-history",
+                Action::Navigate(Route::Api(glint_api::Page::History)),
+            ),
+            (
+                "nav-mcp",
+                Action::Navigate(Route::Api(glint_api::Page::Mcp)),
+            ),
+            ("nav-db", Action::Navigate(Route::Db)),
+            ("nav-markdown", Action::Navigate(Route::Markdown)),
+            (
+                "nav-agent",
+                Action::Navigate(Route::Agent(glint_agent::Page::Chat)),
+            ),
+            (
+                "nav-partners",
+                Action::Navigate(Route::Agent(glint_agent::Page::Partners)),
+            ),
+            (
+                "nav-channels",
+                Action::Navigate(Route::Agent(glint_agent::Page::Channels)),
+            ),
+            (
+                "nav-calendar",
+                Action::Navigate(Route::Agent(glint_agent::Page::Calendar)),
+            ),
+            (
+                "nav-settings",
+                Action::Navigate(Route::Agent(glint_agent::Page::Settings)),
+            ),
+            (
+                "nav-vault",
+                Action::Navigate(Route::Api(glint_api::Page::Vault)),
+            ),
+            ("nav-new-session", Action::NewSession),
+            ("nav-terminal", Action::ToggleTerminal),
+            ("nav-theme", Action::ToggleTheme),
+        ] {
+            let bounds = window.debug_bounds(selector).unwrap();
+            window.simulate_click(bounds.center(), gpui::Modifiers::default());
+            host.read_with(window, |host, _| assert_eq!(host.last, Some(action)));
+        }
     }
 }

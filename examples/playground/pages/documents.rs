@@ -121,7 +121,7 @@ impl Render for DocumentsPage {
             )
     }
 }
-const EXAMPLE: &str = include_str!("../../mdeditor/welcome.md");
+const EXAMPLE: &str = include_str!("../../../crates/glint-mdeditor/src/welcome.md");
 
 fn document_path() -> Option<std::path::PathBuf> {
     super::super::theme_storage_path().map(|path| path.with_file_name("document.md"))

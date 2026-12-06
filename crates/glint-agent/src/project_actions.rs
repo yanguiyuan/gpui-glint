@@ -858,21 +858,6 @@ impl AgentWorkspace {
     pub(super) fn close_project_action_terminal(&mut self, root: &Path) {
         self.project_actions.runs.remove(root);
     }
-    pub(super) fn rerun_project_action_terminal(
-        &mut self,
-        root: PathBuf,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(action) = self
-            .project_actions
-            .runs
-            .get(&root)
-            .map(|run| run.action.clone())
-        {
-            self.run_project_action(root, action, window, cx);
-        }
-    }
     pub(super) fn project_action_panel(&self, cx: &mut Context<Self>) -> gpui::Div {
         self.tabbed_terminal_panel(self.history.active().project.clone(), true, cx)
             .debug_selector(|| "project-action-output".into())

@@ -1006,12 +1006,11 @@ impl DbWorkspace {
                     any_flex = true;
                 }
             }
-            if !any_flex {
-                if let Some((max_idx, _)) =
+            if !any_flex
+                && let Some((max_idx, _)) =
                     widths.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1))
-                {
-                    flexible[max_idx] = true;
-                }
+            {
+                flexible[max_idx] = true;
             }
             let _ = &mut widths;
         }

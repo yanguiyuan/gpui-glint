@@ -512,7 +512,7 @@ mod tests {
                 .set_read_timeout(Some(Duration::from_secs(5)))
                 .unwrap();
             let mut buffer = [0; 4096];
-            socket.read(&mut buffer).unwrap();
+            let _ = socket.read(&mut buffer).unwrap();
             std::thread::sleep(Duration::from_millis(100));
             socket
                 .write_all(

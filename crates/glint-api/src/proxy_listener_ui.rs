@@ -744,7 +744,7 @@ mod tests {
         let origin_task = std::thread::spawn(move || {
             let (mut socket, _) = origin.accept().unwrap();
             let mut request = [0u8; 4096];
-            socket.read(&mut request).unwrap();
+            let _ = socket.read(&mut request).unwrap();
             socket
                 .write_all(
                     b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\ncaptured",

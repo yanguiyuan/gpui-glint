@@ -103,9 +103,8 @@ impl ConnectionForm {
         if !kind.is_file_based() {
             let cur_port = self.port.read(cx).value().trim().to_owned();
             if cur_port.is_empty() || cur_port == "3306" || cur_port == "5432" {
-                self.port.update(cx, |e, cx| {
-                    e.set_value(&kind.default_port().to_string(), cx)
-                });
+                self.port
+                    .update(cx, |e, cx| e.set_value(kind.default_port().to_string(), cx));
             }
             if self.host.read(cx).value().trim().is_empty() {
                 self.host.update(cx, |e, cx| e.set_value("127.0.0.1", cx));

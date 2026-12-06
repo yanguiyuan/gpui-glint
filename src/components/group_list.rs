@@ -403,7 +403,11 @@ impl GroupList {
 
     /// Collapses all groups (including nested child groups).
     pub fn collapse_all(&mut self, cx: &mut Context<Self>) {
-        fn collect(groups: &[GroupListGroup], newly_collapsed: &mut Vec<SharedString>, collapsed: &mut HashSet<SharedString>) {
+        fn collect(
+            groups: &[GroupListGroup],
+            newly_collapsed: &mut Vec<SharedString>,
+            collapsed: &mut HashSet<SharedString>,
+        ) {
             for group in groups {
                 if collapsed.insert(group.header.id.clone()) {
                     newly_collapsed.push(group.header.id.clone());
@@ -514,40 +518,230 @@ impl GroupList {
         };
 
         let group_id = group.header.id.clone();
-            let header_key = SharedString::from(format!("h:{}", group_id));
-            let header_hovered = self.hovered.as_ref() == Some(&header_key)
-                || self.header_menu.as_ref() == Some(&group_id);
-            let mut header = div()
-                .id(header_key.clone())
-                .debug_selector({
-                    let id = group_id.clone();
-                    move || format!("group-list-header:{id}").into()
-                })
+        let header_key = SharedString::from(format!("h:{}", group_id));
+        let header_hovered = self.hovered.as_ref() == Some(&header_key)
+            || self.header_menu.as_ref() == Some(&group_id);
+        let mut header = div()
+            .id(header_key.clone())
+            .debug_selector({
+                let id = group_id.clone();
+                move || format!("group-list-header:{id}").into()
+            })
+            .w_full()
+            .h(px(32.))
+            .px(px(10.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .rounded(px(7.))
+            .text_size(px(13.))
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .text_color(rgb(p.text_muted))
+            .when(header_hovered && !group.header.actions.is_empty(), |row| {
+                row.bg(hover_bg)
+            })
+            .on_hover(cx.listener({
+                let key = header_key.clone();
+                move |this, hovered: &bool, _, cx| {
+                    this.hovered_row(hovered.then(|| key.clone()), cx);
+                }
+            }))
+            .on_click(cx.listener({
+                let group_id = group_id.clone();
+                move |this, _, _, cx| {
+                    this.toggle_group(group_id.clone(), cx);
+                    cx.emit(GroupListEvent::HeaderClicked {
+                        group: group_id.clone(),
+                    });
+                    cx.notify();
+                }
+            }))
+            .on_mouse_down(
+                gpui::MouseButton::Right,
+                cx.listener({
+                    let group_id = group_id.clone();
+                    move |this, event: &gpui::MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.header_menu = None;
+                        this.confirming = None;
+                        cx.emit(GroupListEvent::HeaderContextMenu {
+                            group: group_id.clone(),
+                            position: event.position,
+                        });
+                        cx.notify();
+                    }
+                }),
+            );
+        if let Some(avatar) = &group.header.avatar {
+            header = header.child(avatar.clone().size(18.).theme(self.theme).render());
+        } else if let Some(icon) = group.header.icon {
+            // Folder headers follow the expand state like the directory
+            // tree: closed folder while collapsed, open folder once shown.
+            let icon = match icon {
+                Icon::Folder | Icon::Folders if self.collapsed.contains(&group_id) => Icon::Folder,
+                Icon::Folder | Icon::Folders => Icon::FolderOpen,
+                other => other,
+            };
+            header = header.child(icon.render(15.));
+        }
+        header = header.child(
+            div()
+                .min_w_0()
+                .flex_1()
+                .truncate()
+                .child(group.header.label.clone()),
+        );
+        if header_hovered {
+            for (index, icon) in group.header.actions.iter().enumerate() {
+                let action = div()
+                    .id(SharedString::from(format!(
+                        "glass-group-list-header-action-{}-{index}",
+                        group_id
+                    )))
+                    .debug_selector({
+                        let group = group_id.clone();
+                        move || format!("group-list-header-action:{group}:{index}")
+                    })
+                    .size(px(22.))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(5.))
+                    .text_color(rgb(p.text_muted))
+                    .cursor_pointer()
+                    .hover(move |style| {
+                        style
+                            .bg(if dark {
+                                rgba(0xffffff1f)
+                            } else {
+                                rgb(p.border)
+                            })
+                            .text_color(rgb(p.text))
+                    })
+                    .child(icon.render(14.));
+                if index + 1 == group.header.actions.len() && !group.header.menu.is_empty() {
+                    let mut menu = div().flex().flex_col().gap_1();
+                    for (menu_index, (label, menu_icon)) in group.header.menu.iter().enumerate() {
+                        menu = menu.child(
+                            div()
+                                .id(("header-menu-entry", menu_index))
+                                .debug_selector({
+                                    let group = group_id.clone();
+                                    move || format!("group-list-menu:{group}:{menu_index}")
+                                })
+                                .px_2()
+                                .py_2()
+                                .rounded(px(5.))
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .cursor_pointer()
+                                .text_color(rgb(if *menu_icon == Icon::Trash {
+                                    self.theme.color(0xd9342b)
+                                } else {
+                                    p.text
+                                }))
+                                .hover(|style| style.bg(rgb(p.surface_subtle)))
+                                .child(menu_icon.render(14.))
+                                .child(label.clone())
+                                .on_click(cx.listener({
+                                    let group = group_id.clone();
+                                    move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.header_menu = None;
+                                        cx.emit(GroupListEvent::HeaderMenuAction {
+                                            group: group.clone(),
+                                            index: menu_index,
+                                        });
+                                        cx.notify();
+                                    }
+                                })),
+                        );
+                    }
+                    let weak = cx.entity().downgrade();
+                    let menu_group = group_id.clone();
+                    header = header.child(
+                        Popover::new(
+                            SharedString::from(format!("header-menu:{group_id}")),
+                            action,
+                            menu,
+                        )
+                        .open(self.header_menu.as_ref() == Some(&group_id))
+                        .trigger_height(22.)
+                        .width(190.)
+                        .padding(4.)
+                        .theme(self.theme)
+                        .on_open_change(move |open, _, cx| {
+                            let _ = weak.update(cx, |this, cx| {
+                                this.header_menu = open.then(|| menu_group.clone());
+                                cx.notify();
+                            });
+                        }),
+                    );
+                } else {
+                    header = header.child(action.on_click(cx.listener({
+                        let group_id = group_id.clone();
+                        move |_, _, _, cx| {
+                            cx.stop_propagation();
+                            cx.emit(GroupListEvent::HeaderAction {
+                                group: group_id.clone(),
+                                index,
+                            });
+                            cx.notify();
+                        }
+                    })));
+                }
+            }
+        }
+        let mut section = div()
+            .when(depth > 0, |section| section.ml(px(14.)))
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .child(header);
+
+        let is_collapsed = self.collapsed.contains(&group_id);
+        let anim = self.fold_animations.get(&group_id);
+        if is_collapsed && anim.is_none() {
+            return section;
+        }
+
+        let mut body = div().w_full().flex().flex_col().gap(px(2.));
+
+        for item in &group.items {
+            let item_id = item.id.clone();
+            let item_key = SharedString::from(format!("i:{}", item_id));
+            let item_hovered = self.hovered.as_ref() == Some(&item_key);
+            let is_selected = self.selected.as_ref() == Some(&item_id);
+            let mut row = div()
+                .id(item_key.clone())
                 .w_full()
-                .h(px(32.))
+                .h(px(34.))
                 .px(px(10.))
                 .flex()
                 .items_center()
                 .gap(px(8.))
                 .rounded(px(7.))
                 .text_size(px(13.))
-                .font_weight(gpui::FontWeight::MEDIUM)
-                .text_color(rgb(p.text_muted))
-                .when(header_hovered && !group.header.actions.is_empty(), |row| {
-                    row.bg(hover_bg)
-                })
+                .text_color(rgb(p.text))
+                .cursor_pointer()
+                .when(is_selected, |row| row.bg(selected_bg))
+                .when(item_hovered && !is_selected, |row| row.bg(hover_bg))
                 .on_hover(cx.listener({
-                    let key = header_key.clone();
+                    let key = item_key.clone();
                     move |this, hovered: &bool, _, cx| {
                         this.hovered_row(hovered.then(|| key.clone()), cx);
                     }
                 }))
                 .on_click(cx.listener({
                     let group_id = group_id.clone();
+                    let item_id = item_id.clone();
                     move |this, _, _, cx| {
-                        this.toggle_group(group_id.clone(), cx);
-                        cx.emit(GroupListEvent::HeaderClicked {
+                        this.selected = Some(item_id.clone());
+                        cx.emit(GroupListEvent::ItemSelected {
                             group: group_id.clone(),
+                            item: item_id.clone(),
                         });
                         cx.notify();
                     }
@@ -556,446 +750,251 @@ impl GroupList {
                     gpui::MouseButton::Right,
                     cx.listener({
                         let group_id = group_id.clone();
+                        let item_id = item_id.clone();
                         move |this, event: &gpui::MouseDownEvent, _, cx| {
                             cx.stop_propagation();
                             this.header_menu = None;
                             this.confirming = None;
-                            cx.emit(GroupListEvent::HeaderContextMenu {
+                            cx.emit(GroupListEvent::ItemContextMenu {
                                 group: group_id.clone(),
+                                item: item_id.clone(),
                                 position: event.position,
                             });
                             cx.notify();
                         }
                     }),
                 );
-            if let Some(avatar) = &group.header.avatar {
-                header = header.child(avatar.clone().size(18.).theme(self.theme).render());
-            } else if let Some(icon) = group.header.icon {
-                // Folder headers follow the expand state like the directory
-                // tree: closed folder while collapsed, open folder once shown.
-                let icon = match icon {
-                    Icon::Folder | Icon::Folders if self.collapsed.contains(&group_id) => {
-                        Icon::Folder
-                    }
-                    Icon::Folder | Icon::Folders => Icon::FolderOpen,
-                    other => other,
+            let leading_icon = if item_hovered {
+                item.hover_icon.or(item.icon)
+            } else {
+                item.icon
+            };
+            if let Some(icon) = leading_icon {
+                let leading = div()
+                    .size(px(14.))
+                    .flex_shrink_0()
+                    .text_color(rgb(p.text_muted));
+                row = if matches!(icon, Icon::Spinner) {
+                    row.child(leading.child(icon.render(14.).with_animation(
+                        SharedString::from(format!("group-list-running:{}", item.id)),
+                        Animation::new(std::time::Duration::from_millis(900)).repeat(),
+                        |icon, delta| {
+                            icon.with_transformation(gpui::Transformation::rotate(gpui::radians(
+                                std::f32::consts::TAU * delta,
+                            )))
+                        },
+                    )))
+                } else {
+                    row.child(leading.child(icon.render(14.)))
                 };
-                header = header.child(icon.render(15.));
+            } else if item.reserve_icon_space {
+                row = row.child(div().size(px(14.)).flex_shrink_0());
             }
-            header = header.child(
+            if let Some(prefix) = &item.prefix {
+                row = row.child(
+                    div()
+                        .w(px(38.))
+                        .flex_shrink_0()
+                        .font_family("Menlo")
+                        .text_size(px(10.))
+                        .text_color(rgb(item.prefix_color.unwrap_or(p.text_muted)))
+                        .child(prefix.clone()),
+                );
+            }
+            row = row.child(
                 div()
+                    .id(SharedString::from(format!("group-list-label:{}", item.id)))
+                    .debug_selector({
+                        let id = item.id.clone();
+                        move || format!("group-list-label:{id}").into()
+                    })
                     .min_w_0()
                     .flex_1()
                     .truncate()
-                    .child(group.header.label.clone()),
+                    .child(item.label.clone()),
             );
-            if header_hovered {
-                for (index, icon) in group.header.actions.iter().enumerate() {
-                    let action = div()
-                        .id(SharedString::from(format!(
-                            "glass-group-list-header-action-{}-{index}",
-                            group_id
-                        )))
-                        .debug_selector({
-                            let group = group_id.clone();
-                            move || format!("group-list-header-action:{group}:{index}")
-                        })
-                        .size(px(22.))
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(5.))
-                        .text_color(rgb(p.text_muted))
-                        .cursor_pointer()
-                        .hover(move |style| {
-                            style
-                                .bg(if dark {
-                                    rgba(0xffffff1f)
-                                } else {
-                                    rgb(p.border)
-                                })
-                                .text_color(rgb(p.text))
-                        })
-                        .child(icon.render(14.));
-                    if index + 1 == group.header.actions.len() && !group.header.menu.is_empty() {
-                        let mut menu = div().flex().flex_col().gap_1();
-                        for (menu_index, (label, menu_icon)) in group.header.menu.iter().enumerate()
-                        {
-                            menu = menu.child(
-                                div()
-                                    .id(("header-menu-entry", menu_index))
-                                    .debug_selector({
-                                        let group = group_id.clone();
-                                        move || format!("group-list-menu:{group}:{menu_index}")
-                                    })
-                                    .px_2()
-                                    .py_2()
-                                    .rounded(px(5.))
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .cursor_pointer()
-                                    .text_color(rgb(if *menu_icon == Icon::Trash {
-                                        self.theme.color(0xd9342b)
-                                    } else {
-                                        p.text
-                                    }))
-                                    .hover(|style| style.bg(rgb(p.surface_subtle)))
-                                    .child(menu_icon.render(14.))
-                                    .child(label.clone())
-                                    .on_click(cx.listener({
-                                        let group = group_id.clone();
-                                        move |this, _, _, cx| {
-                                            cx.stop_propagation();
-                                            this.header_menu = None;
-                                            cx.emit(GroupListEvent::HeaderMenuAction {
-                                                group: group.clone(),
-                                                index: menu_index,
-                                            });
-                                            cx.notify();
-                                        }
-                                    })),
-                            );
-                        }
-                        let weak = cx.entity().downgrade();
-                        let menu_group = group_id.clone();
-                        header = header.child(
-                            Popover::new(
-                                SharedString::from(format!("header-menu:{group_id}")),
-                                action,
-                                menu,
-                            )
-                            .open(self.header_menu.as_ref() == Some(&group_id))
-                            .trigger_height(22.)
-                            .width(190.)
-                            .padding(4.)
-                            .theme(self.theme)
-                            .on_open_change(move |open, _, cx| {
-                                let _ = weak.update(cx, |this, cx| {
-                                    this.header_menu = open.then(|| menu_group.clone());
-                                    cx.notify();
-                                });
-                            }),
-                        );
-                    } else {
-                        header = header.child(action.on_click(cx.listener({
-                            let group_id = group_id.clone();
-                            move |_, _, _, cx| {
-                                cx.stop_propagation();
-                                cx.emit(GroupListEvent::HeaderAction {
-                                    group: group_id.clone(),
-                                    index,
-                                });
-                                cx.notify();
-                            }
-                        })));
-                    }
-                }
-            }
-            let mut section = div()
-                .when(depth > 0, |section| section.ml(px(14.)))
-                .flex()
-                .flex_col()
-                .gap(px(2.))
-                .child(header);
-
-            let is_collapsed = self.collapsed.contains(&group_id);
-            let anim = self.fold_animations.get(&group_id);
-            if is_collapsed && anim.is_none() {
-                return section;
-            }
-
-            let mut body = div().w_full().flex().flex_col().gap(px(2.));
-
-            for item in &group.items {
-                let item_id = item.id.clone();
-                let item_key = SharedString::from(format!("i:{}", item_id));
-                let item_hovered = self.hovered.as_ref() == Some(&item_key);
-                let is_selected = self.selected.as_ref() == Some(&item_id);
-                let mut row = div()
-                    .id(item_key.clone())
-                    .w_full()
-                    .h(px(34.))
-                    .px(px(10.))
+            let trailing_action = (item_hovered || self.confirming.as_ref() == Some(&item_id))
+                .then_some(item.action)
+                .flatten();
+            if let Some(action) = trailing_action {
+                let trigger = div()
+                    .id(SharedString::from(format!(
+                        "glass-group-list-item-action-{}",
+                        item_id
+                    )))
+                    .debug_selector({
+                        let id = item_id.clone();
+                        move || format!("group-list-action:{id}").into()
+                    })
+                    .size(px(22.))
+                    .flex_shrink_0()
                     .flex()
                     .items_center()
-                    .gap(px(8.))
-                    .rounded(px(7.))
-                    .text_size(px(13.))
-                    .text_color(rgb(p.text))
+                    .justify_center()
+                    .rounded(px(5.))
+                    .text_color(rgb(p.text_muted))
                     .cursor_pointer()
-                    .when(is_selected, |row| row.bg(selected_bg))
-                    .when(item_hovered && !is_selected, |row| row.bg(hover_bg))
-                    .on_hover(cx.listener({
-                        let key = item_key.clone();
-                        move |this, hovered: &bool, _, cx| {
-                            this.hovered_row(hovered.then(|| key.clone()), cx);
-                        }
-                    }))
-                    .on_click(cx.listener({
-                        let group_id = group_id.clone();
-                        let item_id = item_id.clone();
-                        move |this, _, _, cx| {
-                            this.selected = Some(item_id.clone());
-                            cx.emit(GroupListEvent::ItemSelected {
-                                group: group_id.clone(),
-                                item: item_id.clone(),
-                            });
-                            cx.notify();
-                        }
-                    }))
-                    .on_mouse_down(
-                        gpui::MouseButton::Right,
-                        cx.listener({
-                            let group_id = group_id.clone();
-                            let item_id = item_id.clone();
-                            move |this, event: &gpui::MouseDownEvent, _, cx| {
-                                cx.stop_propagation();
-                                this.header_menu = None;
-                                this.confirming = None;
-                                cx.emit(GroupListEvent::ItemContextMenu {
-                                    group: group_id.clone(),
-                                    item: item_id.clone(),
-                                    position: event.position,
-                                });
-                                cx.notify();
-                            }
-                        }),
-                    );
-                let leading_icon = if item_hovered {
-                    item.hover_icon.or(item.icon)
-                } else {
-                    item.icon
-                };
-                if let Some(icon) = leading_icon {
-                    let leading = div()
-                        .size(px(14.))
-                        .flex_shrink_0()
-                        .text_color(rgb(p.text_muted));
-                    row = if matches!(icon, Icon::Spinner) {
-                        row.child(leading.child(icon.render(14.).with_animation(
-                            SharedString::from(format!("group-list-running:{}", item.id)),
-                            Animation::new(std::time::Duration::from_millis(900)).repeat(),
-                            |icon, delta| {
-                                icon.with_transformation(gpui::Transformation::rotate(
-                                    gpui::radians(std::f32::consts::TAU * delta),
-                                ))
-                            },
-                        )))
-                    } else {
-                        row.child(leading.child(icon.render(14.)))
-                    };
-                } else if item.reserve_icon_space {
-                    row = row.child(div().size(px(14.)).flex_shrink_0());
-                }
-                if let Some(prefix) = &item.prefix {
-                    row = row.child(
-                        div()
-                            .w(px(38.))
-                            .flex_shrink_0()
-                            .font_family("Menlo")
-                            .text_size(px(10.))
-                            .text_color(rgb(item.prefix_color.unwrap_or(p.text_muted)))
-                            .child(prefix.clone()),
-                    );
-                }
-                row = row.child(
-                    div()
-                        .id(SharedString::from(format!("group-list-label:{}", item.id)))
-                        .debug_selector({
-                            let id = item.id.clone();
-                            move || format!("group-list-label:{id}").into()
-                        })
-                        .min_w_0()
-                        .flex_1()
-                        .truncate()
-                        .child(item.label.clone()),
-                );
-                let trailing_action = (item_hovered || self.confirming.as_ref() == Some(&item_id))
-                    .then_some(item.action)
-                    .flatten();
-                if let Some(action) = trailing_action {
-                    let trigger = div()
-                        .id(SharedString::from(format!(
-                            "glass-group-list-item-action-{}",
-                            item_id
-                        )))
-                        .debug_selector({
-                            let id = item_id.clone();
-                            move || format!("group-list-action:{id}").into()
-                        })
-                        .size(px(22.))
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(5.))
-                        .text_color(rgb(p.text_muted))
-                        .cursor_pointer()
-                        .hover(move |style| {
-                            style
-                                .bg(if dark {
-                                    rgba(0xffffff1f)
-                                } else {
-                                    rgb(p.border)
-                                })
-                                .text_color(rgb(p.text))
-                        })
-                        .child(action.render(14.));
-                    if let Some(title) = &item.action_confirmation {
-                        let group = group_id.clone();
-                        let id = item_id.clone();
-                        let content = div()
-                            .flex()
-                            .flex_col()
-                            .gap_3()
-                            .child(
-                                div()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .child(title.clone()),
-                            )
-                            .child(
-                                div()
-                                    .text_color(rgb(p.text_muted))
-                                    .child("删除后无法恢复。"),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .justify_end()
-                                    .gap_2()
-                                    .child(
-                                        Button::new("取消")
-                                            .kind(ButtonKind::Gray)
-                                            .size(ButtonSize::Small)
-                                            .theme(theme)
-                                            .render()
-                                            .debug_selector(|| "group-list-cancel".into())
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.confirming = None;
-                                                cx.notify();
-                                            })),
-                                    )
-                                    .child(
-                                        Button::new("删除")
-                                            .kind(ButtonKind::Danger)
-                                            .size(ButtonSize::Small)
-                                            .theme(theme)
-                                            .render()
-                                            .debug_selector(|| "group-list-confirm".into())
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                if this.confirming.as_ref() == Some(&id) {
-                                                    this.confirming = None;
-                                                    cx.emit(GroupListEvent::ItemAction {
-                                                        group: group.clone(),
-                                                        item: id.clone(),
-                                                    });
-                                                    cx.notify();
-                                                }
-                                            })),
-                                    ),
-                            );
-                        let weak = cx.entity().downgrade();
-                        let id = item_id.clone();
-                        row = row.child(
-                            Popover::new(
-                                SharedString::from(format!("group-list-confirm:{item_id}")),
-                                trigger,
-                                content,
-                            )
-                            .open(self.confirming.as_ref() == Some(&item_id))
-                            .width(240.)
-                            .trigger_height(22.)
-                            .theme(theme)
-                            .on_open_change(move |open, _, cx| {
-                                let _ = weak.update(cx, |this, cx| {
-                                    this.confirming = open.then(|| id.clone());
-                                    cx.notify();
-                                });
-                            }),
-                        );
-                    } else {
-                        row = row.child(trigger.on_click(cx.listener({
-                            let group = group_id.clone();
-                            let item = item_id.clone();
-                            move |_, _, _, cx| {
-                                cx.stop_propagation();
-                                cx.emit(GroupListEvent::ItemAction {
-                                    group: group.clone(),
-                                    item: item.clone(),
-                                });
-                            }
-                        })));
-                    }
-                } else if let Some(meta) = &item.meta {
-                    row = row.child(
-                        div()
-                            .flex_shrink_0()
-                            .pr_1()
-                            .text_size(px(11.))
-                            .text_color(rgb(p.text_muted))
-                            .child(meta.clone()),
-                    );
-                }
-                body = body.child(row);
-            }
-            if !group.children.is_empty() {
-                body = body.child(
-                    div()
-                        .w_full()
-                        .pt(px(8.))
+                    .hover(move |style| {
+                        style
+                            .bg(if dark {
+                                rgba(0xffffff1f)
+                            } else {
+                                rgb(p.border)
+                            })
+                            .text_color(rgb(p.text))
+                    })
+                    .child(action.render(14.));
+                if let Some(title) = &item.action_confirmation {
+                    let group = group_id.clone();
+                    let id = item_id.clone();
+                    let content = div()
                         .flex()
                         .flex_col()
-                        .gap(px(10.))
-                        .children(
-                            group
-                                .children
-                                .iter()
-                                .map(|child| self.render_group(child, depth + 1, cx)),
-                        ),
-                );
-            }
-
-            let height_cell = self.body_heights[&group_id].clone();
-            let measure = height_cell.clone();
-            let measured_body = body.relative().child(
-                canvas(
-                    move |bounds, _, _| measure.set(f32::from(bounds.size.height)),
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .size_full(),
-            );
-            if let Some(anim) = anim {
-                let opening = anim.opening;
-                let generation = anim.generation;
-                section = section.child(
+                        .gap_3()
+                        .child(
+                            div()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child(title.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_color(rgb(p.text_muted))
+                                .child("删除后无法恢复。"),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .justify_end()
+                                .gap_2()
+                                .child(
+                                    Button::new("取消")
+                                        .kind(ButtonKind::Gray)
+                                        .size(ButtonSize::Small)
+                                        .theme(theme)
+                                        .render()
+                                        .debug_selector(|| "group-list-cancel".into())
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.confirming = None;
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    Button::new("删除")
+                                        .kind(ButtonKind::Danger)
+                                        .size(ButtonSize::Small)
+                                        .theme(theme)
+                                        .render()
+                                        .debug_selector(|| "group-list-confirm".into())
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if this.confirming.as_ref() == Some(&id) {
+                                                this.confirming = None;
+                                                cx.emit(GroupListEvent::ItemAction {
+                                                    group: group.clone(),
+                                                    item: id.clone(),
+                                                });
+                                                cx.notify();
+                                            }
+                                        })),
+                                ),
+                        );
+                    let weak = cx.entity().downgrade();
+                    let id = item_id.clone();
+                    row = row.child(
+                        Popover::new(
+                            SharedString::from(format!("group-list-confirm:{item_id}")),
+                            trigger,
+                            content,
+                        )
+                        .open(self.confirming.as_ref() == Some(&item_id))
+                        .width(240.)
+                        .trigger_height(22.)
+                        .theme(theme)
+                        .on_open_change(move |open, _, cx| {
+                            let _ = weak.update(cx, |this, cx| {
+                                this.confirming = open.then(|| id.clone());
+                                cx.notify();
+                            });
+                        }),
+                    );
+                } else {
+                    row = row.child(trigger.on_click(cx.listener({
+                        let group = group_id.clone();
+                        let item = item_id.clone();
+                        move |_, _, _, cx| {
+                            cx.stop_propagation();
+                            cx.emit(GroupListEvent::ItemAction {
+                                group: group.clone(),
+                                item: item.clone(),
+                            });
+                        }
+                    })));
+                }
+            } else if let Some(meta) = &item.meta {
+                row = row.child(
                     div()
-                        .w_full()
-                        .overflow_hidden()
-                        .child(measured_body)
-                        .with_animation(
-                            SharedString::from(format!("group-fold-{group_id}-{generation}")),
-                            Animation::new(Duration::from_millis(180))
-                                .with_easing(gpui::ease_out_quint()),
-                            move |wrapper, delta| {
-                                let t = if opening { delta } else { 1. - delta };
-                                let h = height_cell.get();
-                                if h > 0. {
-                                    wrapper
-                                        .max_h(px((h * t).max(0.)))
-                                        .opacity(0.25 + 0.75 * t)
-                                } else {
-                                    wrapper.opacity(t)
-                                }
-                            },
-                        ),
+                        .flex_shrink_0()
+                        .pr_1()
+                        .text_size(px(11.))
+                        .text_color(rgb(p.text_muted))
+                        .child(meta.clone()),
                 );
-            } else {
-                section = section.child(measured_body);
             }
-            section
+            body = body.child(row);
+        }
+        if !group.children.is_empty() {
+            body = body.child(
+                div()
+                    .w_full()
+                    .pt(px(8.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .children(
+                        group
+                            .children
+                            .iter()
+                            .map(|child| self.render_group(child, depth + 1, cx)),
+                    ),
+            );
+        }
+
+        let height_cell = self.body_heights[&group_id].clone();
+        let measure = height_cell.clone();
+        let measured_body = body.relative().child(
+            canvas(
+                move |bounds, _, _| measure.set(f32::from(bounds.size.height)),
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_full(),
+        );
+        if let Some(anim) = anim {
+            let opening = anim.opening;
+            let generation = anim.generation;
+            section = section.child(
+                div()
+                    .w_full()
+                    .overflow_hidden()
+                    .child(measured_body)
+                    .with_animation(
+                        SharedString::from(format!("group-fold-{group_id}-{generation}")),
+                        Animation::new(Duration::from_millis(180))
+                            .with_easing(gpui::ease_out_quint()),
+                        move |wrapper, delta| {
+                            let t = if opening { delta } else { 1. - delta };
+                            let h = height_cell.get();
+                            if h > 0. {
+                                wrapper.max_h(px((h * t).max(0.))).opacity(0.25 + 0.75 * t)
+                            } else {
+                                wrapper.opacity(t)
+                            }
+                        },
+                    ),
+            );
+        } else {
+            section = section.child(measured_body);
+        }
+        section
     }
 }
 

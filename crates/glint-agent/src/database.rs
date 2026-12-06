@@ -3,7 +3,7 @@
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashSet,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
@@ -16,32 +16,9 @@ pub fn path(anchor: &Path) -> PathBuf {
         .join("glint-agent.sqlite3")
 }
 
-fn lock_key(db_path: &Path) -> PathBuf {
-    let parent = db_path
-        .parent()
-        .and_then(|dir| dir.canonicalize().ok())
-        .or_else(|| db_path.parent().map(Path::to_path_buf));
-    match (parent, db_path.file_name()) {
-        (Some(dir), Some(name)) => dir.join(name),
-        _ => db_path.to_path_buf(),
-    }
-}
-
 fn write_mutex(db_path: &Path) -> Arc<Mutex<()>> {
-    static WRITE_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
-    let key = lock_key(db_path);
-    let locks = WRITE_LOCKS.get_or_init(Default::default);
-    let mut map = locks.lock().unwrap_or_else(|e| e.into_inner());
-    map.entry(key)
-        .or_insert_with(|| Arc::new(Mutex::new(())))
-        .clone()
-}
-
-fn is_lock_error(error: &rusqlite::Error) -> bool {
-    matches!(
-        error.sqlite_error_code(),
-        Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
-    )
+    static WRITE_LOCKS: OnceLock<glint_runtime::sqlite::PathLocks> = OnceLock::new();
+    WRITE_LOCKS.get_or_init(Default::default).lock_for(db_path)
 }
 
 pub(crate) fn is_lock_error_message(message: &str) -> bool {
@@ -57,6 +34,7 @@ fn retry_on_lock<T>(mut f: impl FnMut() -> Result<T, String>) -> Result<T, Strin
         match f() {
             Ok(value) => return Ok(value),
             Err(error) if is_lock_error_message(&error) && Instant::now() < deadline => {
+                tracing::warn!(error = %error, backoff_ms = backoff.as_millis() as u64, "retrying SQLite operation after lock conflict");
                 std::thread::sleep(backoff);
                 backoff = (backoff * 2).min(Duration::from_millis(150));
             }
@@ -67,33 +45,15 @@ fn retry_on_lock<T>(mut f: impl FnMut() -> Result<T, String>) -> Result<T, Strin
 
 fn open_raw(anchor: &Path) -> Result<(PathBuf, Connection), String> {
     let db_path = path(anchor);
-    if let Some(parent) = db_path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    let connection = Connection::open(&db_path).map_err(|e| e.to_string())?;
-    connection
-        .busy_timeout(Duration::from_secs(15))
-        .map_err(|e| e.to_string())?;
-    connection
-        .execute_batch("PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL;")
-        .map_err(|e| e.to_string())?;
-    let journal: String = connection
-        .pragma_query_value(None, "journal_mode", |row| row.get(0))
-        .map_err(|e| e.to_string())?;
-    if !journal.eq_ignore_ascii_case("wal") {
-        // Simultaneous first opens may race while switching journal modes.
-        // SQLite can report BUSY here without invoking the busy handler.
-        let deadline = Instant::now() + Duration::from_secs(15);
-        loop {
-            match connection.execute_batch("PRAGMA journal_mode=WAL;") {
-                Ok(()) => break,
-                Err(error) if is_lock_error(&error) && Instant::now() < deadline => {
-                    std::thread::sleep(Duration::from_millis(10));
+    let connection =
+        glint_runtime::sqlite::open_wal(&db_path, Duration::from_secs(15)).map_err(|error| {
+            match error {
+                glint_runtime::sqlite::StorageError::WalInit(message) => {
+                    format!("无法启用 SQLite WAL：{message}")
                 }
-                Err(error) => return Err(format!("无法启用 SQLite WAL：{error}")),
+                other => other.to_string(),
             }
-        }
-    }
+        })?;
     Ok((db_path, connection))
 }
 

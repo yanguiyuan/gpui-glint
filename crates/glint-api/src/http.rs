@@ -424,7 +424,7 @@ impl Drop for AbortOnDrop {
     }
 }
 
-static HTTP: OnceLock<Result<(tokio::runtime::Runtime, [Client; 2]), String>> = OnceLock::new();
+static HTTP_CLIENTS: OnceLock<Result<[Client; 2], String>> = OnceLock::new();
 pub(super) fn client_builder(skip_tls_verification: bool) -> reqwest::ClientBuilder {
     streaming_client_builder(skip_tls_verification).timeout(Duration::from_secs(30))
 }
@@ -435,6 +435,20 @@ fn streaming_client_builder(skip_tls_verification: bool) -> reqwest::ClientBuild
         .redirect(reqwest::redirect::Policy::none())
         .danger_accept_invalid_certs(skip_tls_verification)
 }
+fn shared_client(skip_tls_verification: bool) -> Result<Client, String> {
+    let clients = HTTP_CLIENTS
+        .get_or_init(|| {
+            let client = |skip_tls_verification| {
+                streaming_client_builder(skip_tls_verification)
+                    .build()
+                    .map_err(|_| "无法初始化 HTTP 客户端")
+            };
+            Ok([client(false)?, client(true)?])
+        })
+        .as_ref()
+        .map_err(Clone::clone)?;
+    Ok(clients[usize::from(skip_tls_verification)].clone())
+}
 #[cfg(test)]
 pub async fn execute(request: PreparedRequest) -> Result<HttpResponse, String> {
     execute_stream(request, None).await
@@ -443,23 +457,11 @@ pub async fn execute_stream(
     request: PreparedRequest,
     progress: Option<async_channel::Sender<HttpResponse>>,
 ) -> Result<HttpResponse, String> {
-    let (runtime, clients) = HTTP
-        .get_or_init(|| {
-            let runtime = tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(2)
-                .enable_all()
-                .build()
-                .map_err(|_| "无法启动 HTTP 执行器")?;
-            let client = |skip_tls_verification| {
-                streaming_client_builder(skip_tls_verification)
-                    .build()
-                    .map_err(|_| "无法初始化 HTTP 客户端")
-            };
-            Ok((runtime, [client(false)?, client(true)?]))
-        })
-        .as_ref()
-        .map_err(Clone::clone)?;
-    let client = clients[usize::from(request.skip_tls_verification)].clone();
+    let runtime = glint_runtime::tokio_runtime().map_err(|e| {
+        tracing::error!(error = %e, "failed to initialize shared tokio runtime for http");
+        format!("无法启动 HTTP 执行器：{e}")
+    })?;
+    let client = shared_client(request.skip_tls_verification)?;
     let task = runtime.spawn(async move {
         let client = if let Some(proxy) = &request.proxy {
             proxy.apply(streaming_client_builder(request.skip_tls_verification))?
@@ -481,7 +483,11 @@ pub async fn execute_stream(
         let mut response = tokio::time::timeout_at(deadline, builder.send())
             .await
             .map_err(|_| "等待响应头超时（30 秒）".to_owned())?
-            .map_err(network_error)?;
+            .map_err(|error| {
+                let message = network_error(error);
+                tracing::warn!(error = %message, "http request failed");
+                message
+            })?;
         let status = response.status().as_u16();
         let headers: Vec<(String, String)> = response
             .headers()
@@ -592,23 +598,9 @@ pub async fn execute_file_upload(
     skip_tls_verification: bool,
     proxy: Option<ProxySettings>,
 ) -> Result<HttpResponse, String> {
-    let (runtime, clients) = HTTP
-        .get_or_init(|| {
-            let runtime = tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(2)
-                .enable_all()
-                .build()
-                .map_err(|_| "无法启动 HTTP 执行器")?;
-            let client = |skip_tls_verification| {
-                streaming_client_builder(skip_tls_verification)
-                    .build()
-                    .map_err(|_| "无法初始化 HTTP 客户端")
-            };
-            Ok((runtime, [client(false)?, client(true)?]))
-        })
-        .as_ref()
-        .map_err(Clone::clone)?;
-    let client = clients[usize::from(skip_tls_verification)].clone();
+    let runtime =
+        glint_runtime::tokio_runtime().map_err(|e| format!("无法启动 HTTP 执行器：{e}"))?;
+    let client = shared_client(skip_tls_verification)?;
     let task = runtime.spawn(async move {
         let client = if let Some(proxy) = &proxy {
             proxy

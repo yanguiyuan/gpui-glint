@@ -482,7 +482,7 @@ mod tests {
         let server = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.unwrap();
             let mut bytes = [0; 4096];
-            socket.read(&mut bytes).await.unwrap();
+            let _ = socket.read(&mut bytes).await.unwrap();
             socket
                 .write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n")
                 .await

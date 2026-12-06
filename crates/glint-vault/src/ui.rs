@@ -200,14 +200,13 @@ impl VaultPage {
         }
     }
     fn clear_clipboard(&mut self, cx: &mut App) {
-        if let Some((hash, _)) = self.clipboard.take() {
-            if cx
+        if let Some((hash, _)) = self.clipboard.take()
+            && cx
                 .read_from_clipboard()
                 .and_then(|item| item.text())
                 .is_some_and(|text| <[u8; 32]>::from(Sha256::digest(text.as_bytes())) == hash)
-            {
-                cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
-            }
+        {
+            cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
         }
     }
     pub fn lock(&mut self, cx: &mut Context<Self>) {
@@ -765,137 +764,134 @@ impl Render for VaultPage {
             window.focus(&self.browser_focus, cx);
         }
         let p = self.theme.palette();
-        let content = if self.vault.is_none() {
-            self.locked_page(cx)
-        } else {
-            let query = self.search.read(cx).value().to_lowercase();
-            let entries: Vec<_> = self
-                .vault
-                .as_ref()
-                .unwrap()
-                .entries()
-                .iter()
-                .filter(|entry| {
-                    query.is_empty()
-                        || entry.title.to_lowercase().contains(&query)
-                        || entry.username.to_lowercase().contains(&query)
-                        || entry.website.to_lowercase().contains(&query)
-                })
-                .map(|entry| {
-                    (
-                        entry.id.clone(),
-                        entry.title.clone(),
-                        entry.username.clone(),
-                    )
-                })
-                .collect();
-            let mut list = div()
-                .id("vault-entries")
-                .w(px(250.))
-                .flex_shrink_0()
-                .h_full()
-                .overflow_y_scroll()
-                .border_r_1()
-                .border_color(rgb(p.border))
-                .p_3()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(
-                    div()
-                        .text_size(px(11.))
-                        .text_color(rgb(p.text_muted))
-                        .child(format!("全部条目 · {}", entries.len())),
-                )
-                .child(
-                    SearchInput::new("搜索密码箱")
-                        .control(self.search.clone())
-                        .width(224.)
-                        .theme(self.theme)
-                        .render(),
-                );
-            for (id, title, username) in entries {
-                let active = self.selected.as_ref() == Some(&id);
-                let selected = id.clone();
-                list = list.child(
-                    div()
-                        .id(SharedString::from(format!("vault-entry:{id}")))
-                        .p_3()
-                        .rounded(px(8.))
-                        .cursor_pointer()
-                        .when(active, |row| row.bg(rgb(p.accent_tint)))
-                        .hover(|style| style.bg(rgb(p.surface_subtle)))
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(div().font_weight(FontWeight::MEDIUM).child(title))
-                        .child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(rgb(p.text_muted))
-                                .child(username),
+        let content = match self.vault.as_ref() {
+            None => self.locked_page(cx),
+            Some(vault) => {
+                let query = self.search.read(cx).value().to_lowercase();
+                let entries: Vec<_> = vault
+                    .entries()
+                    .iter()
+                    .filter(|entry| {
+                        query.is_empty()
+                            || entry.title.to_lowercase().contains(&query)
+                            || entry.username.to_lowercase().contains(&query)
+                            || entry.website.to_lowercase().contains(&query)
+                    })
+                    .map(|entry| {
+                        (
+                            entry.id.clone(),
+                            entry.title.clone(),
+                            entry.username.clone(),
                         )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.select(Some(selected.clone()), false, cx)
-                        })),
-                );
-            }
-            let details = if !self.editing {
-                div()
-                    .id("vault-empty")
-                    .size_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_3()
-                            .items_center()
-                            .child(Icon::Key.render(28.).text_color(rgb(p.text_muted)))
-                            .child("选择一个条目，或添加第一个密码")
-                            .child(
-                                Button::new("添加密码")
-                                    .theme(self.theme)
-                                    .render()
-                                    .debug_selector(|| "vault-add-empty".into())
-                                    .on_click(
-                                        cx.listener(|this, _, _, cx| this.select(None, false, cx)),
-                                    ),
-                            ),
-                    )
-                    .into_any_element()
-            } else {
-                let weak = cx.entity().downgrade();
-                let delete_confirmation = div()
+                    })
+                    .collect();
+                let mut list = div()
+                    .id("vault-entries")
+                    .w(px(250.))
+                    .flex_shrink_0()
+                    .h_full()
+                    .overflow_y_scroll()
+                    .border_r_1()
+                    .border_color(rgb(p.border))
+                    .p_3()
                     .flex()
                     .flex_col()
-                    .gap_3()
-                    .child("确定删除这个密码条目？")
+                    .gap_2()
                     .child(
-                        Button::new("删除条目")
-                            .kind(ButtonKind::Danger)
+                        div()
+                            .text_size(px(11.))
+                            .text_color(rgb(p.text_muted))
+                            .child(format!("全部条目 · {}", entries.len())),
+                    )
+                    .child(
+                        SearchInput::new("搜索密码箱")
+                            .control(self.search.clone())
+                            .width(224.)
                             .theme(self.theme)
-                            .render()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let (Some(vault), Some(id)) =
-                                    (this.vault.as_mut(), this.selected.clone())
-                                {
-                                    match vault.delete(&id) {
-                                        Ok(()) => {
-                                            this.sync_environment();
-                                            this.select(None, true, cx);
-                                            this.editing = false;
-                                        }
-                                        Err(error) => this.notice = Some(error),
-                                    }
-                                }
-                                this.deleting = false;
-                                cx.notify();
+                            .render(),
+                    );
+                for (id, title, username) in entries {
+                    let active = self.selected.as_ref() == Some(&id);
+                    let selected = id.clone();
+                    list = list.child(
+                        div()
+                            .id(SharedString::from(format!("vault-entry:{id}")))
+                            .p_3()
+                            .rounded(px(8.))
+                            .cursor_pointer()
+                            .when(active, |row| row.bg(rgb(p.accent_tint)))
+                            .hover(|style| style.bg(rgb(p.surface_subtle)))
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(div().font_weight(FontWeight::MEDIUM).child(title))
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(rgb(p.text_muted))
+                                    .child(username),
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.select(Some(selected.clone()), false, cx)
                             })),
                     );
-                div()
+                }
+                let details = if !self.editing {
+                    div()
+                        .id("vault-empty")
+                        .size_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_3()
+                                .items_center()
+                                .child(Icon::Key.render(28.).text_color(rgb(p.text_muted)))
+                                .child("选择一个条目，或添加第一个密码")
+                                .child(
+                                    Button::new("添加密码")
+                                        .theme(self.theme)
+                                        .render()
+                                        .debug_selector(|| "vault-add-empty".into())
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.select(None, false, cx)
+                                        })),
+                                ),
+                        )
+                        .into_any_element()
+                } else {
+                    let weak = cx.entity().downgrade();
+                    let delete_confirmation = div()
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .child("确定删除这个密码条目？")
+                        .child(
+                            Button::new("删除条目")
+                                .kind(ButtonKind::Danger)
+                                .theme(self.theme)
+                                .render()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if let (Some(vault), Some(id)) =
+                                        (this.vault.as_mut(), this.selected.clone())
+                                    {
+                                        match vault.delete(&id) {
+                                            Ok(()) => {
+                                                this.sync_environment();
+                                                this.select(None, true, cx);
+                                                this.editing = false;
+                                            }
+                                            Err(error) => this.notice = Some(error),
+                                        }
+                                    }
+                                    this.deleting = false;
+                                    cx.notify();
+                                })),
+                        );
+                    div()
                     .id("vault-details")
                     .flex_1()
                     .min_w_0()
@@ -1030,65 +1026,68 @@ impl Render for VaultPage {
                             ),
                     )
                     .into_any_element()
-            };
-            div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .id("vault-toolbar")
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_3()
-                        .p_4()
-                        .border_b_1()
-                        .border_color(rgb(p.border))
-                        .child(Icon::Key.render(20.).text_color(rgb(p.accent)))
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child("密码箱"))
-                        .child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(rgb(p.text_muted))
-                                .child("本机加密 · 本次运行已解锁"),
-                        )
-                        .child(div().flex_1())
-                        .child(self.browser_settings(cx))
-                        .child(
-                            Button::new("添加密码")
-                                .kind(ButtonKind::Gray)
-                                .theme(self.theme)
-                                .render()
-                                .debug_selector(|| "vault-add-toolbar".into())
-                                .on_click(
-                                    cx.listener(|this, _, _, cx| this.select(None, false, cx)),
-                                ),
-                        )
-                        .child(
-                            IconButton::new(Icon::Refresh, "让浏览器连接这个窗口")
-                                .theme(self.theme)
-                                .render()
-                                .on_click(cx.listener(|this, _, _, cx| this.connect_browser(cx))),
-                        )
-                        .child(
-                            IconButton::new(Icon::Shield, "立即锁定")
-                                .theme(self.theme)
-                                .render()
-                                .on_click(cx.listener(|this, _, _, cx| this.lock(cx))),
-                        ),
-                )
-                .when_some(self.notice.clone(), |page, notice| {
-                    page.child(div().px_4().py_2().bg(rgb(p.surface_subtle)).child(notice))
-                })
-                .child(
-                    div()
-                        .flex()
-                        .flex_1()
-                        .min_h_0()
-                        .child(list)
-                        .child(div().flex_1().min_w_0().child(details)),
-                )
+                };
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .id("vault-toolbar")
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_3()
+                            .p_4()
+                            .border_b_1()
+                            .border_color(rgb(p.border))
+                            .child(Icon::Key.render(20.).text_color(rgb(p.accent)))
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child("密码箱"))
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(rgb(p.text_muted))
+                                    .child("本机加密 · 本次运行已解锁"),
+                            )
+                            .child(div().flex_1())
+                            .child(self.browser_settings(cx))
+                            .child(
+                                Button::new("添加密码")
+                                    .kind(ButtonKind::Gray)
+                                    .theme(self.theme)
+                                    .render()
+                                    .debug_selector(|| "vault-add-toolbar".into())
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.select(None, false, cx)),
+                                    ),
+                            )
+                            .child(
+                                IconButton::new(Icon::Refresh, "让浏览器连接这个窗口")
+                                    .theme(self.theme)
+                                    .render()
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.connect_browser(cx)),
+                                    ),
+                            )
+                            .child(
+                                IconButton::new(Icon::Shield, "立即锁定")
+                                    .theme(self.theme)
+                                    .render()
+                                    .on_click(cx.listener(|this, _, _, cx| this.lock(cx))),
+                            ),
+                    )
+                    .when_some(self.notice.clone(), |page, notice| {
+                        page.child(div().px_4().py_2().bg(rgb(p.surface_subtle)).child(notice))
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_h_0()
+                            .child(list)
+                            .child(div().flex_1().min_w_0().child(details)),
+                    )
+            }
         };
         div()
             .relative()

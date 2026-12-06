@@ -404,7 +404,7 @@ impl Render for Select {
                 }
             }))
             .child(trigger);
-        if (self.open || closing) {
+        if self.open || closing {
             let mut menu = div()
                 .p(px(7.))
                 .rounded(px(10.))

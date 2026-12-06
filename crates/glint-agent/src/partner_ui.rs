@@ -295,25 +295,38 @@ impl AgentWorkspace {
                     break;
                 };
                 if readable && config.enabled {
-                    let result =
-                        match provider::Job::start(async move { repo.process_one(config).await }) {
-                            Ok(job) => job.result().await,
-                            Err(error) => Err(error),
-                        };
-                    let did_work = matches!(result, Ok(true));
-                    let _ = weak.update(cx, |this, cx| {
-                        if let Err(error) = result {
-                            this.partners_ui.notice =
-                                Some(format!("经历整理暂未完成，将自动重试：{error}"));
-                        } else if did_work {
-                            this.partners_ui.notice = None;
+                    let check_repo = repo.clone();
+                    let has_pending = cx
+                        .background_executor()
+                        .spawn(async move {
+                            check_repo
+                                .queue_status()
+                                .is_ok_and(|(pending, _)| pending > 0)
+                        })
+                        .await;
+                    if has_pending {
+                        let result =
+                            match provider::Job::start(
+                                async move { repo.process_one(config).await },
+                            ) {
+                                Ok(job) => job.result().await,
+                                Err(error) => Err(error),
+                            };
+                        let did_work = matches!(result, Ok(true));
+                        let _ = weak.update(cx, |this, cx| {
+                            if let Err(error) = result {
+                                this.partners_ui.notice =
+                                    Some(format!("经历整理暂未完成，将自动重试：{error}"));
+                            } else if did_work {
+                                this.partners_ui.notice = None;
+                            }
+                            if this.page == crate::Page::Partners {
+                                cx.notify();
+                            }
+                        });
+                        if did_work {
+                            continue;
                         }
-                        if this.page == crate::Page::Partners {
-                            cx.notify();
-                        }
-                    });
-                    if did_work {
-                        continue;
                     }
                 }
                 cx.background_executor()

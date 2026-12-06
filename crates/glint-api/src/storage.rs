@@ -334,8 +334,7 @@ impl Store {
         Self::from_connection(Connection::open_in_memory().map_err(|e| e.to_string())?)
     }
     fn from_connection(connection: Connection) -> Result<Self, String> {
-        connection
-            .busy_timeout(std::time::Duration::from_secs(2))
+        glint_runtime::sqlite::configure_wal(&connection, std::time::Duration::from_secs(2))
             .map_err(|e| e.to_string())?;
         let version: i64 = connection
             .query_row("PRAGMA user_version", [], |r| r.get(0))

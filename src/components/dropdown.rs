@@ -238,7 +238,7 @@ impl Render for GroupedDropdown {
 
         let mut root = div().relative().flex().child(trigger);
 
-        if (self.is_open || closing) {
+        if self.is_open || closing {
             let mut menu = div()
                 .id("glass-grouped-dropdown-menu-surface")
                 .absolute()

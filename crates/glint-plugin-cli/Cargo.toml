@@ -1,17 +1,17 @@
 [package]
 name = "glint-plugin-cli"
 version = "0.1.0"
-edition = "2024"
-rust-version = "1.95"
-license = "MIT"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
 [[bin]]
 name = "glint-pluginctl"
 path = "src/main.rs"
 [dependencies]
-glint-plugin = { path = "../glint-plugin", default-features = false }
-glint-plugin-registry = { path = "../glint-plugin-registry" }
-clap = { version = "4", features = ["derive", "env"] }
-serde_json = "1"
-serde = { version = "1", features = ["derive"] }
+glint-plugin = { workspace = true, default-features = false }
+glint-plugin-registry.workspace = true
+clap = { workspace = true, features = ["derive", "env"] }
+serde_json.workspace = true
+serde = { workspace = true, features = ["derive"] }
 
-semver = "1"
+semver.workspace = true

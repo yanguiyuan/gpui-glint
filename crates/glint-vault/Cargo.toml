@@ -2,27 +2,29 @@
 name = "glint-vault"
 version = "0.1.0"
 default-run = "glint-vault"
-edition = "2024"
-rust-version = "1.95"
+edition.workspace = true
+rust-version.workspace = true
 description = "An encrypted local vault with an embeddable native Glint page."
-license = "MIT"
+license.workspace = true
 publish = false
 
 [dependencies]
-gpui-glint = { path = "../.." }
-gpui = { package = "gpui-ce", version = "=0.2.2" }
-gpui_platform = { package = "gpui_ce_platform", version = "=0.1.0", features = ["font-kit", "wayland", "x11"] }
-rusqlite = { version = "0.39", features = ["bundled"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-uuid = { version = "1", features = ["v4"] }
+glint-runtime.workspace = true
+gpui-glint.workspace = true
+gpui.workspace = true
+gpui_platform = { workspace = true, features = ["font-kit", "wayland", "x11"] }
+rusqlite.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+uuid = { workspace = true, features = ["v4"] }
 argon2 = { version = "0.5.3", features = ["zeroize"] }
 aes-gcm = { version = "0.10.3", features = ["zeroize"] }
 zeroize = { version = "1", features = ["derive"] }
 getrandom = "0.3"
-sha2 = "0.10"
+sha2.workspace = true
+tracing.workspace = true
 url = "2"
 
 [dev-dependencies]
-tempfile = "3"
-gpui = { package = "gpui-ce", version = "=0.2.2", features = ["test-support"] }
+tempfile.workspace = true
+gpui = { workspace = true, features = ["test-support"] }

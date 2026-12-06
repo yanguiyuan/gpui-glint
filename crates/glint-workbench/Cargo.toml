@@ -1,10 +1,10 @@
 [package]
 name = "glint-workbench"
 version = "0.1.0"
-edition = "2024"
-rust-version = "1.95"
+edition.workspace = true
+rust-version.workspace = true
 description = "A unified Glint API and Agent desktop workspace."
-license = "MIT"
+license.workspace = true
 publish = false
 
 [features]
@@ -12,31 +12,30 @@ default = ["webview"]
 webview = ["glint-api/webview"]
 
 [dependencies]
-glint-vault = { path = "../glint-vault" }
-glint-api = { path = "../glint-api", default-features = false }
-glint-agent = { path = "../glint-agent" }
-glint-db = { path = "../glint-db" }
-glint-mdeditor = { path = "../glint-mdeditor" }
-gpui-glint = { path = "../.." }
-async-channel = "2"
-serde_json = "1"
-tokio = { version = "1", features = ["time"] }
-gpui = { package = "gpui-ce", version = "=0.2.2" }
-gpui_platform = { package = "gpui_ce_platform", version = "=0.1.0", features = ["font-kit", "wayland", "x11"] }
-
-[target.'cfg(target_os = "macos")'.dependencies]
-objc2 = "0.6"
+glint-runtime.workspace = true
+glint-vault.workspace = true
+glint-api = { workspace = true, default-features = false }
+glint-agent.workspace = true
+glint-db.workspace = true
+glint-mdeditor.workspace = true
+gpui-glint.workspace = true
+async-channel.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["time"] }
+tracing.workspace = true
+gpui.workspace = true
+gpui_platform = { workspace = true, features = ["font-kit", "wayland", "x11"] }
 
 [target.'cfg(all(target_os = "windows", target_arch = "x86_64"))'.dependencies]
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
-serde = { version = "1", features = ["derive"] }
-sha2 = "0.10"
-tempfile = "3"
+reqwest = { workspace = true, features = ["blocking", "json", "rustls-tls"] }
+serde = { workspace = true, features = ["derive"] }
+sha2.workspace = true
+tempfile.workspace = true
 windows-sys = { version = "0.61", features = ["Win32_Security", "Win32_System_JobObjects"] }
 
 [target.'cfg(target_os = "windows")'.build-dependencies]
 winresource = "0.1"
 
 [dev-dependencies]
-gpui = { package = "gpui-ce", version = "=0.2.2", features = ["test-support"] }
-gpui_platform = { package = "gpui_ce_platform", version = "=0.1.0", features = ["test-support"] }
+gpui = { workspace = true, features = ["test-support"] }
+gpui_platform = { workspace = true, features = ["test-support"] }

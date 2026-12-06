@@ -8,7 +8,6 @@ use std::{
     fs::{self, File},
     io::Write,
     path::{Path, PathBuf},
-    sync::OnceLock,
     time::Duration,
 };
 
@@ -153,18 +152,8 @@ fn authenticate(request: reqwest::RequestBuilder) -> Result<reqwest::RequestBuil
     }
 }
 
-static RUNTIME: OnceLock<Result<tokio::runtime::Runtime, String>> = OnceLock::new();
 fn runtime() -> Result<&'static tokio::runtime::Runtime, String> {
-    RUNTIME
-        .get_or_init(|| {
-            tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(1)
-                .enable_all()
-                .build()
-                .map_err(|error| format!("无法启动更新执行器：{error}"))
-        })
-        .as_ref()
-        .map_err(Clone::clone)
+    glint_runtime::tokio_runtime().map_err(|error| format!("无法启动更新执行器：{error}"))
 }
 
 pub async fn check() -> Result<Option<Update>, String> {

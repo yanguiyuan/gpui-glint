@@ -16,6 +16,32 @@ pub struct ThemePalette {
     pub green_tint: u32,
 }
 
+/// Semantic color tokens for components, including surface materials and status roles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ThemeTokens {
+    pub canvas: u32,
+    pub workspace: u32,
+    pub panel: u32,
+    pub surface: u32,
+    pub surface_subtle: u32,
+    pub preview_start: u32,
+    pub preview_end: u32,
+    pub border: u32,
+    pub text: u32,
+    pub text_muted: u32,
+    pub accent: u32,
+    pub accent_hover: u32,
+    pub accent_tint: u32,
+    pub success: u32,
+    pub success_tint: u32,
+    pub warning: u32,
+    pub danger: u32,
+    pub danger_tint: u32,
+    pub panel_material: u32,
+    pub menu_material: u32,
+    pub glass_line: u32,
+}
+
 /// Six light surface palettes and five dark appearances.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ThemePreset {
@@ -335,6 +361,35 @@ impl ThemePreset {
     pub fn from_id(id: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|theme| theme.id() == id)
     }
+
+    /// Returns semantic design tokens for surfaces, text, accents, and status indicators.
+    pub const fn tokens(self) -> ThemeTokens {
+        let p = self.palette();
+        let dark = self.is_dark();
+        ThemeTokens {
+            canvas: p.canvas,
+            workspace: p.workspace,
+            panel: p.panel,
+            surface: p.surface,
+            surface_subtle: p.surface_subtle,
+            preview_start: p.preview_start,
+            preview_end: p.preview_end,
+            border: p.border,
+            text: p.text,
+            text_muted: p.text_muted,
+            accent: p.accent,
+            accent_hover: if dark { 0x3d9bff } else { 0x0874e8 },
+            accent_tint: p.accent_tint,
+            success: if dark { 0x5be07e } else { 0x24864c },
+            success_tint: p.green_tint,
+            warning: if dark { 0xffb340 } else { 0xb37716 },
+            danger: if dark { 0xff6961 } else { 0xd9342b },
+            danger_tint: if dark { 0x492b2d } else { 0xffe9e7 },
+            panel_material: self.panel_material(),
+            menu_material: self.menu_material(),
+            glass_line: self.glass_line(),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -411,6 +466,42 @@ mod tests {
             for token in [0xfcfdfc, 0x007aff, 0xe1e5e2, 0x48484a, 0xdcecff] {
                 assert_eq!(theme.color(token), token);
             }
+        }
+    }
+
+    #[test]
+    fn semantic_tokens_preserve_contrast_and_status_roles() {
+        for theme in ThemePreset::ALL {
+            let t = theme.tokens();
+            let p = theme.palette();
+            assert_eq!(t.canvas, p.canvas);
+            assert_eq!(t.accent, p.accent);
+            assert_eq!(t.success_tint, p.green_tint);
+            assert_eq!(t.panel_material, theme.panel_material());
+            assert_eq!(t.menu_material, theme.menu_material());
+            assert_eq!(t.glass_line, theme.glass_line());
+            let surfaces: &[u32] = if theme.is_dark() {
+                &[t.canvas, t.workspace, t.panel, t.surface, t.surface_subtle]
+            } else {
+                &[t.canvas, t.workspace, t.panel, t.surface]
+            };
+            for &background in surfaces {
+                for text in [t.text, t.text_muted] {
+                    let contrast = if theme.is_dark() {
+                        (luminance(text) + 0.05) / (luminance(background) + 0.05)
+                    } else {
+                        (luminance(background) + 0.05) / (luminance(text) + 0.05)
+                    };
+                    let min_contrast = if theme.is_dark() { 4.5 } else { 4.0 };
+                    assert!(
+                        contrast >= min_contrast,
+                        "{} token contrast: {contrast}",
+                        theme.id()
+                    );
+                }
+            }
+            assert_ne!(t.success, t.warning);
+            assert_ne!(t.warning, t.danger);
         }
     }
 }

@@ -44,6 +44,7 @@ impl MasonryPage {
             samples,
         }
     }
+    #[allow(dead_code)]
     pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
         self.theme = theme;
         self.gallery

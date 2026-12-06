@@ -77,7 +77,7 @@ impl Page {
                         return Err(PluginError("Invalid plugin action".into()));
                     }
                 }
-                Node::Table { id, columns, rows } => {
+                Node::Table { id, columns, rows }
                     if id.is_empty()
                         || id.len() > 128
                         || !ids.insert(id.clone())
@@ -85,12 +85,11 @@ impl Page {
                         || columns.len() > 32
                         || rows.len() > 1000
                         || columns.iter().any(|c| c.len() > 256)
-                        || rows
-                            .iter()
-                            .any(|r| r.len() != columns.len() || r.iter().any(|c| c.len() > 8192))
-                    {
-                        return Err(PluginError("Invalid plugin table".into()));
-                    }
+                        || rows.iter().any(|r| {
+                            r.len() != columns.len() || r.iter().any(|c| c.len() > 8192)
+                        }) =>
+                {
+                    return Err(PluginError("Invalid plugin table".into()));
                 }
                 _ => {}
             }

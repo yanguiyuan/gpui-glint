@@ -45,6 +45,46 @@ impl Invocation {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ToolTarget {
+    Db,
+    Plugin,
+    Api,
+}
+
+fn route_tool(name: &str) -> ToolTarget {
+    if name.starts_with("glint_db_") {
+        ToolTarget::Db
+    } else if name.starts_with("plugin_") {
+        ToolTarget::Plugin
+    } else {
+        ToolTarget::Api
+    }
+}
+
+fn spawn_prepared_job<F>(
+    job: Result<F, String>,
+    deadline: Instant,
+    reply: async_channel::Sender<Result<Value, String>>,
+    cx: &mut gpui::AsyncApp,
+) where
+    F: FnOnce() -> Result<Value, String> + Send + 'static,
+{
+    match job {
+        Ok(job) => cx
+            .background_executor()
+            .spawn(async move {
+                if !reply.is_closed() && Instant::now() < deadline {
+                    let _ = reply.try_send(job());
+                }
+            })
+            .detach(),
+        Err(error) => {
+            let _ = reply.try_send(Err(error));
+        }
+    }
+}
+
 pub struct ApiTools {
     sender: async_channel::Sender<Invocation>,
     timeout: Duration,
@@ -54,7 +94,6 @@ pub struct ApiTools {
 impl ApiTools {
     pub fn connect(
         api: &Entity<glint_api::Workbench>,
-        db: &Entity<glint_db::DbWorkspace>,
         cx: &mut Context<super::Workbench>,
     ) -> (Arc<dyn HostTools>, Task<()>, gpui::Subscription) {
         let (sender, receiver) = async_channel::bounded::<Invocation>(32);
@@ -67,7 +106,7 @@ impl ApiTools {
             }
         });
         let api = api.downgrade();
-        let db = db.downgrade();
+        let workbench = cx.entity().downgrade();
         let task = cx.spawn(async move |_, cx| {
             while let Ok(call) = receiver.recv().await {
                 // A cancelled model turn must not execute mutations still waiting in the queue.
@@ -79,56 +118,41 @@ impl ApiTools {
                     }
                     continue;
                 }
-                if call.name.starts_with("glint_db_") {
-                    let job = db
-                        .read_with(cx, |db, _| {
-                            db.prepare_agent_tool(&call.name, call.arguments)
-                        })
-                        .unwrap_or_else(|_| Err("数据库工作区已关闭".into()));
-                    let reply = call.reply;
-                    match job {
-                        Ok(job) => cx
-                            .background_executor()
-                            .spawn(async move {
-                                if !reply.is_closed() && Instant::now() < call.deadline {
-                                    let _ = reply.try_send(job());
-                                }
+                match route_tool(&call.name) {
+                    ToolTarget::Db => {
+                        let job = workbench
+                            .update(cx, |workbench, cx| {
+                                workbench
+                                    .ensure_db(cx)
+                                    .read(cx)
+                                    .prepare_agent_tool(&call.name, call.arguments)
                             })
-                            .detach(),
-                        Err(error) => {
-                            let _ = reply.try_send(Err(error));
-                        }
+                            .unwrap_or_else(|_| Err("数据库工作区已关闭".into()));
+                        spawn_prepared_job(job, call.deadline, call.reply, cx);
                     }
-                    continue;
-                }
-                if call.name.starts_with("plugin_") {
-                    let job = api
-                        .read_with(cx, |api, _| {
-                            api.prepare_agent_plugin_tool(&call.name, call.arguments)
-                        })
-                        .unwrap_or_else(|_| Err("API 工作区已关闭".into()));
-                    let reply = call.reply;
-                    match job {
-                        Ok(job) => cx
-                            .background_executor()
-                            .spawn(async move {
-                                if !reply.is_closed() && Instant::now() < call.deadline {
-                                    let _ = reply.try_send(job());
-                                }
+                    ToolTarget::Plugin => {
+                        let job = api
+                            .read_with(cx, |api, _| {
+                                api.prepare_agent_plugin_tool(&call.name, call.arguments)
                             })
-                            .detach(),
-                        Err(error) => {
-                            let _ = reply.try_send(Err(error));
-                        }
+                            .unwrap_or_else(|_| Err("API 工作区已关闭".into()));
+                        spawn_prepared_job(job, call.deadline, call.reply, cx);
                     }
-                    continue;
+                    ToolTarget::Api => {
+                        let result = api
+                            .update(cx, |api, cx| {
+                                api.execute_host_tool(
+                                    call.id,
+                                    call.name,
+                                    call.arguments,
+                                    call.deadline,
+                                    cx,
+                                )
+                            })
+                            .unwrap_or_else(|_| Err("API 工作区已关闭".into()));
+                        let _ = call.reply.try_send(result);
+                    }
                 }
-                let result = api
-                    .update(cx, |api, cx| {
-                        api.execute_host_tool(call.id, call.name, call.arguments, call.deadline, cx)
-                    })
-                    .unwrap_or_else(|_| Err("API 工作区已关闭".into()));
-                let _ = call.reply.try_send(result);
             }
         });
         (
@@ -194,6 +218,13 @@ impl HostTools for ApiTools {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn route_tool_dispatches_by_namespace_prefix() {
+        assert_eq!(route_tool("glint_db_query"), ToolTarget::Db);
+        assert_eq!(route_tool("plugin_demo_action"), ToolTarget::Plugin);
+        assert_eq!(route_tool("glint_request_send"), ToolTarget::Api);
+    }
 
     #[tokio::test]
     async fn bridge_returns_results_and_cancelled_call_closes_its_reply() {

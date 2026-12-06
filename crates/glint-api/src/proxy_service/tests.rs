@@ -248,7 +248,8 @@ fn streaming_response_arrives_before_eof_and_stopping_closes_open_connections() 
         let port = origin.local_addr().unwrap().port();
         let server = tokio::spawn(async move {
             let (mut socket, _) = origin.accept().await.unwrap();
-            let mut request = vec![0u8; 4096]; socket.read(&mut request).await.unwrap();
+            let mut request = vec![0u8; 4096];
+            let _ = socket.read(&mut request).await.unwrap();
             socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n9\r\ndata: 1\n\n\r\n").await.unwrap();
             let mut tail = [0u8; 1]; let _ = socket.read(&mut tail).await;
         });

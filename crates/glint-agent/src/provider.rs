@@ -4,7 +4,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
-    sync::OnceLock,
     time::Duration,
 };
 use uuid::Uuid;
@@ -297,28 +296,36 @@ impl Config {
     }
 }
 
-pub struct Job<T>(tokio::task::JoinHandle<Result<T, String>>);
+pub struct Job<T> {
+    handle: tokio::task::JoinHandle<()>,
+    receiver: async_channel::Receiver<Result<T, String>>,
+}
 
 impl<T> Drop for Job<T> {
     fn drop(&mut self) {
-        self.0.abort();
+        self.handle.abort();
     }
 }
 
 impl<T: Send + 'static> Job<T> {
     pub fn is_finished(&self) -> bool {
-        self.0.is_finished()
+        self.handle.is_finished()
     }
 
     pub fn start(
         future: impl std::future::Future<Output = Result<T, String>> + Send + 'static,
     ) -> Result<Self, String> {
-        Ok(Self(crate::provider::runtime()?.spawn(future)))
+        let (sender, receiver) = async_channel::bounded(1);
+        let handle = crate::provider::runtime()?.spawn(async move {
+            let _ = sender.send(future.await).await;
+        });
+        Ok(Self { handle, receiver })
     }
-    pub async fn result(mut self) -> Result<T, String> {
-        (&mut self.0)
+    pub async fn result(self) -> Result<T, String> {
+        self.receiver
+            .recv()
             .await
-            .map_err(|_| "后台操作已中断".to_owned())?
+            .unwrap_or_else(|_| Err("后台操作已中断".to_owned()))
     }
 }
 
@@ -465,27 +472,22 @@ impl Steering {
     }
 }
 
-static RUNTIME: OnceLock<Result<tokio::runtime::Runtime, String>> = OnceLock::new();
-
 pub fn runtime() -> Result<&'static tokio::runtime::Runtime, String> {
-    RUNTIME
-        .get_or_init(|| {
-            tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(2)
-                .enable_all()
-                .build()
-                .map_err(|_| "无法启动 Provider 请求执行器".into())
-        })
-        .as_ref()
-        .map_err(Clone::clone)
+    glint_runtime::tokio_runtime().map_err(|error| {
+        tracing::error!(error = %error, "failed to initialize shared tokio runtime for provider");
+        format!("无法启动 Provider 请求执行器：{error}")
+    })
 }
 
 /// Aborts the underlying HTTP task when the owning UI task is dropped.
-pub struct Request(tokio::task::JoinHandle<Result<crate::generation::Completion, String>>);
+pub struct Request {
+    handle: tokio::task::JoinHandle<()>,
+    receiver: async_channel::Receiver<Result<crate::generation::Completion, String>>,
+}
 
 impl Drop for Request {
     fn drop(&mut self) {
-        self.0.abort();
+        self.handle.abort();
     }
 }
 
@@ -505,7 +507,11 @@ impl Request {
             + Send
             + 'static,
     {
-        Ok(Self(runtime()?.spawn(future)))
+        let (sender, receiver) = async_channel::bounded(1);
+        let handle = runtime()?.spawn(async move {
+            let _ = sender.send(future.await).await;
+        });
+        Ok(Self { handle, receiver })
     }
 
     pub fn start_with_tools(
@@ -523,7 +529,7 @@ impl Request {
                 );
             }
         }
-        Ok(Self(runtime()?.spawn(async move {
+        Self::from_future(async move {
             if let Some(context) = &context {
                 let plan = context.todos.lock().ok().and_then(|todos| {
                     (!todos.is_empty()).then(|| serde_json::json!({"todos": &*todos}).to_string())
@@ -531,19 +537,28 @@ impl Request {
                 if let Some(plan) = plan {
                     messages.insert(0, json!({"role":"system","content":format!("Current execution checklist (historical progress; adjust it to the latest user task using todo_write, or todo_read to inspect it). Only mark work completed after doing and verifying it. {plan}")}));
                 }
-                messages.insert(0, json!({"role":"system","content":context.registry.instructions()}));
-                if let Err(error) = context.registry.remote.prepare(context.root.as_deref()).await {
+                messages.insert(
+                    0,
+                    json!({"role":"system","content":context.registry.instructions()}),
+                );
+                if let Err(error) = context
+                    .registry
+                    .remote
+                    .prepare(context.root.as_deref())
+                    .await
+                {
                     messages.insert(0, json!({"role":"system","content":format!("本次外部 MCP 连接失败，外部 MCP 工具不可用，可通过配置工具修复；已注册的内置工作台工具仍可使用：{error}")}));
                 }
             }
             complete(config, key, messages, thinking, context).await
-        })))
+        })
     }
 
-    pub async fn response(mut self) -> Result<crate::generation::Completion, String> {
-        (&mut self.0)
+    pub async fn response(self) -> Result<crate::generation::Completion, String> {
+        self.receiver
+            .recv()
             .await
-            .map_err(|_| "Provider 请求已中断".to_owned())?
+            .unwrap_or_else(|_| Err("Provider 请求已中断".to_owned()))
     }
 }
 

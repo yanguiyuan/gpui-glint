@@ -4284,8 +4284,12 @@ impl CodeCard {
                                 )
                             })
                             .clone();
-                        let row_width =
-                            line.width + if fold_close.is_some() { px(80.) } else { px(0.) };
+                        let row_width = line.width
+                            + if fold_close.is_some() {
+                                px(80.)
+                            } else {
+                                px(0.)
+                            };
                         cache.width = cache.width.max(row_width);
                         let end = start + line.len();
                         let reference_tooltips = Self::reference_tooltips(
@@ -4567,16 +4571,13 @@ impl CodeCard {
                                                             )
                                                             .text_color(rgb(colors.text))
                                                     })
-                                                    .on_mouse_down(
-                                                        MouseButton::Left,
-                                                        |_, _, cx| cx.stop_propagation(),
-                                                    )
-                                                    .on_click(cx.listener(
-                                                        move |this, _, _, cx| {
-                                                            cx.stop_propagation();
-                                                            this.toggle_json_fold(index, cx);
-                                                        },
-                                                    ))
+                                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                        cx.stop_propagation()
+                                                    })
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        cx.stop_propagation();
+                                                        this.toggle_json_fold(index, cx);
+                                                    }))
                                                     .child("···"),
                                             )
                                             .when(!close_text.is_empty(), |wrap| {

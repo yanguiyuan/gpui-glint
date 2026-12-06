@@ -1,0 +1,18 @@
+[package]
+name = "glint-runtime"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Shared Tokio runtime, SQLite WAL helpers, and structured logging for Glint applications."
+publish = false
+
+[dependencies]
+chrono.workspace = true
+rusqlite.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "time", "net", "sync"] }
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

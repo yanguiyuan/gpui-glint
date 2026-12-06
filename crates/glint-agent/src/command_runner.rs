@@ -146,7 +146,7 @@ pub(super) struct ActiveCommand {
     pub label: String,
     pub state: gpui_glint::components::BackgroundTaskState,
 }
-#[cfg(test)]
+#[cfg(all(test, windows))]
 pub(super) fn active_commands(anchor: &Path) -> Vec<ActiveCommand> {
     command_tasks(anchor, false)
 }

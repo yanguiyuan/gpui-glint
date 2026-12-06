@@ -4075,6 +4075,7 @@ fn open_agent_window(cx: &mut App) -> gpui::WindowHandle<AgentWorkspace> {
 }
 
 pub fn run() {
+    glint_runtime::logging::init("glint-agent");
     let app = gpui_platform::application().with_assets(GlintAssets);
     #[cfg(target_os = "macos")]
     app.on_reopen(macos_desktop::reopen);

@@ -43,6 +43,7 @@ fn data(target: &str) -> GitGraphData {
                 vec![]
             },
             target_only: vec![],
+            file_changes: None,
         }),
         commits,
         ..Default::default()
@@ -65,7 +66,9 @@ fn main() {
                     GitGraphEvent::Refresh => graph.set_data(data("master"), cx),
                     GitGraphEvent::LoadMore => graph.set_data(data("master"), cx),
                     GitGraphEvent::CloseRequested => cx.quit(),
-                    GitGraphEvent::OpenFile { .. } => {},
+                    GitGraphEvent::OpenFile { .. }
+                    | GitGraphEvent::OpenComparedFile { .. }
+                    | GitGraphEvent::RefreshFiles => {}
                 });
             }).detach();
             graph

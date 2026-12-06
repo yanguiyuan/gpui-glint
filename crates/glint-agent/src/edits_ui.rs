@@ -2523,15 +2523,6 @@ impl AgentWorkspace {
             })
     }
 
-    /// The wand's latest notice for one repository, if it belongs to `root`.
-    pub(super) fn commit_notice_for(&self, root: &std::path::Path) -> Option<String> {
-        self.edits_ui
-            .commit_notice
-            .as_ref()
-            .filter(|(project, _)| project == root)
-            .map(|(_, notice)| notice.clone())
-    }
-
     /// Writes a commit message from the staged diff with the configured model.
     pub(super) fn generate_commit_message(
         &mut self,

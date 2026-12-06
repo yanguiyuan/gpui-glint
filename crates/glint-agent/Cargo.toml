@@ -1,45 +1,46 @@
 [package]
 name = "glint-agent"
 version = "0.1.0"
-edition = "2024"
-rust-version = "1.95"
+edition.workspace = true
+rust-version.workspace = true
 description = "A native agent conversation workspace built with Glint and GPUI-CE."
-license = "MIT"
+license.workspace = true
 publish = false
 
 [dependencies]
 alacritty_terminal = "=0.26.0"
-boa_engine = { version = "=0.22.0", default-features = false }
-boa_gc = "=0.22.0"
-glint-vault = { path = "../glint-vault" }
-gpui-glint = { path = "../.." }
-gpui = { package = "gpui-ce", version = "=0.2.2" }
-gpui_platform = { package = "gpui_ce_platform", version = "=0.1.0", features = ["font-kit", "wayland", "x11"] }
-chrono = { version = "0.4", features = ["serde"] }
-serde = { version = "1", features = ["derive", "rc"] }
-serde_json = "1"
+boa_engine.workspace = true
+boa_gc.workspace = true
+glint-runtime.workspace = true
+glint-vault.workspace = true
+gpui-glint.workspace = true
+gpui.workspace = true
+gpui_platform = { workspace = true, features = ["font-kit", "wayland", "x11"] }
+chrono = { workspace = true, features = ["serde"] }
+serde = { workspace = true, features = ["derive", "rc"] }
+serde_json.workspace = true
 notify = "8.2"
-toml = "0.8.23"
-uuid = { version = "1", features = ["v4", "serde"] }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
-tokio = { version = "1", features = ["rt-multi-thread", "time", "net", "sync", "macros", "process", "io-util", "fs"] }
-async-channel = "2"
+toml.workspace = true
+uuid = { workspace = true, features = ["v4", "serde"] }
+reqwest = { workspace = true, features = ["rustls-tls", "json"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "time", "net", "sync", "macros", "process", "io-util", "fs"] }
+async-channel.workspace = true
 libc = "0.2"
-base64 = "0.22"
-sha2 = "0.10"
+base64.workspace = true
+sha2.workspace = true
 jsonwebtoken = "9.3.1"
-fs2 = "0.4"
+fs2.workspace = true
 ttf-parser = "0.25"
 woff2-patched = "0.4.0"
-hmac = "0.12"
-aes = "0.8"
-cbc = "0.1"
-md-5 = "0.10"
+hmac.workspace = true
+aes.workspace = true
+cbc.workspace = true
+md-5.workspace = true
 httpdate = "1"
-futures-util = { version = "0.3", features = ["sink"] }
-tokio-tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "tiff", "bmp", "ico", "pnm"] }
-rusqlite = { version = "0.39", features = ["bundled"] }
+futures-util = { workspace = true, features = ["sink"] }
+tokio-tungstenite = { workspace = true, features = ["handshake"] }
+image = { workspace = true, features = ["png", "jpeg", "webp", "tiff", "bmp", "ico", "pnm"] }
+rusqlite.workspace = true
 jieba-rs = "0.11.0"
 strsim = "0.11"
 serde_yaml_ng = "0.10"
@@ -47,16 +48,14 @@ ignore = "0.4"
 grep-regex = "0.1"
 grep-searcher = "0.1"
 rmcp = { version = "3.8.0", default-features = false, features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest", "reqwest"] }
+tracing.workspace = true
 
 [dev-dependencies]
-gpui = { package = "gpui-ce", version = "=0.2.2", features = ["test-support"] }
-tempfile = "3"
-
-[target.'cfg(target_os = "macos")'.dependencies]
-objc2 = "0.6"
+gpui = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true
 
 [target.'cfg(target_os = "windows")'.build-dependencies]
 winresource = "0.1"
 
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
-gpui-glint = { path = "../..", features = ["webview"] }
+gpui-glint = { workspace = true, features = ["webview"] }

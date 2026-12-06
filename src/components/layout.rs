@@ -1,8 +1,8 @@
 use crate::theme::ThemePreset;
 use gpui::{
-    AnimationExt as _, SharedString,
-    AnyElement, App, InteractiveElement, IntoElement, MouseButton, ParentElement, RenderOnce,
-    Styled, Window, WindowControlArea, div, prelude::FluentBuilder, px, rgb, rgba,
+    AnimationExt as _, AnyElement, App, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, RenderOnce, SharedString, Styled, Window, WindowControlArea, div,
+    prelude::FluentBuilder, px, rgb, rgba,
 };
 
 /// A flexible titlebar spacer with native Windows dragging and double-click maximize.

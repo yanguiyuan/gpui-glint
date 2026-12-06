@@ -44,6 +44,7 @@ impl VideoPage {
             error,
         }
     }
+    #[allow(dead_code)]
     pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
         self.theme = theme;
         if let Some(player) = &self.player {
@@ -51,6 +52,7 @@ impl VideoPage {
         }
         cx.notify();
     }
+    #[allow(dead_code)]
     pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
         if let Some(player) = &self.player {
             if let Err(error) = player.update(cx, |p, cx| p.set_visible(visible, cx)) {

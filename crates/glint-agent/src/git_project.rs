@@ -193,6 +193,7 @@ fn parse_blame(source: &str, now: i64) -> Vec<String> {
     lines
 }
 
+#[cfg(test)]
 pub(super) async fn current_head(root: &Path) -> Result<Option<String>, String> {
     let symbolic = run(root, &["symbolic-ref", "--quiet", "HEAD"]).await?;
     match symbolic.status.code() {
@@ -395,6 +396,7 @@ pub async fn select_branch(
     Ok(BranchSelection::Switched)
 }
 
+#[cfg(test)]
 pub async fn switch(root: &Path, branch: &str) -> Result<(), String> {
     // Verify against local refs. No option injection, remote guessing, reset or stash.
     let repo = repository(root).await?.ok_or("当前项目不是 Git 工作区")?;

@@ -69,7 +69,6 @@ fn main() {
                         title: Some("Glint Vault".into()),
                         appears_transparent: true,
                         traffic_light_position: Some(point(px(16.), px(14.))),
-                        ..Default::default()
                     }),
                     ..Default::default()
                 },

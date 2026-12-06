@@ -16,11 +16,37 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: rustfmt
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-check
       - run: cargo fmt --all -- --check
-      - run: cargo check --workspace --all-targets --all-features --locked
+      - run: cargo clippy --workspace --all-targets --all-features --locked -- -D clippy::correctness
+      - run: cargo clippy --no-deps --all-targets --all-features --locked -p glint-runtime -p glint-workbench -p glint-plugin -p glint-plugin-registry -p glint-plugin-server -p glint-plugin-cli -p glint-vault -p glint-db -p glint-mdeditor -- -D warnings
+      - run: cargo check -p gpui-glint --no-default-features --locked
       - run: cargo test --workspace --all-targets --all-features --locked
       - run: cargo doc --no-deps --all-features --locked
+
+  check-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: linux-check
+      - name: Install GPUI Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libwayland-dev \
+            libasound2-dev \
+            libfontconfig1-dev \
+            libssl-dev \
+            pkg-config
+      - run: cargo check --workspace --all-targets --all-features --locked
 
   msrv:
     runs-on: macos-latest
@@ -29,6 +55,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.95.0"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-msrv
       - run: cargo check --lib --all-features --locked
 
   windows-plugin-worker:
@@ -36,6 +65,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-check
+      - run: cargo check -p glint-workbench --locked
       # Exercise the executable entry point: unit tests use larger thread stacks
       # and cannot catch Windows main-thread stack overflow during Boa startup.
       - run: cargo build -p glint-api --locked

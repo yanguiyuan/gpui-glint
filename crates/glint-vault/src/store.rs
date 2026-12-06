@@ -95,8 +95,7 @@ impl VaultStore {
             Err(_) => return Err("无法创建密码箱文件".into()),
         }
         let connection = Connection::open(&self.path).map_err(|_| "无法打开密码箱文件")?;
-        connection
-            .busy_timeout(std::time::Duration::from_secs(5))
+        glint_runtime::sqlite::configure_wal(&connection, std::time::Duration::from_secs(5))
             .map_err(|e| e.to_string())?;
         let version: i64 = connection
             .query_row("PRAGMA user_version", [], |row| row.get(0))
@@ -177,11 +176,12 @@ impl VaultStore {
         Ok(vault)
     }
     pub fn unlock(&self, password: &str) -> Result<Vault, String> {
+        type StoredVaultRow = (i64, i64, Vec<u8>, Vec<u8>, Vec<u8>);
         if password.len() > 1024 {
             return Err("主密码过长".into());
         }
         let connection = self.connection()?;
-        let row: Option<(i64, i64, Vec<u8>, Vec<u8>, Vec<u8>)> = connection
+        let row: Option<StoredVaultRow> = connection
             .query_row(
                 "SELECT version,revision,substr(salt,1,17),substr(nonce,1,13),substr(ciphertext,1,8388625) FROM vault WHERE singleton=1",
                 [],

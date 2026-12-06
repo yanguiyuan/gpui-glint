@@ -50,13 +50,9 @@ impl Repository {
         Self(path.with_file_name("channels.sqlite3"))
     }
     fn open(&self) -> Result<Connection, String> {
-        if let Some(parent) = self.0.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        let db = Connection::open(&self.0).map_err(|e| e.to_string())?;
-        db.busy_timeout(std::time::Duration::from_secs(15))
+        let db = glint_runtime::sqlite::open_wal(&self.0, std::time::Duration::from_secs(15))
             .map_err(|e| e.to_string())?;
-        db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;
+        db.execute_batch("
             CREATE TABLE IF NOT EXISTS applications(id TEXT PRIMARY KEY,payload TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS application_secrets(app TEXT PRIMARY KEY REFERENCES applications(id) ON DELETE CASCADE,secret TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS user_grants(app TEXT PRIMARY KEY,company TEXT NOT NULL,sender TEXT NOT NULL,payload TEXT NOT NULL);
