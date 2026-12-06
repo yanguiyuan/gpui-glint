@@ -304,6 +304,12 @@ enum Page {
     #[cfg(target_os = "macos")]
     Pdf(Entity<super::apple_preview::PdfPreview>),
 }
+#[derive(Clone, Copy)]
+struct FolderFoldAnimation {
+    opening: bool,
+    generation: usize,
+}
+
 #[derive(Default)]
 struct FolderNode {
     expanded: bool,
@@ -339,6 +345,7 @@ pub struct FilePreview {
     hovered_nav: Option<String>,
     tree_menu: Option<TreeContextMenu>,
     folders: std::collections::HashMap<String, FolderNode>,
+    folder_animations: std::collections::HashMap<String, (FolderFoldAnimation, gpui::Task<()>)>,
     git_statuses: std::collections::HashMap<String, TreeGitStatus>,
     next_request: u64,
     open_breadcrumb: Option<usize>,
@@ -399,6 +406,7 @@ impl FilePreview {
             hovered_nav: None,
             tree_menu: None,
             folders: Default::default(),
+            folder_animations: Default::default(),
             git_statuses: Default::default(),
             next_request: 0,
             open_breadcrumb: None,
@@ -1248,22 +1256,59 @@ impl FilePreview {
                 .is_some_and(|node| node.entries.is_some())
     }
 
+    fn start_folder_animation(&mut self, path: String, opening: bool, cx: &mut Context<Self>) {
+        const DURATION: std::time::Duration = std::time::Duration::from_millis(160);
+        let generation = self
+            .folder_animations
+            .get(&path)
+            .map_or(0, |(anim, _)| anim.generation)
+            .wrapping_add(1);
+        let key = path.clone();
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(DURATION).await;
+            let _ = this.update(cx, |this, cx| {
+                if this
+                    .folder_animations
+                    .get(&key)
+                    .is_some_and(|(anim, _)| anim.generation == generation)
+                {
+                    this.folder_animations.remove(&key);
+                    cx.notify();
+                }
+            });
+        });
+        self.folder_animations.insert(
+            path,
+            (
+                FolderFoldAnimation {
+                    opening,
+                    generation,
+                },
+                task,
+            ),
+        );
+    }
+
     fn toggle_folder(&mut self, path: String, cx: &mut Context<Self>) {
-        let node = self.folders.entry(path.clone()).or_default();
-        node.expanded = !node.expanded;
-        if node.expanded && node.entries.is_none() {
-            if let Some(entries) = Self::read_local_directory_entries(&path) {
-                node.entries = Some(entries);
-            } else if node.loading.is_none() {
-                self.next_request += 1;
-                node.loading = Some(self.next_request);
-                node.error = None;
-                cx.emit(FilePreviewEvent::DirectoryRequested {
-                    path,
-                    request: self.next_request,
-                });
+        let opening = {
+            let node = self.folders.entry(path.clone()).or_default();
+            node.expanded = !node.expanded;
+            if node.expanded && node.entries.is_none() {
+                if let Some(entries) = Self::read_local_directory_entries(&path) {
+                    node.entries = Some(entries);
+                } else if node.loading.is_none() {
+                    self.next_request += 1;
+                    node.loading = Some(self.next_request);
+                    node.error = None;
+                    cx.emit(FilePreviewEvent::DirectoryRequested {
+                        path: path.clone(),
+                        request: self.next_request,
+                    });
+                }
             }
-        }
+            node.expanded
+        };
+        self.start_folder_animation(path, opening, cx);
         cx.notify();
     }
 
@@ -1319,16 +1364,37 @@ impl FilePreview {
         depth: usize,
         rows: &mut Vec<(FilePreviewEntry, usize)>,
     ) {
+        let mut animated = Vec::new();
+        self.tree_rows_animated(entries, depth, None, &mut animated);
+        rows.extend(animated.into_iter().map(|(entry, depth, _)| (entry, depth)));
+    }
+
+    fn tree_rows_animated(
+        &self,
+        entries: &[FilePreviewEntry],
+        depth: usize,
+        active_anim: Option<FolderFoldAnimation>,
+        rows: &mut Vec<(FilePreviewEntry, usize, Option<FolderFoldAnimation>)>,
+    ) {
         if depth >= 64 {
             return;
         }
         for entry in entries {
-            rows.push((entry.clone(), depth));
+            rows.push((entry.clone(), depth, active_anim));
+            let closing = self
+                .folder_animations
+                .get(&entry.path)
+                .is_some_and(|(anim, _)| !anim.opening);
             if let Some(node) = self
                 .folders
                 .get(&entry.path)
-                .filter(|node| entry.directory && node.expanded)
+                .filter(|node| entry.directory && (node.expanded || closing))
             {
+                let child_anim = self
+                    .folder_animations
+                    .get(&entry.path)
+                    .map(|(anim, _)| *anim)
+                    .or(active_anim);
                 if let Some(entries) = &node.entries {
                     if entries.is_empty() {
                         rows.push((
@@ -1339,9 +1405,10 @@ impl FilePreview {
                                 previewable: false,
                             },
                             depth + 1,
+                            child_anim,
                         ));
                     } else {
-                        self.tree_rows(entries, depth + 1, rows);
+                        self.tree_rows_animated(entries, depth + 1, child_anim, rows);
                     }
                 } else {
                     rows.push((
@@ -1356,6 +1423,7 @@ impl FilePreview {
                             previewable: false,
                         },
                         depth + 1,
+                        child_anim,
                     ));
                 }
             }
@@ -1416,14 +1484,20 @@ impl FilePreview {
         depth: usize,
         expanded: bool,
         sticky: bool,
+        row_anim: Option<FolderFoldAnimation>,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let p = self.theme.palette();
         let path = entry.path.clone();
         let id_prefix = if sticky { "tree-sticky" } else { "tree-entry" };
+        let anim_key = if entry.path.is_empty() {
+            format!("{id_prefix}:{depth}:{}", entry.name)
+        } else {
+            format!("{id_prefix}:{}", entry.path)
+        };
 
         let (dimmed, text_color, trailing) = self.entry_git_visual(&entry, sticky);
-        div()
+        let row = div()
             .id(SharedString::from(format!("{id_prefix}:{path}")))
             .debug_selector(move || {
                 if sticky {
@@ -1521,8 +1595,26 @@ impl FilePreview {
                         cx.notify();
                     }),
                 )
-            })
-            .into_any_element()
+            });
+        if let Some(anim) = row_anim.filter(|_| !sticky) {
+            use gpui::AnimationExt as _;
+            return row
+                .with_animation(
+                    SharedString::from(format!(
+                        "file-tree-row-{}-{}:{anim_key}",
+                        if anim.opening { "enter" } else { "exit" },
+                        anim.generation
+                    )),
+                    gpui::Animation::new(std::time::Duration::from_millis(160))
+                        .with_easing(gpui::ease_out_quint()),
+                    move |el, t| {
+                        let opacity = if anim.opening { t } else { 1. - t };
+                        el.opacity(opacity)
+                    },
+                )
+                .into_any_element();
+        }
+        row.into_any_element()
     }
 
     fn relative_tree_path(&self, path: &str) -> Option<String> {
@@ -1714,17 +1806,21 @@ impl FilePreview {
     ) -> gpui::Stateful<gpui::Div> {
         let p = self.theme.palette();
         let mut rows = Vec::new();
-        self.tree_rows(entries, 0, &mut rows);
+        self.tree_rows_animated(entries, 0, None, &mut rows);
         if rows.is_empty() {
             return div()
                 .id("file-preview-tree")
                 .h_full()
                 .child(div().p_4().child("空目录"));
         }
+        let plain_rows = rows
+            .iter()
+            .map(|(entry, depth, _)| (entry.clone(), *depth))
+            .collect::<Vec<_>>();
         let base = &self.navigation_scroll.0.borrow().base_handle;
         let max_y = f32::from(base.max_offset().y).max(0.0);
         let scroll_top = (-f32::from(base.offset().y)).clamp(0.0, max_y);
-        let sticky_rows = Self::sticky_tree_ancestors(&rows, scroll_top);
+        let sticky_rows = Self::sticky_tree_ancestors(&plain_rows, scroll_top);
         let rows = std::rc::Rc::new(rows);
         let count = rows.len();
         div()
@@ -1742,12 +1838,12 @@ impl FilePreview {
                     cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
                         range
                             .map(|index| {
-                                let (entry, depth) = rows[index].clone();
+                                let (entry, depth, row_anim) = rows[index].clone();
                                 let expanded = this
                                     .folders
                                     .get(&entry.path)
                                     .is_some_and(|node| node.expanded);
-                                this.render_tree_row(entry, depth, expanded, false, cx)
+                                this.render_tree_row(entry, depth, expanded, false, row_anim, cx)
                             })
                             .collect::<Vec<_>>()
                     }),
@@ -1764,7 +1860,7 @@ impl FilePreview {
                             .folders
                             .get(&entry.path)
                             .is_some_and(|node| node.expanded);
-                        self.render_tree_row(entry, depth, expanded, true, cx)
+                        self.render_tree_row(entry, depth, expanded, true, None, cx)
                     })
                     .collect::<Vec<_>>();
                 tree.child(

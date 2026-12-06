@@ -3,10 +3,13 @@ use crate::theme::ThemePreset;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     Animation, AnimationExt as _, Context, EventEmitter, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, div, px, rgb,
-    rgba,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div,
+    px, rgb, rgba,
 };
-use std::collections::HashSet;
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+use std::time::Duration;
 
 /// A group header in a [`GroupList`]: an icon + title row whose trailing
 /// actions appear only while hovered. `Folder`/`Folders` header icons follow
@@ -199,20 +202,6 @@ fn contains_item(groups: &[GroupListGroup], id: &SharedString) -> bool {
     })
 }
 
-fn visible_groups<'a>(
-    groups: &'a [GroupListGroup],
-    collapsed: &HashSet<SharedString>,
-    depth: usize,
-    output: &mut Vec<(&'a GroupListGroup, usize)>,
-) {
-    for group in groups {
-        output.push((group, depth));
-        if !collapsed.contains(&group.header.id) {
-            visible_groups(&group.children, collapsed, depth + 1, output);
-        }
-    }
-}
-
 #[derive(Clone, Debug)]
 pub enum GroupListEvent {
     /// A group header row was clicked.
@@ -252,6 +241,12 @@ pub enum GroupListEvent {
     },
 }
 
+struct GroupFoldAnimation {
+    opening: bool,
+    generation: usize,
+    _task: gpui::Task<()>,
+}
+
 /// A sidebar source list: titled groups with icon + label + meta rows,
 /// quiet hover states that reveal contextual actions, and a highlighted
 /// selection pill. Item ids are expected to be unique across groups.
@@ -262,6 +257,8 @@ pub struct GroupList {
     confirming: Option<SharedString>,
     header_menu: Option<SharedString>,
     collapsed: HashSet<SharedString>,
+    body_heights: HashMap<SharedString, Rc<Cell<f32>>>,
+    fold_animations: HashMap<SharedString, GroupFoldAnimation>,
     theme: ThemePreset,
     width: Option<f32>,
 }
@@ -277,9 +274,47 @@ impl GroupList {
             confirming: None,
             header_menu: None,
             collapsed: HashSet::new(),
+            body_heights: HashMap::new(),
+            fold_animations: HashMap::new(),
             theme: ThemePreset::default(),
             width: None,
         }
+    }
+
+    fn start_fold_animation(
+        &mut self,
+        group_id: SharedString,
+        opening: bool,
+        cx: &mut Context<Self>,
+    ) {
+        const DURATION: Duration = Duration::from_millis(180);
+        let generation = self
+            .fold_animations
+            .get(&group_id)
+            .map_or(0, |anim| anim.generation)
+            .wrapping_add(1);
+        let id = group_id.clone();
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(DURATION).await;
+            let _ = this.update(cx, |this, cx| {
+                if this
+                    .fold_animations
+                    .get(&id)
+                    .is_some_and(|anim| anim.generation == generation)
+                {
+                    this.fold_animations.remove(&id);
+                    cx.notify();
+                }
+            });
+        });
+        self.fold_animations.insert(
+            group_id,
+            GroupFoldAnimation {
+                opening,
+                generation,
+                _task: task,
+            },
+        );
     }
 
     pub fn selected(mut self, selected: Option<SharedString>) -> Self {
@@ -333,10 +368,13 @@ impl GroupList {
         cx: &mut Context<Self>,
     ) {
         let group = group.into();
-        if collapsed {
-            self.collapsed.insert(group);
+        let changed = if collapsed {
+            self.collapsed.insert(group.clone())
         } else {
-            self.collapsed.remove(&group);
+            self.collapsed.remove(&group)
+        };
+        if changed {
+            self.start_fold_animation(group, !collapsed, cx);
         }
         cx.notify();
     }
@@ -344,31 +382,41 @@ impl GroupList {
     /// Flips a group's collapsed state; the header click does this already.
     pub fn toggle_group(&mut self, group: impl Into<SharedString>, cx: &mut Context<Self>) {
         let group = group.into();
-        if !self.collapsed.remove(&group) {
-            self.collapsed.insert(group);
+        let opening = self.collapsed.remove(&group);
+        if !opening {
+            self.collapsed.insert(group.clone());
         }
+        self.start_fold_animation(group, opening, cx);
         cx.notify();
     }
 
     /// Expands all groups (including nested child groups).
     pub fn expand_all(&mut self, cx: &mut Context<Self>) {
         if !self.collapsed.is_empty() {
-            self.collapsed.clear();
+            let expanded: Vec<SharedString> = self.collapsed.drain().collect();
+            for group in expanded {
+                self.start_fold_animation(group, true, cx);
+            }
             cx.notify();
         }
     }
 
     /// Collapses all groups (including nested child groups).
     pub fn collapse_all(&mut self, cx: &mut Context<Self>) {
-        fn collect(groups: &[GroupListGroup], collapsed: &mut HashSet<SharedString>) {
+        fn collect(groups: &[GroupListGroup], newly_collapsed: &mut Vec<SharedString>, collapsed: &mut HashSet<SharedString>) {
             for group in groups {
-                collapsed.insert(group.header.id.clone());
-                collect(&group.children, collapsed);
+                if collapsed.insert(group.header.id.clone()) {
+                    newly_collapsed.push(group.header.id.clone());
+                }
+                collect(&group.children, newly_collapsed, collapsed);
             }
         }
-        let before = self.collapsed.len();
-        collect(&self.groups, &mut self.collapsed);
-        if self.collapsed.len() != before {
+        let mut newly_collapsed = Vec::new();
+        collect(&self.groups, &mut newly_collapsed, &mut self.collapsed);
+        if !newly_collapsed.is_empty() {
+            for group in newly_collapsed {
+                self.start_fold_animation(group, false, cx);
+            }
             cx.notify();
         }
     }
@@ -413,6 +461,44 @@ impl GroupList {
 
 impl Render for GroupList {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut root = div()
+            .id("glass-group-list")
+            .when_some(self.width, |list, width| list.w(px(width)))
+            .px_2()
+            .pb_4()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .text_size(px(13.));
+
+        fn ensure_body_heights(
+            groups: &[GroupListGroup],
+            heights: &mut HashMap<SharedString, Rc<Cell<f32>>>,
+        ) {
+            for group in groups {
+                heights
+                    .entry(group.header.id.clone())
+                    .or_insert_with(|| Rc::new(Cell::new(0.)));
+                ensure_body_heights(&group.children, heights);
+            }
+        }
+        ensure_body_heights(&self.groups, &mut self.body_heights);
+
+        for group in &self.groups {
+            root = root.child(self.render_group(group, 0, cx));
+        }
+
+        root
+    }
+}
+
+impl GroupList {
+    fn render_group(
+        &self,
+        group: &GroupListGroup,
+        depth: usize,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         let theme = self.theme;
         let p = theme.palette();
         let dark = theme.is_dark();
@@ -427,20 +513,7 @@ impl Render for GroupList {
             rgb(p.surface_subtle)
         };
 
-        let mut root = div()
-            .id("glass-group-list")
-            .when_some(self.width, |list, width| list.w(px(width)))
-            .px_2()
-            .pb_4()
-            .flex()
-            .flex_col()
-            .gap(px(10.))
-            .text_size(px(13.));
-
-        let mut visible = Vec::new();
-        visible_groups(&self.groups, &self.collapsed, 0, &mut visible);
-        for (group, depth) in visible {
-            let group_id = group.header.id.clone();
+        let group_id = group.header.id.clone();
             let header_key = SharedString::from(format!("h:{}", group_id));
             let header_hovered = self.hovered.as_ref() == Some(&header_key)
                 || self.header_menu.as_ref() == Some(&group_id);
@@ -621,16 +694,19 @@ impl Render for GroupList {
                 }
             }
             let mut section = div()
-                .ml(px(depth as f32 * 14.))
+                .when(depth > 0, |section| section.ml(px(14.)))
                 .flex()
                 .flex_col()
                 .gap(px(2.))
                 .child(header);
 
-            if self.collapsed.contains(&group_id) {
-                root = root.child(section);
-                continue;
+            let is_collapsed = self.collapsed.contains(&group_id);
+            let anim = self.fold_animations.get(&group_id);
+            if is_collapsed && anim.is_none() {
+                return section;
             }
+
+            let mut body = div().w_full().flex().flex_col().gap(px(2.));
 
             for item in &group.items {
                 let item_id = item.id.clone();
@@ -862,12 +938,64 @@ impl Render for GroupList {
                             .child(meta.clone()),
                     );
                 }
-                section = section.child(row);
+                body = body.child(row);
             }
-            root = root.child(section);
-        }
+            if !group.children.is_empty() {
+                body = body.child(
+                    div()
+                        .w_full()
+                        .pt(px(8.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.))
+                        .children(
+                            group
+                                .children
+                                .iter()
+                                .map(|child| self.render_group(child, depth + 1, cx)),
+                        ),
+                );
+            }
 
-        root
+            let height_cell = self.body_heights[&group_id].clone();
+            let measure = height_cell.clone();
+            let measured_body = body.relative().child(
+                canvas(
+                    move |bounds, _, _| measure.set(f32::from(bounds.size.height)),
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            );
+            if let Some(anim) = anim {
+                let opening = anim.opening;
+                let generation = anim.generation;
+                section = section.child(
+                    div()
+                        .w_full()
+                        .overflow_hidden()
+                        .child(measured_body)
+                        .with_animation(
+                            SharedString::from(format!("group-fold-{group_id}-{generation}")),
+                            Animation::new(Duration::from_millis(180))
+                                .with_easing(gpui::ease_out_quint()),
+                            move |wrapper, delta| {
+                                let t = if opening { delta } else { 1. - delta };
+                                let h = height_cell.get();
+                                if h > 0. {
+                                    wrapper
+                                        .max_h(px((h * t).max(0.)))
+                                        .opacity(0.25 + 0.75 * t)
+                                } else {
+                                    wrapper.opacity(t)
+                                }
+                            },
+                        ),
+                );
+            } else {
+                section = section.child(measured_body);
+            }
+            section
     }
 }
 
@@ -944,6 +1072,10 @@ mod tests {
             assert!(list.confirming.is_some());
             list.toggle_group("feature", cx);
         });
+        window
+            .background_executor
+            .advance_clock(Duration::from_millis(200));
+        window.run_until_parked();
         assert!(window.debug_bounds("group-list-header:idl").is_none());
         assert!(window.debug_bounds("group-list-label:session").is_none());
         list.update(window, |list, cx| {
@@ -951,9 +1083,14 @@ mod tests {
             list.toggle_group("feature", cx);
             list.toggle_group("idl", cx);
         });
+        window
+            .background_executor
+            .advance_clock(Duration::from_millis(200));
+        window.run_until_parked();
         assert!(window.debug_bounds("group-list-header:idl").is_some());
         assert!(window.debug_bounds("group-list-label:session").is_none());
         list.update(window, |list, cx| list.toggle_group("idl", cx));
+        window.run_until_parked();
         assert!(window.debug_bounds("group-list-label:session").is_some());
     }
 
@@ -1064,6 +1201,10 @@ mod tests {
             assert!(list.is_collapsed(&"parent".into()));
             assert!(list.is_collapsed(&"child".into()));
         });
+        window
+            .background_executor
+            .advance_clock(Duration::from_millis(200));
+        window.run_until_parked();
         assert!(window.debug_bounds("group-list-label:session-1").is_none());
 
         list.update(window, |list, cx| {

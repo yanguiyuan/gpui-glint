@@ -177,6 +177,9 @@ pub struct State {
     extra: HashMap<PathBuf, Vec<(usize, Entity<TerminalView>)>>,
     active: HashMap<PathBuf, gpui::EntityId>,
     next_number: usize,
+    was_bottom_open: bool,
+    bottom_closing_until: Option<std::time::Instant>,
+    bottom_closing_task: Option<gpui::Task<()>>,
 }
 
 impl State {
@@ -2664,9 +2667,7 @@ impl AgentWorkspace {
                     .child(panel),
             )
             .when(
-                self.terminal_ui.open
-                    && self.terminal_ui.bottom
-                    && self.page != crate::Page::Projects,
+                self.show_bottom_terminal() && self.page != crate::Page::Projects,
                 |body| body.child(self.project_terminal_sidebar(cx)),
             )
     }
@@ -3070,7 +3071,48 @@ impl AgentWorkspace {
             self.theme,
             action_panel || self.terminal_ui.bottom,
             self.right_sidebar_width,
+            if action_panel {
+                self.project_actions.panel
+            } else {
+                self.terminal_ui.open
+            },
         )
+    }
+
+    pub(super) fn sync_bottom_terminal_animation(&mut self, cx: &mut Context<Self>) {
+        const CLOSE: std::time::Duration = std::time::Duration::from_millis(200);
+        let open_bottom = self.terminal_ui.open && self.terminal_ui.bottom;
+        if open_bottom {
+            self.terminal_ui.was_bottom_open = true;
+            self.terminal_ui.bottom_closing_until = None;
+            self.terminal_ui.bottom_closing_task = None;
+            return;
+        }
+        if self.terminal_ui.was_bottom_open {
+            self.terminal_ui.was_bottom_open = false;
+            if self.terminal_ui.bottom {
+                self.terminal_ui.bottom_closing_until = Some(std::time::Instant::now() + CLOSE);
+                self.terminal_ui.bottom_closing_task = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(CLOSE).await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.terminal_ui.bottom_closing_until = None;
+                        cx.notify();
+                    });
+                }));
+            } else {
+                self.terminal_ui.bottom_closing_until = None;
+                self.terminal_ui.bottom_closing_task = None;
+            }
+        }
+    }
+
+    pub(super) fn show_bottom_terminal(&self) -> bool {
+        self.terminal_ui.bottom
+            && (self.terminal_ui.open
+                || self
+                    .terminal_ui
+                    .bottom_closing_until
+                    .is_some_and(|until| until > std::time::Instant::now()))
     }
 
     pub(super) fn project_terminal_sidebar(&self, cx: &mut Context<Self>) -> gpui::Div {
@@ -3089,6 +3131,7 @@ pub(super) fn terminal_panel(
     theme: ThemePreset,
     bottom: bool,
     width: f32,
+    open: bool,
 ) -> gpui::Div {
     use gpui::AnimationExt as _;
     let p = theme.palette();
@@ -3102,8 +3145,8 @@ pub(super) fn terminal_panel(
         .when(bottom, |view| view.w_full().h(px(240.)).border_t_1())
         .when(!bottom, |view| view.w(px(width)).h_full().border_l_1())
         .child(tabs);
-    // Element state starts when the panel first appears, so opening slides it
-    // in once; later frames render it at full size.
+    // Element state starts when the panel first appears or starts closing, so
+    // opening slides it in once and closing slides it back down before unmount.
     let reveal = div()
         .overflow_hidden()
         .flex_shrink_0()
@@ -3112,17 +3155,22 @@ pub(super) fn terminal_panel(
         .child(panel)
         .with_animation(
             if bottom {
-                "terminal-panel-enter-bottom"
+                if open {
+                    "terminal-panel-enter-bottom"
+                } else {
+                    "terminal-panel-exit-bottom"
+                }
             } else {
                 "terminal-panel-enter-side"
             },
             gpui::Animation::new(std::time::Duration::from_millis(200))
                 .with_easing(gpui::ease_out_quint()),
             move |view, t| {
+                let factor = if bottom && !open { 1. - t } else { t };
                 if bottom {
-                    view.h(px(240. * t))
+                    view.h(px(240. * factor))
                 } else {
-                    view.w(px(width * t))
+                    view.w(px(width * factor))
                 }
             },
         );

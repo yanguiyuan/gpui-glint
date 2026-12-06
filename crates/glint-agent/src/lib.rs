@@ -3563,6 +3563,7 @@ impl Render for AgentWorkspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_panel_repositories(window, cx);
         self.sync_terminal_theme(cx);
+        self.sync_bottom_terminal_animation(cx);
         self.sync_workspace_watch(cx);
         self.sync_workspace_diff_prefetch(cx);
         self.sync_project_actions(cx);
@@ -3731,8 +3732,7 @@ impl Render for AgentWorkspace {
                                         body.child(self.project_action_panel(cx))
                                     })
                                     .when(
-                                        self.terminal_ui.open
-                                            && self.terminal_ui.bottom
+                                        self.show_bottom_terminal()
                                             && self.page != crate::Page::Projects,
                                         |body| body.child(self.project_terminal_sidebar(cx)),
                                     ),

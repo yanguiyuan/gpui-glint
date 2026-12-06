@@ -3762,7 +3762,7 @@ impl CodeCard {
         tokens: &[(Range<usize>, TokenKind)],
         refs: &[TextReference],
         gutter_width: Pixels,
-        gutter_pr: f32,
+        folding: bool,
         scroll_x: Pixels,
         font: &gpui::Font,
         font_size: Pixels,
@@ -3775,6 +3775,7 @@ impl CodeCard {
         if scopes.is_empty() {
             return None;
         }
+        let gutter_pr = if folding { 5. } else { 9. };
         let reference_theme = self.reference_theme();
         let input = cx.entity();
         let rows = scopes
@@ -3836,7 +3837,16 @@ impl CodeCard {
                                 .pr(px(gutter_pr))
                                 .border_r_1()
                                 .border_color(rgb(colors.border))
-                                .child(div().flex_1().text_right().child(line_number)),
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .text_right()
+                                        .debug_selector(move || {
+                                            format!("code-sticky-line-number:{index}")
+                                        })
+                                        .child(line_number),
+                                )
+                                .when(folding, |gutter| gutter.child(div().w(px(16.)).h_full())),
                         )
                         .child(
                             div().flex_1().min_w_0().h_full().overflow_hidden().child(
@@ -4178,7 +4188,7 @@ impl CodeCard {
                 &cache.tokens,
                 &refs,
                 gutter_width,
-                if folding { 5. } else { 9. },
+                folding,
                 self.scroll.offset().x,
                 &font,
                 font_size,
@@ -4221,13 +4231,10 @@ impl CodeCard {
                             None
                         };
                         let collapsed = fold.is_some() && this.collapsed_json.contains(&index);
-                        let summary = if collapsed {
+                        let fold_close = if collapsed {
                             fold.map(|fold| {
-                                format!(
-                                    " … {} 行 {}",
-                                    fold.end_line - index,
-                                    &content[fold.close_offset..cache.ranges[fold.end_line].end]
-                                )
+                                content[fold.close_offset..cache.ranges[fold.end_line].end]
+                                    .to_owned()
                             })
                         } else {
                             None
@@ -4278,7 +4285,7 @@ impl CodeCard {
                             })
                             .clone();
                         let row_width =
-                            line.width + if summary.is_some() { px(200.) } else { px(0.) };
+                            line.width + if fold_close.is_some() { px(80.) } else { px(0.) };
                         cache.width = cache.width.max(row_width);
                         let end = start + line.len();
                         let reference_tooltips = Self::reference_tooltips(
@@ -4370,7 +4377,13 @@ impl CodeCard {
                                         .border_color(rgb(colors.key))
                                         .text_color(rgb(colors.key))
                                 })
-                                .child(div().flex_1().text_right().child((index + 1).to_string()))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .text_right()
+                                        .debug_selector(move || format!("code-line-number:{index}"))
+                                        .child((index + 1).to_string()),
+                                )
                                 .when(folding, |gutter| {
                                     gutter.child(
                                         div()
@@ -4522,12 +4535,59 @@ impl CodeCard {
                                                 .collect(),
                                         }),
                                     )
-                                    .children(summary.map(|summary| {
+                                    .children(fold_close.map(|close_text| {
                                         div()
                                             .flex_shrink_0()
-                                            .whitespace_nowrap()
-                                            .text_color(rgb(colors.comment))
-                                            .child(summary)
+                                            .flex()
+                                            .items_center()
+                                            .child(
+                                                div()
+                                                    .id(("fold-pill", index))
+                                                    .debug_selector(move || {
+                                                        format!("code-fold-pill-{}", index + 1)
+                                                    })
+                                                    .ml(px(6.))
+                                                    .px(px(6.))
+                                                    .h(px(15.))
+                                                    .rounded(px(4.))
+                                                    .bg(rgb(colors.head))
+                                                    .border_1()
+                                                    .border_color(rgb(colors.border).opacity(0.7))
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .text_size(px(12.))
+                                                    .line_height(px(12.))
+                                                    .text_color(rgb(colors.comment))
+                                                    .cursor(gpui::CursorStyle::PointingHand)
+                                                    .hover(|pill| {
+                                                        pill.bg(rgb(colors.key).opacity(0.18))
+                                                            .border_color(
+                                                                rgb(colors.key).opacity(0.45),
+                                                            )
+                                                            .text_color(rgb(colors.text))
+                                                    })
+                                                    .on_mouse_down(
+                                                        MouseButton::Left,
+                                                        |_, _, cx| cx.stop_propagation(),
+                                                    )
+                                                    .on_click(cx.listener(
+                                                        move |this, _, _, cx| {
+                                                            cx.stop_propagation();
+                                                            this.toggle_json_fold(index, cx);
+                                                        },
+                                                    ))
+                                                    .child("···"),
+                                            )
+                                            .when(!close_text.is_empty(), |wrap| {
+                                                wrap.child(
+                                                    div()
+                                                        .ml(px(6.))
+                                                        .whitespace_nowrap()
+                                                        .text_color(rgb(colors.comment))
+                                                        .child(close_text),
+                                                )
+                                            })
                                     }))
                                     .children(
                                         annotations
@@ -5487,7 +5547,7 @@ impl Render for CodeCard {
                     &tokens,
                     &refs,
                     viewport_gutter_width(ranges.len()),
-                    9.,
+                    false,
                     self.scroll.offset().x,
                     &font,
                     font_size,
@@ -7036,5 +7096,67 @@ impl Workbench {
         editor.read_with(window, |editor, _| {
             assert!(editor.content().contains("abc"));
         });
+    }
+
+    #[gpui::test]
+    fn sticky_scope_line_numbers_align_with_folded_gutter(cx: &mut gpui::TestAppContext) {
+        let mut lines = vec!["fn outer() {".to_owned()];
+        for i in 1..=40 {
+            lines.push(format!("    let item_{i} = {i};"));
+        }
+        lines.push("}".to_owned());
+        let source = lines.join("\n");
+        let (editor, window) = cx.add_window_view(|_, cx| {
+            CodeCard::new(cx, "rust", source)
+                .show_header(false)
+                .read_only(true)
+                .viewport()
+                .json_folding(true)
+        });
+        window.simulate_resize(size(px(600.), px(200.)));
+        editor.update(window, |editor, cx| {
+            editor.reveal_line_range(15, 15, cx);
+        });
+        window.run_until_parked();
+        editor.update(window, |_, cx| cx.notify());
+        window.run_until_parked();
+        let sticky_num = window
+            .debug_bounds("code-sticky-line-number:0")
+            .expect("sticky line number should be rendered");
+        let body_num = window
+            .debug_bounds("code-line-number:20")
+            .expect("body line number should be rendered");
+        assert_eq!(sticky_num.right(), body_num.right());
+    }
+
+    #[gpui::test]
+    fn fold_pill_click_expands_collapsed_block(cx: &mut gpui::TestAppContext) {
+        let source = "fn demo() {\n    let a = 1;\n    let b = 2;\n}\n";
+        let (editor, window) = cx.add_window_view(|_, cx| {
+            CodeCard::new(cx, "rust", source)
+                .show_header(false)
+                .read_only(true)
+                .viewport()
+                .json_folding(true)
+        });
+        window.simulate_resize(size(px(600.), px(200.)));
+        window.run_until_parked();
+        let fold_btn = window
+            .debug_bounds("json-fold-1")
+            .expect("fold toggle should be rendered");
+        window.simulate_click(fold_btn.center(), gpui::Modifiers::default());
+        window.run_until_parked();
+        editor.read_with(window, |editor, _| {
+            assert!(editor.collapsed_json.contains(&0));
+        });
+        let pill = window
+            .debug_bounds("code-fold-pill-1")
+            .expect("collapsed fold pill should be rendered");
+        window.simulate_click(pill.center(), gpui::Modifiers::default());
+        window.run_until_parked();
+        editor.read_with(window, |editor, _| {
+            assert!(editor.collapsed_json.is_empty());
+        });
+        assert!(window.debug_bounds("code-fold-pill-1").is_none());
     }
 }
