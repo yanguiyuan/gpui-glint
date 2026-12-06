@@ -8,9 +8,10 @@ use super::{
 };
 use crate::theme::ThemePreset;
 use gpui::{
-    AppContext, ClipboardItem, Context, Entity, EventEmitter, Focusable, FontStyle, FontWeight,
-    HighlightStyle, InteractiveText, ScrollHandle, SharedString, StrikethroughStyle, StyledText,
-    Subscription, UnderlineStyle, Window, deferred, div, img, prelude::*, px, rgb, rgba,
+    Animation, AnimationExt as _, AppContext, ClipboardItem, Context, Entity, EventEmitter,
+    Focusable, FontStyle, FontWeight, HighlightStyle, InteractiveText, ScrollHandle, SharedString,
+    StrikethroughStyle, StyledText, Subscription, UnderlineStyle, Window, deferred, div, img,
+    prelude::*, px, rgb, rgba,
 };
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, Parser, Tag};
 gpui::actions!(glass_document, [DocumentUndo, DocumentRedo]);
@@ -31,6 +32,7 @@ use std::{
     collections::{HashMap, HashSet},
     ops::Range,
     rc::Rc,
+    time::Duration,
 };
 
 #[derive(Clone, Debug)]
@@ -300,6 +302,7 @@ pub struct DocumentEditor {
     toc_style: DocumentTocStyle,
     toc_hovered: bool,
     toc_pinned: bool,
+    toc_anim_version: u64,
     theme: ThemePreset,
     applied_theme: ThemePreset,
     scroll: ScrollHandle,
@@ -406,6 +409,7 @@ impl DocumentEditor {
             toc_style: DocumentTocStyle::Classic,
             toc_hovered: false,
             toc_pinned: false,
+            toc_anim_version: 0,
             theme: ThemePreset::default(),
             applied_theme: ThemePreset::default(),
             scroll: ScrollHandle::new(),
@@ -594,6 +598,7 @@ impl DocumentEditor {
         if self.toc_style != style {
             self.toc_style = style;
             self.toc_hovered = false;
+            self.toc_anim_version = self.toc_anim_version.wrapping_add(1);
             cx.notify();
         }
     }
@@ -3674,6 +3679,7 @@ impl DocumentEditor {
             .on_click(cx.listener(|this, _, _, cx| {
                 this.toc_pinned = !this.toc_pinned;
                 this.toc_hovered = false;
+                this.toc_anim_version = this.toc_anim_version.wrapping_add(1);
                 cx.notify();
             }))
             .child(Icon::Pin.render(14.).text_color(rgb(if pinned {
@@ -3688,13 +3694,14 @@ impl DocumentEditor {
         toc_items: &[(u64, u8, usize, SharedString)],
         active_heading: Option<u64>,
         cx: &mut Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
-        div()
+    ) -> gpui::AnyElement {
+        let docked = div()
             .id("document-floating-toc-docked")
             .debug_selector(|| "document-floating-toc-docked".into())
             .w(px(240.))
             .flex_shrink_0()
             .h_full()
+            .overflow_hidden()
             .pt(px(28.))
             .pb(px(16.))
             .px(px(12.))
@@ -3707,7 +3714,24 @@ impl DocumentEditor {
                     .absolute()
                     .top(px(28.))
                     .right(px(12.)),
-            )
+            );
+        if self.toc_anim_version > 0 && !cx.reduce_motion() {
+            docked
+                .with_animation(
+                    SharedString::from(format!("document-toc-docked:{}", self.toc_anim_version)),
+                    Animation::new(Duration::from_millis(220))
+                        .with_easing(|delta| 1. - (1. - delta).powi(3)),
+                    |el, delta| {
+                        el.w(px(180. + 60. * delta))
+                            .ml(px(-12. * (1. - delta)))
+                            .mt(px(-10. * (1. - delta)))
+                            .opacity(0.35 + 0.65 * delta)
+                    },
+                )
+                .into_any_element()
+        } else {
+            docked.into_any_element()
+        }
     }
 
     fn render_floating_toc(
@@ -3718,14 +3742,16 @@ impl DocumentEditor {
     ) -> gpui::Stateful<gpui::Div> {
         let theme = self.theme;
         let p = theme.palette();
+        let animate = self.toc_anim_version > 0 && !cx.reduce_motion();
         let muted_bar = if theme.is_dark() { 0x636369 } else { 0xb5b7bc };
         let body = if self.toc_hovered {
-            div()
+            let popover = div()
                 .id("document-floating-toc-popover")
                 .debug_selector(|| "document-floating-toc-popover".into())
                 .relative()
                 .w(px(252.))
                 .max_h(px(420.))
+                .overflow_hidden()
                 .p(px(8.))
                 .rounded(px(10.))
                 .border_1()
@@ -3741,8 +3767,28 @@ impl DocumentEditor {
                         .absolute()
                         .top(px(8.))
                         .right(px(8.)),
-                )
-                .into_any_element()
+                );
+            if animate {
+                popover
+                    .with_animation(
+                        SharedString::from(format!(
+                            "document-toc-popover:{}",
+                            self.toc_anim_version
+                        )),
+                        Animation::new(Duration::from_millis(200))
+                            .with_easing(|delta| 1. - (1. - delta).powi(3)),
+                        |el, delta| {
+                            el.w(px(140. + 112. * delta))
+                                .max_h(px(160. + 260. * delta))
+                                .ml(px(-10. * (1. - delta)))
+                                .mt(px(-6. * (1. - delta)))
+                                .opacity(0.25 + 0.75 * delta)
+                        },
+                    )
+                    .into_any_element()
+            } else {
+                popover.into_any_element()
+            }
         } else {
             let mut rail = div()
                 .id("document-floating-toc-rail")
@@ -3775,7 +3821,21 @@ impl DocumentEditor {
                         .bg(rgb(if is_active { p.accent } else { muted_bar })),
                 );
             }
-            rail.into_any_element()
+            if animate {
+                rail.with_animation(
+                    SharedString::from(format!("document-toc-rail:{}", self.toc_anim_version)),
+                    Animation::new(Duration::from_millis(180))
+                        .with_easing(|delta| 1. - (1. - delta).powi(3)),
+                    |el, delta| {
+                        el.ml(px(10. * (1. - delta)))
+                            .mt(px(6. * (1. - delta)))
+                            .opacity(0.35 + 0.65 * delta)
+                    },
+                )
+                .into_any_element()
+            } else {
+                rail.into_any_element()
+            }
         };
         div()
             .id("document-floating-toc")
@@ -3786,6 +3846,7 @@ impl DocumentEditor {
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 if this.toc_hovered != *hovered {
                     this.toc_hovered = *hovered;
+                    this.toc_anim_version = this.toc_anim_version.wrapping_add(1);
                     cx.notify();
                 }
             }))
@@ -3827,6 +3888,7 @@ impl DocumentEditor {
         let mut toc = div()
             .w(px(185.))
             .flex_shrink_0()
+            .overflow_hidden()
             .p_4()
             .flex()
             .flex_col()
@@ -3854,6 +3916,7 @@ impl DocumentEditor {
                             .hover(move |s| s.bg(rgba(0x78788012)))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.toc_collapsed = true;
+                                this.toc_anim_version = this.toc_anim_version.wrapping_add(1);
                                 cx.notify();
                             }))
                             .child("«"),
@@ -4124,7 +4187,27 @@ impl DocumentEditor {
                         self.toc_style == DocumentTocStyle::Classic
                             && !self.toc_collapsed
                             && has_headings,
-                        |row| row.child(toc),
+                        |row| {
+                            if self.toc_anim_version > 0 && !cx.reduce_motion() {
+                                row.child(
+                                    toc.with_animation(
+                                        SharedString::from(format!(
+                                            "document-toc-classic:{}",
+                                            self.toc_anim_version
+                                        )),
+                                        Animation::new(Duration::from_millis(200))
+                                            .with_easing(|delta| 1. - (1. - delta).powi(3)),
+                                        |el, delta| {
+                                            el.w(px(145. + 40. * delta))
+                                                .ml(px(-10. * (1. - delta)))
+                                                .opacity(0.35 + 0.65 * delta)
+                                        },
+                                    ),
+                                )
+                            } else {
+                                row.child(toc)
+                            }
+                        },
                     )
                     .when(
                         self.toc_style == DocumentTocStyle::Floating
@@ -4161,6 +4244,8 @@ impl DocumentEditor {
                                     .hover(move |s| s.bg(rgba(0x78788012)))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.toc_collapsed = false;
+                                        this.toc_anim_version =
+                                            this.toc_anim_version.wrapping_add(1);
                                         cx.notify();
                                     }))
                                     .child("» 目录"),
