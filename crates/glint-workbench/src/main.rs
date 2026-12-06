@@ -30,6 +30,7 @@ struct Workbench {
     navigation: Entity<Navigation>,
     route: Route,
     theme: ThemePreset,
+    toc_style: gpui_glint::components::DocumentTocStyle,
     terminal_open: bool,
     terminal_running: bool,
     _subscriptions: Vec<Subscription>,
@@ -99,6 +100,10 @@ impl Workbench {
             api.set_host_background_tasks(true);
         });
         agent.update(cx, |agent, _| agent.set_host_background_tasks(true));
+        let toc_style = agent.read(cx).host_toc_style();
+        markdown.update(cx, |markdown, cx| {
+            markdown.set_host_toc_style(toc_style, cx);
+        });
         let workbench = cx.entity().downgrade();
         let agent_handle = agent.clone();
         markdown.update(cx, |markdown, _| {
@@ -180,16 +185,23 @@ impl Workbench {
                     this.route
                 };
                 let theme = this.agent.read(cx).host_theme();
+                let toc_style = this.agent.read(cx).host_toc_style();
                 let terminal_open = this.agent.read(cx).project_terminal_open();
                 let terminal_running = this.agent.read(cx).project_terminal_running(cx);
                 if route != this.route
                     || theme != this.theme
+                    || toc_style != this.toc_style
                     || terminal_open != this.terminal_open
                     || terminal_running != this.terminal_running
                 {
                     this.route = route;
                     this.terminal_open = terminal_open;
                     this.terminal_running = terminal_running;
+                    if toc_style != this.toc_style {
+                        this.toc_style = toc_style;
+                        this.markdown
+                            .update(cx, |md, cx| md.set_host_toc_style(toc_style, cx));
+                    }
                     this.sync_theme(theme, cx);
                     this.sync_navigation(cx);
                     cx.notify();
@@ -222,6 +234,7 @@ impl Workbench {
             navigation,
             route: Route::Agent(glint_agent::Page::Chat),
             theme: ThemePreset::Moonstone,
+            toc_style,
             terminal_open: false,
             terminal_running: false,
             _subscriptions: subscriptions,

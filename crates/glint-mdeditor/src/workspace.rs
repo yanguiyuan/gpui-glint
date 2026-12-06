@@ -6,7 +6,8 @@ use gpui::{
 use gpui_glint::{
     components::{
         AppLayout, Button, ButtonKind, ButtonSize, CodeCard, CodeCardEvent, DocumentEditor,
-        DocumentEvent, DropdownGroup, DropdownItem, GroupedDropdown, Icon, IconButton, MenuItem,
+        DocumentEvent, DocumentTocStyle, DropdownGroup, DropdownItem, GroupedDropdown, Icon,
+        IconButton, MenuItem,
         ResizableDivider, SearchInput, SegmentOption, SegmentedControl, ShellRenderer, TextEntry,
         Toast, ToastHost, ToastKind, Tooltip, WorkspaceSlots, bind_document_editor_keys,
         bind_text_entry_keys, context_menu_surface_with_preferences, menu_separator,
@@ -87,6 +88,7 @@ pub struct MarkdownWorkspace {
     active: Option<u64>,
     next_id: u64,
     theme: ThemePreset,
+    toc_style: DocumentTocStyle,
     sidebar_visible: bool,
     search: Entity<TextEntry>,
     doc_search: Entity<TextEntry>,
@@ -125,6 +127,23 @@ impl MarkdownWorkspace {
 
     pub fn set_host_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
         self.set_theme(theme, cx);
+    }
+
+    pub fn host_toc_style(&self) -> DocumentTocStyle {
+        self.toc_style
+    }
+
+    pub fn set_host_toc_style(&mut self, style: DocumentTocStyle, cx: &mut Context<Self>) {
+        if self.toc_style == style {
+            return;
+        }
+        self.toc_style = style;
+        for doc in &self.documents {
+            doc.editor
+                .update(cx, |editor, cx| editor.set_toc_style(style, cx));
+        }
+        self.persist_session();
+        cx.notify();
     }
 
     pub fn flush(&mut self, cx: &mut Context<Self>) -> bool {
@@ -190,6 +209,7 @@ impl MarkdownWorkspace {
             active: None,
             next_id: 1,
             theme: ThemePreset::Sage,
+            toc_style: DocumentTocStyle::default(),
             sidebar_visible: true,
             root,
             search,
@@ -238,6 +258,9 @@ impl MarkdownWorkspace {
             };
             if let Some(theme) = session["theme"].as_str().and_then(ThemePreset::from_id) {
                 this.theme = theme;
+            }
+            if let Ok(toc_style) = serde_json::from_value::<DocumentTocStyle>(session["toc_style"].clone()) {
+                this.toc_style = toc_style;
             }
             if let Some(pinned) = session["pinned"].as_array() {
                 this.pinned = pinned
@@ -309,6 +332,7 @@ impl MarkdownWorkspace {
     fn persist_session(&mut self) {
         let session = serde_json::json!({
             "theme": self.theme.id(),
+            "toc_style": self.toc_style,
             "sidebar_visible": self.sidebar_visible,
             "sidebar_width": self.sidebar_width,
             "recent": self.recent.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>(),
@@ -355,6 +379,7 @@ impl MarkdownWorkspace {
                     .theme(self.theme)
                     .rounded_corners(false)
                     .toc_collapsed(true)
+                    .toc_style(self.toc_style)
                     .title_editable(title_editable)
                     .title(storage::title(&path), cx)
             });
@@ -2442,6 +2467,38 @@ mod tests {
             window.debug_bounds("document-expand-toc").is_none(),
             "TOC toggle must be hidden when document has no headings"
         );
+    }
+
+    #[gpui::test]
+    fn host_toc_style_switches_open_and_newly_opened_documents(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let first = storage::create(dir.path(), "一", "# 第一篇\n\n正文\n").unwrap();
+        let second = storage::create(dir.path(), "二", "# 第二篇\n\n正文\n").unwrap();
+        let (workspace, window) =
+            cx.add_window_view(|_, cx| MarkdownWorkspace::new(dir.path().to_path_buf(), cx));
+        window.simulate_resize(size(px(1200.), px(800.)));
+        window.run_until_parked();
+
+        assert!(window.debug_bounds("document-expand-toc").is_some());
+        assert!(window.debug_bounds("document-floating-toc-rail").is_none());
+
+        workspace.update(window, |ws, cx| {
+            ws.set_host_toc_style(DocumentTocStyle::Floating, cx);
+        });
+        window.run_until_parked();
+        assert!(window.debug_bounds("document-expand-toc").is_none());
+        assert!(window.debug_bounds("document-floating-toc-rail").is_some());
+
+        workspace.update(window, |ws, cx| {
+            let next = if ws.documents.iter().any(|d| d.path == second) {
+                first
+            } else {
+                second
+            };
+            ws.open_path(next, cx);
+        });
+        window.run_until_parked();
+        assert!(window.debug_bounds("document-floating-toc-rail").is_some());
     }
 
     #[gpui::test]

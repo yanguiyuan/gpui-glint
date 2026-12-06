@@ -108,7 +108,8 @@ pub use table::{DataTable, TableAction, TableCell, TableColumn, TableEvent, Tabl
 mod document;
 mod document_markdown;
 pub use document::{
-    DocumentBlock, DocumentBlockKind, DocumentEditor, DocumentEvent, bind_document_editor_keys,
+    DocumentBlock, DocumentBlockKind, DocumentEditor, DocumentEvent, DocumentTocStyle,
+    bind_document_editor_keys,
 };
 
 mod toast;

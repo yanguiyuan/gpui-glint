@@ -100,6 +100,8 @@ pub enum Icon {
     Wand,
     /// Paper plane: sending requests or messages.
     Send,
+    /// Pushpin: keeping floating overlays open.
+    Pin,
 }
 
 impl Icon {
@@ -189,6 +191,7 @@ impl Icon {
             Self::Grip => "grip",
             Self::Wand => "wand",
             Self::Send => "send",
+            Self::Pin => "pin",
         }
     }
 
@@ -676,6 +679,10 @@ fn icon_svg(name: &str) -> Option<String> {
         ),
         "send" => (
             "<path d='M21 3 10 14M21 3l-6.5 18-4.5-7-7-4.5Z'/>",
+            "none",
+        ),
+        "pin" => (
+            "<path d='M9 4h6M10 4v5l-2 3v1h8v-1l-2-3V4M12 13v7'/>",
             "none",
         ),
         "calendar" => (

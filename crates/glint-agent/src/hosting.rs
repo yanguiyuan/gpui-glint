@@ -123,6 +123,10 @@ impl AgentWorkspace {
         self.theme
     }
 
+    pub fn host_toc_style(&self) -> gpui_glint::components::DocumentTocStyle {
+        self.history.toc_style
+    }
+
     pub fn active_session_busy(&self) -> bool {
         self.active_run().busy()
     }

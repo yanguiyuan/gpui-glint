@@ -41,6 +41,15 @@ pub enum DocumentEvent {
     LinkActivated(SharedString),
     Mermaid(MermaidEvent),
 }
+
+/// Presentation mode of the document table of contents.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DocumentTocStyle {
+    #[default]
+    Classic,
+    Floating,
+}
 #[derive(Clone, Copy)]
 enum Command {
     Paragraph,
@@ -288,6 +297,9 @@ pub struct DocumentEditor {
     status_bar_visible: bool,
     status_message: Option<SharedString>,
     toc_collapsed: bool,
+    toc_style: DocumentTocStyle,
+    toc_hovered: bool,
+    toc_pinned: bool,
     theme: ThemePreset,
     applied_theme: ThemePreset,
     scroll: ScrollHandle,
@@ -391,6 +403,9 @@ impl DocumentEditor {
             status_bar_visible: true,
             status_message: None,
             toc_collapsed: false,
+            toc_style: DocumentTocStyle::Classic,
+            toc_hovered: false,
+            toc_pinned: false,
             theme: ThemePreset::default(),
             applied_theme: ThemePreset::default(),
             scroll: ScrollHandle::new(),
@@ -568,6 +583,23 @@ impl DocumentEditor {
     pub fn toc_collapsed(mut self, collapsed: bool) -> Self {
         self.toc_collapsed = collapsed;
         self
+    }
+    /// Sets the presentation mode of the document table of contents.
+    pub fn toc_style(mut self, style: DocumentTocStyle) -> Self {
+        self.toc_style = style;
+        self
+    }
+    /// Updates the presentation mode of the document table of contents.
+    pub fn set_toc_style(&mut self, style: DocumentTocStyle, cx: &mut Context<Self>) {
+        if self.toc_style != style {
+            self.toc_style = style;
+            self.toc_hovered = false;
+            cx.notify();
+        }
+    }
+    /// Returns the active presentation mode of the document table of contents.
+    pub fn toc_style_mode(&self) -> DocumentTocStyle {
+        self.toc_style
     }
     /// Controls the block-count and keyboard-hint bar below the document.
     pub fn status_bar_visible(mut self, visible: bool) -> Self {
@@ -3555,6 +3587,211 @@ impl DocumentEditor {
         row
     }
 
+    fn render_floating_toc_list(
+        &self,
+        toc_items: &[(u64, u8, usize, SharedString)],
+        active_heading: Option<u64>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let theme = self.theme;
+        let p = theme.palette();
+        let muted_bar = if theme.is_dark() { 0x636369 } else { 0xb5b7bc };
+        let secondary_text = if theme.is_dark() { 0xd1d1d6 } else { 0x48484c };
+        let mut list = div()
+            .id("document-floating-toc-list")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(2.));
+        for (item_idx, (id, level, index, label)) in toc_items.iter().enumerate() {
+            let (id, level, index) = (*id, *level, *index);
+            let is_active = active_heading == Some(id);
+            list = list.child(
+                div()
+                    .id(("floating-toc-item", id as usize))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .px(px(8.))
+                    .py(px(5.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .when(item_idx == 0, |row| row.pr(px(32.)))
+                    .hover(|s| s.bg(rgb(p.surface_subtle)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.reveal_block = Some(id);
+                        this.scroll
+                            .scroll_to_top_of_item(index + usize::from(this.title.is_some()));
+                        cx.notify();
+                    }))
+                    .child(
+                        div().w(px(18.)).flex_shrink_0().flex().items_center().child(
+                            div()
+                                .w(px(if is_active { 16. } else { 12. }))
+                                .h(px(if is_active { 3. } else { 2. }))
+                                .rounded(px(2.))
+                                .bg(rgb(if is_active { p.accent } else { muted_bar })),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .pl(px((level.saturating_sub(1) as f32) * 12.))
+                            .truncate()
+                            .text_size(px(13.))
+                            .when(level == 1 || is_active, |t| {
+                                t.font_weight(FontWeight::SEMIBOLD)
+                            })
+                            .text_color(rgb(if is_active || level == 1 {
+                                p.text
+                            } else {
+                                secondary_text
+                            }))
+                            .child(label.clone()),
+                    ),
+            );
+        }
+        list
+    }
+
+    fn render_floating_toc_pin(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let p = self.theme.palette();
+        let pinned = self.toc_pinned;
+        div()
+            .id("document-floating-toc-pin")
+            .debug_selector(|| "document-floating-toc-pin".into())
+            .size(px(24.))
+            .rounded(px(5.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(p.surface_subtle)))
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.toc_pinned = !this.toc_pinned;
+                this.toc_hovered = false;
+                cx.notify();
+            }))
+            .child(Icon::Pin.render(14.).text_color(rgb(if pinned {
+                p.accent
+            } else {
+                p.text_muted
+            })))
+    }
+
+    fn render_floating_toc_docked(
+        &self,
+        toc_items: &[(u64, u8, usize, SharedString)],
+        active_heading: Option<u64>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        div()
+            .id("document-floating-toc-docked")
+            .debug_selector(|| "document-floating-toc-docked".into())
+            .w(px(240.))
+            .flex_shrink_0()
+            .h_full()
+            .pt(px(28.))
+            .pb(px(16.))
+            .px(px(12.))
+            .flex()
+            .flex_col()
+            .relative()
+            .child(self.render_floating_toc_list(toc_items, active_heading, cx))
+            .child(
+                self.render_floating_toc_pin(cx)
+                    .absolute()
+                    .top(px(28.))
+                    .right(px(12.)),
+            )
+    }
+
+    fn render_floating_toc(
+        &self,
+        toc_items: &[(u64, u8, usize, SharedString)],
+        active_heading: Option<u64>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let theme = self.theme;
+        let p = theme.palette();
+        let muted_bar = if theme.is_dark() { 0x636369 } else { 0xb5b7bc };
+        let body = if self.toc_hovered {
+            div()
+                .id("document-floating-toc-popover")
+                .debug_selector(|| "document-floating-toc-popover".into())
+                .relative()
+                .w(px(252.))
+                .max_h(px(420.))
+                .p(px(8.))
+                .rounded(px(10.))
+                .border_1()
+                .border_color(rgb(p.border))
+                .bg(rgb(p.surface))
+                .shadow_lg()
+                .flex()
+                .flex_col()
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(self.render_floating_toc_list(toc_items, active_heading, cx))
+                .child(
+                    self.render_floating_toc_pin(cx)
+                        .absolute()
+                        .top(px(8.))
+                        .right(px(8.)),
+                )
+                .into_any_element()
+        } else {
+            let mut rail = div()
+                .id("document-floating-toc-rail")
+                .debug_selector(|| "document-floating-toc-rail".into())
+                .px(px(10.))
+                .py(px(8.))
+                .flex()
+                .flex_col()
+                .gap(px(7.))
+                .max_h(px(360.))
+                .overflow_hidden()
+                .cursor_pointer();
+            for (id, level, _, _) in toc_items {
+                let is_active = active_heading == Some(*id);
+                let width = match (*level, is_active) {
+                    (1, true) => 18.,
+                    (1, false) => 16.,
+                    (2, true) => 14.,
+                    (2, false) => 12.,
+                    (3, true) => 11.,
+                    (3, false) => 9.,
+                    (_, true) => 9.,
+                    (_, false) => 7.,
+                };
+                rail = rail.child(
+                    div()
+                        .w(px(width))
+                        .h(px(if is_active { 3. } else { 2. }))
+                        .rounded(px(2.))
+                        .bg(rgb(if is_active { p.accent } else { muted_bar })),
+                );
+            }
+            rail.into_any_element()
+        };
+        div()
+            .id("document-floating-toc")
+            .debug_selector(|| "document-floating-toc".into())
+            .absolute()
+            .top(px(16.))
+            .left(px(12.))
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if this.toc_hovered != *hovered {
+                    this.toc_hovered = *hovered;
+                    cx.notify();
+                }
+            }))
+            .child(body)
+    }
+
     #[inline(never)]
     fn render_document(
         &mut self,
@@ -3714,6 +3951,9 @@ impl DocumentEditor {
             .collect();
         let mut has_headings = false;
         let mut toc_items = Vec::new();
+        let mut first_heading = None;
+        let mut active_heading = None;
+        let collect_toc = self.toc_style == DocumentTocStyle::Floating || !self.toc_collapsed;
         self.rendered_blocks.clear();
         let viewport = self.scroll.bounds();
         let offset = self.scroll.offset().y;
@@ -3727,13 +3967,17 @@ impl DocumentEditor {
         for (index, block) in blocks.iter().enumerate() {
             let id = block.id;
             let kind = block.kind();
+            let bounds = self.scroll.bounds_for_item(index + title_offset);
             if let DocumentBlockKind::Heading(level) = kind {
                 has_headings = true;
-                if !self.toc_collapsed {
+                first_heading.get_or_insert(id);
+                if bounds.is_some_and(|b| b.top() + offset <= viewport.top() + px(48.)) {
+                    active_heading = Some(id);
+                }
+                if collect_toc {
                     toc_items.push((id, level, index, block.label.clone()));
                 }
             }
-            let bounds = self.scroll.bounds_for_item(index + title_offset);
             let nearby = bounds.is_none_or(|bounds| {
                 bounds.bottom() + offset >= viewport.top() - px(500.)
                     && bounds.top() + offset <= viewport.bottom() + px(500.)
@@ -3757,15 +4001,17 @@ impl DocumentEditor {
             }
             paper = paper.child(self.render_block(block, index, selected_blocks, cx));
         }
-        if !self.toc_collapsed {
+        let active_heading = active_heading.or(first_heading);
+        if self.toc_style == DocumentTocStyle::Classic && !self.toc_collapsed {
+            let classic_items = toc_items.clone();
             toc = toc.child(
                 gpui::uniform_list(
                     "document-toc-items",
-                    toc_items.len(),
+                    classic_items.len(),
                     cx.processor(move |_, range: Range<usize>, _, cx| {
                         range
                             .map(|item| {
-                                let (id, level, index, label) = &toc_items[item];
+                                let (id, level, index, label) = &classic_items[item];
                                 let (id, level, index) = (*id, *level, *index);
                                 div()
                                     .id(("toc", id as usize))
@@ -3874,31 +4120,59 @@ impl DocumentEditor {
                     .min_w_0()
                     .flex()
                     .relative()
-                    .when(!self.toc_collapsed && has_headings, |row| row.child(toc))
+                    .when(
+                        self.toc_style == DocumentTocStyle::Classic
+                            && !self.toc_collapsed
+                            && has_headings,
+                        |row| row.child(toc),
+                    )
+                    .when(
+                        self.toc_style == DocumentTocStyle::Floating
+                            && self.toc_pinned
+                            && has_headings,
+                        |row| {
+                            row.child(self.render_floating_toc_docked(
+                                &toc_items,
+                                active_heading,
+                                cx,
+                            ))
+                        },
+                    )
                     .child(paper)
-                    .when(self.toc_collapsed && has_headings, |row| {
-                        row.child(
-                            div()
-                                .id("document-expand-toc")
-                                .debug_selector(|| "document-expand-toc".into())
-                                .absolute()
-                                .top(px(8.))
-                                .left(px(8.))
-                                .px_2()
-                                .py_1()
-                                .rounded(px(5.))
-                                .bg(rgb(self.theme.palette().canvas))
-                                .text_size(px(11.))
-                                .text_color(rgb(theme.color(0x6e7470)))
-                                .cursor_pointer()
-                                .hover(move |s| s.bg(rgba(0x78788012)))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.toc_collapsed = false;
-                                    cx.notify();
-                                }))
-                                .child("» 目录"),
-                        )
-                    }),
+                    .when(
+                        self.toc_style == DocumentTocStyle::Classic
+                            && self.toc_collapsed
+                            && has_headings,
+                        |row| {
+                            row.child(
+                                div()
+                                    .id("document-expand-toc")
+                                    .debug_selector(|| "document-expand-toc".into())
+                                    .absolute()
+                                    .top(px(8.))
+                                    .left(px(8.))
+                                    .px_2()
+                                    .py_1()
+                                    .rounded(px(5.))
+                                    .bg(rgb(self.theme.palette().canvas))
+                                    .text_size(px(11.))
+                                    .text_color(rgb(theme.color(0x6e7470)))
+                                    .cursor_pointer()
+                                    .hover(move |s| s.bg(rgba(0x78788012)))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.toc_collapsed = false;
+                                        cx.notify();
+                                    }))
+                                    .child("» 目录"),
+                            )
+                        },
+                    )
+                    .when(
+                        self.toc_style == DocumentTocStyle::Floating
+                            && !self.toc_pinned
+                            && has_headings,
+                        |row| row.child(self.render_floating_toc(&toc_items, active_heading, cx)),
+                    ),
             )
             .when(self.status_bar_visible, |editor| {
                 let status = self
@@ -4979,5 +5253,74 @@ mod tests {
             c4.size.width,
             c4_after.size.width
         );
+    }
+
+    #[gpui::test]
+    fn floating_toc_expands_on_hover_pins_and_hides_without_headings(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let markdown = "# Changelog\n\n## Unreleased\n\nBody\n\n## 0.1.3\n\nMore\n";
+        let (doc, window) = cx.add_window_view(|_, cx| {
+            super::DocumentEditor::new(cx, markdown).toc_style(super::DocumentTocStyle::Floating)
+        });
+        window.simulate_resize(gpui::size(gpui::px(900.), gpui::px(600.)));
+        window.run_until_parked();
+
+        let rail = window
+            .debug_bounds("document-floating-toc-rail")
+            .expect("floating TOC rail should render when unhovered");
+        assert!(window.debug_bounds("document-floating-toc-popover").is_none());
+        assert!(window.debug_bounds("document-expand-toc").is_none());
+
+        window.simulate_mouse_move(rail.center(), None, Default::default());
+        window.run_until_parked();
+        let pin = window
+            .debug_bounds("document-floating-toc-pin")
+            .expect("hovering floating TOC rail should open popover with pin button");
+        assert!(window.debug_bounds("document-floating-toc-popover").is_some());
+        assert!(window.debug_bounds("document-floating-toc-docked").is_none());
+        assert!(window.debug_bounds("document-floating-toc-rail").is_none());
+
+        // Pin open — transitions to docked left sidebar next to paper.
+        window.simulate_click(pin.center(), Default::default());
+        window.run_until_parked();
+        let docked = window
+            .debug_bounds("document-floating-toc-docked")
+            .expect("pinning floating TOC should switch to docked sidebar");
+        assert!(window.debug_bounds("document-floating-toc-popover").is_none());
+        assert!(window.debug_bounds("document-floating-toc-rail").is_none());
+        let paper = window.debug_bounds("document-paper").unwrap();
+        assert!(
+            paper.left() >= docked.right() - gpui::px(1.),
+            "paper ({:?}) must sit to the right of docked TOC ({:?})",
+            paper.left(),
+            docked.right()
+        );
+
+        // Moving pointer away keeps docked sidebar visible.
+        window.simulate_mouse_move(
+            gpui::point(gpui::px(700.), gpui::px(500.)),
+            None,
+            Default::default(),
+        );
+        window.run_until_parked();
+        assert!(
+            window.debug_bounds("document-floating-toc-docked").is_some(),
+            "docked floating TOC must stay open when unhovered"
+        );
+
+        // Unpin — collapses back to floating rail.
+        let pin = window.debug_bounds("document-floating-toc-pin").unwrap();
+        window.simulate_click(pin.center(), Default::default());
+        window.run_until_parked();
+        assert!(window.debug_bounds("document-floating-toc-docked").is_none());
+        assert!(window.debug_bounds("document-floating-toc-rail").is_some());
+        assert!(window.debug_bounds("document-floating-toc-popover").is_none());
+
+        // Document without headings hides all floating TOC elements.
+        doc.update(window, |doc, cx| doc.set_markdown("Just a paragraph", cx));
+        window.run_until_parked();
+        assert!(window.debug_bounds("document-floating-toc").is_none());
+        assert!(window.debug_bounds("document-floating-toc-docked").is_none());
     }
 }

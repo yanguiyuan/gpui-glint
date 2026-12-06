@@ -2549,6 +2549,39 @@ impl AgentWorkspace {
                             })
                             .render()
                         }))
+                    .child(div().mt_4().font_weight(FontWeight::SEMIBOLD).child("文档"))
+                    .child(div().py_4().flex().items_center().gap_3()
+                        .child(div().flex_1().min_w_0().flex().flex_col().gap_1()
+                            .child("目录展示形态")
+                            .child(div().text_size(px(12.)).text_color(rgb(p.text_muted))
+                                .child("经典在左侧展开或收起目录栏；悬浮在文档左侧显示目录指示条，悬停展开目录卡片并支持固定。")))
+                        .child({
+                            let weak = cx.entity().downgrade();
+                            let selected = usize::from(
+                                self.history.toc_style
+                                    == gpui_glint::components::DocumentTocStyle::Floating,
+                            );
+                            SegmentedControl::new([
+                                SegmentOption::new("经典").debug_selector("toc-style-classic"),
+                                SegmentOption::new("悬浮").debug_selector("toc-style-floating"),
+                            ])
+                            .id("document-toc-style")
+                            .selected(selected)
+                            .theme(self.theme)
+                            .on_change(move |index, _, cx| {
+                                let style = if index == 1 {
+                                    gpui_glint::components::DocumentTocStyle::Floating
+                                } else {
+                                    gpui_glint::components::DocumentTocStyle::Classic
+                                };
+                                let _ = weak.update(cx, |this, cx| {
+                                    this.history.toc_style = style;
+                                    this.save(cx);
+                                    cx.notify();
+                                });
+                            })
+                            .render()
+                        }))
                     .child(self.code_font_settings(cx));
             }
             Section::Layout => {
@@ -3234,6 +3267,51 @@ mod context_tests {
                 crate::model::History::load(&sessions_path)
                     .unwrap()
                     .diff_style,
+                expected
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn appearance_toc_style_persists_in_settings(cx: &mut gpui::TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let sessions_path = directory.path().join("sessions.json");
+        std::fs::write(
+            directory.path().join("providers.json"),
+            r#"{"providers":[],"active":null,"active_model":""}"#,
+        )
+        .unwrap();
+        let (host, window) = cx.add_window_view(|_, cx| {
+            let mut h = AgentWorkspace::with_path(sessions_path.clone(), cx);
+            h.page = crate::Page::Settings;
+            h.provider_settings.section = Section::Appearance;
+            h
+        });
+        window.simulate_resize(size(px(1440.), px(1200.)));
+        window.run_until_parked();
+
+        for (selector, expected) in [
+            (
+                "toc-style-floating",
+                gpui_glint::components::DocumentTocStyle::Floating,
+            ),
+            (
+                "toc-style-classic",
+                gpui_glint::components::DocumentTocStyle::Classic,
+            ),
+        ] {
+            let option = window.debug_bounds(selector).unwrap();
+            window.simulate_click(option.center(), gpui::Modifiers::default());
+            window.run_until_parked();
+            host.read_with(window, |h, _| {
+                assert_eq!(h.history.toc_style, expected);
+                assert_eq!(h.host_toc_style(), expected);
+                h.history.save(&sessions_path).unwrap();
+            });
+            assert_eq!(
+                crate::model::History::load(&sessions_path)
+                    .unwrap()
+                    .toc_style,
                 expected
             );
         }
