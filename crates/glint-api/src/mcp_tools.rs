@@ -46,6 +46,10 @@ fn node() -> Value {
     )
 }
 pub fn catalog() -> Vec<Value> {
+    catalog_for(false)
+}
+
+pub fn catalog_for(include_vault: bool) -> Vec<Value> {
     let mut tools = vec![];
     let mut add = |name: &str,
                    description: &str,
@@ -545,6 +549,24 @@ pub fn catalog() -> Vec<Value> {
         false,
         true,
     );
+    if include_vault {
+        add(
+            "vault_list",
+            "List or search unlocked Glint Vault entries (id, title, username, website, env_identifier, env_name, updated_at). Returns status='locked' when locked. Passwords and notes are omitted; use glint_vault_get with include_secrets=true to read plaintext passwords.",
+            json!({"query":string(),"offset":integer,"limit":{"type":"integer","minimum":1,"maximum":100}}),
+            &[],
+            true,
+            false,
+        );
+        add(
+            "vault_get",
+            "Read one unlocked Glint Vault entry by entry_id. Password and notes are redacted unless include_secrets=true. Returns status='locked' when locked.",
+            json!({"entry_id":string(),"include_secrets":boolean()}),
+            &["entry_id"],
+            true,
+            false,
+        );
+    }
     tools
 }
 

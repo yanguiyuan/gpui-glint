@@ -158,6 +158,101 @@ impl AgentWorkspace {
         )
     }
 
+    pub(super) fn message_fork_action(
+        &self,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Div> {
+        let session = self.history.active();
+        if session.channel_group_member
+            || self.is_editing_message(index)
+            || session
+                .messages
+                .get(index)
+                .is_none_or(|message| message.role != Role::Agent)
+        {
+            return None;
+        }
+        let button = IconButton::new(Icon::GitBranch, "从此处 Fork 新会话")
+            .plain()
+            .theme(self.theme)
+            .render()
+            .id(("fork-session-message", index))
+            .debug_selector(move || format!("fork-session-message-{index}"))
+            .on_click(cx.listener(move |this, _, _, cx| this.fork_session_at(index, cx)));
+        Some(
+            div().flex().items_center().h(px(20.)).child(
+                Tooltip::new(button, "从此处 Fork 新会话")
+                    .theme(self.theme)
+                    .render(cx),
+            ),
+        )
+    }
+
+    pub(super) fn fork_session_at(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.capture_draft(cx);
+        let source_id = self.history.active;
+        if self.history.fork_session(source_id, index).is_some() {
+            self.restore_draft(cx);
+            self.page = crate::Page::Chat;
+            self.open_conversation_at_latest();
+            self.sync_skill_context(cx);
+            self.save(cx);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn message_copy_action(
+        &self,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Div> {
+        let session = self.history.active();
+        if self.is_editing_message(index) {
+            return None;
+        }
+        let message = session.messages.get(index)?;
+        message.copyable_markdown(session.id, index)?;
+        let tooltip = match message.role {
+            Role::User => "复制消息",
+            Role::Agent => "复制总结",
+            Role::Notice => return None,
+        };
+        let button = IconButton::new(Icon::Copy, tooltip)
+            .plain()
+            .theme(self.theme)
+            .render()
+            .id(("copy-message", index))
+            .debug_selector(move || format!("copy-message-{index}"))
+            .on_click(cx.listener(move |this, _, _, cx| this.copy_message_markdown(index, cx)));
+        Some(
+            div().flex().items_center().h(px(20.)).child(
+                Tooltip::new(button, tooltip)
+                    .theme(self.theme)
+                    .render(cx),
+            ),
+        )
+    }
+
+    pub(super) fn copy_message_markdown(&mut self, index: usize, cx: &mut Context<Self>) {
+        let session = self.history.active();
+        let Some((role, markdown)) = session.messages.get(index).and_then(|message| {
+            message
+                .copyable_markdown(session.id, index)
+                .map(|text| (message.role.clone(), text))
+        }) else {
+            return;
+        };
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(markdown));
+        let toast = match role {
+            Role::User => "已复制消息",
+            Role::Agent | Role::Notice => "已复制总结",
+        };
+        self.git_ui.toasts.update(cx, |toasts, cx| {
+            toasts.push(gpui_glint::components::Toast::new(toast), cx);
+        });
+    }
+
     pub(super) fn message_retry_editor(
         &self,
         index: usize,
@@ -197,5 +292,90 @@ impl AgentWorkspace {
                     }),
             ),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[gpui::test]
+    fn fork_button_creates_new_session_up_to_selected_agent_message(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let (host, window) =
+            cx.add_window_view(|_, cx| AgentWorkspace::with_path(dir.path().join("s.json"), cx));
+        let source_id = host.update(window, |host, cx| {
+            host.history.active_mut().push(Role::User, "Q1".into());
+            host.history.active_mut().push(Role::Agent, "A1".into());
+            host.history.active_mut().push(Role::User, "Q2".into());
+            host.history.active_mut().push(Role::Agent, "A2".into());
+            host.history.active_mut().title = "原始会话".into();
+            let id = host.history.active;
+            cx.notify();
+            id
+        });
+        window.run_until_parked();
+
+        let fork_bounds = window.debug_bounds("fork-session-message-1").unwrap();
+        window.simulate_click(fork_bounds.center(), gpui::Modifiers::default());
+        host.read_with(window, |host, _| {
+            assert_ne!(host.history.active, source_id);
+            let forked = host.history.active();
+            assert_eq!(forked.title, "原始会话 (Fork)");
+            assert_eq!(forked.messages.len(), 2);
+            assert_eq!(forked.messages[0].text, "Q1");
+            assert_eq!(forked.messages[1].text, "A1");
+        });
+    }
+
+    #[gpui::test]
+    fn copy_button_copies_agent_summary_markdown_only(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let (host, window) =
+            cx.add_window_view(|_, cx| AgentWorkspace::with_path(dir.path().join("s.json"), cx));
+        host.update(window, |host, cx| {
+            let session = host.history.active_mut();
+            session.push(Role::User, "Q1".into());
+            session.push(
+                Role::Agent,
+                "先查看代码\n\n## 任务总结\n- 完成 `A`\n- 验证 `B`".into(),
+            );
+            session.messages.last_mut().unwrap().blocks = vec![
+                crate::generation::ContentBlock::Thinking("分析中".into()),
+                crate::generation::ContentBlock::Text("先查看代码".into()),
+                crate::generation::ContentBlock::ToolCall(crate::tools::ToolCall {
+                    id: "call_1".into(),
+                    name: "read".into(),
+                    arguments: serde_json::json!({}),
+                }),
+                crate::generation::ContentBlock::Text("## 任务总结\n- 完成 `A`\n- 验证 `B`".into()),
+            ];
+            cx.notify();
+        });
+        window.run_until_parked();
+
+        let user_copy_bounds = window.debug_bounds("copy-message-0").unwrap();
+        window.simulate_click(user_copy_bounds.center(), gpui::Modifiers::default());
+        assert_eq!(
+            window
+                .read_from_clipboard()
+                .and_then(|item| item.text())
+                .as_deref(),
+            Some("Q1")
+        );
+
+        let copy_bounds = window.debug_bounds("copy-message-1").unwrap();
+        window.simulate_click(copy_bounds.center(), gpui::Modifiers::default());
+        assert_eq!(
+            window
+                .read_from_clipboard()
+                .and_then(|item| item.text())
+                .as_deref(),
+            Some("## 任务总结\n- 完成 `A`\n- 验证 `B`")
+        );
     }
 }

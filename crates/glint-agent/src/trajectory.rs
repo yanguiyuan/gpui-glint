@@ -21,6 +21,7 @@ pub struct State {
     selected: Option<(Uuid, String)>,
     detail: Detail,
     scroll: gpui::UniformListScrollHandle,
+    scrollbar: gpui_glint::components::ScrollbarState,
     editor: RefCell<Option<RawEditor>>,
 }
 
@@ -606,6 +607,7 @@ impl AgentWorkspace {
         let session_id = session.id;
         let empty = rows.is_empty();
         let count = rows.len();
+        let scroll_handle = self.trajectory.scroll.0.borrow().base_handle.clone();
         let list = gpui::uniform_list(
             "trajectory-events",
             count,
@@ -705,10 +707,24 @@ impl AgentWorkspace {
                     .child(
                         div()
                             .debug_selector(|| "trajectory-record-list".into())
+                            .relative()
                             .flex_1()
                             .min_w_0()
                             .min_h_0()
-                            .when(!empty, |body| body.child(list))
+                            .when(!empty, |body| {
+                                body.child(list).child(
+                                    gpui_glint::components::Scrollbar::vertical(
+                                        &scroll_handle,
+                                        &self.trajectory.scrollbar,
+                                    )
+                                    .theme(theme)
+                                    .render()
+                                    .debug_selector(|| "trajectory-scrollbar".into())
+                                    .absolute()
+                                    .right_0()
+                                    .top_0(),
+                                )
+                            })
                             .when(empty, |body| {
                                 body.child(
                                     div()
@@ -1028,5 +1044,23 @@ mod tests {
             assert_eq!(h.history.active, id);
             assert_eq!(h.composer.read(cx).value(cx).as_ref(), "保留草稿");
         });
+    }
+
+    #[gpui::test]
+    fn trajectory_page_shows_draggable_scrollbar_for_long_lists(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let (host, window) =
+            cx.add_window_view(|_, cx| AgentWorkspace::with_path(dir.path().join("s.json"), cx));
+        host.update(window, |h, cx| {
+            for i in 0..40 {
+                h.history.active_mut().push(Role::User, format!("turn {i}"));
+                h.history.active_mut().push(Role::Agent, format!("reply {i}"));
+            }
+            h.trajectory.open = true;
+            cx.notify();
+        });
+        window.run_until_parked();
+        assert!(window.debug_bounds("trajectory-scrollbar").is_some());
     }
 }

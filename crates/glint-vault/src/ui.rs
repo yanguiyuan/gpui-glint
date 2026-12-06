@@ -60,6 +60,11 @@ impl VaultPage {
         self.environment.clone()
     }
 
+    /// Returns `None` when locked; otherwise returns cloned entries from the unlocked vault.
+    pub fn unlocked_entries(&self) -> Option<Vec<crate::store::Entry>> {
+        self.vault.as_ref().map(|vault| vault.entries().to_vec())
+    }
+
     fn sync_environment(&self) {
         self.environment
             .replace(self.vault.as_ref().map(Vault::entries).unwrap_or(&[]));

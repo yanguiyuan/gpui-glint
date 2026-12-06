@@ -796,6 +796,290 @@ fn partner_session_groups(
     groups
 }
 
+#[derive(Clone)]
+pub(super) enum SessionContextTarget {
+    Header(SharedString),
+    Item(SharedString),
+}
+
+pub(super) struct SessionContextMenu {
+    pub(super) target: SessionContextTarget,
+    pub(super) position: gpui::Point<gpui::Pixels>,
+    pub(super) focus: gpui::FocusHandle,
+}
+
+impl AgentWorkspace {
+    pub(super) fn expand_all_session_groups(&mut self, cx: &mut Context<Self>) {
+        self.group_list.update(cx, |list, cx| list.expand_all(cx));
+    }
+
+    pub(super) fn collapse_all_session_groups(&mut self, cx: &mut Context<Self>) {
+        self.group_list
+            .update(cx, |list, cx| list.collapse_all(cx));
+    }
+
+    pub(super) fn session_context_section(&self) -> Option<ComposerContextSection> {
+        let query = self.project_context.query.trim().to_lowercase();
+        let mut sessions: Vec<_> = self
+            .history
+            .sessions
+            .iter()
+            .filter(|session| session.id != self.history.active)
+            .filter(|session| query.is_empty() || session.title.to_lowercase().contains(&query))
+            .collect();
+        sessions.sort_by_key(|session| std::cmp::Reverse(session.updated));
+        let entries: Vec<_> = sessions
+            .into_iter()
+            .take(20)
+            .map(|session| {
+                let time = session.updated.format("%m-%d %H:%M").to_string();
+                let description = match &session.project {
+                    Some(path) => format!(
+                        "{time} · {}",
+                        project_grouping::project_label(&self.history, path)
+                    ),
+                    None => time,
+                };
+                ComposerContextEntry::new(
+                    format!("session:{}", session.id),
+                    session.title.clone(),
+                )
+                .icon(Icon::Clock)
+                .description(description)
+                .insert_mention(false)
+            })
+            .collect();
+        (!entries.is_empty()).then(|| ComposerContextSection::new("会话", entries))
+    }
+
+    pub(super) fn select_session_context(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(session) = Uuid::parse_str(id)
+            .ok()
+            .and_then(|uuid| self.history.sessions.iter().find(|s| s.id == uuid))
+        else {
+            self.provider_error = Some("引用的会话已不存在，请刷新后重试".into());
+            cx.notify();
+            return;
+        };
+        let mut reference = gpui_glint::components::ComposerReference::session(
+            session.id.to_string(),
+            session.title.clone(),
+        );
+        reference.set_preview(&format!(
+            "会话：{}\nsession_id：{}\n消息数：{}",
+            session.title,
+            session.id,
+            session.messages.len()
+        ));
+        self.composer
+            .update(cx, |composer, cx| composer.add_reference(reference, cx));
+        self.capture_draft(cx);
+        self.save(cx);
+    }
+
+    pub(super) fn session_list_context_menu(
+        &self,
+        _: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        let state = self.session_context_menu.as_ref()?;
+        let mut entries: Vec<PopupMenuEntry> = Vec::new();
+        match &state.target {
+            SessionContextTarget::Header(group) => {
+                if let Some(path) = self
+                    .history
+                    .projects
+                    .iter()
+                    .find(|path| format!("project:{}", path.display()) == group.as_ref())
+                    .cloned()
+                {
+                    let new_path = path.clone();
+                    entries.push(project_menu_action(
+                        "session-ctx-new",
+                        "新建会话",
+                        Icon::Plus,
+                        cx,
+                        move |this, _, cx| {
+                            this.session_context_menu = None;
+                            this.capture_draft(cx);
+                            this.history.new_session_for(Some(new_path.clone()));
+                            this.restore_draft(cx);
+                            this.page = crate::Page::Chat;
+                            this.save_draft(cx);
+                            cx.notify();
+                        },
+                    ));
+                    let edit_path = path.clone();
+                    entries.push(project_menu_action(
+                        "session-ctx-group",
+                        "设置分组",
+                        Icon::Folders,
+                        cx,
+                        move |this, _, cx| {
+                            this.session_context_menu = None;
+                            this.edit_project_group(edit_path.clone(), cx);
+                        },
+                    ));
+                    entries.push(PopupMenuEntry::Separator);
+                } else if let Some(key) = group.strip_prefix("partner:") {
+                    let key = key.to_owned();
+                    entries.push(project_menu_action(
+                        "session-ctx-partner-new",
+                        "新建会话",
+                        Icon::Plus,
+                        cx,
+                        move |this, _, cx| {
+                            this.session_context_menu = None;
+                            this.partner_group_action(&key, 0, cx);
+                        },
+                    ));
+                    entries.push(PopupMenuEntry::Separator);
+                }
+
+                let collapsed = self.group_list.read(cx).is_collapsed(&group);
+                let toggle_group = group.clone();
+                entries.push(project_menu_action(
+                    "session-ctx-toggle-group",
+                    if collapsed { "展开此分组" } else { "收缩此分组" },
+                    if collapsed {
+                        Icon::ChevronDown
+                    } else {
+                        Icon::ChevronRight
+                    },
+                    cx,
+                    move |this, _, cx| {
+                        this.session_context_menu = None;
+                        this.group_list
+                            .update(cx, |list, cx| list.toggle_group(toggle_group.clone(), cx));
+                    },
+                ));
+                entries.push(project_menu_action(
+                    "session-ctx-expand-all",
+                    "展开全部分组",
+                    Icon::ChevronDown,
+                    cx,
+                    |this, _, cx| {
+                        this.session_context_menu = None;
+                        this.expand_all_session_groups(cx);
+                    },
+                ));
+                entries.push(project_menu_action(
+                    "session-ctx-collapse-all",
+                    "收缩全部分组",
+                    Icon::ChevronUp,
+                    cx,
+                    |this, _, cx| {
+                        this.session_context_menu = None;
+                        this.collapse_all_session_groups(cx);
+                    },
+                ));
+
+                if let Some(path) = self
+                    .history
+                    .projects
+                    .iter()
+                    .find(|path| format!("project:{}", path.display()) == group.as_ref())
+                    .cloned()
+                {
+                    entries.push(PopupMenuEntry::Separator);
+                    entries.push(project_menu_action(
+                        "session-ctx-remove-project",
+                        "移除项目",
+                        Icon::Trash,
+                        cx,
+                        move |this, _, cx| {
+                            this.session_context_menu = None;
+                            this.project_grouping.editing = None;
+                            this.project_grouping.removing = Some(path.clone());
+                            cx.notify();
+                        },
+                    ));
+                }
+            }
+            SessionContextTarget::Item(item) => {
+                let id = Uuid::parse_str(&item).ok();
+                if let Some(id) = id {
+                    entries.push(project_menu_action(
+                        "session-ctx-open",
+                        "打开会话",
+                        Icon::Text,
+                        cx,
+                        move |this, _, cx| {
+                            this.session_context_menu = None;
+                            this.switch(id, cx);
+                        },
+                    ));
+                    entries.push(PopupMenuEntry::Separator);
+                }
+                entries.push(project_menu_action(
+                    "session-ctx-expand-all",
+                    "展开全部分组",
+                    Icon::ChevronDown,
+                    cx,
+                    |this, _, cx| {
+                        this.session_context_menu = None;
+                        this.expand_all_session_groups(cx);
+                    },
+                ));
+                entries.push(project_menu_action(
+                    "session-ctx-collapse-all",
+                    "收缩全部分组",
+                    Icon::ChevronUp,
+                    cx,
+                    |this, _, cx| {
+                        this.session_context_menu = None;
+                        this.collapse_all_session_groups(cx);
+                    },
+                ));
+                if let Some(id) = id {
+                    entries.push(PopupMenuEntry::Separator);
+                    entries.push(project_menu_action(
+                        "session-ctx-delete",
+                        "删除会话",
+                        Icon::Trash,
+                        cx,
+                        move |this, _, cx| {
+                            this.session_context_menu = None;
+                            this.delete_session(id, cx);
+                        },
+                    ));
+                }
+            }
+        }
+
+        let menu = gpui_glint::components::context_menu_surface_with_preferences(
+            "session-list-context-menu",
+            self.theme,
+            196.,
+            cx,
+        )
+        .track_focus(&state.focus)
+        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+            this.session_context_menu = None;
+            cx.notify();
+        }))
+        .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+            if event.keystroke.key == "escape" {
+                this.session_context_menu = None;
+                cx.stop_propagation();
+                cx.notify();
+            }
+        }))
+        .children(entries.into_iter().map(|entry| entry.render(self.theme)));
+
+        Some(
+            gpui::deferred(
+                gpui::anchored()
+                    .position(state.position)
+                    .snap_to_window_with_margin(px(8.))
+                    .child(menu),
+            )
+            .with_priority(80)
+            .into_any_element(),
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1189,5 +1473,82 @@ mod tests {
         history.group_by_project = false;
         assert_eq!(session_groups(&history, "", None).len(), 1);
         assert_eq!(session_groups(&history, "First", None)[0].items.len(), 1);
+    }
+
+    #[gpui::test]
+    fn session_list_supports_context_menu_and_toggle_all_groups(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let directory = tempfile::tempdir().unwrap();
+        let mut history = History::default();
+        let project = directory.path().join("demo");
+        std::fs::create_dir_all(&project).unwrap();
+        history.new_session_for(Some(project.clone()));
+        history.active_mut().push(Role::User, "Hello".into());
+        let session_id = history.active;
+        let path = directory.path().join("sessions.json");
+        history.save(&path).unwrap();
+
+        let (host, window) =
+            cx.add_window_view(|_, cx| AgentWorkspace::with_path(path, cx));
+        host.update(window, |_, cx| cx.notify());
+
+        let selector: &'static str =
+            Box::leak(format!("group-list-label:{session_id}").into_boxed_str());
+        let item_bounds = window.debug_bounds(selector).unwrap();
+        window.simulate_mouse_down(
+            item_bounds.center(),
+            gpui::MouseButton::Right,
+            gpui::Modifiers::default(),
+        );
+        host.read_with(window, |host, _| {
+            assert!(host.session_context_menu.is_some());
+        });
+
+        let toggle_bounds = window.debug_bounds("toggle-all-session-groups").unwrap();
+        window.simulate_click(toggle_bounds.center(), gpui::Modifiers::default());
+        host.read_with(window, |host, cx| {
+            assert!(host.group_list.read(cx).all_collapsed());
+        });
+        assert!(window.debug_bounds(selector).is_none());
+
+        let toggle_bounds = window.debug_bounds("toggle-all-session-groups").unwrap();
+        window.simulate_click(toggle_bounds.center(), gpui::Modifiers::default());
+        host.read_with(window, |host, cx| {
+            assert!(!host.group_list.read(cx).all_collapsed());
+        });
+        assert!(window.debug_bounds(selector).is_some());
+    }
+
+    #[gpui::test]
+    fn at_panel_references_sessions_and_filters_by_title(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("agentspace");
+        std::fs::create_dir_all(&project).unwrap();
+        let path = dir.path().join("sessions.json");
+
+        let (host, window) = cx.add_window_view(|_, cx| AgentWorkspace::with_path(path, cx));
+        host.update(window, |host, cx| {
+            host.history.new_session_for(Some(project.clone()));
+            host.history.active_mut().push(Role::User, "hello".into());
+            host.history.active_mut().title = "上传子步骤不评估".into();
+            let target_id = host.history.active;
+            host.history.new_session_for(Some(project));
+            host.history.active_mut().title = "当前会话".into();
+
+            host.filter_project_context("上传", cx);
+            let section = host.session_context_section().unwrap();
+            assert_eq!(section.entries.len(), 1);
+            assert_eq!(section.entries[0].label.as_ref(), "上传子步骤不评估");
+
+            host.filter_project_context("agentspace", cx);
+            assert!(host.session_context_section().is_none());
+
+            host.select_session_context(&target_id.to_string(), cx);
+            let refs = host.composer.read(cx).references(cx);
+            assert_eq!(refs.len(), 1);
+            assert_eq!(refs[0].session_id.as_deref(), Some(target_id.to_string().as_str()));
+            assert!(refs[0].prompt().contains("session_read"));
+        });
     }
 }

@@ -29,7 +29,9 @@ fn record_summary(record: &Record) -> Value {
 }
 impl Workbench {
     pub(super) fn start_mcp(&mut self, cx: &mut Context<Self>) {
-        let result = mcp::discovery_path().and_then(mcp::Server::bind);
+        let hosted_workbench = self.host_shell.is_some();
+        let result = mcp::discovery_path()
+            .and_then(|path| mcp::Server::bind_with_options(path, hosted_workbench));
         match result {
             Ok((server, receiver)) => {
                 self.mcp_server = Some(server);
@@ -138,7 +140,8 @@ impl Workbench {
         args: Value,
         cx: &mut Context<Self>,
     ) -> Result<Value, String> {
-        let command = crate::workspace_service::ToolCommand::parse(tool, args)?;
+        let command =
+            crate::workspace_service::ToolCommand::parse_for(tool, args, self.host_shell.is_some())?;
         let read_only = command.read_only;
         let args = command.arguments;
         let operation = command.operation.as_str();
@@ -191,6 +194,68 @@ impl Workbench {
                     .mcp_call_record(args["id"].as_i64().ok_or("调用 ID 无效")?)?,
             )
             .map_err(|e| e.to_string())?,
+            "vault_list" => {
+                let entries = self.vault.read(cx).environment().entries();
+                let Some(entries) = entries else {
+                    return Ok(json!({"status":"locked","message":"请先在应用中解锁密码箱"}));
+                };
+                let query = optional_text(&args, "query").trim().to_lowercase();
+                let filtered: Vec<_> = entries
+                    .into_iter()
+                    .filter(|entry| {
+                        query.is_empty()
+                            || [
+                                &entry.id,
+                                &entry.title,
+                                &entry.username,
+                                &entry.website,
+                                &entry.env_identifier,
+                                entry.env_name.as_deref().unwrap_or(""),
+                            ]
+                            .iter()
+                            .any(|value| value.to_lowercase().contains(&query))
+                    })
+                    .collect();
+                let total = filtered.len();
+                let offset = (args["offset"].as_u64().unwrap_or(0) as usize).min(total);
+                let limit = args["limit"].as_u64().unwrap_or(50) as usize;
+                let end = offset.saturating_add(limit).min(total);
+                json!({
+                    "status": "unlocked",
+                    "entries": &filtered[offset..end],
+                    "total": total,
+                    "next_offset": (end < total).then_some(end),
+                })
+            }
+            "vault_get" => {
+                let entry_id = text(&args, "entry_id")?;
+                let include_secrets = flag(&args, "include_secrets");
+                let Some(entries) = self.vault.read(cx).unlocked_entries() else {
+                    return Ok(json!({"status":"locked","message":"请先在应用中解锁密码箱"}));
+                };
+                let entry = entries
+                    .into_iter()
+                    .find(|entry| entry.id == entry_id)
+                    .ok_or("密码箱条目不存在")?;
+                let env_name = (!entry.env_identifier.is_empty()).then(|| {
+                    format!("GLINT_{}_PWD", entry.env_identifier.to_ascii_uppercase())
+                });
+                json!({
+                    "status": "unlocked",
+                    "redacted": !include_secrets,
+                    "entry": {
+                        "id": entry.id,
+                        "title": entry.title,
+                        "username": entry.username,
+                        "website": entry.website,
+                        "env_identifier": entry.env_identifier,
+                        "env_name": env_name,
+                        "password": if include_secrets { json!(entry.password) } else { json!("[REDACTED]") },
+                        "notes": if include_secrets { json!(entry.notes) } else { json!("[REDACTED]") },
+                        "updated_at": entry.updated_at,
+                    }
+                })
+            }
             "workspace_get" => {
                 json!({"version":updater::VERSION,"workspace_id":self.workspace.storage.workspace_id,"workspace_name":self.workspace_label(),"active_request_id":self.workspace.requests.get(self.active).map(|r| &r.id),
                 "selected_environment":self.environment_name(self.selected_environment(cx)),"environments":self.workspace.environment_names,

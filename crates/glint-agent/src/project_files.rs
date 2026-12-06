@@ -855,8 +855,6 @@ impl ProjectFiles {
             div()
                 .debug_selector(|| "project-commit-footer".into())
                 .flex_shrink_0()
-                .border_t_1()
-                .border_color(rgb(p.border))
                 .p_2()
                 .flex()
                 .flex_col()

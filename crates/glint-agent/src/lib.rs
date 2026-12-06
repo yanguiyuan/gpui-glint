@@ -168,6 +168,7 @@ pub struct AgentWorkspace {
     code_fonts: code_fonts_ui::State,
     queued_requests: std::collections::HashMap<u64, (Uuid, provider::Config)>,
     group_list: Entity<GroupList>,
+    session_context_menu: Option<project_ui::SessionContextMenu>,
     calendar: Entity<Calendar>,
     calendar_refresh: Option<Task<()>>,
 
@@ -413,7 +414,7 @@ impl AgentWorkspace {
                     ])],
                 )
                 .context_on_at(true)
-                .context_hints([("@", "添加文件、目录或技能")])
+                .context_hints([("@", "添加文件、目录、会话或技能")])
                 .chip(
                     ComposerChip::new("access")
                         .icon(Icon::Shield)
@@ -538,6 +539,22 @@ impl AgentWorkspace {
                     && let Ok(id) = Uuid::parse_str(item)
                 {
                     this.delete_session(id, cx);
+                }
+                if let GroupListEvent::HeaderContextMenu { group, position } = event {
+                    this.session_context_menu = Some(project_ui::SessionContextMenu {
+                        target: project_ui::SessionContextTarget::Header(group.clone()),
+                        position: *position,
+                        focus: cx.focus_handle(),
+                    });
+                    cx.notify();
+                }
+                if let GroupListEvent::ItemContextMenu { item, position, .. } = event {
+                    this.session_context_menu = Some(project_ui::SessionContextMenu {
+                        target: project_ui::SessionContextTarget::Item(item.clone()),
+                        position: *position,
+                        focus: cx.focus_handle(),
+                    });
+                    cx.notify();
                 }
             }),
             cx.subscribe(&calendar, |this, _, event: &CalendarEvent, cx| {
@@ -678,6 +695,9 @@ impl AgentWorkspace {
                     {
                         this.select_project_context(&id[13..], cx)
                     }
+                    ComposerEvent::ContextSelected { id, .. } if id.starts_with("session:") => {
+                        this.select_session_context(&id[8..], cx)
+                    }
                     ComposerEvent::ContextSelected { id, .. } if id.as_ref() == "manage-skills" => {
                         this.page = crate::Page::Settings;
                         this.show_auxiliary_sidebar = true;
@@ -758,6 +778,7 @@ impl AgentWorkspace {
             host_shell: None,
             page: crate::Page::Chat,
             group_list,
+            session_context_menu: None,
             calendar,
             calendar_refresh: None,
             schedules,
@@ -2319,6 +2340,25 @@ impl AgentWorkspace {
                                 }),
                             ),
                     )
+                    .child({
+                        let all_collapsed = self.group_list.read(cx).all_collapsed();
+                        let (icon, label) = if all_collapsed {
+                            (Icon::ChevronDown, "展开全部分组")
+                        } else {
+                            (Icon::ChevronUp, "收缩全部分组")
+                        };
+                        IconButton::new(icon, label)
+                            .theme(self.theme)
+                            .render()
+                            .debug_selector(|| "toggle-all-session-groups".into())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if all_collapsed {
+                                    this.expand_all_session_groups(cx);
+                                } else {
+                                    this.collapse_all_session_groups(cx);
+                                }
+                            }))
+                    })
                     .child(
                         IconButton::new(Icon::Plus, "新建会话")
                             .theme(self.theme)
@@ -2929,7 +2969,9 @@ impl AgentWorkspace {
                                         .text_size(px(11.))
                                         .text_color(rgb(p.text_muted))
                                         .child(time_label)
-                                        .children(self.message_retry_action(index, cx)),
+                                        .children(self.message_retry_action(index, cx))
+                                        .children(self.message_fork_action(index, cx))
+                                        .children(self.message_copy_action(index, cx)),
                                 )
                                 .when_some(compacted_label, |col, label| {
                                     col.child(
@@ -3030,7 +3072,9 @@ impl AgentWorkspace {
                                         .when_some(message.stats.as_ref(), |row, stats| {
                                             row.child(stats.caption())
                                         })
-                                        .children(self.message_retry_action(index, cx)),
+                                        .children(self.message_retry_action(index, cx))
+                                        .children(self.message_fork_action(index, cx))
+                                        .children(self.message_copy_action(index, cx)),
                                 )
                                 .when(
                                     self.history.quick_replies_enabled
@@ -3694,6 +3738,7 @@ impl Render for AgentWorkspace {
                 root.child(self.provider_remove_dialog(cx))
             })
             .child(self.diff_file_overlays(window, cx))
+            .children(self.session_list_context_menu(window, cx))
             .children(command_overlay)
             .children(image_lightbox)
             .child(self.git_ui.toasts.clone())

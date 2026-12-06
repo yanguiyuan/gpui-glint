@@ -2675,8 +2675,6 @@ impl AgentWorkspace {
             div()
                 .debug_selector(|| "diff-commit-footer".into())
                 .flex_shrink_0()
-                .border_t_1()
-                .border_color(rgb(p.border))
                 .p_3()
                 .flex()
                 .flex_col()

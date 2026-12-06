@@ -656,4 +656,51 @@ mod tests {
             assert!(host.page != crate::Page::Mcp);
         });
     }
+
+    #[gpui::test]
+    fn vault_mcp_tools_are_only_exposed_in_hosted_workbench_and_redact_audit(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("workspace.sqlite3");
+        let host = cx.new(|cx| Workbench::with_store(storage::Store::open(&path).unwrap(), cx));
+        host.update(cx, |host, cx| {
+            assert!(dispatch(host, "glint_vault_list", json!({}), "Agent", cx).is_err());
+            assert!(
+                dispatch(
+                    host,
+                    "glint_vault_get",
+                    json!({"entry_id":"1","include_secrets":true}),
+                    "Agent",
+                    cx
+                )
+                .is_err()
+            );
+
+            host.host_shell = Some(std::rc::Rc::new(|_| gpui::div().into_any_element()));
+            let list = dispatch(host, "glint_vault_list", json!({}), "Agent", cx).unwrap();
+            assert_eq!(list["status"], "locked");
+            let get = dispatch(
+                host,
+                "glint_vault_get",
+                json!({"entry_id":"1","include_secrets":true}),
+                "Agent",
+                cx,
+            )
+            .unwrap();
+            assert_eq!(get["status"], "locked");
+        });
+
+        let mut payload = json!({
+            "entry": {
+                "id": "1",
+                "title": "Work",
+                "password": "plain-password-123",
+                "notes": "secret-notes-456"
+            }
+        });
+        crate::workspace_service::redact(&mut payload);
+        assert_eq!(payload["entry"]["password"], "[REDACTED]");
+        assert_eq!(payload["entry"]["notes"], "[REDACTED]");
+    }
 }
