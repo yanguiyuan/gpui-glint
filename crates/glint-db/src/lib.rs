@@ -5,15 +5,16 @@ pub mod model;
 pub mod storage;
 
 use connection_dialog::ConnectionForm;
+use driver::{BrowseEdits, CellUpdate};
 use gpui::{
-    AppContext, ClipboardItem, Context, Entity, MouseButton, SharedString, Subscription, Task,
-    Window, div, prelude::*, px, rgb,
+    AppContext, ClipboardItem, Context, Entity, Focusable, MouseButton, SharedString, Subscription,
+    Task, Window, div, prelude::*, px, rgb,
 };
 use gpui_glint::components::{
-    Button, ButtonKind, ButtonSize, CodeCard, DataTable, Dialog, Icon, IconButton, PaginationBar,
-    ResizableDivider, ScrollFade, SegmentOption, SegmentedControl, Select, SelectEvent,
-    SelectOption, ShellRenderer, TableCell, TableColumn, TableEvent, TableRow, TextEntry, Toast,
-    ToastHost, ToastKind, WorkspaceSlots,
+    Button, ButtonKind, ButtonSize, Checkbox, CodeCard, DataTable, Dialog, Icon, IconButton,
+    PaginationBar, ResizableDivider, ScrollFade, SegmentOption, SegmentedControl, Select,
+    SelectEvent, SelectOption, ShellRenderer, TableCell, TableColumn, TableEvent, TableRow,
+    TextEntry, Toast, ToastHost, ToastKind, WorkspaceSlots,
 };
 use gpui_glint::theme::ThemePreset;
 use model::{ColumnInfo, ConnectionConfig, DbKind, QueryResult, TableInfo, WorkspaceTab};
@@ -46,6 +47,17 @@ struct CellDetailModal {
     viewer: Entity<CodeCard>,
 }
 
+struct CellEditor {
+    config: ConnectionConfig,
+    database: Option<String>,
+    table: String,
+    update: CellUpdate,
+    input: Entity<CodeCard>,
+    set_null: bool,
+    saving: bool,
+    error: Option<String>,
+}
+
 pub struct DbWorkspace {
     shell: Option<ShellRenderer>,
     theme: ThemePreset,
@@ -61,6 +73,7 @@ pub struct DbWorkspace {
     tables_scroll: gpui::ScrollHandle,
     tab: WorkspaceTab,
     browse_result: Option<QueryResult>,
+    browse_edits: Option<BrowseEdits>,
     browse_table: Option<Entity<DataTable>>,
     browse_page: usize,
     browse_page_size: usize,
@@ -78,6 +91,8 @@ pub struct DbWorkspace {
     dialog: Option<ConnectionForm>,
     cell_menu: Option<CellMenuState>,
     cell_detail: Option<CellDetailModal>,
+    cell_editor: Option<CellEditor>,
+    _save_task: Option<Task<()>>,
     toasts: Entity<ToastHost>,
     _table_subscriptions: Vec<Subscription>,
     _load_task: Option<Task<()>>,
@@ -155,6 +170,7 @@ impl DbWorkspace {
             tables_scroll: gpui::ScrollHandle::new(),
             tab: WorkspaceTab::Browse,
             browse_result: None,
+            browse_edits: None,
             browse_table: None,
             browse_page: 1,
             browse_page_size: 50,
@@ -172,6 +188,8 @@ impl DbWorkspace {
             dialog: None,
             cell_menu: None,
             cell_detail: None,
+            cell_editor: None,
+            _save_task: None,
             toasts,
             _table_subscriptions: Vec::new(),
             _load_task: None,
@@ -228,6 +246,9 @@ impl DbWorkspace {
         }
         if let Some(form) = &self.dialog {
             form.set_theme(theme, cx);
+        }
+        if let Some(editor) = &self.cell_editor {
+            editor.input.update(cx, |v, cx| v.set_theme(theme, cx));
         }
         if let Some(detail) = &self.cell_detail {
             detail.viewer.update(cx, |v, cx| v.set_theme(theme, cx));
@@ -339,6 +360,8 @@ impl DbWorkspace {
     pub fn delete_connection(&mut self, id: Uuid, cx: &mut Context<Self>) {
         self.connections.retain(|c| c.id != id);
         if self.active_connection == Some(id) {
+            self.invalidate_browse_edits();
+            self._load_task = None;
             self.active_connection = self.connections.first().map(|c| c.id);
             self.databases.clear();
             self.selected_database = None;
@@ -357,6 +380,7 @@ impl DbWorkspace {
     }
 
     pub fn connect_and_load(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        self.invalidate_browse_edits();
         self.active_connection = Some(id);
         self.persist();
         let Some(config) = self.active_config().cloned() else {
@@ -429,6 +453,7 @@ impl DbWorkspace {
         if self.selected_database.as_deref() == Some(database.as_str()) {
             return;
         }
+        self.invalidate_browse_edits();
         self.selected_database = Some(database.clone());
         self.database_select.update(cx, |s, cx| {
             s.set_selected(Some(SharedString::from(database.clone())), cx);
@@ -489,6 +514,7 @@ impl DbWorkspace {
     }
 
     pub fn reload_active_table(&mut self, cx: &mut Context<Self>) {
+        self.invalidate_browse_edits();
         let (Some(config), Some(table)) =
             (self.active_config().cloned(), self.selected_table.clone())
         else {
@@ -497,6 +523,10 @@ impl DbWorkspace {
         let db = self.selected_database.clone();
         let page = self.browse_page;
         let page_size = self.browse_page_size;
+        let is_table = self
+            .tables
+            .iter()
+            .any(|info| info.name == table && !info.is_view);
         self.loading = true;
         self.error = None;
         cx.notify();
@@ -505,15 +535,25 @@ impl DbWorkspace {
             let outcome = cx
                 .background_executor()
                 .spawn(async move {
-                    let rows = driver::fetch_table_rows(&config, db.as_deref(), &table, page, page_size)?;
                     let cols = driver::describe_table(&config, db.as_deref(), &table)?;
-                    Ok::<_, String>((rows, cols))
+                    let edit_columns = if is_table { cols.as_slice() } else { &[] };
+                    let (rows, edits) = driver::fetch_browse_rows(
+                        &config,
+                        db.as_deref(),
+                        &table,
+                        page,
+                        page_size,
+                        edit_columns,
+                    )?;
+                    Ok::<_, String>((rows, cols, edits))
                 })
                 .await;
             let _ = weak.update(cx, |this, cx| {
                 this.loading = false;
                 match outcome {
-                    Ok((rows, cols)) => {
+                    Ok((rows, cols, edits)) => {
+                        this.cell_menu = None;
+                        this.browse_edits = edits;
                         let browse_table = Self::build_result_table(&rows, this.theme, cx);
                         let structure_table = Self::build_structure_table(&cols, this.theme, cx);
                         this.subscribe_table(&browse_table, CellMenuSource::Browse, cx);
@@ -583,7 +623,15 @@ impl DbWorkspace {
         source: CellMenuSource,
         cx: &mut Context<Self>,
     ) {
-        let sub = cx.subscribe(table, move |this, _, event: &TableEvent, cx| {
+        let sub = cx.subscribe(table, move |this, entity, event: &TableEvent, cx| {
+            let current = match source {
+                CellMenuSource::Browse => &this.browse_table,
+                CellMenuSource::Structure => &this.structure_table,
+                CellMenuSource::Query => &this.query_table,
+            };
+            if current.as_ref() != Some(&entity) {
+                return;
+            }
             if let TableEvent::CellContextMenu {
                 row_index,
                 column_label,
@@ -607,6 +655,230 @@ impl DbWorkspace {
             let drain = self._table_subscriptions.len() - 16;
             self._table_subscriptions.drain(..drain);
         }
+    }
+
+    fn invalidate_browse_edits(&mut self) {
+        self.browse_edits = None;
+        self.cell_menu = None;
+        self.close_cell_editor();
+    }
+
+    fn close_cell_editor(&mut self) {
+        if self
+            .cell_editor
+            .as_ref()
+            .is_some_and(|editor| !editor.saving)
+        {
+            self.cell_editor = None;
+        }
+    }
+
+    fn editable_cell(&self, menu: &CellMenuState) -> Option<CellUpdate> {
+        if menu.source != CellMenuSource::Browse || self.tab != WorkspaceTab::Browse {
+            return None;
+        }
+        self.browse_edits
+            .as_ref()?
+            .cell(menu.row_index, &menu.column_label)
+    }
+
+    fn open_cell_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(update) = self
+            .cell_menu
+            .as_ref()
+            .and_then(|menu| self.editable_cell(menu))
+        else {
+            return;
+        };
+        let (Some(config), Some(table)) =
+            (self.active_config().cloned(), self.selected_table.clone())
+        else {
+            return;
+        };
+        let original = update.original_value(config.kind);
+        let set_null = original.is_none();
+        let input = cx.new(|cx| {
+            let mut editor = CodeCard::new(cx, "text", original.unwrap_or_default());
+            editor.set_theme(self.theme, cx);
+            editor.set_show_header(false, cx);
+            editor.set_read_only(set_null, cx);
+            editor
+        });
+        self.cell_editor = Some(CellEditor {
+            config,
+            database: self.selected_database.clone(),
+            table,
+            update,
+            input: input.clone(),
+            set_null,
+            saving: false,
+            error: None,
+        });
+        self.cell_menu = None;
+        window.focus(&input.read(cx).focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    fn save_cell(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = self.cell_editor.as_mut().filter(|editor| !editor.saving) else {
+            return;
+        };
+        let value = (!editor.set_null).then(|| editor.input.read(cx).content().to_owned());
+        if value.as_deref() == editor.update.original_value(editor.config.kind) {
+            self.close_cell_editor();
+            cx.notify();
+            return;
+        }
+        editor.saving = true;
+        editor.error = None;
+        editor
+            .input
+            .update(cx, |input, cx| input.set_read_only(true, cx));
+        let config = editor.config.clone();
+        let database = editor.database.clone();
+        let table = editor.table.clone();
+        let update = editor.update.clone();
+        self._save_task = Some(cx.spawn(async move |weak, cx| {
+            let target = (config.clone(), database.clone(), table.clone());
+            let outcome = cx
+                .background_executor()
+                .spawn(async move {
+                    update.save(&config, database.as_deref(), &table, value.as_deref())
+                })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                match outcome {
+                    Ok(()) => {
+                        this.cell_editor = None;
+                        this.push_toast("单元格已保存", ToastKind::Success, cx);
+                        let (config, database, table) = target;
+                        if this.active_config() == Some(&config)
+                            && this.selected_database == database
+                            && this.selected_table.as_deref() == Some(&table)
+                        {
+                            this.reload_active_table(cx);
+                        }
+                    }
+                    Err(error) => {
+                        if let Some(editor) = &mut this.cell_editor {
+                            editor.saving = false;
+                            editor.error = Some(error);
+                            editor
+                                .input
+                                .update(cx, |input, cx| input.set_read_only(editor.set_null, cx));
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn render_cell_editor(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let editor = self.cell_editor.as_ref()?;
+        let palette = self.theme.palette();
+        let mut null_checkbox = Checkbox::new("设为 NULL")
+            .checked(editor.set_null)
+            .theme(self.theme);
+        if !editor.saving {
+            let weak = cx.entity().downgrade();
+            null_checkbox = null_checkbox.on_change(move |checked, _, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    if let Some(editor) = this.cell_editor.as_mut().filter(|editor| !editor.saving)
+                    {
+                        editor.set_null = checked;
+                        editor
+                            .input
+                            .update(cx, |input, cx| input.set_read_only(checked, cx));
+                        cx.notify();
+                    }
+                });
+            });
+        }
+
+        let mut cancel = Button::new("取消").theme(self.theme);
+        let mut save = Button::new(if editor.saving {
+            "保存中…"
+        } else {
+            "保存"
+        })
+        .kind(ButtonKind::Primary)
+        .theme(self.theme);
+        if editor.saving {
+            cancel = cancel.disabled();
+            save = save.disabled();
+        }
+
+        let content = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child("编辑单元格"),
+            )
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .font_family("Menlo")
+                    .text_color(rgb(palette.text_muted))
+                    .child(format!("{} · {}", editor.table, editor.update.column.name)),
+            )
+            .child(
+                div()
+                    .h(px(116.))
+                    .overflow_hidden()
+                    .rounded(px(6.))
+                    .when(editor.set_null, |d| d.opacity(0.5))
+                    .child(editor.input.clone()),
+            )
+            .when(editor.update.column.nullable, |d| {
+                d.child(null_checkbox.render())
+            })
+            .when_some(editor.error.clone(), |d, error| {
+                d.child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(rgb(0xc24141))
+                        .child(error),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(cancel.render().on_click(cx.listener(|this, _, _, cx| {
+                        this.close_cell_editor();
+                        cx.notify();
+                    })))
+                    .child(
+                        div()
+                            .id("db-save-cell")
+                            .debug_selector(|| "db-save-cell".into())
+                            .child(
+                                save.render()
+                                    .on_click(cx.listener(|this, _, _, cx| this.save_cell(cx))),
+                            ),
+                    ),
+            );
+
+        let weak = cx.entity().downgrade();
+        Some(
+            Dialog::new("db-edit-cell-dialog", content)
+                .theme(self.theme)
+                .width(520.)
+                .dismissible(!editor.saving)
+                .on_close(move |_, _, cx| {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.close_cell_editor();
+                        cx.notify();
+                    });
+                })
+                .render(),
+        )
     }
 
     fn copy_cell_value(&mut self, value: String, cx: &mut Context<Self>) {
@@ -1457,6 +1729,7 @@ impl Render for DbWorkspace {
             let row_index = menu.row_index;
             let source = menu.source;
             let pos = menu.position;
+            let can_edit = self.editable_cell(menu).is_some();
             div()
                 .id("db-cell-menu-backdrop")
                 .absolute()
@@ -1493,6 +1766,22 @@ impl Render for DbWorkspace {
                         .gap_0p5()
                         .text_size(px(12.))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .when(can_edit, |menu| {
+                            menu.child(
+                                div()
+                                    .id("db-ctx-edit-cell")
+                                    .debug_selector(|| "db-ctx-edit-cell".into())
+                                    .px_2p5()
+                                    .py_1p5()
+                                    .rounded(px(5.))
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(rgb(p.surface_subtle)))
+                                    .child("编辑单元格")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_cell_editor(window, cx);
+                                    })),
+                            )
+                        })
                         .child(
                             div()
                                 .id("db-ctx-copy-cell")
@@ -1632,6 +1921,7 @@ impl Render for DbWorkspace {
             .children(dialog)
             .children(cell_menu_overlay)
             .children(cell_detail_dialog)
+            .children(self.render_cell_editor(cx))
             .child(self.toasts.clone())
     }
 }
@@ -1663,7 +1953,7 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn db_workspace_loads_sqlite_tables_and_executes_query(cx: &mut gpui::TestAppContext) {
+    async fn db_workspace_edits_a_cell_and_executes_query(cx: &mut gpui::TestAppContext) {
         cx.executor().allow_parking();
         let dir = TempDir::new().unwrap();
         let db_path = dir.path().join("sample.sqlite");
@@ -1708,6 +1998,41 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
 
+        let header = window.debug_bounds("table-header-cell-1").unwrap();
+        let cell_position = gpui::point(header.center().x, header.bottom() + px(8.));
+        window.simulate_mouse_down(cell_position, MouseButton::Right, Default::default());
+        let edit = window.debug_bounds("db-ctx-edit-cell").unwrap();
+        window.simulate_click(edit.center(), Default::default());
+        workspace.update(window, |ws, cx| {
+            let editor = ws.cell_editor.as_ref().expect("cell editor opened");
+            assert_eq!(editor.input.read(cx).content(), "alpha");
+            editor
+                .input
+                .update(cx, |input, cx| input.set_content("beta", cx));
+        });
+        let save = window.debug_bounds("db-save-cell").unwrap();
+        window.simulate_click(save.center(), Default::default());
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            window.run_until_parked();
+            let saved = workspace.read_with(window, |ws, _| {
+                ws.cell_editor.is_none()
+                    && ws
+                        .browse_result
+                        .as_ref()
+                        .is_some_and(|r| r.rows[0][1] == "beta")
+            });
+            if saved {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out saving cell"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+
         workspace.update(window, |ws, cx| {
             assert_eq!(ws.structure_columns.len(), 2);
             ws.tab = WorkspaceTab::Query;
@@ -1720,14 +2045,21 @@ mod tests {
         loop {
             window.run_until_parked();
             let done = workspace.read_with(window, |ws, _| {
-                ws.query_result
-                    .as_ref()
-                    .is_some_and(|r| r.rows.first().and_then(|row| row.first()).map(String::as_str) == Some("alpha"))
+                ws.query_result.as_ref().is_some_and(|r| {
+                    r.rows
+                        .first()
+                        .and_then(|row| row.first())
+                        .map(String::as_str)
+                        == Some("beta")
+                })
             });
             if done {
                 break;
             }
-            assert!(std::time::Instant::now() < deadline, "timed out running sql query");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out running sql query"
+            );
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
     }

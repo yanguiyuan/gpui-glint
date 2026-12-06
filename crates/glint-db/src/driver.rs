@@ -1,3 +1,6 @@
+mod cell_edit;
+pub(crate) use cell_edit::{BrowseEdits, CellUpdate};
+
 use crate::model::{ColumnInfo, ConnectionConfig, DbKind, QueryResult, TableInfo};
 use mysql::prelude::Queryable;
 use rusqlite::types::ValueRef;
@@ -205,10 +208,19 @@ fn open_sqlite(config: &ConnectionConfig) -> Result<rusqlite::Connection, String
 }
 
 fn open_mysql(config: &ConnectionConfig, database: Option<&str>) -> Result<mysql::Conn, String> {
+    open_mysql_with_flags(config, database, mysql::consts::CapabilityFlags::empty())
+}
+
+fn open_mysql_with_flags(
+    config: &ConnectionConfig,
+    database: Option<&str>,
+    flags: mysql::consts::CapabilityFlags,
+) -> Result<mysql::Conn, String> {
     let db = database
         .filter(|d| !d.trim().is_empty())
         .or_else(|| (!config.database.trim().is_empty()).then_some(config.database.trim()));
     let mut builder = mysql::OptsBuilder::new()
+        .additional_capabilities(flags)
         .ip_or_hostname(Some(config.host.trim()))
         .tcp_port(if config.port == 0 { 3306 } else { config.port })
         .user(Some(config.username.trim()))
@@ -461,6 +473,7 @@ pub fn describe_table(
                        JOIN information_schema.key_column_usage kcu \
                          ON tc.constraint_name = kcu.constraint_name \
                         AND tc.table_schema = kcu.table_schema \
+                        AND tc.table_name = kcu.table_name \
                        WHERE tc.table_schema = c.table_schema \
                          AND tc.table_name = c.table_name \
                          AND kcu.column_name = c.column_name \
@@ -493,14 +506,67 @@ pub fn fetch_table_rows(
     page: usize,
     page_size: usize,
 ) -> Result<QueryResult, String> {
+    fetch_rows(config, database, table, page, page_size, None)
+}
+
+pub(crate) fn fetch_browse_rows(
+    config: &ConnectionConfig,
+    database: Option<&str>,
+    table: &str,
+    page: usize,
+    page_size: usize,
+    columns: &[ColumnInfo],
+) -> Result<(QueryResult, Option<BrowseEdits>), String> {
+    let mut edits = BrowseEdits::new(config.kind, columns);
+    let projection = edits.as_ref().map(BrowseEdits::projection);
+    match fetch_rows(
+        config,
+        database,
+        table,
+        page,
+        page_size,
+        projection.as_deref(),
+    ) {
+        Ok(mut result) => {
+            if let Some(edits) = &mut edits {
+                edits.take_snapshots(&mut result);
+            }
+            Ok((result, edits))
+        }
+        // Keep browsing available if the server cannot build edit snapshots.
+        Err(_) if edits.is_some() => {
+            fetch_table_rows(config, database, table, page, page_size).map(|result| (result, None))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn table_ident(kind: DbKind, table: &str) -> String {
+    let table = quote_ident(kind, table);
+    if kind == DbKind::Postgres {
+        format!("public.{table}")
+    } else {
+        table
+    }
+}
+
+fn fetch_rows(
+    config: &ConnectionConfig,
+    database: Option<&str>,
+    table: &str,
+    page: usize,
+    page_size: usize,
+    projection: Option<&str>,
+) -> Result<QueryResult, String> {
     let page = page.max(1);
     let page_size = page_size.clamp(1, 500);
     let offset = (page - 1) * page_size;
-    let quoted = quote_ident(config.kind, table);
+    let quoted = table_ident(config.kind, table);
     let started = Instant::now();
 
     let count_sql = format!("SELECT COUNT(*) FROM {quoted}");
-    let select_sql = format!("SELECT * FROM {quoted} LIMIT {page_size} OFFSET {offset}");
+    let extra = projection.map_or_else(String::new, |sql| format!(", {sql}"));
+    let select_sql = format!("SELECT *{extra} FROM {quoted} LIMIT {page_size} OFFSET {offset}");
 
     let total_rows = match config.kind {
         DbKind::Sqlite => {
@@ -522,7 +588,7 @@ pub fn fetch_table_rows(
         }
     };
 
-    let mut result = execute_query(config, database, &select_sql)?;
+    let mut result = execute_query_inner(config, database, &select_sql, projection.is_some())?;
     result.total_rows = total_rows;
     result.elapsed_ms = started.elapsed().as_millis() as u64;
     Ok(result)
@@ -532,6 +598,15 @@ pub fn execute_query(
     config: &ConnectionConfig,
     database: Option<&str>,
     sql: &str,
+) -> Result<QueryResult, String> {
+    execute_query_inner(config, database, sql, false)
+}
+
+fn execute_query_inner(
+    config: &ConnectionConfig,
+    database: Option<&str>,
+    sql: &str,
+    last_column_is_snapshot: bool,
 ) -> Result<QueryResult, String> {
     let sql = sql.trim();
     if sql.is_empty() {
@@ -557,12 +632,15 @@ pub fn execute_query(
                     .map_err(|e| format!("读取结果行失败：{e}"))?
                 {
                     let mut cells = Vec::with_capacity(col_count);
-                    for i in 0..col_count {
+                    for i in 0..col_count - usize::from(last_column_is_snapshot) {
                         let cell = row
                             .get_ref(i)
                             .map(format_sqlite_value)
                             .unwrap_or_else(|_| "<err>".into());
                         cells.push(cell);
+                    }
+                    if last_column_is_snapshot {
+                        cells.push(row.get::<_, String>(col_count - 1).unwrap_or_default());
                     }
                     rows.push(cells);
                 }
@@ -605,7 +683,7 @@ pub fn execute_query(
                 for row_res in result {
                     let row = row_res.map_err(|e| format!("读取行失败：{e}"))?;
                     let mut cells = Vec::with_capacity(col_count);
-                    for i in 0..col_count {
+                    for i in 0..col_count - usize::from(last_column_is_snapshot) {
                         let val = row
                             .get_opt::<mysql::Value, usize>(i)
                             .transpose()
@@ -613,6 +691,13 @@ pub fn execute_query(
                             .flatten()
                             .unwrap_or(mysql::Value::NULL);
                         cells.push(format_mysql_value(val));
+                    }
+                    if last_column_is_snapshot {
+                        cells.push(
+                            row.get_opt::<String, _>(col_count - 1)
+                                .and_then(Result::ok)
+                                .unwrap_or_default(),
+                        );
                     }
                     rows.push(cells);
                 }
@@ -652,8 +737,11 @@ pub fn execute_query(
                 let mut rows = Vec::with_capacity(pg_rows.len());
                 for row in &pg_rows {
                     let mut cells = Vec::with_capacity(col_count);
-                    for i in 0..col_count {
+                    for i in 0..col_count - usize::from(last_column_is_snapshot) {
                         cells.push(format_postgres_cell(row, i));
+                    }
+                    if last_column_is_snapshot {
+                        cells.push(row.try_get::<_, String>(col_count - 1).unwrap_or_default());
                     }
                     rows.push(cells);
                 }
