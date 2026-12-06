@@ -17,6 +17,7 @@ pub struct Dialog {
     width: f32,
     theme: ThemePreset,
     dismissible: bool,
+    closing: bool,
     priority: usize,
     on_close: Option<CloseHandler>,
     focus_handles: Vec<FocusHandle>,
@@ -29,6 +30,7 @@ impl Dialog {
             width: 420.,
             theme: ThemePreset::default(),
             dismissible: true,
+            closing: false,
             priority: 110,
             on_close: None,
             focus_handles: vec![],
@@ -45,6 +47,13 @@ impl Dialog {
     /// Disable Escape and scrim dismissal while a form submission is pending.
     pub fn dismissible(mut self, dismissible: bool) -> Self {
         self.dismissible = dismissible;
+        self
+    }
+    /// Play the exit fade (about 140ms). The host keeps rendering the dialog
+    /// with `closing(true)` for that long, then stops rendering it. While closing,
+    /// the dialog ignores input and never calls `on_close` again.
+    pub fn closing(mut self, closing: bool) -> Self {
+        self.closing = closing;
         self
     }
     pub fn priority(mut self, priority: usize) -> Self {
@@ -67,7 +76,8 @@ impl Dialog {
         let p = self.theme.palette();
         let close = self.on_close.clone();
         let keyboard = self.on_close;
-        let dismissible = self.dismissible;
+        let closing = self.closing;
+        let dismissible = self.dismissible && !closing;
         let focus_handles = self.focus_handles;
         let enter_id = ElementId::from((self.id.clone(), "enter"));
         let panel = div()
@@ -135,10 +145,14 @@ impl Dialog {
                 })
                 .child(panel)
                 .with_animation(
-                    enter_id,
-                    Animation::new(std::time::Duration::from_millis(180))
+                    if closing {
+                        ElementId::from((enter_id, "out"))
+                    } else {
+                        enter_id
+                    },
+                    Animation::new(std::time::Duration::from_millis(if closing { 140 } else { 180 }))
                         .with_easing(gpui::ease_out_quint()),
-                    |overlay, t| overlay.opacity(t),
+                    move |overlay, t| overlay.opacity(if closing { 1. - t } else { t }),
                 ),
         )
         .with_priority(self.priority)

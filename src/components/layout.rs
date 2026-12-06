@@ -1,5 +1,6 @@
 use crate::theme::ThemePreset;
 use gpui::{
+    AnimationExt as _, SharedString,
     AnyElement, App, InteractiveElement, IntoElement, MouseButton, ParentElement, RenderOnce,
     Styled, Window, WindowControlArea, div, prelude::FluentBuilder, px, rgb, rgba,
 };
@@ -92,6 +93,39 @@ impl RenderOnce for WindowControls {
 }
 
 /// Module-owned regions; the application host owns the outer window shell.
+const SIDEBAR_DURATION: std::time::Duration = std::time::Duration::from_millis(200);
+
+#[derive(Default)]
+struct SidebarTransition {
+    last_visible: Option<bool>,
+    generation: u64,
+    started: Option<std::time::Instant>,
+}
+
+thread_local! {
+    static SIDEBAR_TRANSITION: std::cell::RefCell<SidebarTransition> = Default::default();
+}
+
+/// Tracks sidebar visibility across renders so toggling slides it open or
+/// closed. Returns the transition generation and its remaining time while one
+/// is running. The first render never animates.
+fn sidebar_transition(visible: bool) -> Option<(u64, std::time::Duration)> {
+    SIDEBAR_TRANSITION.with(|state| {
+        let mut state = state.borrow_mut();
+        match state.last_visible {
+            None => state.last_visible = Some(visible),
+            Some(last) if last != visible => {
+                state.last_visible = Some(visible);
+                state.generation += 1;
+                state.started = Some(std::time::Instant::now());
+            }
+            _ => {}
+        }
+        let elapsed = state.started?.elapsed();
+        (elapsed < SIDEBAR_DURATION).then(|| (state.generation, SIDEBAR_DURATION - elapsed))
+    })
+}
+
 pub struct WorkspaceSlots {
     pub topbar: AnyElement,
     pub sidebar: AnyElement,
@@ -229,6 +263,49 @@ impl AppLayout {
                 )
             });
 
+        let transition = sidebar_transition(self.sidebar_visible);
+        let sidebar_width = self.sidebar_width;
+        // While animating, the content jumps once to its final width and the
+        // sidebar slides over it, so a long document reflows one time instead of
+        // on every animation frame.
+        let (inline_sidebar, space, overlay) = match transition {
+            Some((generation, remaining)) => {
+                let showing = self.sidebar_visible;
+                let overlay = div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left_0()
+                    .w(px(sidebar_width))
+                    .when(!self.theme.is_dark(), |wrapper| {
+                        wrapper.bg(rgb(palette.workspace))
+                    })
+                    .child(sidebar)
+                    .with_animation(
+                        SharedString::from(format!("layout-sidebar-{generation}")),
+                        gpui::Animation::new(remaining).with_easing(gpui::ease_in_out),
+                        move |wrapper, t| {
+                            let t = if showing { t } else { 1. - t };
+                            wrapper.left(px(-sidebar_width * (1. - t)))
+                        },
+                    )
+                    .into_any_element();
+                let space = showing.then(|| {
+                    div()
+                        .w(px(sidebar_width))
+                        .h_full()
+                        .flex_shrink_0()
+                        .into_any_element()
+                });
+                (None, space, Some(overlay))
+            }
+            None => (
+                self.sidebar_visible.then(|| sidebar.into_any_element()),
+                None,
+                None,
+            ),
+        };
+
         let content = div()
             .flex_1()
             .h_full()
@@ -237,6 +314,7 @@ impl AppLayout {
             .child(self.content);
 
         let workspace = div()
+            .relative()
             .flex_1()
             .h_full()
             .min_w_0()
@@ -251,8 +329,10 @@ impl AppLayout {
                 rgb(palette.workspace)
             })
             .shadow_md()
-            .when(self.sidebar_visible, |workspace| workspace.child(sidebar))
-            .child(content);
+            .children(inline_sidebar)
+            .children(space)
+            .child(content)
+            .children(overlay);
 
         let mut body = div()
             .flex_1()

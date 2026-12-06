@@ -1810,9 +1810,17 @@ mod tests {
         let original = host.read_with(window, |host, _| {
             host.terminal_ui.terminals[dir.path()].entity_id()
         });
+        // Let the panel's reveal animation finish before measuring it.
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        window.update(|window, _| window.refresh());
+        window.run_until_parked();
         let side = window.debug_bounds("project-terminal-sidebar").unwrap();
         let button = window.debug_bounds("project-terminal-dock").unwrap();
         window.simulate_click(button.center(), Default::default());
+        window.run_until_parked();
+        // Let the panel's reveal animation finish before measuring it.
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        window.update(|window, _| window.refresh());
         window.run_until_parked();
         let bottom = window.debug_bounds("project-terminal-sidebar").unwrap();
         assert!(bottom.size.width > side.size.width);
@@ -1821,6 +1829,10 @@ mod tests {
             assert!(host.terminal_ui.bottom);
             assert_eq!(host.terminal_ui.terminals[dir.path()].entity_id(), original);
         });
+        // Let the panel's reveal animation finish before clicking its controls.
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        window.update(|window, _| window.refresh());
+        window.run_until_parked();
         let button = window.debug_bounds("project-terminal-dock").unwrap();
         window.simulate_click(button.center(), Default::default());
         window.run_until_parked();
@@ -3078,8 +3090,9 @@ pub(super) fn terminal_panel(
     bottom: bool,
     width: f32,
 ) -> gpui::Div {
+    use gpui::AnimationExt as _;
     let p = theme.palette();
-    div()
+    let panel = div()
         .min_h_0()
         .flex_shrink_0()
         .flex()
@@ -3088,5 +3101,35 @@ pub(super) fn terminal_panel(
         .border_color(rgb(p.border))
         .when(bottom, |view| view.w_full().h(px(240.)).border_t_1())
         .when(!bottom, |view| view.w(px(width)).h_full().border_l_1())
-        .child(tabs)
+        .child(tabs);
+    // Element state starts when the panel first appears, so opening slides it
+    // in once; later frames render it at full size.
+    let reveal = div()
+        .overflow_hidden()
+        .flex_shrink_0()
+        .when(bottom, |view| view.w_full())
+        .when(!bottom, |view| view.h_full())
+        .child(panel)
+        .with_animation(
+            if bottom {
+                "terminal-panel-enter-bottom"
+            } else {
+                "terminal-panel-enter-side"
+            },
+            gpui::Animation::new(std::time::Duration::from_millis(200))
+                .with_easing(gpui::ease_out_quint()),
+            move |view, t| {
+                if bottom {
+                    view.h(px(240. * t))
+                } else {
+                    view.w(px(width * t))
+                }
+            },
+        );
+    div()
+        .min_h_0()
+        .flex_shrink_0()
+        .when(bottom, |view| view.w_full())
+        .when(!bottom, |view| view.h_full())
+        .child(reveal)
 }
