@@ -700,24 +700,67 @@ fn tool_presentation_with_body(record: &tools::ToolRecord, include_body: bool) -
             args["title"]
                 .as_str()
                 .or(args["query"].as_str())
-                .or(args["id"].as_str())
-                .unwrap_or("")
-                .into(),
+                .map(str::to_owned)
+                .or_else(|| {
+                    (name == "memory_read" && success)
+                        .then(|| {
+                            serde_json::from_str::<serde_json::Value>(&record.result)
+                                .ok()
+                                .and_then(|v| v["card"]["title"].as_str().map(str::to_owned))
+                        })
+                        .flatten()
+                })
+                .or_else(|| args["id"].as_str().map(str::to_owned))
+                .unwrap_or_default(),
         ),
         name if name.starts_with("schedule_") => (
             Icon::Calendar,
             if running {
-                "正在处理日程"
-            } else if success {
-                "日程已处理"
+                match name {
+                    "schedule_list" => "正在查询日程",
+                    "schedule_create" => "正在创建日程",
+                    "schedule_update" => "正在更新日程",
+                    "schedule_delete" => "正在删除日程",
+                    _ => "正在处理日程",
+                }
+            } else if !success {
+                match name {
+                    "schedule_list" => "查询日程失败",
+                    "schedule_create" => "创建日程失败",
+                    "schedule_update" => "更新日程失败",
+                    "schedule_delete" => "删除日程失败",
+                    _ => "日程处理失败",
+                }
             } else {
-                "日程处理失败"
+                match name {
+                    "schedule_list" => "已查询日程",
+                    "schedule_create" => "已创建日程",
+                    "schedule_update" => "已更新日程",
+                    "schedule_delete" => "已删除日程",
+                    _ => "日程已处理",
+                }
             },
-            args["title"]
-                .as_str()
-                .or(args["id"].as_str())
-                .unwrap_or("")
-                .into(),
+            if name == "schedule_list" && success {
+                serde_json::from_str::<Vec<serde_json::Value>>(&record.result)
+                    .ok()
+                    .map(|items| format!("{} 条", items.len()))
+                    .unwrap_or_default()
+            } else {
+                args["title"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .or_else(|| {
+                        (name == "schedule_update" && success)
+                            .then(|| {
+                                serde_json::from_str::<serde_json::Value>(&record.result)
+                                    .ok()
+                                    .and_then(|v| v["title"].as_str().map(str::to_owned))
+                            })
+                            .flatten()
+                    })
+                    .or_else(|| args["id"].as_str().map(str::to_owned))
+                    .unwrap_or_default()
+            },
         ),
         "external_agent_list" => (
             Icon::Workflow,
@@ -1211,6 +1254,10 @@ impl AgentWorkspace {
             let nested = record.nested_tools.clone();
             let db_record = (record.call.name.starts_with("glint_db_") && tool_succeeded(record))
                 .then(|| record.clone());
+            let schedule_memory_record = ((record.call.name.starts_with("schedule_")
+                || record.call.name.starts_with("memory_"))
+                && tool_succeeded(record))
+            .then(|| record.clone());
             // A running call with nothing to show yet renders a skeleton where
             // the "waiting for the tool" placeholder sentence used to sit.
             let pending_body = record.result == "执行中…"
@@ -1901,6 +1948,20 @@ impl AgentWorkspace {
                                     .and_then(|rec| crate::db_tool_ui::render_db_tool_preview(rec, theme))
                             {
                                 return db_preview;
+                            }
+                            if !pending_body
+                                && let Some(sm_preview) = schedule_memory_record.as_ref().and_then(
+                                    |rec| {
+                                        crate::schedule_memory_tool_ui::render_schedule_memory_preview(
+                                            rec,
+                                            &result_scroll,
+                                            &output_scrollbar,
+                                            theme,
+                                        )
+                                    },
+                                )
+                            {
+                                return sm_preview;
                             }
                             div()
                                 .relative()
