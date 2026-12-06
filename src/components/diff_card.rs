@@ -18,6 +18,18 @@ use super::scroll_chain::ChainScroll;
 use super::{Icon, Scrollbar, ScrollbarState};
 use crate::theme::ThemePreset;
 
+mod bridge;
+
+/// Presentation mode of a `DiffCard`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiffStyle {
+    #[default]
+    Classic,
+    Split,
+    Bridge,
+}
+
 /// One rendered line of a diff: context, added, or deleted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DiffLineKind {
@@ -199,16 +211,22 @@ pub struct DiffCard {
     header_visible: bool,
     title_clickable: bool,
     side_by_side: bool,
+    diff_style: DiffStyle,
+    left_title: SharedString,
+    right_title: SharedString,
     fill_height: bool,
     theme: ThemePreset,
     rows: Option<Rc<Vec<Row>>>,
     row_offsets: Vec<f32>,
+    bridge: Option<Rc<bridge::BridgeLayout>>,
+    active_change: usize,
     runs: HashMap<usize, Vec<TextRun>>,
     scroll: ScrollHandle,
     horizontal_scroll: ScrollHandle,
     horizontal_bar: ScrollbarState,
     vertical_bar: ScrollbarState,
     viewport_width: Pixels,
+    viewport_height: Pixels,
     max_columns: usize,
     measured_width: Rc<std::cell::Cell<Pixels>>,
     rendered_rows: Range<usize>,
@@ -321,16 +339,22 @@ impl DiffCard {
             header_visible: true,
             title_clickable: false,
             side_by_side: false,
+            diff_style: DiffStyle::default(),
+            left_title: "修改前".into(),
+            right_title: "修改后".into(),
             fill_height: false,
             theme: ThemePreset::default(),
             rows: None,
             row_offsets: Vec::new(),
+            bridge: None,
+            active_change: 0,
             runs: HashMap::new(),
             scroll: ScrollHandle::new(),
             horizontal_scroll: ScrollHandle::new(),
             horizontal_bar: ScrollbarState::default(),
             vertical_bar: ScrollbarState::default(),
             viewport_width: px(0.),
+            viewport_height: px(0.),
             max_columns: 0,
             measured_width: Default::default(),
             rendered_rows: 0..0,
@@ -411,6 +435,7 @@ impl DiffCard {
     pub fn side_by_side(mut self, enabled: bool) -> Self {
         if self.side_by_side != enabled {
             self.rows = None;
+            self.bridge = None;
             self.selection = None;
         }
         self.side_by_side = enabled;
@@ -421,9 +446,58 @@ impl DiffCard {
         if self.side_by_side != enabled {
             self.side_by_side = enabled;
             self.rows = None;
+            self.bridge = None;
             self.selection = None;
             cx.notify();
         }
+    }
+
+    /// Select the overall diff presentation style (`Classic`, `Split`, or `Bridge`).
+    pub fn diff_style(mut self, style: DiffStyle) -> Self {
+        if self.diff_style != style {
+            self.diff_style = style;
+            self.rows = None;
+            self.bridge = None;
+            self.runs.clear();
+            self.selection = None;
+        }
+        self
+    }
+
+    pub fn set_diff_style(&mut self, style: DiffStyle, cx: &mut Context<Self>) {
+        if self.diff_style != style {
+            self.diff_style = style;
+            self.rows = None;
+            self.bridge = None;
+            self.runs.clear();
+            self.selection = None;
+            cx.notify();
+        }
+    }
+
+    pub fn diff_style_mode(&self) -> DiffStyle {
+        self.diff_style
+    }
+
+    pub fn left_title(mut self, title: impl Into<SharedString>) -> Self {
+        self.left_title = title.into();
+        self
+    }
+
+    pub fn right_title(mut self, title: impl Into<SharedString>) -> Self {
+        self.right_title = title.into();
+        self
+    }
+
+    pub fn set_titles(
+        &mut self,
+        left: impl Into<SharedString>,
+        right: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        self.left_title = left.into();
+        self.right_title = right.into();
+        cx.notify();
     }
 
     /// Use a host's bounded flex height; only the source rows scroll.
@@ -458,6 +532,7 @@ impl DiffCard {
         if self.hide_whitespace != enabled {
             self.hide_whitespace = enabled;
             self.rows = None;
+            self.bridge = None;
             self.selection = None;
             self.runs.clear();
             cx.notify();
@@ -486,6 +561,7 @@ impl DiffCard {
         self.lines = diff_lines(&old_text, &new_text);
         self.recompute_word_tints();
         self.expanded_hunks.clear();
+        self.active_change = 0;
         self.body_visible = true;
         cx.notify();
     }
@@ -494,6 +570,7 @@ impl DiffCard {
         self.lines = lines;
         self.recompute_word_tints();
         self.expanded_hunks.clear();
+        self.active_change = 0;
         cx.notify();
     }
 
@@ -506,6 +583,7 @@ impl DiffCard {
         self.expanded_hunks.clear();
         self.expanded_hunks = (0..self.hunk_count()).collect();
         self.rows = None;
+        self.bridge = None;
         self.selection = None;
         cx.notify();
     }
@@ -547,6 +625,7 @@ impl DiffCard {
             .max()
             .unwrap_or(0);
         self.rows = None;
+        self.bridge = None;
         self.runs.clear();
         self.whitespace_pairs.clear();
         self.totals = self.lines.iter().fold((0, 0), |(adds, dels), line| {
@@ -606,8 +685,9 @@ impl DiffCard {
     }
 
     fn visible_rows(&mut self) -> (Rc<Vec<Row>>, Range<usize>) {
+        let effective_side_by_side = self.diff_style == DiffStyle::Split || self.side_by_side;
         let rows = if self.rows.is_none() {
-            let rows = Rc::new(if self.side_by_side {
+            let rows = Rc::new(if effective_side_by_side {
                 split_rows(self.hunks(), &self.lines)
             } else {
                 self.hunks()
@@ -855,8 +935,35 @@ impl DiffCard {
         if selection.anchor == selection.head {
             return None;
         }
-        let rows = self.rows.as_ref()?;
         let (start, end) = selection.span();
+        if self.diff_style == DiffStyle::Bridge {
+            let bridge = self.bridge.as_ref()?;
+            let rows = if selection.old {
+                &bridge.left_rows
+            } else {
+                &bridge.right_rows
+            };
+            let mut text = String::new();
+            for (row_index, row) in (start.0..=end.0).zip(&rows[start.0..=end.0]) {
+                let index = match row {
+                    bridge::BridgeRow::Line { index, .. } => Some(*index),
+                    bridge::BridgeRow::Whitespace { old, new } => {
+                        Some(if selection.old { *old } else { *new })
+                    }
+                    bridge::BridgeRow::Fold { .. } => None,
+                };
+                if let Some(index) = index {
+                    let source = &self.lines[index].text;
+                    let range = selection.range(row_index, source.len())?;
+                    if row_index != start.0 {
+                        text.push('\n');
+                    }
+                    text.push_str(&source[range]);
+                }
+            }
+            return Some(text);
+        }
+        let rows = self.rows.as_ref()?;
         let mut text = String::new();
         for (row_index, row) in (start.0..=end.0).zip(&rows[start.0..=end.0]) {
             let index = match row {
@@ -1142,7 +1249,47 @@ impl Render for DiffCard {
             .when(self.fill_height, |root| root.flex_1().min_h_0());
 
         if self.body_visible {
-            if self.side_by_side {
+            let effective_side_by_side = self.diff_style == DiffStyle::Split || self.side_by_side;
+            let font = window
+                .text_system()
+                .resolve_font(&gpui::font(crate::code_font::family()));
+            let advance = window
+                .text_system()
+                .advance(font, px(13.), '0')
+                .map_or(px(8.), |advance| advance.width);
+            let text_extent = if self.diff_style == DiffStyle::Bridge {
+                ((self.viewport_width - px(bridge::BRIDGE_GUTTER_WIDTH)) / 2.
+                    - px(bridge::BRIDGE_NUMBER_WIDTH + 16.))
+                    .max(px(1.))
+            } else {
+                ((self.viewport_width - px(12.))
+                    / if effective_side_by_side { 2. } else { 1. }
+                    - px(if effective_side_by_side { 50. } else { 94. }))
+                .max(px(1.))
+            };
+            let maximum = if self.viewport_width > px(0.) {
+                ((advance * self.max_columns as f32).max(self.measured_width.get()) + px(16.)
+                    - text_extent)
+                    .max(px(0.))
+            } else {
+                px(0.)
+            };
+            self.horizontal_scroll.set_offset(gpui::point(
+                self.horizontal_scroll.offset().x.clamp(-maximum, px(0.)),
+                px(0.),
+            ));
+            if self.diff_style == DiffStyle::Bridge {
+                let bridge_body = self.render_bridge_body(
+                    window,
+                    cx,
+                    selection_focus,
+                    colors,
+                    diff_colors,
+                    maximum,
+                );
+                return root.child(bridge_body);
+            }
+            if effective_side_by_side {
                 root = root.child(
                     div()
                         .w_full()
@@ -1173,28 +1320,6 @@ impl Render for DiffCard {
                 }
                 root = root.child(headings);
             }
-            let font = window
-                .text_system()
-                .resolve_font(&gpui::font(crate::code_font::family()));
-            let advance = window
-                .text_system()
-                .advance(font, px(13.), '0')
-                .map_or(px(8.), |advance| advance.width);
-            let text_extent = ((self.viewport_width - px(12.))
-                / if self.side_by_side { 2. } else { 1. }
-                - px(if self.side_by_side { 50. } else { 94. }))
-            .max(px(1.));
-            let maximum = if self.viewport_width > px(0.) {
-                ((advance * self.max_columns as f32).max(self.measured_width.get()) + px(16.)
-                    - text_extent)
-                    .max(px(0.))
-            } else {
-                px(0.)
-            };
-            self.horizontal_scroll.set_offset(gpui::point(
-                self.horizontal_scroll.offset().x.clamp(-maximum, px(0.)),
-                px(0.),
-            ));
             let (rows, visible) = self.visible_rows();
             let hits = DiffTextHits::default();
             let down_hits = hits.clone();
@@ -1269,7 +1394,7 @@ impl Render for DiffCard {
                 .pr(px(12.))
                 .when(self.fill_height, |body| body.flex_1().min_h_0())
                 .when(!self.fill_height, |body| {
-                    body.max_h(px(if self.side_by_side {
+                    body.max_h(px(if effective_side_by_side {
                         (f32::from(window.viewport_size().height) - 220.).max(240.)
                     } else {
                         24. * LINE_HEIGHT
@@ -2418,5 +2543,150 @@ mod tests {
             // The pill click must not fold the diff body.
             assert!(card.body_visible);
         });
+    }
+
+    #[test]
+    fn bridge_layout_builds_compact_streams_and_syncs_scroll_monotonically() {
+        let mut old = String::new();
+        let mut new = String::new();
+        // Leading context + pure insertion of 8 lines
+        for i in 1..=6 {
+            old.push_str(&format!("let line_{i} = {i};\n"));
+            new.push_str(&format!("let line_{i} = {i};\n"));
+        }
+        for i in 1..=8 {
+            new.push_str(&format!("let added_{i} = {i};\n"));
+        }
+        // Long unchanged context that creates a fold
+        for i in 1..=20 {
+            old.push_str(&format!("let middle_{i} = {i};\n"));
+            new.push_str(&format!("let middle_{i} = {i};\n"));
+        }
+        // Replacement block + deletion block
+        old.push_str("let old_value = 1;\nlet deleted_extra = 2;\n");
+        new.push_str("let new_value = 99;\n");
+        for i in 1..=6 {
+            old.push_str(&format!("let tail_{i} = {i};\n"));
+            new.push_str(&format!("let tail_{i} = {i};\n"));
+        }
+
+        let lines = diff_lines(&old, &new);
+        let card = DiffCard::with_lines("rust".into(), lines);
+        let hunks = card.hunks();
+        let layout = bridge::BridgeLayout::build(&hunks, &card.lines, false);
+
+        // Pure insertion must not add blank spacer rows to the left stream.
+        let added_block = layout
+            .blocks
+            .iter()
+            .find(|b| b.kind == bridge::BridgeBlockKind::Added)
+            .expect("added block");
+        assert_eq!(added_block.left_y.start, added_block.left_y.end);
+        assert_eq!(
+            (added_block.right_y.end - added_block.right_y.start).round(),
+            (8. * LINE_HEIGHT).round()
+        );
+        // Modified block has 2 left lines and 1 right line.
+        let mod_block = layout
+            .blocks
+            .iter()
+            .find(|b| b.kind == bridge::BridgeBlockKind::Modified)
+            .expect("modified block");
+        assert_eq!(
+            (mod_block.left_y.end - mod_block.left_y.start).round(),
+            (2. * LINE_HEIGHT).round()
+        );
+        assert_eq!(
+            (mod_block.right_y.end - mod_block.right_y.start).round(),
+            LINE_HEIGHT.round()
+        );
+
+        let vh = 200.;
+        let max_m = (layout.master_total - vh).max(0.);
+        assert_eq!(layout.pane_scrolls(0., vh), (0., 0.));
+
+        let mut prev = (0f32, 0f32);
+        for step in 1..=10 {
+            let y = max_m * (step as f32 / 10.);
+            let current = layout.pane_scrolls(y, vh);
+            assert!(current.0 >= prev.0 - 0.01);
+            assert!(current.1 >= prev.1 - 0.01);
+            prev = current;
+        }
+        let left_max = (layout.left_offsets.last().copied().unwrap_or(0.) - vh).max(0.);
+        let right_max = (layout.right_offsets.last().copied().unwrap_or(0.) - vh).max(0.);
+        let end = layout.pane_scrolls(max_m, vh);
+        assert!((end.0 - left_max).abs() < 0.01);
+        assert!((end.1 - right_max).abs() < 0.01);
+    }
+
+    #[gpui::test]
+    fn bridge_diff_renders_curves_navigates_hunks_and_expands_folds(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let mut old = String::new();
+        let mut new = String::new();
+        for i in 1..=4 {
+            old.push_str(&format!("let head_{i} = {i};\n"));
+            new.push_str(&format!("let head_{i} = {i};\n"));
+        }
+        new.push_str("let first_change = true;\n");
+        for i in 1..=20 {
+            old.push_str(&format!("let mid_{i} = {i};\n"));
+            new.push_str(&format!("let mid_{i} = {i};\n"));
+        }
+        old.push_str("let old_second = 10;\n");
+        new.push_str("let new_second = 20;\n");
+        for i in 1..=4 {
+            old.push_str(&format!("let end_{i} = {i};\n"));
+            new.push_str(&format!("let end_{i} = {i};\n"));
+        }
+
+        let (card, window) = cx.add_window_view(|_, cx| {
+            DiffCard::new(cx, "rust", old, new)
+                .path("src/demo.rs")
+                .left_title("HEAD")
+                .right_title("工作区")
+                .diff_style(DiffStyle::Bridge)
+                .header_visible(false)
+        });
+        window.simulate_resize(gpui::size(px(1100.), px(720.)));
+        window.run_until_parked();
+
+        assert!(window.debug_bounds("diff-bridge-canvas").is_some());
+        assert!(window.debug_bounds("diff-bridge-hunk-counter").is_some());
+
+        let next = window
+            .debug_bounds("diff-bridge-next-change")
+            .expect("next change button");
+        window.simulate_click(next.center(), gpui::Modifiers::default());
+        window.run_until_parked();
+        card.read_with(window, |card, _| {
+            assert_eq!(card.active_change, 1);
+            assert!(card.scroll.offset().y <= px(0.));
+        });
+
+        let prev = window
+            .debug_bounds("diff-bridge-prev-change")
+            .expect("prev change button");
+        window.simulate_click(prev.center(), gpui::Modifiers::default());
+        window.run_until_parked();
+        card.read_with(window, |card, _| {
+            assert_eq!(card.active_change, 0);
+        });
+
+        let fold = window
+            .debug_bounds("diff-bridge-fold-left-0")
+            .expect("folded context bar");
+        let before_rows = card.read_with(window, |card, _| {
+            card.bridge.as_ref().unwrap().left_rows.len()
+        });
+        window.simulate_click(fold.center(), gpui::Modifiers::default());
+        window.run_until_parked();
+        card.read_with(window, |card, _| {
+            assert!(card.expanded_hunks.contains(&0));
+            assert!(card.bridge.as_ref().unwrap().left_rows.len() > before_rows);
+        });
+        assert!(window.debug_bounds("diff-bridge-fold-right-0").is_none());
     }
 }

@@ -274,6 +274,98 @@ pub fn commit_staged(root: &Path, message: &str) -> Result<(), String> {
     Ok(())
 }
 
+pub fn tree_git_statuses(
+    root: &Path,
+) -> Result<HashMap<String, gpui_glint::components::TreeGitStatus>, String> {
+    use gpui_glint::components::TreeGitStatus;
+
+    if crate::ssh_project::is_remote(root) {
+        return Ok(HashMap::new());
+    }
+    let Ok(top) = checked(root, &["rev-parse", "--show-toplevel"]) else {
+        return Ok(HashMap::new());
+    };
+    let Ok(top_str) = std::str::from_utf8(&top) else {
+        return Ok(HashMap::new());
+    };
+    let repo_top = PathBuf::from(top_str.trim_end_matches(['\r', '\n']))
+        .canonicalize()
+        .map_err(|e| e.to_string())?;
+    let canon_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let output = checked(
+        &repo_top,
+        &[
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=all",
+            "--ignored=matching",
+        ],
+    )?;
+
+    let mut statuses = HashMap::<String, TreeGitStatus>::new();
+    let merge = |map: &mut HashMap<String, TreeGitStatus>, path: &Path, status: TreeGitStatus| {
+        let key = path.to_string_lossy().into_owned();
+        map.entry(key)
+            .and_modify(|existing| {
+                if status.priority() > existing.priority() {
+                    *existing = status;
+                }
+            })
+            .or_insert(status);
+    };
+
+    let mut fields = output.split(|b| *b == 0);
+    while let Some(record) = fields.next() {
+        if record.len() < 4 || record[2] != b' ' {
+            continue;
+        }
+        let x = record[0];
+        let y = record[1];
+        if matches!(x, b'R' | b'C') || matches!(y, b'R' | b'C') {
+            let _ = fields.next();
+        }
+        let Ok(raw_rel) = std::str::from_utf8(&record[3..]) else {
+            continue;
+        };
+        let rel = raw_rel.trim_end_matches(['/', '\\']);
+        if rel.is_empty() {
+            continue;
+        }
+        let status = match (x, y) {
+            (b'!', b'!') => TreeGitStatus::Ignored,
+            (b'?', b'?') => TreeGitStatus::Untracked,
+            (b'U', _) | (_, b'U') | (b'A', b'A') | (b'D', b'D') => TreeGitStatus::Conflict,
+            _ if x == b'M' || y == b'M' => TreeGitStatus::Modified,
+            _ if matches!(x, b'R' | b'C') || matches!(y, b'R' | b'C') => TreeGitStatus::Renamed,
+            _ if x == b'A' || y == b'A' => TreeGitStatus::Added,
+            _ if x == b'D' || y == b'D' => TreeGitStatus::Deleted,
+            _ => TreeGitStatus::Modified,
+        };
+
+        let abs_canon = repo_top.join(rel);
+        let Ok(rel_to_view) = abs_canon.strip_prefix(&canon_root) else {
+            continue;
+        };
+        if rel_to_view.as_os_str().is_empty() {
+            continue;
+        }
+        let display_path = root.join(rel_to_view);
+        merge(&mut statuses, &display_path, status);
+        if status != TreeGitStatus::Ignored {
+            let mut parent = display_path.parent();
+            while let Some(dir) = parent {
+                if dir == root || !dir.starts_with(root) {
+                    break;
+                }
+                merge(&mut statuses, dir, status);
+                parent = dir.parent();
+            }
+        }
+    }
+    Ok(statuses)
+}
+
 pub fn inventory(root: &Path) -> Result<Inventory, String> {
     let top = checked(root, &["rev-parse", "--show-toplevel"])?;
     let root = PathBuf::from(
@@ -1646,6 +1738,64 @@ pub(crate) mod tests {
         assert_eq!(
             std::fs::read_to_string(root.join("other/c.txt")).unwrap(),
             "c-modified\n"
+        );
+    }
+
+    #[test]
+    fn tree_git_statuses_reports_files_ignored_dirs_and_ancestor_priority() {
+        use gpui_glint::components::TreeGitStatus;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        git_ok(root, &["init", "-b", "main"]);
+        git_ok(root, &["config", "user.name", "Test"]);
+        git_ok(root, &["config", "user.email", "test@example.com"]);
+        std::fs::create_dir_all(root.join("crates/app/src")).unwrap();
+        std::fs::create_dir_all(root.join("target/debug")).unwrap();
+        std::fs::write(root.join(".gitignore"), "/target/\n").unwrap();
+        std::fs::write(root.join("crates/app/src/main.rs"), "fn main() {}\n").unwrap();
+        std::fs::write(root.join("crates/app/src/clean.rs"), "fn clean() {}\n").unwrap();
+        git_ok(root, &["add", "."]);
+        git_ok(root, &["commit", "-m", "init"]);
+
+        // Ignored dir, untracked file, added file, and modified file in shared ancestors.
+        std::fs::write(root.join("target/debug/bin"), "bin").unwrap();
+        std::fs::write(root.join("crates/app/src/new_untracked.rs"), "fn u() {}\n").unwrap();
+        std::fs::write(root.join("crates/app/src/added.rs"), "fn a() {}\n").unwrap();
+        git_ok(root, &["add", "crates/app/src/added.rs"]);
+        std::fs::write(root.join("crates/app/src/main.rs"), "fn main() { 1; }\n").unwrap();
+
+        let statuses = tree_git_statuses(root).unwrap();
+        let key = |rel: &str| root.join(rel).to_string_lossy().into_owned();
+        assert_eq!(
+            statuses.get(&key("crates/app/src/main.rs")).copied(),
+            Some(TreeGitStatus::Modified)
+        );
+        assert_eq!(
+            statuses.get(&key("crates/app/src/added.rs")).copied(),
+            Some(TreeGitStatus::Added)
+        );
+        assert_eq!(
+            statuses.get(&key("crates/app/src/new_untracked.rs")).copied(),
+            Some(TreeGitStatus::Untracked)
+        );
+        assert_eq!(statuses.get(&key("crates/app/src/clean.rs")).copied(), None);
+        assert_eq!(
+            statuses.get(&key("target")).copied(),
+            Some(TreeGitStatus::Ignored)
+        );
+        // Modified (5) beats Added (3) and Untracked (2) on ancestor directories.
+        assert_eq!(
+            statuses.get(&key("crates/app/src")).copied(),
+            Some(TreeGitStatus::Modified)
+        );
+        assert_eq!(
+            statuses.get(&key("crates/app")).copied(),
+            Some(TreeGitStatus::Modified)
+        );
+        assert_eq!(
+            statuses.get(&key("crates")).copied(),
+            Some(TreeGitStatus::Modified)
         );
     }
 }

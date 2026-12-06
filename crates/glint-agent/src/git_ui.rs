@@ -25,7 +25,7 @@ pub struct State {
     graph_revision: u64,
     history_limit: usize,
     target: String,
-    diff: Option<CommitDiff>,
+    pub(super) diff: Option<CommitDiff>,
     diff_revision: u64,
     _subscription: Subscription,
 }
@@ -84,15 +84,32 @@ impl CommitDiff {
         &mut self,
         result: Result<Vec<gpui_glint::components::DiffLine>, String>,
         theme: ThemePreset,
+        diff_style: gpui_glint::components::DiffStyle,
         fill_height: bool,
         cx: &mut App,
     ) {
         match result {
             Ok(lines) => {
                 let language = crate::edits::language(std::path::Path::new(&self.path));
+                let left_title = self.base.clone().unwrap_or_else(|| {
+                    let short: String = self.commit.chars().take(8).collect();
+                    if short == "工作区" || short == "已暂存" {
+                        "HEAD".into()
+                    } else {
+                        format!("{short}^")
+                    }
+                });
+                let right_title = if self.base.is_some() {
+                    "工作区".to_owned()
+                } else {
+                    self.commit.chars().take(8).collect()
+                };
                 self.card = Some(cx.new(|cx| {
                     DiffCard::from_lines(cx, language, lines)
                         .path(self.path.clone())
+                        .left_title(left_title)
+                        .right_title(right_title)
+                        .diff_style(diff_style)
                         .header_visible(false)
                         .fill_height(fill_height)
                         .theme(theme)
@@ -1143,7 +1160,7 @@ impl AgentWorkspace {
                 let Some(diff) = &mut this.git_ui.diff else {
                     return;
                 };
-                diff.set_result(result, this.theme, false, cx);
+                diff.set_result(result, this.theme, this.history.diff_style, false, cx);
                 cx.notify();
             });
         })

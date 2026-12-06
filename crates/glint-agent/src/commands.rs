@@ -124,6 +124,29 @@ impl AgentWorkspace {
             return;
         };
         self.commands.search.job = None;
+        if command.as_ref() == "project-search-in-sidebar" {
+            let root = if self.page == crate::Page::Projects {
+                self.browser_repositories
+                    .selected_root()
+                    .or_else(|| self.browser_project.clone())
+            } else {
+                self.history.active().project.clone()
+            };
+            if let Some(root) = root {
+                if self.page != crate::Page::Projects {
+                    self.browser_project = Some(root.clone());
+                }
+                self.navigate(crate::Page::Projects, window, cx);
+                let query = self.commands.palette.read(cx).query(cx).to_owned();
+                let matches = (self.commands.search.last_text_query == query)
+                    .then(|| self.commands.search.last_text_matches.clone());
+                self.project_files.update(cx, |files, cx| {
+                    files.set_root(root, cx);
+                    files.sync_search_results(query, matches, None, true, cx);
+                });
+            }
+            return;
+        }
         if let Some(index) = command
             .strip_prefix("project-result:")
             .and_then(|index| index.parse::<usize>().ok())
@@ -134,9 +157,12 @@ impl AgentWorkspace {
                 }
                 self.navigate(crate::Page::Projects, window, cx);
                 let search_query = self.commands.palette.read(cx).query(cx).to_owned();
+                let cached_matches = (self.commands.search.last_text_query == search_query)
+                    .then(|| self.commands.search.last_text_matches.clone());
                 self.project_files.update(cx, |files, cx| {
                     files.set_root(root.clone(), cx);
-                    let path = if ssh_project::is_remote(&root) {
+                    let rel_path = path.clone();
+                    let abs_path = if ssh_project::is_remote(&root) {
                         ssh_project::Remote::from_path(&root)
                             .map(|remote| {
                                 PathBuf::from(remote.directory)
@@ -148,10 +174,17 @@ impl AgentWorkspace {
                     } else {
                         root.join(path).to_string_lossy().into_owned()
                     };
-                    if line.is_some() {
-                        files.open_search_result(path, line, search_query, cx);
+                    if let Some(line_num) = line {
+                        files.sync_search_results(
+                            search_query.clone(),
+                            cached_matches,
+                            Some((rel_path, line_num)),
+                            true,
+                            cx,
+                        );
+                        files.open_search_result(abs_path, line, search_query, cx);
                     } else {
-                        files.open_at(path, line, cx);
+                        files.open_at(abs_path, line, cx);
                     }
                 });
             }

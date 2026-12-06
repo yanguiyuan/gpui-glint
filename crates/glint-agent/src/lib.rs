@@ -61,6 +61,7 @@ mod project_context;
 mod project_files;
 mod project_grouping;
 mod project_search;
+mod project_search_panel;
 mod project_ui;
 mod projects_page;
 mod provider;
@@ -294,6 +295,20 @@ impl PinnedEnd {
 }
 
 impl AgentWorkspace {
+    pub(crate) fn apply_diff_style(&mut self, cx: &mut Context<Self>) {
+        let style = self.history.diff_style;
+        self.project_files
+            .update(cx, |files, cx| files.set_diff_style(style, cx));
+        if let Some(card) = self.git_ui.diff.as_ref().and_then(|d| d.card.as_ref()) {
+            card.update(cx, |card, cx| card.set_diff_style(style, cx));
+        }
+        let views: Vec<_> = self.edits_ui.file_views.borrow().values().cloned().collect();
+        for view in views {
+            view.update(cx, |view, cx| view.set_diff_style(style, cx));
+        }
+        cx.notify();
+    }
+
     fn new(cx: &mut Context<Self>) -> Self {
         Self::with_path(history_path(), cx)
     }
@@ -759,9 +774,11 @@ impl AgentWorkspace {
             file_preview: file_preview::State::new(cx),
             project_files: {
                 let owner = cx.entity().downgrade();
+                let diff_style = history.diff_style;
                 cx.new(|cx| {
                     let mut files = project_files::ProjectFiles::new(cx);
                     files.set_owner(owner, cx);
+                    files.set_diff_style(diff_style, cx);
                     files
                 })
             },
@@ -2046,16 +2063,59 @@ impl AgentWorkspace {
         cx.notify();
     }
 
+    fn command_palette_trigger(
+        &self,
+        id: &'static str,
+        selector: &'static str,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let p = self.theme.palette();
+        div()
+            .id(id)
+            .debug_selector(move || selector.into())
+            .w(px(232.))
+            .h(px(28.))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_3()
+            .rounded(px(8.))
+            .border_1()
+            .border_color(rgb(p.border))
+            .bg(rgb(if self.theme.is_dark() {
+                p.panel
+            } else {
+                p.surface
+            }))
+            .text_color(rgb(p.text_muted))
+            .text_size(px(11.5))
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(p.surface_subtle)))
+            .child(Icon::Search.render(14.))
+            .child(div().flex_1().child("命令面板"))
+            .child(if cfg!(target_os = "macos") {
+                "⌘ K"
+            } else {
+                "Ctrl K"
+            })
+            .on_click(cx.listener(|this, _, window, cx| this.open_commands(window, cx)))
+    }
+
     fn topbar(&self, cx: &mut Context<Self>) -> gpui::Div {
         if self.page == crate::Page::Projects {
             return self.projects_topbar(cx);
         }
         let p = self.theme.palette();
+        let show_project_tools = self.page != crate::Page::Calendar
+            && self.page != crate::Page::Vault
+            && self.page != crate::Page::Partners
+            && self.page != crate::Page::Channels;
         div()
             .size_full()
             .flex()
             .items_center()
-            .gap_3()
+            .gap_2()
             .pl(px(if self.host_shell.is_some() {
                 0.
             } else if cfg!(target_os = "macos") {
@@ -2070,6 +2130,7 @@ impl AgentWorkspace {
                 |bar| {
                     bar.child(
                         IconButton::new(Icon::ArrowLeft, "返回会话")
+                            .plain()
                             .theme(self.theme)
                             .render()
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -2084,6 +2145,7 @@ impl AgentWorkspace {
             )
             .child(
                 IconButton::new(Icon::Sidebar, "展开或收起侧栏")
+                    .plain()
                     .theme(self.theme)
                     .render()
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -2101,7 +2163,12 @@ impl AgentWorkspace {
             )
             .when(self.page == crate::Page::Chat, |bar| {
                 bar.child(self.project_selector_at(project_ui::WorkspacePicker::ChatProject, cx))
-                    .child(Icon::ChevronRight.render(12.).text_color(rgb(p.text_muted)))
+                    .child(
+                        div()
+                            .text_color(rgb(p.text_muted))
+                            .opacity(0.45)
+                            .child("/"),
+                    )
                     .child(self.session_selector(cx))
             })
             .when(self.page != crate::Page::Chat, |bar| {
@@ -2129,69 +2196,39 @@ impl AgentWorkspace {
                 |bar| bar.child(self.partner_switcher(cx)),
             )
             .child(window_drag_region())
-            .when(
-                self.page != crate::Page::Calendar
-                    && self.page != crate::Page::Vault
-                    && self.page != crate::Page::Partners
-                    && self.page != crate::Page::Channels,
-                |bar| {
-                    bar.child(
-                        div()
-                            .id("topbar-search")
-                            .debug_selector(|| "agent-topbar-search".into())
-                            .w(px(240.))
-                            .h(px(30.))
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .gap_3()
-                            .px_3()
-                            .rounded(px(8.))
-                            .border_1()
-                            .border_color(rgb(p.border))
-                            .bg(rgb(p.panel))
-                            .text_color(rgb(p.text_muted))
-                            .text_size(px(11.))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(rgb(p.surface)))
-                            .child(Icon::Search.render(15.))
-                            .child(div().flex_1().child("命令面板"))
-                            .child(if cfg!(target_os = "macos") {
-                                "⌘ K"
-                            } else {
-                                "Ctrl K"
-                            })
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.open_commands(window, cx)),
-                            ),
-                    )
-                },
-            )
+            .when(show_project_tools, |bar| {
+                bar.child(self.command_palette_trigger("topbar-search", "agent-topbar-search", cx))
+            })
             .when(!self.host_background_tasks, |bar| {
                 bar.child(self.background_tasks_menu(cx))
             })
     }
 
     fn rail(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let p = self.theme.palette();
+        let terminal_open = self.project_terminal_open();
+        let terminal_running = self.project_terminal_running(cx);
         div()
             .size_full()
             .flex()
             .flex_col()
             .items_center()
-            .gap_3()
-            .py_3()
+            .gap(px(4.))
+            .py_2()
             .child(
                 IconButton::new(Icon::Plus, "新建会话")
+                    .plain()
                     .theme(self.theme)
                     .render()
                     .on_click(cx.listener(|this, _, window, cx| this.new_session(window, cx))),
             )
             .child(
                 IconButton::new(Icon::Clock, "会话记录")
+                    .plain()
                     .theme(self.theme)
                     .render()
                     .when(self.show_sessions, |s| {
-                        s.bg(rgb(self.theme.palette().accent_tint))
+                        s.bg(rgb(p.accent_tint)).text_color(rgb(p.accent))
                     })
                     .on_click(cx.listener(|this, _, _, cx| {
                         if this.page == crate::Page::Vault {
@@ -2203,12 +2240,14 @@ impl AgentWorkspace {
             )
             .child(
                 IconButton::new(Icon::Search, "搜索会话")
+                    .plain()
                     .theme(self.theme)
                     .render()
                     .on_click(cx.listener(|this, _, window, cx| this.open_commands(window, cx))),
             )
             .child(
                 IconButton::new(Icon::User, "伙伴")
+                    .plain()
                     .theme(self.theme)
                     .render()
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -2217,16 +2256,18 @@ impl AgentWorkspace {
             )
             .child(
                 IconButton::new(Icon::Radio, "频道")
+                    .plain()
                     .theme(self.theme)
                     .render()
                     .on_click(cx.listener(|this, _, _, cx| this.open_channels(cx))),
             )
             .child(
                 IconButton::new(Icon::Calendar, "日程与定时任务")
+                    .plain()
                     .theme(self.theme)
                     .render()
                     .when(self.page == crate::Page::Calendar, |button| {
-                        button.bg(rgb(self.theme.palette().accent_tint))
+                        button.bg(rgb(p.accent_tint)).text_color(rgb(p.accent))
                     })
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.page = crate::Page::Calendar;
@@ -2236,10 +2277,11 @@ impl AgentWorkspace {
             )
             .child(
                 IconButton::new(Icon::Key, "密码箱")
+                    .plain()
                     .theme(self.theme)
                     .render()
                     .when(self.page == crate::Page::Vault, |button| {
-                        button.bg(rgb(self.theme.palette().accent_tint))
+                        button.bg(rgb(p.accent_tint)).text_color(rgb(p.accent))
                     })
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.page = crate::Page::Vault;
@@ -2248,16 +2290,41 @@ impl AgentWorkspace {
             )
             .child(div().flex_1())
             .child(
+                IconButton::new(Icon::Shell, "项目终端")
+                    .plain()
+                    .theme(self.theme)
+                    .render()
+                    .when(terminal_open, |s| {
+                        s.bg(rgb(p.surface_subtle)).text_color(rgb(p.accent))
+                    })
+                    .when(terminal_running, |s| {
+                        s.relative().child(
+                            div()
+                                .absolute()
+                                .top(px(5.))
+                                .right(px(5.))
+                                .size(px(5.))
+                                .rounded_full()
+                                .bg(rgb(0x22c55e)),
+                        )
+                    })
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.toggle_project_terminal(window, cx)),
+                    ),
+            )
+            .child(
                 IconButton::new(Icon::Settings, "设置 Provider")
+                    .plain()
                     .theme(self.theme)
                     .render()
                     .when(self.page == crate::Page::Settings, |s| {
-                        s.bg(rgb(self.theme.palette().accent_tint))
+                        s.bg(rgb(p.accent_tint)).text_color(rgb(p.accent))
                     })
                     .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx))),
             )
             .child(
                 IconButton::new(Icon::HalfCircle, "切换明暗主题")
+                    .plain()
                     .theme(self.theme)
                     .render()
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -2314,9 +2381,13 @@ impl AgentWorkspace {
             .child(
                 div()
                     .h(px(44.))
+                    .flex_shrink_0()
                     .px_3()
+                    .border_b_1()
+                    .border_color(rgb(p.border))
                     .flex()
                     .items_center()
+                    .gap_1()
                     .child(
                         div()
                             .flex_1()
@@ -2324,52 +2395,60 @@ impl AgentWorkspace {
                             .child("会话"),
                     )
                     .child(
-                        IconButton::new(Icon::Folder, "打开项目")
-                            .theme(self.theme)
-                            .render()
-                            .on_click(cx.listener(|this, _, _, cx| this.open_project(cx))),
-                    )
-                    .child(
-                        IconButton::new(Icon::Globe, "打开 SSH 项目")
-                            .theme(self.theme)
-                            .render()
-                            .debug_selector(|| "open-ssh-project".into())
-                            .on_click(
-                                cx.listener(|this, _, window, cx| {
-                                    this.open_ssh_project(window, cx)
-                                }),
-                            ),
-                    )
-                    .child({
-                        let all_collapsed = self.group_list.read(cx).all_collapsed();
-                        let (icon, label) = if all_collapsed {
-                            (Icon::ChevronDown, "展开全部分组")
-                        } else {
-                            (Icon::ChevronUp, "收缩全部分组")
-                        };
-                        IconButton::new(icon, label)
-                            .theme(self.theme)
-                            .render()
-                            .debug_selector(|| "toggle-all-session-groups".into())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if all_collapsed {
-                                    this.expand_all_session_groups(cx);
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                IconButton::new(Icon::Folder, "打开项目")
+                                    .plain()
+                                    .theme(self.theme)
+                                    .render()
+                                    .on_click(cx.listener(|this, _, _, cx| this.open_project(cx))),
+                            )
+                            .child(
+                                IconButton::new(Icon::Globe, "打开 SSH 项目")
+                                    .plain()
+                                    .theme(self.theme)
+                                    .render()
+                                    .debug_selector(|| "open-ssh-project".into())
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_ssh_project(window, cx)
+                                    })),
+                            )
+                            .child({
+                                let all_collapsed = self.group_list.read(cx).all_collapsed();
+                                let (icon, label) = if all_collapsed {
+                                    (Icon::ChevronDown, "展开全部分组")
                                 } else {
-                                    this.collapse_all_session_groups(cx);
-                                }
-                            }))
-                    })
-                    .child(
-                        IconButton::new(Icon::Plus, "新建会话")
-                            .theme(self.theme)
-                            .render()
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.new_session(window, cx)),
+                                    (Icon::ChevronUp, "收缩全部分组")
+                                };
+                                IconButton::new(icon, label)
+                                    .plain()
+                                    .theme(self.theme)
+                                    .render()
+                                    .debug_selector(|| "toggle-all-session-groups".into())
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if all_collapsed {
+                                            this.expand_all_session_groups(cx);
+                                        } else {
+                                            this.collapse_all_session_groups(cx);
+                                        }
+                                    }))
+                            })
+                            .child(
+                                IconButton::new(Icon::Plus, "新建会话")
+                                    .plain()
+                                    .theme(self.theme)
+                                    .render()
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.new_session(window, cx)
+                                    })),
                             ),
                     ),
             )
             .child(
-                div().px_3().pb_3().child(
+                div().px_3().pt_2().pb_2().child(
                     SearchInput::new("搜索会话…")
                         .control(self.search.clone())
                         .theme(self.theme)
@@ -2378,13 +2457,15 @@ impl AgentWorkspace {
                 ),
             )
             .child(
-                div().px_3().pb_3().child(
+                div().px_3().pb_2().child(
                     SegmentedControl::new([
                         SegmentOption::new("按项目"),
                         SegmentOption::new("按伙伴"),
                         SegmentOption::new("按日期"),
                     ])
                     .id("session-grouping")
+                    .compact()
+                    .full_width()
                     .selected(if self.history.group_by_partner {
                         1
                     } else if self.history.group_by_project {
@@ -2401,21 +2482,31 @@ impl AgentWorkspace {
                             cx.notify();
                         });
                     })
-                    .render()
-                    .w_full(),
+                    .render(),
                 ),
             )
             .child(
                 div()
-                    .id("session-groups")
+                    .relative()
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .child(self.group_list.clone()),
+                    .child(
+                        div()
+                            .id("session-groups")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .child(self.group_list.clone()),
+                    )
+                    .child(
+                        gpui_glint::components::ScrollFade::new(p.panel)
+                            .height(16.)
+                            .render(),
+                    ),
             )
             .child(
                 div()
-                    .p_3()
+                    .px_3()
+                    .py_2()
                     .border_t_1()
                     .border_color(rgb(p.border))
                     .text_size(px(10.))
@@ -2610,8 +2701,10 @@ impl AgentWorkspace {
         let conversation = if self.trajectory.open {
             self.trajectory_page(cx)
         } else {
+            let viewport = self.scroll.bounds();
             let outline_entries = self.outline_entries();
-            let show_outline = outline_entries.len() >= 2;
+            let show_outline = outline_entries.len() >= 2
+                && (viewport.size.width == px(0.) || viewport.size.width >= px(680.));
             self.outline.update(cx, |outline, cx| {
                 outline.set(
                     session.id,
@@ -2635,7 +2728,6 @@ impl AgentWorkspace {
                 })
                 .map(|summary| summary.through);
             let layout_context = (session.id, self.theme, session.messages.len());
-            let viewport = self.scroll.bounds();
             let offset = self.scroll.offset();
             let resizing_sidebar = self.right_sidebar_resize.is_some();
             let same_session_theme = self
@@ -3340,6 +3432,10 @@ impl AgentWorkspace {
                     self.starter_suggestions(cx),
                 ));
         }
+        let right_sidebar_open = self.file_preview.open
+            || self.edits_ui.open
+            || self.git_ui.open
+            || (self.terminal_ui.open && !self.terminal_ui.bottom);
         div()
             .size_full()
             .flex()
@@ -3349,28 +3445,20 @@ impl AgentWorkspace {
             })
             .child(
                 div()
-                    .h(px(52.))
+                    .h(px(44.))
                     .flex_shrink_0()
-                    .px_5()
+                    .px_4()
                     .border_b_1()
                     .border_color(rgb(p.border))
                     .flex()
                     .items_center()
-                    .gap_3()
-                    .child(Icon::Text.render(16.).text_color(rgb(p.text_muted)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_ellipsis()
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(session.title.clone()),
-                    )
+                    .gap_2()
                     .child(self.session_view_tabs(cx))
+                    .child(div().flex_1().min_w_0())
                     .when_some(session.compaction.as_ref(), |row, summary| {
                         row.child(
                             div()
-                                .text_size(px(12.))
+                                .text_size(px(11.5))
                                 .text_color(rgb(p.text_muted))
                                 .child(format!("已压缩前 {} 条", summary.through)),
                         )
@@ -3380,7 +3468,7 @@ impl AgentWorkspace {
                     .child(
                         div()
                             .pr_1()
-                            .text_size(px(12.))
+                            .text_size(px(11.5))
                             .text_color(rgb(p.text_muted))
                             .child(format!("{} 条消息", session.messages.len())),
                     ),
@@ -3410,32 +3498,21 @@ impl AgentWorkspace {
                         .debug_selector(|| "agent-composer-panel".into())
                         .flex_shrink_0()
                         .w_full()
-                        .px(px(40.))
+                        .px(px(if right_sidebar_open { 16. } else { 32. }))
                         .pb_3()
                         .flex()
                         .flex_col()
                         .items_center()
                         .gap_2()
                         .child(composer)
-                        .child(
-                            div()
-                                .text_size(px(10.))
-                                .text_color(rgb(p.text_muted))
-                                .child(if active_provider.enabled {
-                                    let image_hint =
-                                        if active_provider.kind == provider::Kind::ChatGpt {
-                                            "仅文本对话"
-                                        } else {
-                                            "支持图片输入"
-                                        };
-                                    format!(
-                                        "{} · {} · {image_hint}",
-                                        active_provider.name, active_provider.model
-                                    )
-                                } else {
-                                    "请先在设置中连接 Provider".into()
-                                }),
-                        ),
+                        .when(!active_provider.enabled, |panel| {
+                            panel.child(
+                                div()
+                                    .text_size(px(10.))
+                                    .text_color(rgb(p.text_muted))
+                                    .child("请先在设置中连接 Provider"),
+                            )
+                        }),
                 )
             })
     }
@@ -3785,6 +3862,14 @@ fn new_session_layout(
         )
 }
 
+fn short_model_name(model: &str) -> &str {
+    model
+        .rsplit('/')
+        .next()
+        .filter(|part| !part.is_empty())
+        .unwrap_or(model)
+}
+
 fn model_chip(
     catalog: &provider_catalog::ProviderCatalog,
     external_agents: &external_agent::ExternalAgentCatalog,
@@ -3808,10 +3893,11 @@ fn model_chip(
             } else {
                 &model
             };
-            chip = chip.grouped_option(
+            chip = chip.grouped_option_with_chip_label(
                 profile.name.clone(),
                 format!("{}:{model}", profile.id),
                 display_model,
+                short_model_name(display_model),
             );
         }
     }
@@ -3896,14 +3982,14 @@ fn truncate_chars(text: &str, limit: usize) -> String {
 fn thinking_chip() -> ComposerChip {
     ComposerChip::new("thinking")
         .icon(Icon::Pulse)
-        .label("思考 · 默认")
+        .label("默认")
         .chevron()
-        .option("default", "思考 · 默认")
-        .option("off", "思考 · 关闭")
-        .option("low", "思考 · 低")
-        .option("medium", "思考 · 中")
-        .option("high", "思考 · 高")
-        .option("max", "思考 · 最大")
+        .option_with_chip_label("default", "思考 · 默认", "默认")
+        .option_with_chip_label("off", "思考 · 关闭", "关闭")
+        .option_with_chip_label("low", "思考 · 低", "低")
+        .option_with_chip_label("medium", "思考 · 中", "中")
+        .option_with_chip_label("high", "思考 · 高", "高")
+        .option_with_chip_label("max", "思考 · 最大", "最大")
         .default_selected("default")
 }
 

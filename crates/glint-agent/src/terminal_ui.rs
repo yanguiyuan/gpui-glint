@@ -2673,6 +2673,20 @@ impl AgentWorkspace {
         }
     }
 
+    pub fn project_terminal_running(&self, cx: &App) -> bool {
+        self.terminal_ui
+            .terminals
+            .values()
+            .chain(
+                self.terminal_ui
+                    .extra
+                    .values()
+                    .flatten()
+                    .map(|(_, terminal)| terminal),
+            )
+            .any(|terminal| terminal.read(cx).busy())
+    }
+
     pub(super) fn sync_terminal_theme(&self, cx: &mut Context<Self>) {
         for terminal in self.terminal_ui.terminals.values().chain(
             self.terminal_ui
@@ -2920,19 +2934,26 @@ impl AgentWorkspace {
         let add_root = root.clone();
         let mut tab_bar =
             gpui_glint::components::ClosableTabs::new(tabs.iter().map(|(label, view)| {
-                gpui_glint::components::ClosableTab::new(
-                    view.entity_id().as_u64(),
-                    if terminal.as_ref() == Some(view) {
-                        format!("{label} · {}", view.read(cx).status())
-                    } else {
-                        label.clone()
-                    },
-                )
-                .icon(if view.read(cx).completed_successfully() {
-                    Icon::CheckCircle
+                let view_state = view.read(cx);
+                let running = view_state.busy() && !view_state.stop_requested;
+                let tab_label = if running {
+                    label.clone()
+                } else if terminal.as_ref() == Some(view) {
+                    format!("{label} · {}", view_state.status())
                 } else {
-                    Icon::Shell
-                })
+                    label.clone()
+                };
+                let tab = gpui_glint::components::ClosableTab::new(
+                    view.entity_id().as_u64(),
+                    tab_label,
+                );
+                if running {
+                    tab.status_dot(0x22c55e)
+                } else if view_state.completed_successfully() {
+                    tab.icon(Icon::CheckCircle)
+                } else {
+                    tab.icon(Icon::Shell)
+                }
             }))
             .selected(terminal.as_ref().map(|view| view.entity_id().as_u64()))
             .pills(true)
@@ -3067,7 +3088,7 @@ pub(super) fn terminal_panel(
         .flex_col()
         .bg(rgb(p.panel))
         .border_color(rgb(p.border))
-        .when(bottom, |view| view.w_full().h(px(280.)).border_t_1())
+        .when(bottom, |view| view.w_full().h(px(240.)).border_t_1())
         .when(!bottom, |view| view.w(px(width)).h_full().border_l_1())
         .child(tabs)
 }

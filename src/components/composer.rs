@@ -117,6 +117,22 @@ impl ComposerChip {
         self
     }
 
+    /// Adds a selectable option with a compact label for the toolbar chip.
+    pub fn option_with_chip_label(
+        mut self,
+        value: impl Into<SharedString>,
+        label: impl Into<SharedString>,
+        chip_label: impl Into<SharedString>,
+    ) -> Self {
+        self.options.push(ComposerOption {
+            value: value.into(),
+            label: label.into(),
+            group: None,
+            chip_label: Some(chip_label.into()),
+        });
+        self
+    }
+
     /// Adds a selectable option belonging to a named group (e.g. a provider).
     pub fn grouped_option(
         mut self,
@@ -1433,19 +1449,24 @@ impl Render for Composer {
                 .cloned()
                 .or_else(|| chip.default_selected.clone())
                 .or_else(|| chip.options.first().map(|option| option.value.clone()));
-            let selected_label = selection.as_ref().and_then(|value| {
-                chip.options
-                    .iter()
-                    .find(|option| &option.value == value)
-                    .map(|option| {
-                        if let Some(chip_label) = &option.chip_label {
-                            chip_label.clone()
-                        } else if let Some(group) = &option.group {
-                            format!("{group} · {}", option.label).into()
-                        } else {
-                            option.label.clone()
-                        }
-                    })
+            let selected_option = selection.as_ref().and_then(|value| {
+                chip.options.iter().find(|option| &option.value == value)
+            });
+            let full_label: Option<SharedString> = selected_option.map(|option| {
+                if let Some(group) = &option.group {
+                    format!("{group} · {}", option.label).into()
+                } else {
+                    option.label.clone()
+                }
+            });
+            let selected_label = selected_option.map(|option| {
+                if let Some(chip_label) = &option.chip_label {
+                    chip_label.clone()
+                } else if let Some(group) = &option.group {
+                    format!("{group} · {}", option.label).into()
+                } else {
+                    option.label.clone()
+                }
             });
             let is_menu_open = self.open_chip.as_ref() == Some(&chip.id);
             let tint = chip.tint.map(|t| theme.color(t));
@@ -1522,8 +1543,8 @@ impl Render for Composer {
                 chip_element = chip_element.child(icon.render(14.).flex_shrink_0());
             }
             let chip_label = selected_label.or_else(|| chip.label.clone());
-            if let Some(label) = chip_label {
-                chip_element = chip_element.child(div().min_w_0().text_ellipsis().child(label));
+            if let Some(label) = &chip_label {
+                chip_element = chip_element.child(div().min_w_0().text_ellipsis().child(label.clone()));
             }
             if chip.chevron {
                 chip_element = chip_element.child(Icon::disclosure(
@@ -1534,8 +1555,17 @@ impl Render for Composer {
             }
             if is_menu_open {
                 chip_element = chip_element.child(self.chip_menu(chip, selection, window, cx));
+                chip_element.into_any_element()
+            } else if let Some(full) = full_label.filter(|full| Some(full) != chip_label.as_ref()) {
+                super::Tooltip::new(chip_element, full)
+                    .theme(theme)
+                    .render(cx)
+                    .min_w_0()
+                    .flex_shrink_1()
+                    .into_any_element()
+            } else {
+                chip_element.into_any_element()
             }
-            chip_element
         };
 
         let stopping = self.busy && self.stop_on_busy && (!self.managed_queue || !sendable);
@@ -1714,10 +1744,10 @@ impl Render for Composer {
             .when(dark && !crate::desktop::reduce_transparency(cx), |card| card.backdrop_blur(px(48.)))
             .shadow(vec![BoxShadow {
                 inset: false,
-                color: gpui::rgb_to_hsla(rgba(0x0000002e)),
-                offset: point(px(0.), px(6.)),
-                blur_radius: px(20.),
-                spread_radius: px(-6.),
+                color: gpui::rgb_to_hsla(rgba(if dark { 0x0000002e } else { 0x00000014 })),
+                offset: point(px(0.), px(if dark { 6. } else { 3. })),
+                blur_radius: px(if dark { 20. } else { 14. }),
+                spread_radius: px(if dark { -6. } else { -4. }),
             }]);
         let mut todo_panel = None;
         if self.context_open {

@@ -88,6 +88,20 @@ impl AgentWorkspace {
         self.new_session(window, cx);
     }
 
+    pub fn toggle_project_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.terminal_ui.open {
+            self.terminal_ui.open = false;
+            window.focus(&self.focus, cx);
+            cx.notify();
+        } else {
+            self.open_project_terminal(window, cx);
+        }
+    }
+
+    pub fn project_terminal_open(&self) -> bool {
+        self.terminal_ui.open
+    }
+
     pub fn set_host_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
         self.theme = theme;
         self.set_git_theme(theme, cx);

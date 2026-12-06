@@ -426,6 +426,8 @@ impl Render for GroupList {
         let mut root = div()
             .id("glass-group-list")
             .when_some(self.width, |list, width| list.w(px(width)))
+            .px_2()
+            .pb_4()
             .flex()
             .flex_col()
             .gap(px(10.))
@@ -850,7 +852,8 @@ impl Render for GroupList {
                     row = row.child(
                         div()
                             .flex_shrink_0()
-                            .text_size(px(12.))
+                            .pr_1()
+                            .text_size(px(11.))
                             .text_color(rgb(p.text_muted))
                             .child(meta.clone()),
                     );

@@ -18,7 +18,7 @@ mod dialog;
 mod file_preview;
 mod git_graph;
 pub use change_navigation::{ChangeNavigation, ChangeNavigationEvent, ChangeRow, ChangeStatus};
-pub use file_preview::{FilePreview, FilePreviewEntry, FilePreviewEvent};
+pub use file_preview::{FilePreview, FilePreviewEntry, FilePreviewEvent, TreeGitStatus};
 pub use git_graph::{
     GitBranchFiles, GitCommit, GitCommitDetails, GitCommitFile, GitComparison, GitGraph,
     GitGraphData, GitGraphEvent,
@@ -162,7 +162,8 @@ pub use collapse_panel::{CollapsePanel, CollapsePanelContent, CollapsePanelEvent
 
 mod diff_card;
 pub use diff_card::{
-    DiffCard, DiffCardEvent, DiffColors, DiffLine, DiffLineKind, PreparedDiff, diff_lines,
+    DiffCard, DiffCardEvent, DiffColors, DiffLine, DiffLineKind, DiffStyle, PreparedDiff,
+    diff_lines,
 };
 
 mod scroll_chain;

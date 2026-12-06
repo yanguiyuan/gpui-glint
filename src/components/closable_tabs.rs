@@ -23,6 +23,8 @@ pub struct ClosableTab {
     pub id: u64,
     pub label: SharedString,
     pub icon: Option<Icon>,
+    pub status_dot: Option<u32>,
+    pub badge: Option<SharedString>,
     pub modified: bool,
 }
 
@@ -32,6 +34,8 @@ impl ClosableTab {
             id,
             label: label.into(),
             icon: None,
+            status_dot: None,
+            badge: None,
             modified: false,
         }
     }
@@ -46,6 +50,16 @@ impl ClosableTab {
         self.icon = Some(icon);
         self
     }
+
+    pub fn status_dot(mut self, color: u32) -> Self {
+        self.status_dot = Some(color);
+        self
+    }
+
+    pub fn badge(mut self, badge: impl Into<SharedString>) -> Self {
+        self.badge = Some(badge.into());
+        self
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -55,6 +69,8 @@ pub enum ClosableTabsVariant {
     Folder,
     /// Compact rounded pill tabs floating inside the panel header.
     Pill,
+    /// Multi-document pill tabs with elevated active surface and hover-revealed close icons.
+    DocumentPill,
 }
 
 /// A document-style card with closable folder tabs. The active tab shares the
@@ -181,11 +197,19 @@ impl ClosableTabs {
         }
 
         let is_pill = self.variant == ClosableTabsVariant::Pill;
+        let is_doc_pill = self.variant == ClosableTabsVariant::DocumentPill;
+        let is_folder = self.variant == ClosableTabsVariant::Folder;
         let header_bg = if is_pill {
             if dark {
                 rgba(0xffffff0b)
             } else {
                 rgb(p.surface)
+            }
+        } else if is_doc_pill {
+            if dark {
+                rgba(0xffffff03)
+            } else {
+                rgb(p.panel)
             }
         } else if dark {
             rgba(0xffffff03)
@@ -197,26 +221,63 @@ impl ClosableTabs {
             .w_full()
             .min_w_0()
             .flex_shrink_0()
-            .rounded_t(px(12.))
-            .when(self.trailing.is_none(), |strip| strip.bg(header_bg))
-            .when(is_pill, |strip| strip.py(px(6.)).px(px(8.)).items_center())
-            .when(!is_pill, |strip| strip.pt(px(6.)).px(px(6.)).items_end())
+            .h(px(if is_pill { 36. } else { 44. }))
+            .when(self.trailing.is_none(), |strip| {
+                strip
+                    .rounded_t(px(12.))
+                    .bg(header_bg)
+                    .border_b_1()
+                    .border_color(rgb(p.border))
+            })
+            .when(is_pill, |strip| strip.py(px(5.)).px(px(8.)).items_center())
+            .when(is_doc_pill, |strip| strip.py(px(7.)).px(px(8.)).items_center())
+            .when(is_folder, |strip| strip.pt(px(6.)).px(px(6.)).items_end())
             // 标签变多时优先压缩自身宽度，只有压缩到最小宽度仍然放不下时才横向滚动。
             .max_w_full()
             .overflow_x_scroll()
             .flex()
             .gap_1()
-            .text_size(px(13.));
+            .text_size(px(12.5));
 
         for tab in self.tabs {
             let active = self.selected == Some(tab.id);
             let select = self.on_select.clone();
             let close = self.on_close.clone();
-            let mut label = div().min_w_0().flex().items_center().gap_2();
-            if let Some(icon) = tab.icon {
+            let group_name: SharedString = format!("closable-tab-{}", tab.id).into();
+            let mut label = div()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(px(if is_doc_pill { 6. } else { 8. }));
+            if let Some(dot_color) = tab.status_dot {
+                label = label.child(
+                    div()
+                        .size(px(6.))
+                        .rounded_full()
+                        .flex_shrink_0()
+                        .bg(rgb(dot_color)),
+                );
+            } else if let Some(icon) = tab.icon {
                 label = label.child(icon.render(14.).flex_shrink_0());
             }
             label = label.child(div().min_w_0().truncate().child(tab.label));
+            if let Some(badge) = tab.badge {
+                label = label.child(
+                    div()
+                        .flex_shrink_0()
+                        .px(px(4.))
+                        .py(px(1.))
+                        .rounded(px(4.))
+                        .bg(if dark {
+                            rgba(0xffffff10)
+                        } else {
+                            rgb(p.surface_subtle)
+                        })
+                        .text_size(px(10.))
+                        .text_color(rgb(p.text_muted))
+                        .child(badge),
+                );
+            }
             if tab.modified {
                 label = label.child(
                     div()
@@ -229,19 +290,44 @@ impl ClosableTabs {
             let mut item = div()
                 .id(("glass-closable-tab", tab.id))
                 .debug_selector(move || format!("glass-closable-tab:{}", tab.id))
-                .h(px(if is_pill { 28. } else { 40. }))
+                .group(group_name.clone())
+                .h(px(if is_pill {
+                    26.
+                } else if is_doc_pill {
+                    28.
+                } else {
+                    37.
+                }))
                 // 不再固定宽度：标签多时按比例压缩，标签少时最多 240px。
-                .min_w(px(if is_pill { 72. } else { MIN_TAB_WIDTH }))
-                .max_w(px(if is_pill { 180. } else { MAX_TAB_WIDTH }))
-                .px(px(if is_pill { 10. } else { 12. }))
+                .min_w(px(if is_pill {
+                    72.
+                } else if is_doc_pill {
+                    68.
+                } else {
+                    MIN_TAB_WIDTH
+                }))
+                .max_w(px(if is_pill {
+                    180.
+                } else if is_doc_pill {
+                    210.
+                } else {
+                    MAX_TAB_WIDTH
+                }))
+                .px(px(if is_pill {
+                    10.
+                } else if is_doc_pill {
+                    9.
+                } else {
+                    12.
+                }))
                 .flex_shrink_1()
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap_2()
+                .gap(px(if is_doc_pill { 6. } else { 8. }))
                 .overflow_hidden()
-                .when(is_pill, |item| item.rounded(px(7.)))
-                .when(!is_pill, |item| item.rounded_t(px(10.)))
+                .when(is_pill || is_doc_pill, |item| item.rounded(px(7.)))
+                .when(is_folder, |item| item.rounded_t(px(9.)))
                 .when(active, |item| {
                     item.bg(if is_pill {
                         if dark {
@@ -249,21 +335,37 @@ impl ClosableTabs {
                         } else {
                             rgb(p.accent_tint)
                         }
+                    } else if is_doc_pill {
+                        if dark {
+                            rgba(0xffffff16)
+                        } else {
+                            rgb(p.surface)
+                        }
                     } else if dark {
                         rgba(0xffffff0b)
                     } else {
                         rgb(p.surface)
                     })
+                    .when(is_doc_pill, |item| {
+                        item.border_1()
+                            .border_color(if dark {
+                                rgba(0xffffff18)
+                            } else {
+                                rgb(p.border)
+                            })
+                            .when(!dark, |i| i.shadow_sm())
+                    })
+                    .when(is_folder, |item| item.mb(px(-1.)))
                     .font_weight(gpui::FontWeight::MEDIUM)
                 })
-                .when(dark && !is_pill, |item| {
+                .when(dark && is_folder, |item| {
                     item.border_t_2().border_color(if active {
                         rgb(p.accent)
                     } else {
                         rgba(0x00000000)
                     })
                 })
-                .text_color(rgb(if active || !dark {
+                .text_color(rgb(if active || (!dark && !is_doc_pill) {
                     p.text
                 } else {
                     p.text_muted
@@ -271,7 +373,7 @@ impl ClosableTabs {
                 .cursor_pointer()
                 .when(!active, |item| {
                     item.hover(move |style| {
-                        style.bg(if is_pill {
+                        let style = style.bg(if is_pill || is_doc_pill {
                             if dark {
                                 rgba(0xffffff0a)
                             } else {
@@ -281,7 +383,12 @@ impl ClosableTabs {
                             rgba(0xffffff08)
                         } else {
                             rgb(p.surface)
-                        })
+                        });
+                        if is_doc_pill {
+                            style.text_color(rgb(p.text))
+                        } else {
+                            style
+                        }
                     })
                 })
                 .child(label);
@@ -306,13 +413,17 @@ impl ClosableTabs {
             item = item.child(
                 div()
                     .id(("close-glass-closable-tab", tab.id))
-                    .size(px(20.))
+                    .size(px(if is_doc_pill { 18. } else { 20. }))
                     .flex_shrink_0()
                     .flex()
                     .items_center()
                     .justify_center()
                     .rounded(px(5.))
                     .text_color(rgb(p.text_muted))
+                    .when(is_doc_pill && !active, |btn| {
+                        btn.opacity(0.)
+                            .group_hover(group_name, |style| style.opacity(1.))
+                    })
                     .hover(move |style| {
                         style.bg(if dark {
                             rgba(0xffffff12)
@@ -336,7 +447,13 @@ impl ClosableTabs {
                 div()
                     .flex_shrink_0()
                     .px_1()
-                    .h(px(if is_pill { 28. } else { 40. }))
+                    .h(px(if is_pill {
+                        26.
+                    } else if is_doc_pill {
+                        28.
+                    } else {
+                        37.
+                    }))
                     .flex()
                     .items_center()
                     .child(
@@ -370,8 +487,11 @@ impl ClosableTabs {
             card.child(
                 div()
                     .debug_selector(|| "closable-tabs-header".into())
+                    .h(px(if is_pill { 36. } else { 44. }))
                     .rounded_t(px(12.))
                     .bg(header_bg)
+                    .border_b_1()
+                    .border_color(rgb(p.border))
                     .w_full()
                     .min_w_0()
                     .flex_shrink_0()
@@ -381,7 +501,7 @@ impl ClosableTabs {
                     .child(
                         div()
                             .flex_shrink_0()
-                            .when(!is_pill, |d| d.pt(px(6.)))
+                            .when(is_folder, |d| d.pt(px(6.)))
                             .px_2()
                             .child(trailing),
                     ),

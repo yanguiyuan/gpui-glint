@@ -218,6 +218,56 @@ pub fn calculate_visible_breadcrumb_start(
     start_idx
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TreeGitStatus {
+    Ignored,
+    Untracked,
+    Added,
+    Renamed,
+    Modified,
+    Deleted,
+    Conflict,
+}
+
+impl TreeGitStatus {
+    pub fn priority(self) -> u8 {
+        match self {
+            Self::Ignored => 0,
+            Self::Deleted => 1,
+            Self::Untracked => 2,
+            Self::Added => 3,
+            Self::Renamed => 4,
+            Self::Modified => 5,
+            Self::Conflict => 6,
+        }
+    }
+
+    pub fn badge(self) -> Option<&'static str> {
+        match self {
+            Self::Ignored => None,
+            Self::Untracked => Some("U"),
+            Self::Added => Some("A"),
+            Self::Renamed => Some("R"),
+            Self::Modified => Some("M"),
+            Self::Deleted => Some("D"),
+            Self::Conflict => Some("!"),
+        }
+    }
+
+    pub fn color(self, theme: ThemePreset) -> Option<u32> {
+        match self {
+            Self::Ignored => None,
+            Self::Modified | Self::Renamed => Some(theme.palette().accent),
+            Self::Added | Self::Untracked => {
+                Some(if theme.is_dark() { 0x34d399 } else { 0x16833a })
+            }
+            Self::Deleted | Self::Conflict => {
+                Some(if theme.is_dark() { 0xff6961 } else { 0xd9342b })
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct FilePreviewEntry {
     pub name: String,
@@ -289,6 +339,7 @@ pub struct FilePreview {
     hovered_nav: Option<String>,
     tree_menu: Option<TreeContextMenu>,
     folders: std::collections::HashMap<String, FolderNode>,
+    git_statuses: std::collections::HashMap<String, TreeGitStatus>,
     next_request: u64,
     open_breadcrumb: Option<usize>,
     breadcrumb_scroll: gpui::ScrollHandle,
@@ -348,6 +399,7 @@ impl FilePreview {
             hovered_nav: None,
             tree_menu: None,
             folders: Default::default(),
+            git_statuses: Default::default(),
             next_request: 0,
             open_breadcrumb: None,
             breadcrumb_scroll: gpui::ScrollHandle::new(),
@@ -506,6 +558,16 @@ impl FilePreview {
             if let Some(markdown) = &self.markdown {
                 markdown.update(cx, |view, cx| view.set_theme(theme, cx));
             }
+            cx.notify();
+        }
+    }
+    pub fn set_git_statuses(
+        &mut self,
+        statuses: std::collections::HashMap<String, TreeGitStatus>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.git_statuses != statuses {
+            self.git_statuses = statuses;
             cx.notify();
         }
     }
@@ -1002,6 +1064,58 @@ impl FilePreview {
             editor.update(cx, |editor, cx| editor.set_source_underline(range, cx));
         }
     }
+    fn entry_git_visual(
+        &self,
+        entry: &FilePreviewEntry,
+        sticky: bool,
+    ) -> (bool, u32, Option<gpui::AnyElement>) {
+        let p = self.theme.palette();
+        let git_status = self.git_statuses.get(&entry.path).copied();
+        let is_ignored = git_status == Some(TreeGitStatus::Ignored) || entry.name == ".git";
+        let dimmed = if self.git_statuses.is_empty() {
+            entry.name.starts_with('.') && entry.path != self.path
+        } else {
+            is_ignored && entry.path != self.path
+        };
+        let status_color = git_status.and_then(|status| status.color(self.theme));
+        let text_color = status_color.unwrap_or_else(|| {
+            if is_ignored || (!entry.directory && !entry.previewable) {
+                p.text_muted
+            } else {
+                p.text
+            }
+        });
+        let trailing = status_color.and_then(|color| {
+            let path = entry.path.clone();
+            if entry.directory {
+                let mut dot = div()
+                    .size(px(6.))
+                    .rounded_full()
+                    .flex_shrink_0()
+                    .mr_1()
+                    .bg(rgb(color));
+                if !sticky && !path.is_empty() {
+                    dot = dot.debug_selector(move || format!("preview-git-status:{path}"));
+                }
+                Some(dot.into_any_element())
+            } else {
+                let badge = git_status?.badge()?;
+                let mut label = div()
+                    .flex_shrink_0()
+                    .pr_1()
+                    .text_size(px(11.))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(rgb(color))
+                    .child(badge);
+                if !sticky && !path.is_empty() {
+                    label = label.debug_selector(move || format!("preview-git-status:{path}"));
+                }
+                Some(label.into_any_element())
+            }
+        });
+        (dimmed, text_color, trailing)
+    }
+
     fn directory_list(
         &self,
         entries: &[FilePreviewEntry],
@@ -1012,6 +1126,8 @@ impl FilePreview {
         let mut list = div()
             .id("file-preview-directory")
             .h_full()
+            .px(px(6.))
+            .py_1()
             .overflow_y_scroll()
             .track_scroll(scroll);
         if entries.is_empty() {
@@ -1019,23 +1135,29 @@ impl FilePreview {
         }
         for entry in entries {
             let path = entry.path.clone();
+            let (dimmed, text_color, trailing) = self.entry_git_visual(entry, false);
             list = list.child(
                 div()
                     .id(SharedString::from(format!("preview-entry:{path}")))
                     .debug_selector(move || format!("preview-entry:{path}"))
+                    .h(px(26.))
                     .flex()
                     .items_center()
                     .gap_2()
+                    .rounded(px(6.))
                     .when(entry.path == self.path, |row| row.bg(rgb(p.accent_tint)))
-                    .px_4()
-                    .py_2()
-                    .text_color(rgb(if entry.previewable || entry.directory {
-                        p.text
-                    } else {
-                        p.text_muted
-                    }))
+                    .px_3()
+                    .when(dimmed, |row| row.opacity(0.55))
+                    .text_color(rgb(text_color))
                     .child(file_or_folder_icon(entry.directory, &entry.name))
-                    .child(div().min_w_0().text_ellipsis().child(entry.name.clone()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_ellipsis()
+                            .child(entry.name.clone()),
+                    )
+                    .children(trailing)
                     .when(entry.directory || entry.previewable, |row| {
                         let path = entry.path.clone();
                         row.cursor_pointer()
@@ -1238,6 +1360,7 @@ impl FilePreview {
         let path = entry.path.clone();
         let id_prefix = if sticky { "tree-sticky" } else { "tree-entry" };
 
+        let (dimmed, text_color, trailing) = self.entry_git_visual(&entry, sticky);
         div()
             .id(SharedString::from(format!("{id_prefix}:{path}")))
             .debug_selector(move || {
@@ -1255,7 +1378,9 @@ impl FilePreview {
             .pl(px(8. + depth as f32 * 16.))
             .pr_2()
             .py_1()
+            .rounded(px(6.))
             .when(entry.path == self.path, |row| row.bg(rgb(p.accent_tint)))
+            .when(dimmed, |row| row.opacity(0.55))
             .when(
                 entry.path != self.path
                     && (self.hovered_nav.as_deref() == Some(entry.path.as_str())
@@ -1266,11 +1391,7 @@ impl FilePreview {
                     && (entry.directory || entry.previewable || !entry.path.is_empty()),
                 |row| row.bg(rgb(p.surface_subtle)),
             )
-            .text_color(rgb(if entry.directory || entry.previewable {
-                p.text
-            } else {
-                p.text_muted
-            }))
+            .text_color(rgb(text_color))
             .child(
                 div()
                     .w(px(14.))
@@ -1280,7 +1401,14 @@ impl FilePreview {
                     }),
             )
             .child(file_or_folder_icon(entry.directory, &entry.name))
-            .child(div().min_w_0().text_ellipsis().child(entry.name.clone()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_ellipsis()
+                    .child(entry.name.clone()),
+            )
+            .children(trailing)
             .when(entry.directory || entry.previewable, |row| {
                 let path = entry.path.clone();
                 let hover_path = entry.path.clone();
@@ -1541,6 +1669,8 @@ impl FilePreview {
             .relative()
             .h_full()
             .min_h_0()
+            .px(px(6.))
+            .py_1()
             .on_scroll_wheel(cx.listener(|_, _, _, cx| cx.notify()))
             .child(
                 gpui::uniform_list(
@@ -1581,6 +1711,7 @@ impl FilePreview {
                         .top_0()
                         .left_0()
                         .right_0()
+                        .px(px(6.))
                         .bg(rgb(p.panel))
                         .border_b_1()
                         .border_color(rgb(p.border))
@@ -3239,5 +3370,61 @@ mod tests {
             window.read_from_clipboard().unwrap().text().unwrap(),
             "/repo/src"
         );
+    }
+
+    #[gpui::test]
+    fn tree_renders_git_status_badges_dots_and_ignored_entries(cx: &mut gpui::TestAppContext) {
+        let (view, window) = cx.add_window_view(|_, cx| FilePreview::new(cx));
+        window.simulate_resize(gpui::size(px(900.), px(600.)));
+        view.update(window, |preview, cx| {
+            let entries = vec![
+                FilePreviewEntry {
+                    name: "src".into(),
+                    path: "/repo/src".into(),
+                    directory: true,
+                    previewable: false,
+                },
+                FilePreviewEntry {
+                    name: "target".into(),
+                    path: "/repo/target".into(),
+                    directory: true,
+                    previewable: false,
+                },
+                FilePreviewEntry {
+                    name: "main.rs".into(),
+                    path: "/repo/main.rs".into(),
+                    directory: false,
+                    previewable: true,
+                },
+                FilePreviewEntry {
+                    name: "new.rs".into(),
+                    path: "/repo/new.rs".into(),
+                    directory: false,
+                    previewable: true,
+                },
+                FilePreviewEntry {
+                    name: "clean.rs".into(),
+                    path: "/repo/clean.rs".into(),
+                    directory: false,
+                    previewable: true,
+                },
+            ];
+            let mut statuses = std::collections::HashMap::new();
+            statuses.insert("/repo/src".to_owned(), TreeGitStatus::Modified);
+            statuses.insert("/repo/target".to_owned(), TreeGitStatus::Ignored);
+            statuses.insert("/repo/main.rs".to_owned(), TreeGitStatus::Modified);
+            statuses.insert("/repo/new.rs".to_owned(), TreeGitStatus::Untracked);
+            preview.set_expanded(true, cx);
+            preview.set_navigation("/repo".into(), entries.clone(), false, cx);
+            preview.set_directory("/repo".into(), None, entries, cx);
+            preview.set_git_statuses(statuses, cx);
+        });
+        window.run_until_parked();
+
+        assert!(window.debug_bounds("preview-git-status:/repo/src").is_some());
+        assert!(window.debug_bounds("preview-git-status:/repo/main.rs").is_some());
+        assert!(window.debug_bounds("preview-git-status:/repo/new.rs").is_some());
+        assert!(window.debug_bounds("preview-git-status:/repo/target").is_none());
+        assert!(window.debug_bounds("preview-git-status:/repo/clean.rs").is_none());
     }
 }

@@ -226,6 +226,8 @@ impl Workbench {
             panel.set_theme(self.theme, cx);
         });
         let owner = cx.entity().downgrade();
+        let p = self.theme.palette();
+        let active_service = self.proxy_services.get(&profile.id);
         div()
             .flex_1()
             .min_w_0()
@@ -234,9 +236,10 @@ impl Workbench {
             .flex_col()
             .child(
                 div()
-                    .px_6()
-                    .pt_4()
-                    .pb_2()
+                    .h(px(44.))
+                    .px_5()
+                    .border_b_1()
+                    .border_color(rgb(p.border))
                     .flex()
                     .items_center()
                     .gap_3()
@@ -247,6 +250,7 @@ impl Workbench {
                             SegmentOption::new("代理抓包"),
                         ])
                         .id("proxy-workspace-tabs")
+                        .compact()
                         .selected(self.proxy_tab)
                         .theme(self.theme)
                         .on_change(move |tab, _, cx| {
@@ -262,15 +266,25 @@ impl Workbench {
                     .child(div().flex_1())
                     .child(
                         div()
-                            .text_size(px(11.))
-                            .text_color(rgb(self.theme.palette().text_muted))
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .text_size(px(11.5))
+                            .text_color(rgb(p.text_muted))
                             .child(
-                                self.proxy_services
-                                    .get(&profile.id)
-                                    .map_or("代理服务未启动".into(), |s| {
-                                        format!("监听 {}", s.address)
-                                    }),
-                            ),
+                                div()
+                                    .size(px(6.))
+                                    .rounded_full()
+                                    .bg(rgb(if active_service.is_some() {
+                                        0x22c55e
+                                    } else {
+                                        p.text_muted
+                                    }))
+                                    .when(active_service.is_none(), |dot| dot.opacity(0.4)),
+                            )
+                            .child(active_service.map_or("代理服务未启动".into(), |s| {
+                                format!("监听 {}", s.address)
+                            })),
                     )
                     .child(self.proxy_browser_menu(cx)),
             )
@@ -302,6 +316,7 @@ impl Workbench {
         let input = &self.profile_inputs[index];
         let id = self.workspace.proxies[index].id.clone();
         let running = self.proxy_services.get(&id);
+        let p = self.theme.palette();
         let owner = cx.entity().downgrade();
         let mut actions = div()
             .flex()
@@ -311,7 +326,7 @@ impl Workbench {
             .child(
                 gpui_glint::components::InputField::new("监听端口")
                     .control(input.listener_port.clone())
-                    .width(110.)
+                    .width(120.)
                     .theme(self.theme)
                     .render(),
             )
@@ -322,9 +337,14 @@ impl Workbench {
                     "启动代理服务"
                 })
                 .kind(if running.is_some() {
-                    ButtonKind::Danger
+                    ButtonKind::DangerTinted
                 } else {
-                    ButtonKind::Primary
+                    ButtonKind::Tinted
+                })
+                .icon(if running.is_some() {
+                    Icon::Close
+                } else {
+                    Icon::Play
                 })
                 .size(ButtonSize::Small)
                 .theme(self.theme)
@@ -344,7 +364,7 @@ impl Workbench {
             let endpoint = service.endpoint();
             actions = actions.child(
                 Button::new("复制代理地址")
-                    .kind(ButtonKind::Plain)
+                    .kind(ButtonKind::Gray)
                     .size(ButtonSize::Small)
                     .theme(self.theme)
                     .render()
@@ -353,7 +373,7 @@ impl Workbench {
                     }),
             );
         }
-        let mut certificate_actions = div().flex().items_center().gap_2();
+        let mut certificate_actions = div().flex().flex_wrap().items_center().gap_2();
         for (label, selector, action) in [
             ("生成证书", "proxy-ca-generate", CertificateAction::Generate),
             (
@@ -371,8 +391,8 @@ impl Workbench {
             certificate_actions =
                 certificate_actions.child(
                     Button::new(label)
-                        .kind(ButtonKind::Gray)
-                        .size(ButtonSize::Mini)
+                        .kind(ButtonKind::Glass)
+                        .size(ButtonSize::Small)
                         .theme(self.theme)
                         .when(self.proxy_certificate_task.is_some(), |b| b.disabled())
                         .render()
@@ -382,19 +402,121 @@ impl Workbench {
                         })),
                 );
         }
-        div().debug_selector(|| "proxy-listener-settings".into()).flex().flex_col().gap_3().pt_3().border_t_1().border_color(rgb(self.theme.palette().border))
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("端口代理"))
+        let listener_card = div()
+            .rounded(px(10.))
+            .border_1()
+            .border_color(rgb(p.border))
+            .bg(rgb(p.surface))
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child("端口代理"))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .px_2()
+                            .py(px(2.))
+                            .rounded(px(999.))
+                            .bg(rgb(if running.is_some() {
+                                p.green_tint
+                            } else {
+                                p.surface_subtle
+                            }))
+                            .text_size(px(11.))
+                            .text_color(rgb(if running.is_some() {
+                                self.theme.color(0x16833a)
+                            } else {
+                                p.text_muted
+                            }))
+                            .child(
+                                div()
+                                    .size(px(6.))
+                                    .rounded_full()
+                                    .bg(rgb(if running.is_some() {
+                                        0x22c55e
+                                    } else {
+                                        p.text_muted
+                                    }))
+                                    .when(running.is_none(), |dot| dot.opacity(0.45)),
+                            )
+                            .child(
+                                running.map_or_else(|| "未启动".to_owned(), |s| s.address.to_string()),
+                            ),
+                    ),
+            )
             .child(actions)
-            .child(Switch::new("允许局域网访问").checked(input.allow_lan).theme(self.theme)
-                .on_change(move |allow, _, cx| { let _ = owner.update(cx, |this, cx| { this.profile_inputs[index].allow_lan = allow; cx.notify(); }); }).render())
-            .child(div().text_size(px(11.)).text_color(rgb(self.theme.palette().text_muted))
-                .child("默认仅本机 127.0.0.1；允许局域网后监听 0.0.0.0，其他设备可使用本机 IP 与此端口，无需代理账号。修改配置后需重启代理服务。"))
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("HTTPS 抓包证书"))
+            .child(
+                div()
+                    .pt_1()
+                    .border_t_1()
+                    .border_color(rgb(p.border))
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(
+                        Switch::new("允许局域网访问")
+                            .checked(input.allow_lan)
+                            .theme(self.theme)
+                            .on_change(move |allow, _, cx| {
+                                let _ = owner.update(cx, |this, cx| {
+                                    this.profile_inputs[index].allow_lan = allow;
+                                    cx.notify();
+                                });
+                            })
+                            .render(),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(rgb(p.text_muted))
+                            .child("默认仅本机 127.0.0.1；开启后监听 0.0.0.0 供局域网设备免账号直连（修改配置后需重启服务）。"),
+                    ),
+            );
+        let cert_card = div()
+            .rounded(px(10.))
+            .border_1()
+            .border_color(rgb(p.border))
+            .bg(rgb(p.surface))
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("HTTPS 抓包证书"),
+            )
             .child(certificate_actions)
-            .child(div().text_size(px(11.)).text_color(rgb(self.theme.palette().text_muted))
-                .child(if self.proxy_certificate_status.is_empty() { "首次启动自动生成本地 CA；已有 CA 可导入 PEM 证书和未加密私钥。".into() } else { self.proxy_certificate_status.clone() }))
-            .child(div().text_size(px(11.)).text_color(rgb(self.theme.palette().text_muted))
-                .child("HTTPS 解密需要客户端信任此 CA；局域网设备需导出后安装。导出仅包含公钥证书；安装影响当前用户信任库。独立浏览器窗口关闭后不改变日常浏览器的代理设置。"))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .text_size(px(11.))
+                    .text_color(rgb(p.text_muted))
+                    .child(if self.proxy_certificate_status.is_empty() {
+                        "首次启动自动生成本地 CA，已有证书可导入 PEM 证书和未加密私钥。".into()
+                    } else {
+                        self.proxy_certificate_status.clone()
+                    })
+                    .child("解密 HTTPS 需信任此 CA：本机可一键安装，局域网设备导出公钥证书后安装；独立浏览器关闭后不改系统日常代理。"),
+            );
+        div()
+            .debug_selector(|| "proxy-listener-settings".into())
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(listener_card)
+            .child(cert_card)
     }
     fn proxy_certificate_action(&mut self, action: CertificateAction, cx: &mut Context<Self>) {
         if self.proxy_certificate_task.is_some() {

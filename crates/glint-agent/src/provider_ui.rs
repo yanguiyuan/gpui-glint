@@ -2514,6 +2514,41 @@ impl AgentWorkspace {
                             })
                             .render()
                         }))
+                    .child(div().border_t_1().border_color(rgb(p.border)))
+                    .child(div().py_4().flex().items_center().gap_3()
+                        .child(div().flex_1().min_w_0().flex().flex_col().gap_1()
+                            .child("Diff 展示形态")
+                            .child(div().text_size(px(12.)).text_color(rgb(p.text_muted))
+                                .child("经典按面板宽度切换单栏或并排；并排按行对齐补空；桥接分栏采用左右紧凑流与曲线连接带。")))
+                        .child({
+                            let weak = cx.entity().downgrade();
+                            let selected = match self.history.diff_style {
+                                gpui_glint::components::DiffStyle::Classic => 0,
+                                gpui_glint::components::DiffStyle::Split => 1,
+                                gpui_glint::components::DiffStyle::Bridge => 2,
+                            };
+                            SegmentedControl::new([
+                                SegmentOption::new("经典").debug_selector("diff-style-classic"),
+                                SegmentOption::new("并排").debug_selector("diff-style-split"),
+                                SegmentOption::new("桥接分栏").debug_selector("diff-style-bridge"),
+                            ])
+                            .id("diff-display-style")
+                            .selected(selected)
+                            .theme(self.theme)
+                            .on_change(move |index, _, cx| {
+                                let style = match index {
+                                    1 => gpui_glint::components::DiffStyle::Split,
+                                    2 => gpui_glint::components::DiffStyle::Bridge,
+                                    _ => gpui_glint::components::DiffStyle::Classic,
+                                };
+                                let _ = weak.update(cx, |this, cx| {
+                                    this.history.diff_style = style;
+                                    this.apply_diff_style(cx);
+                                    this.save(cx);
+                                });
+                            })
+                            .render()
+                        }))
                     .child(self.code_font_settings(cx));
             }
             Section::Layout => {
@@ -3149,6 +3184,58 @@ mod context_tests {
             "0.0000001M",
         ] {
             assert!(parse_context_window(invalid).is_err());
+        }
+    }
+
+    #[gpui::test]
+    fn appearance_diff_style_persists_and_updates_open_cards(cx: &mut gpui::TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let sessions_path = directory.path().join("sessions.json");
+        std::fs::write(
+            directory.path().join("providers.json"),
+            r#"{"providers":[],"active":null,"active_model":""}"#,
+        )
+        .unwrap();
+        let (host, window) = cx.add_window_view(|_, cx| {
+            let mut h = AgentWorkspace::with_path(sessions_path.clone(), cx);
+            h.page = crate::Page::Settings;
+            h.provider_settings.section = Section::Appearance;
+            let card = cx.new(|cx| gpui_glint::components::DiffCard::new(cx, "rust", "a\n", "b\n"));
+            h.git_ui.diff = Some(crate::git_ui::CommitDiff {
+                commit: "abc12345".into(),
+                base: None,
+                path: "src/lib.rs".into(),
+                card: Some(card),
+                error: None,
+            });
+            h
+        });
+        window.simulate_resize(size(px(1440.), px(1200.)));
+        window.run_until_parked();
+
+        for (selector, expected) in [
+            ("diff-style-bridge", gpui_glint::components::DiffStyle::Bridge),
+            ("diff-style-split", gpui_glint::components::DiffStyle::Split),
+            (
+                "diff-style-classic",
+                gpui_glint::components::DiffStyle::Classic,
+            ),
+        ] {
+            let option = window.debug_bounds(selector).unwrap();
+            window.simulate_click(option.center(), gpui::Modifiers::default());
+            window.run_until_parked();
+            host.read_with(window, |h, cx| {
+                assert_eq!(h.history.diff_style, expected);
+                let card = h.git_ui.diff.as_ref().unwrap().card.as_ref().unwrap();
+                assert_eq!(card.read(cx).diff_style_mode(), expected);
+                h.history.save(&sessions_path).unwrap();
+            });
+            assert_eq!(
+                crate::model::History::load(&sessions_path)
+                    .unwrap()
+                    .diff_style,
+                expected
+            );
         }
     }
 }

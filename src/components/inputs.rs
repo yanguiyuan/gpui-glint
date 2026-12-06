@@ -1,7 +1,7 @@
 use crate::theme::ThemePreset;
 use std::rc::Rc;
 
-use super::Icon;
+use super::{Icon, Tooltip};
 use gpui::{
     AnyElement, App, ClickEvent, Context, ElementId, InteractiveElement, IntoElement, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render, SharedString,
@@ -277,6 +277,9 @@ impl SearchInput {
 pub struct SegmentOption {
     pub label: SharedString,
     pub count: Option<SharedString>,
+    icon: Option<Icon>,
+    tooltip: Option<SharedString>,
+    status_dot: Option<u32>,
     selector: Option<SharedString>,
     disabled: bool,
 }
@@ -286,9 +289,27 @@ impl SegmentOption {
         Self {
             label: label.into(),
             count: None,
+            icon: None,
+            tooltip: None,
+            status_dot: None,
             selector: None,
             disabled: false,
         }
+    }
+
+    pub fn icon(mut self, icon: Icon) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    pub fn tooltip(mut self, tooltip: impl Into<SharedString>) -> Self {
+        self.tooltip = Some(tooltip.into());
+        self
+    }
+
+    pub fn status_dot(mut self, color: Option<u32>) -> Self {
+        self.status_dot = color;
+        self
     }
 
     /// Render the segment muted and ignore clicks, for options that are temporarily unavailable.
@@ -317,6 +338,7 @@ pub struct SegmentedControl {
     selected: usize,
     tinted: bool,
     compact: bool,
+    full_width: bool,
     on_change: Option<ChangeHandler<usize>>,
 }
 
@@ -335,6 +357,7 @@ impl SegmentedControl {
             selected: 0,
             tinted: false,
             compact: false,
+            full_width: false,
             on_change: None,
         }
     }
@@ -361,12 +384,26 @@ impl SegmentedControl {
         self
     }
 
+    /// Stretch evenly across the parent container width.
+    pub fn full_width(mut self) -> Self {
+        self.full_width = true;
+        self
+    }
+
     pub fn on_change(mut self, handler: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
         self.on_change = Some(Rc::new(handler));
         self
     }
 
     pub fn render(self) -> gpui::Div {
+        self.render_inner(None::<&mut Context<crate::components::TextEntry>>)
+    }
+
+    pub fn render_with_tooltips<T: Render>(self, cx: &mut Context<T>) -> gpui::Div {
+        self.render_inner(Some(cx))
+    }
+
+    fn render_inner<T: Render>(self, mut cx: Option<&mut Context<T>>) -> gpui::Div {
         let theme = self.theme;
         let mut track = div()
             .flex()
@@ -377,6 +414,9 @@ impl SegmentedControl {
             .border_1()
             .border_color(rgb(theme.color(0xdfe3df)))
             .bg(rgb(theme.color(0xe9ece9)));
+        if self.full_width {
+            track = track.w_full();
+        }
 
         for (index, option) in self.options.into_iter().enumerate() {
             let selected = index == self.selected;
@@ -404,6 +444,7 @@ impl SegmentedControl {
                 theme.color(0xe9ece9)
             };
 
+            let has_tooltip = option.tooltip.is_some() && cx.is_some();
             let mut button = div()
                 .id(ElementId::NamedChild(
                     std::sync::Arc::new(self.id.clone()),
@@ -417,8 +458,31 @@ impl SegmentedControl {
                 .rounded(px(6.))
                 .bg(rgb(background))
                 .text_size(px(12.5))
-                .text_color(rgb(color))
-                .child(option.label);
+                .text_color(rgb(color));
+            if let Some(icon) = option.icon {
+                button = button.child(icon.render(15.).flex_shrink_0());
+            }
+            if !option.label.is_empty() {
+                button = button.child(option.label);
+            }
+            if let Some(dot_color) = option.status_dot {
+                button = button.relative().child(
+                    div()
+                        .absolute()
+                        .top(px(3.))
+                        .right(px(4.))
+                        .size(px(5.))
+                        .rounded_full()
+                        .bg(rgb(dot_color)),
+                );
+            }
+            if self.full_width {
+                button = if has_tooltip {
+                    button.w_full().justify_center()
+                } else {
+                    button.flex_1().min_w_0().justify_center()
+                };
+            }
 
             if let Some(count) = option.count {
                 button = button.child(
@@ -451,7 +515,15 @@ impl SegmentedControl {
                         });
                 }
             }
-            track = track.child(button);
+            if let (Some(tip), Some(cx)) = (option.tooltip, cx.as_deref_mut()) {
+                let mut wrapped = Tooltip::new(button, tip).theme(theme).render(cx);
+                if self.full_width {
+                    wrapped = wrapped.flex_1().min_w_0();
+                }
+                track = track.child(wrapped);
+            } else {
+                track = track.child(button);
+            }
         }
         track
     }

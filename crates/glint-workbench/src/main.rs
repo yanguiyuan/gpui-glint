@@ -30,6 +30,8 @@ struct Workbench {
     navigation: Entity<Navigation>,
     route: Route,
     theme: ThemePreset,
+    terminal_open: bool,
+    terminal_running: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -178,8 +180,16 @@ impl Workbench {
                     this.route
                 };
                 let theme = this.agent.read(cx).host_theme();
-                if route != this.route || theme != this.theme {
+                let terminal_open = this.agent.read(cx).project_terminal_open();
+                let terminal_running = this.agent.read(cx).project_terminal_running(cx);
+                if route != this.route
+                    || theme != this.theme
+                    || terminal_open != this.terminal_open
+                    || terminal_running != this.terminal_running
+                {
                     this.route = route;
+                    this.terminal_open = terminal_open;
+                    this.terminal_running = terminal_running;
                     this.sync_theme(theme, cx);
                     this.sync_navigation(cx);
                     cx.notify();
@@ -212,6 +222,8 @@ impl Workbench {
             navigation,
             route: Route::Agent(glint_agent::Page::Chat),
             theme: ThemePreset::Moonstone,
+            terminal_open: false,
+            terminal_running: false,
             _subscriptions: subscriptions,
         }
     }
@@ -254,6 +266,22 @@ impl Workbench {
                 self.agent
                     .update(cx, |agent, cx| agent.create_session(window, cx));
             }
+            Action::ToggleTerminal => {
+                if !matches!(
+                    self.route,
+                    Route::Agent(glint_agent::Page::Chat | glint_agent::Page::Projects)
+                ) {
+                    if matches!(self.route, Route::Api(_)) {
+                        self.api.update(cx, |api, cx| api.deactivate(window, cx));
+                    }
+                    self.route = Route::Agent(glint_agent::Page::Chat);
+                    self.agent.update(cx, |agent, cx| {
+                        agent.navigate(glint_agent::Page::Chat, window, cx)
+                    });
+                }
+                self.agent
+                    .update(cx, |agent, cx| agent.toggle_project_terminal(window, cx));
+            }
             Action::ToggleTheme => {
                 self.theme = if self.theme.is_dark() {
                     ThemePreset::Moonstone
@@ -285,8 +313,11 @@ impl Workbench {
                 cx,
             );
         });
+        let terminal_open = self.agent.read(cx).project_terminal_open();
+        let terminal_running = self.agent.read(cx).project_terminal_running(cx);
         self.navigation.update(cx, |navigation, cx| {
-            navigation.set_state(self.route, self.theme, cx)
+            navigation.set_state(self.route, self.theme, cx);
+            navigation.set_terminal_state(terminal_open, terminal_running, cx);
         });
     }
 

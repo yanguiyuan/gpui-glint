@@ -5,7 +5,7 @@ pub fn selector_chip(partners: &[partners::Partner], active: Option<Uuid>) -> Co
     let mut chip = ComposerChip::new("partner")
         .icon(Icon::User)
         .chevron()
-        .option("none", "普通 Agent");
+        .option_with_chip_label("none", "普通 Agent", "Agent");
     for partner in partners {
         chip = chip.option(partner.id.to_string(), partner.name.clone());
     }

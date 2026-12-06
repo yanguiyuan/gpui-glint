@@ -195,17 +195,17 @@ impl ThemePreset {
                 accent_tint: 0xdcecff,
                 green_tint: 0xe1eee5,
             },
-            // Moonstone is the standard neutral light set: one quiet gray for
-            // the shell, near-white workspace, pure white elevated surfaces.
+            // Moonstone is the standard neutral light set: clear three-tier
+            // contrast across outer frame, sidebars, and white main canvas.
             Self::Moonstone => ThemePalette {
-                canvas: 0xf2f3f3,
-                workspace: 0xf8f8f8,
-                panel: 0xf2f3f3,
+                canvas: 0xf1f2f4,
+                workspace: 0xffffff,
+                panel: 0xf6f7f8,
                 surface: 0xffffff,
-                surface_subtle: 0xe6e7e7,
+                surface_subtle: 0xeaecef,
                 preview_start: 0xe6e7e9,
                 preview_end: 0xe9eaec,
-                border: 0xe3e4e5,
+                border: 0xe6e8eb,
                 text: 0x1d1d1f,
                 text_muted: 0x6e6e73,
                 accent: 0x007aff,

@@ -338,7 +338,7 @@ pub struct State {
     diff_prefetch_task: Option<Task<()>>,
     workspace_revision: u64,
     conflicts: Vec<Entity<ConflictView>>,
-    file_views: RefCell<HashMap<String, Entity<FileDiff>>>,
+    pub(super) file_views: RefCell<HashMap<String, Entity<FileDiff>>>,
     sidebar_scroll: ScrollHandle,
     navigation_bar: ScrollbarState,
     workspace_branch: Option<String>,
@@ -1138,6 +1138,7 @@ impl AgentWorkspace {
                 }
             }
             view.set_file(&display_file, self.theme, cx);
+            view.set_diff_style(self.history.diff_style, cx);
             if view.detail != self.edits_ui.expanded {
                 view.detail = self.edits_ui.expanded;
                 cx.notify();
@@ -1654,7 +1655,7 @@ impl AgentWorkspace {
             .flex_col()
             .child(
                 div()
-                    .h(px(52.))
+                    .h(px(44.))
                     .flex_shrink_0()
                     .px_3()
                     .border_b_1()
@@ -1749,9 +1750,11 @@ impl AgentWorkspace {
             .child(
                 div()
                     .debug_selector(|| "diff-source-toolbar".into())
-                    .h(px(48.))
+                    .h(px(38.))
                     .flex_shrink_0()
                     .px_2()
+                    .border_b_1()
+                    .border_color(rgb(p.border))
                     .flex()
                     .items_center()
                     .gap_1()
@@ -1762,6 +1765,7 @@ impl AgentWorkspace {
                             SegmentOption::new("Git 工作区"),
                         ])
                         .id("edit-diff-source")
+                        .compact()
                         .selected(if workspace_mode {
                             2
                         } else if self.edits_ui.single_mode {
@@ -1844,13 +1848,18 @@ impl AgentWorkspace {
                     ))
                     .when(workspace_mode, |row| {
                         row.child(
-                            Button::new("刷新")
-                                .kind(ButtonKind::Plain)
-                                .theme(self.theme)
-                                .render()
-                                .on_click(
-                                    cx.listener(|this, _, _, cx| this.refresh_workspace_edits(cx)),
-                                ),
+                            Tooltip::new(
+                                IconButton::new(Icon::Refresh, "刷新 Git 工作区")
+                                    .plain()
+                                    .theme(self.theme)
+                                    .render()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.refresh_workspace_edits(cx)
+                                    })),
+                                "刷新 Git 工作区",
+                            )
+                            .theme(self.theme)
+                            .render(cx),
                         )
                     }),
             );
@@ -1888,15 +1897,33 @@ impl AgentWorkspace {
         {
             list = list.child(
                 div()
-                    .p_4()
+                    .flex_1()
+                    .min_h(px(160.))
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap_2()
+                    .p_6()
+                    .text_center()
                     .text_color(rgb(p.text_muted))
-                    .child(if workspace_mode {
+                    .child(
+                        if workspace_mode {
+                            Icon::CheckCircle
+                        } else {
+                            Icon::Text
+                        }
+                        .render(22.)
+                        .opacity(0.45),
+                    )
+                    .child(div().text_size(px(12.)).child(if workspace_mode {
                         "暂无可显示的文本变更。"
                     } else if self.edits_ui.single_mode {
                         "当前会话暂无单次修改记录。"
                     } else {
                         "当前会话暂无文件工具记录的修改。"
-                    }),
+                    })),
             );
         }
         let loading_files = workspace_mode
@@ -1905,7 +1932,7 @@ impl AgentWorkspace {
             && self.edits_ui.conflicts.is_empty()
             && self.edits_ui.workspace_task.is_some();
         if self.edits_ui.expanded && !loading_files {
-            list = self.expanded_edit_files(files, scope, can_undo, root_matches, window, cx);
+            list = self.expanded_edit_files(files.clone(), scope, can_undo, root_matches, window, cx);
         }
         if loading_files {
             list = list.child(
@@ -1921,8 +1948,28 @@ impl AgentWorkspace {
                     ),
             );
         }
+        let has_commit_draft = self
+            .diff_repository_root()
+            .and_then(|root| {
+                self.edits_ui
+                    .commit_drafts
+                    .borrow()
+                    .get(&root)
+                    .map(|entry| !entry.read(cx).value().trim().is_empty())
+            })
+            .unwrap_or(false);
+        let commit_active = self.edits_ui.commit_task.is_some()
+            || self
+                .diff_repository_root()
+                .is_some_and(|root| self.edits_ui.commit_generation.contains_key(&root));
+        let show_commit_footer = workspace_mode
+            && !self.edits_ui.expanded
+            && (!files.is_empty()
+                || !self.edits_ui.conflicts.is_empty()
+                || has_commit_draft
+                || commit_active);
         body.child(list)
-            .when(workspace_mode && !self.edits_ui.expanded, |body| {
+            .when(show_commit_footer, |body| {
                 body.children(self.git_commit_footer(cx))
             })
             .child(
@@ -3496,6 +3543,13 @@ impl AgentWorkspace {
         project: &PathBuf,
         cx: &mut Context<Self>,
     ) {
+        if self.page == crate::Page::Projects
+            && self.project_files.read(cx).root() == Some(project.as_path())
+            && !crate::ssh_project::is_remote(project)
+        {
+            self.project_files
+                .update(cx, |files, cx| files.refresh_tree_git_status_debounced(cx));
+        }
         if !self.edits_ui.open
             || !self.edits_ui.workspace_mode
             || self.diff_repository_root().as_ref() != Some(project)
@@ -4857,7 +4911,7 @@ impl Render for ConflictView {
 
 /// Each file owns its disclosure state. Closed files never construct a diff;
 /// opening another file leaves all existing disclosures and scroll positions intact.
-struct FileDiff {
+pub(super) struct FileDiff {
     status: Option<crate::workspace_diff::FileStatus>,
     detail: bool,
     tree_depth: Option<usize>,
@@ -4876,6 +4930,7 @@ struct FileDiff {
     theme: ThemePreset,
     expanded: bool,
     side_by_side: bool,
+    diff_style: gpui_glint::components::DiffStyle,
     card: Option<Entity<DiffCard>>,
     reveal_revision: u64,
 }
@@ -4901,6 +4956,7 @@ impl FileDiff {
             theme,
             expanded: false,
             side_by_side: false,
+            diff_style: gpui_glint::components::DiffStyle::default(),
             card: None,
             reveal_revision: 0,
         }
@@ -4925,6 +4981,20 @@ impl FileDiff {
             self.theme = theme;
             if let Some(card) = &self.card {
                 card.update(cx, |card, cx| card.set_theme(theme, cx));
+            }
+            cx.notify();
+        }
+    }
+
+    pub(super) fn set_diff_style(
+        &mut self,
+        style: gpui_glint::components::DiffStyle,
+        cx: &mut Context<Self>,
+    ) {
+        if self.diff_style != style {
+            self.diff_style = style;
+            if let Some(card) = &self.card {
+                card.update(cx, |card, cx| card.set_diff_style(style, cx));
             }
             cx.notify();
         }
@@ -5055,7 +5125,16 @@ impl Render for FileDiff {
                                     self.loaded.as_ref().unwrap_or(&self.file).lines(),
                                 )
                             };
+                            let (left_title, right_title) = match self.source.as_ref().and_then(|s| s.layer) {
+                                Some(true) => ("HEAD", "已暂存"),
+                                Some(false) => ("暂存区 / HEAD", "工作区"),
+                                None => ("修改前", "修改后"),
+                            };
                             card.side_by_side(self.side_by_side)
+                                .diff_style(self.diff_style)
+                                .path(self.file.label.clone())
+                                .left_title(left_title)
+                                .right_title(right_title)
                                 .fill_height(self.detail)
                                 .header_visible(false)
                                 .theme(self.theme)

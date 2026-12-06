@@ -72,8 +72,9 @@ struct DefinitionHover {
 
 /// The explorer column shows exactly one panel at a time.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum ExplorerMode {
+pub(super) enum ExplorerMode {
     Tree,
+    Search,
     Graph,
     Changes,
 }
@@ -82,15 +83,17 @@ impl ExplorerMode {
     fn index(self) -> usize {
         match self {
             Self::Tree => 0,
-            Self::Graph => 1,
-            Self::Changes => 2,
+            Self::Search => 1,
+            Self::Graph => 2,
+            Self::Changes => 3,
         }
     }
 
     fn from_index(index: usize) -> Self {
         match index {
-            1 => Self::Graph,
-            2 => Self::Changes,
+            1 => Self::Search,
+            2 => Self::Graph,
+            3 => Self::Changes,
             _ => Self::Tree,
         }
     }
@@ -135,11 +138,12 @@ impl ChangeFileAction {
 }
 
 pub(super) struct ProjectFiles {
-    root: Option<PathBuf>,
+    pub(super) root: Option<PathBuf>,
     tree: Entity<FilePreview>,
     graph: Option<Entity<GitGraph>>,
     changes: Option<Entity<ChangeNavigation>>,
-    mode: ExplorerMode,
+    pub(super) search: project_search_panel::SearchPanelState,
+    pub(super) mode: ExplorerMode,
     compare_branch: String,
     history_limit: usize,
     graph_task: Option<Task<()>>,
@@ -168,11 +172,16 @@ pub(super) struct ProjectFiles {
     change_action_focus: Vec<gpui::FocusHandle>,
     change_action_task: Option<Task<()>>,
     explorer_width: f32,
+    pub(super) explorer_visible: bool,
     explorer_maximum: std::cell::Cell<f32>,
     explorer_resize: Option<(gpui::Pixels, f32)>,
     task: Option<Task<()>>,
+    tree_git_task: Option<Task<()>>,
+    tree_git_debounce: Option<Task<()>>,
+    has_git_changes: bool,
     directories: std::collections::HashMap<u64, Task<()>>,
-    theme: ThemePreset,
+    pub(super) theme: ThemePreset,
+    diff_style: gpui_glint::components::DiffStyle,
     visible: bool,
     bottom_panel: Option<gpui::AnyElement>,
     next_document_id: u64,
@@ -193,6 +202,15 @@ async fn read(target: Target) -> Result<(String, Option<String>, Loaded), String
 impl ProjectFiles {
     pub(super) fn root(&self) -> Option<&Path> {
         self.root.as_deref()
+    }
+
+    pub(super) fn toggle_explorer(&mut self, cx: &mut Context<Self>) {
+        self.explorer_visible = !self.explorer_visible;
+        cx.notify();
+    }
+
+    pub(super) fn is_explorer_visible(&self) -> bool {
+        self.explorer_visible
     }
 
     pub(super) fn rust_process(&self) -> Option<(&Path, ProcessState)> {
@@ -219,11 +237,13 @@ impl ProjectFiles {
             _ => {}
         })
         .detach();
+        let search = project_search_panel::SearchPanelState::new(ThemePreset::Moonstone, cx);
         Self {
             root: None,
             tree,
             graph: None,
             changes: None,
+            search,
             mode: ExplorerMode::Tree,
             compare_branch: "master".into(),
             history_limit: git_project::DEFAULT_HISTORY_LIMIT,
@@ -249,11 +269,16 @@ impl ProjectFiles {
             change_action_focus: Vec::new(),
             change_action_task: None,
             explorer_width: 260.,
+            explorer_visible: true,
             explorer_maximum: std::cell::Cell::new(EXPLORER_MAX_WIDTH),
             explorer_resize: None,
             task: None,
+            tree_git_task: None,
+            tree_git_debounce: None,
+            has_git_changes: false,
             directories: Default::default(),
             theme: ThemePreset::Moonstone,
+            diff_style: gpui_glint::components::DiffStyle::default(),
             visible: true,
             bottom_panel: None,
             next_document_id: 0,
@@ -284,6 +309,12 @@ impl ProjectFiles {
         self.changes = None;
         self.graph_task = None;
         self.changes_task = None;
+        self.tree_git_task = None;
+        self.tree_git_debounce = None;
+        self.has_git_changes = false;
+        self.search.clear_for_root(cx);
+        self.tree
+            .update(cx, |view, cx| view.set_git_statuses(Default::default(), cx));
         self.commit_task = None;
         self.details_task = None;
         self.commit_entry = None;
@@ -306,6 +337,12 @@ impl ProjectFiles {
         match self.mode {
             ExplorerMode::Graph => self.show_git_graph(cx),
             ExplorerMode::Changes => self.show_changes(cx),
+            ExplorerMode::Search => {
+                let query = self.search.last_input_value.clone();
+                if !query.trim().is_empty() {
+                    self.run_sidebar_search(query, cx);
+                }
+            }
             ExplorerMode::Tree => {}
         }
     }
@@ -486,7 +523,65 @@ impl ProjectFiles {
         cx.notify();
     }
 
+    pub(super) fn refresh_tree_git_status(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        if ssh_project::is_remote(&root) {
+            self.tree_git_task = None;
+            self.has_git_changes = false;
+            self.tree
+                .update(cx, |view, cx| view.set_git_statuses(Default::default(), cx));
+            return;
+        }
+        let work_root = root.clone();
+        let work = cx
+            .background_executor()
+            .spawn(async move { workspace_diff::tree_git_statuses(&work_root) });
+        self.tree_git_task = Some(cx.spawn(async move |weak, cx| {
+            let result = work.await;
+            let _ = weak.update(cx, |this, cx| {
+                if let Some(task) = this.tree_git_task.take() {
+                    task.detach();
+                }
+                if this.root.as_ref() != Some(&root) {
+                    return;
+                }
+                if let Ok(statuses) = result {
+                    this.has_git_changes = statuses
+                        .values()
+                        .any(|status| *status != gpui_glint::components::TreeGitStatus::Ignored);
+                    this.tree
+                        .update(cx, |view, cx| view.set_git_statuses(statuses, cx));
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    pub(super) fn refresh_tree_git_status_debounced(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        if ssh_project::is_remote(&root) {
+            return;
+        }
+        let timer = cx.background_executor().timer(Duration::from_millis(500));
+        self.tree_git_debounce = Some(cx.spawn(async move |weak, cx| {
+            timer.await;
+            let _ = weak.update(cx, |this, cx| {
+                if let Some(task) = this.tree_git_debounce.take() {
+                    task.detach();
+                }
+                if this.root.as_ref() == Some(&root) {
+                    this.refresh_tree_git_status(cx);
+                }
+            });
+        }));
+    }
+
     pub(super) fn refresh_changes(&mut self, cx: &mut Context<Self>) {
+        self.refresh_tree_git_status(cx);
         let (Some(root), Some(changes)) = (self.root.clone(), self.changes.clone()) else {
             return;
         };
@@ -629,8 +724,12 @@ impl ProjectFiles {
             return;
         };
         let Some((staged, sources)) = state.take_batch() else {
-            if state.refresh_pending && self.root.as_ref() == Some(&root) {
-                self.refresh_changes(cx);
+            if self.root.as_ref() == Some(&root) {
+                if state.refresh_pending {
+                    self.refresh_changes(cx);
+                } else {
+                    self.refresh_tree_git_status(cx);
+                }
             }
             self.publish_changes(&root, false, cx);
             cx.notify();
@@ -959,7 +1058,7 @@ impl ProjectFiles {
                         return;
                     };
                     if let DocumentView::Diff(diff) = &mut document.view {
-                        diff.set_result(result, this.theme, true, cx);
+                        diff.set_result(result, this.theme, this.diff_style, true, cx);
                         cx.notify();
                     }
                 });
@@ -1024,7 +1123,7 @@ impl ProjectFiles {
                         return;
                     };
                     if let DocumentView::Diff(diff) = &mut document.view {
-                        diff.set_result(result, this.theme, true, cx);
+                        diff.set_result(result, this.theme, this.diff_style, true, cx);
                         cx.notify();
                     }
                 });
@@ -1146,6 +1245,7 @@ impl ProjectFiles {
             view.set_theme(self.theme, cx);
             view.set_loading(path.clone(), cx);
         });
+        self.refresh_tree_git_status(cx);
         let target = Target {
             root: Some(root.clone()),
             path,
@@ -1184,6 +1284,7 @@ impl ProjectFiles {
     }
 
     fn expand(&mut self, path: String, request: u64, cx: &mut Context<Self>) {
+        self.refresh_tree_git_status(cx);
         let target = Target {
             root: self.root.clone(),
             path: path.clone(),
@@ -1317,6 +1418,24 @@ impl ProjectFiles {
         if self.definition_modifier != modifier {
             self.definition_modifier = modifier;
             self.clear_definition_hover(cx);
+        }
+    }
+
+    pub(super) fn set_diff_style(
+        &mut self,
+        style: gpui_glint::components::DiffStyle,
+        cx: &mut Context<Self>,
+    ) {
+        if self.diff_style != style {
+            self.diff_style = style;
+            for document in &self.documents {
+                if let DocumentView::Diff(diff) = &document.view
+                    && let Some(card) = &diff.card
+                {
+                    card.update(cx, |card, cx| card.set_diff_style(style, cx));
+                }
+            }
+            cx.notify();
         }
     }
 
@@ -1511,6 +1630,7 @@ impl ProjectFiles {
                 view.reveal_line(line, cx);
             }
         });
+        self.refresh_tree_git_status(cx);
         let target = Target {
             root: self.root.clone(),
             path: path.clone(),
@@ -2061,6 +2181,9 @@ impl ProjectFiles {
             self.definition_error = None;
         }
         self.update_active_previews(cx);
+        if visible {
+            self.refresh_tree_git_status(cx);
+        }
     }
 
     fn update_active_previews(&self, cx: &mut Context<Self>) {
@@ -2079,6 +2202,9 @@ impl ProjectFiles {
         }
         self.theme = theme;
         self.tree.update(cx, |view, cx| view.set_theme(theme, cx));
+        self.search
+            .input
+            .update(cx, |input, cx| input.set_theme(theme, cx));
         if let Some(graph) = &self.graph {
             graph.update(cx, |graph, cx| graph.set_theme(theme, cx));
         }
@@ -2112,39 +2238,41 @@ impl Render for ProjectFiles {
         let weak_context = cx.entity().downgrade();
         let tabs =
             gpui_glint::components::ClosableTabs::new(self.documents.iter().map(|document| {
-                let label = std::path::Path::new(&document.path)
+                let name = std::path::Path::new(&document.path)
                     .file_name()
                     .unwrap_or_default()
                     .to_string_lossy()
                     .into_owned();
-                let file_icon = Icon::for_file_name(&label);
-                let (label, icon) = match &document.view {
+                let file_icon = Icon::for_file_name(&name);
+                match &document.view {
                     DocumentView::File(view) => {
                         let dirty = view.read(cx).is_dirty(cx);
-                        (
-                            if dirty {
-                                format!("{label} •")
-                            } else {
-                                label
-                            },
-                            file_icon,
-                        )
+                        gpui_glint::components::ClosableTab::new(document.id, name)
+                            .icon(file_icon)
+                            .modified(dirty)
                     }
-                    DocumentView::Conflict { .. } => (label, Icon::GitConflict),
-                    DocumentView::Diff(diff) => (
-                        if diff.base.is_some() {
-                            format!("{label} · 分支差异")
+                    DocumentView::Conflict { .. } => {
+                        gpui_glint::components::ClosableTab::new(document.id, name)
+                            .icon(Icon::GitConflict)
+                            .badge("冲突")
+                    }
+                    DocumentView::Diff(diff) => {
+                        let badge: String = if diff.base.is_some() {
+                            "分支".into()
+                        } else if diff.commit == "工作区" {
+                            "Diff".into()
+                        } else if diff.commit == "已暂存" {
+                            "暂存".into()
                         } else {
-                            format!(
-                                "{label} · {}",
-                                diff.commit.chars().take(7).collect::<String>()
-                            )
-                        },
-                        file_icon,
-                    ),
-                };
-                gpui_glint::components::ClosableTab::new(document.id, label).icon(icon)
+                            diff.commit.chars().take(7).collect()
+                        };
+                        gpui_glint::components::ClosableTab::new(document.id, name)
+                            .icon(file_icon)
+                            .badge(badge)
+                    }
+                }
             }))
+            .variant(gpui_glint::components::ClosableTabsVariant::DocumentPill)
             .selected(self.active.map(|index| self.documents[index].id))
             .theme(self.theme)
             .fill_height()
@@ -2326,21 +2454,38 @@ impl Render for ProjectFiles {
                 .child(match self.mode {
                     ExplorerMode::Graph => "选择提交中的文件以查看差异",
                     ExplorerMode::Changes => "点击左侧文件查看未提交的差异",
+                    ExplorerMode::Search => "从左侧搜索结果打开文件并定位",
                     ExplorerMode::Tree => "从左侧目录树打开文件",
                 })
         };
         let weak = cx.entity().downgrade();
         let segments = SegmentedControl::new([
-            SegmentOption::new("文件目录").debug_selector("project-directory-segment"),
-            SegmentOption::new("Git Graph").debug_selector("project-git-graph-segment"),
-            SegmentOption::new("变更").debug_selector("project-git-changes-segment"),
+            SegmentOption::new("")
+                .icon(Icon::Folders)
+                .tooltip("文件目录")
+                .debug_selector("project-directory-segment"),
+            SegmentOption::new("")
+                .icon(Icon::Search)
+                .tooltip("项目搜索")
+                .debug_selector("project-search-segment"),
+            SegmentOption::new("")
+                .icon(Icon::Workflow)
+                .tooltip("Git Graph")
+                .debug_selector("project-git-graph-segment"),
+            SegmentOption::new("")
+                .icon(Icon::GitBranch)
+                .tooltip("变更")
+                .status_dot(self.has_git_changes.then_some(p.accent))
+                .debug_selector("project-git-changes-segment"),
         ])
         .id("project-explorer-mode")
         .compact()
+        .full_width()
         .selected(self.mode.index())
         .theme(self.theme)
-        .on_change(move |index, _, cx| {
+        .on_change(move |index, window, cx| {
             let _ = weak.update(cx, |this, cx| match ExplorerMode::from_index(index) {
+                ExplorerMode::Search => this.show_search(Some(window), cx),
                 ExplorerMode::Graph => this.show_git_graph(cx),
                 ExplorerMode::Changes => this.show_changes(cx),
                 ExplorerMode::Tree => {
@@ -2348,8 +2493,10 @@ impl Render for ProjectFiles {
                     cx.notify();
                 }
             });
-        });
+        })
+        .render_with_tooltips(cx);
         let navigation = match self.mode {
+            ExplorerMode::Search => Some(self.search_sidebar_panel(cx)),
             ExplorerMode::Graph => self.graph.clone().map(IntoElement::into_any_element),
             ExplorerMode::Changes => self.changes.clone().map(IntoElement::into_any_element),
             ExplorerMode::Tree => Some(self.tree.clone().into_any_element()),
@@ -2396,74 +2543,83 @@ impl Render for ProjectFiles {
                     this.explorer_resize = None;
                 }),
             )
-            .child(
-                div()
-                    .debug_selector(|| "project-explorer-sidebar".into())
-                    .w(px(explorer_width))
-                    .h_full()
-                    .min_h_0()
-                    .flex_shrink_0()
-                    .flex()
-                    .flex_col()
-                    .bg(rgb(p.panel))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_shrink_0()
-                            .items_center()
-                            .justify_between()
-                            .px_3()
-                            .py_2()
-                            .border_b_1()
-                            .border_color(rgb(p.border))
-                            .child(segments)
-                            .when(self.mode != ExplorerMode::Tree, |header| {
-                                header.child(
-                                    IconButton::new(Icon::Refresh, "刷新 Git")
-                                        .theme(self.theme)
-                                        .render()
-                                        .debug_selector(|| "project-explorer-refresh".into())
-                                        .on_click(cx.listener(|this, _, _, cx| match this.mode {
-                                            ExplorerMode::Changes => this.refresh_changes(cx),
-                                            _ => this.refresh_graph(cx),
-                                        })),
-                                )
-                            }),
-                    )
-                    .child(div().flex_1().min_h_0().children(navigation))
-                    .when(self.mode == ExplorerMode::Changes, |column| {
-                        column.children(self.commit_footer(cx))
-                    }),
-            )
-            .child({
+            .when(self.explorer_visible, |root| {
                 let dragging = self.explorer_resize.is_some();
-                div()
-                    .id("project-explorer-resize")
-                    .debug_selector(|| "project-explorer-resize".into())
-                    .group("project-explorer-resize-group")
-                    .w(px(EXPLORER_DIVIDER_WIDTH))
-                    .h_full()
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor(gpui::CursorStyle::ResizeLeftRight)
-                    .child(
-                        div()
-                            .h_full()
-                            .w(px(if dragging { 2. } else { 1. }))
-                            .bg(rgb(if dragging { p.accent } else { p.border }))
-                            .group_hover("project-explorer-resize-group", move |style| {
-                                style.w(px(2.)).bg(rgb(p.accent))
-                            }),
-                    )
-                    .on_mouse_down(
-                        gpui::MouseButton::Left,
-                        cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
-                            this.explorer_resize = Some((event.position.x, explorer_width));
-                            cx.stop_propagation();
+                root.child(
+                    div()
+                        .debug_selector(|| "project-explorer-sidebar".into())
+                        .w(px(explorer_width))
+                        .h_full()
+                        .min_h_0()
+                        .flex_shrink_0()
+                        .flex()
+                        .flex_col()
+                        .bg(rgb(p.panel))
+                        .child(
+                            div()
+                                .h(px(44.))
+                                .flex()
+                                .flex_shrink_0()
+                                .items_center()
+                                .gap_1()
+                                .px_3()
+                                .border_b_1()
+                                .border_color(rgb(p.border))
+                                .child(div().flex_1().min_w_0().child(segments))
+                                .when(
+                                    matches!(
+                                        self.mode,
+                                        ExplorerMode::Graph | ExplorerMode::Changes
+                                    ),
+                                    |header| {
+                                        header.child(
+                                            IconButton::new(Icon::Refresh, "刷新 Git")
+                                                .plain()
+                                                .theme(self.theme)
+                                                .render()
+                                                .debug_selector(|| "project-explorer-refresh".into())
+                                                .on_click(cx.listener(|this, _, _, cx| match this.mode {
+                                                    ExplorerMode::Changes => this.refresh_changes(cx),
+                                                    _ => this.refresh_graph(cx),
+                                                })),
+                                        )
+                                    },
+                                ),
+                        )
+                        .child(div().flex_1().min_h_0().children(navigation))
+                        .when(self.mode == ExplorerMode::Changes, |column| {
+                            column.children(self.commit_footer(cx))
                         }),
-                    )
+                )
+                .child(
+                    div()
+                        .id("project-explorer-resize")
+                        .debug_selector(|| "project-explorer-resize".into())
+                        .group("project-explorer-resize-group")
+                        .w(px(EXPLORER_DIVIDER_WIDTH))
+                        .h_full()
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor(gpui::CursorStyle::ResizeLeftRight)
+                        .child(
+                            div()
+                                .h_full()
+                                .w(px(if dragging { 2. } else { 1. }))
+                                .bg(rgb(if dragging { p.accent } else { p.border }))
+                                .group_hover("project-explorer-resize-group", move |style| {
+                                    style.w(px(2.)).bg(rgb(p.accent))
+                                }),
+                        )
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                                this.explorer_resize = Some((event.position.x, explorer_width));
+                                cx.stop_propagation();
+                            }),
+                        ),
+                )
             })
             .child(
                 div()
@@ -3330,5 +3486,193 @@ mod tests {
             );
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
+    }
+
+    #[gpui::test]
+    fn search_sidebar_persists_across_jumps_and_syncs_from_command_palette(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        cx.update(crate::initialize);
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(
+            root.join("src/alpha.rs"),
+            "fn alpha() {\n    let target_needle = 1;\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("src/beta.rs"),
+            "fn beta() {\n    let target_needle = 2;\n}\n",
+        )
+        .unwrap();
+        let data = tempfile::tempdir().unwrap();
+        std::fs::write(
+            data.path().join("providers.json"),
+            r#"{"providers":[],"active":null,"active_model":""}"#,
+        )
+        .unwrap();
+
+        let (host, window) = cx.add_window_view(|_, cx| {
+            let mut host = AgentWorkspace::with_path(data.path().join("sessions.json"), cx);
+            host.history.active_mut().project = Some(root.clone());
+            host
+        });
+        window.simulate_resize(size(px(1200.), px(800.)));
+
+        // Open command palette, search text, and execute the first text hit.
+        window.update(|window, cx| host.update(cx, |host, cx| host.open_commands(window, cx)));
+        host.update(window, |host, cx| {
+            host.commands
+                .palette
+                .update(cx, |palette, cx| palette.set_query("target_needle", cx));
+        });
+        window.executor().advance_clock(Duration::from_millis(250));
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            window.run_until_parked();
+            let ready = host.read_with(window, |host, _| {
+                !host.commands.search.last_text_matches.is_empty()
+            });
+            if ready {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "command palette search results timed out"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        window.update(|window, cx| {
+            host.update(cx, |host, cx| {
+                let index = host
+                    .commands
+                    .search
+                    .targets
+                    .iter()
+                    .position(|(_, path, line)| path.ends_with("alpha.rs") && *line == Some(2))
+                    .expect("alpha.rs match target");
+                host.commands
+                    .palette
+                    .update(cx, |palette, cx| palette.close(window, cx));
+                host.commands.pending = Some(format!("project-result:{index}").into());
+                cx.notify();
+            });
+        });
+        window.run_until_parked();
+        host.read_with(window, |host, cx| {
+            assert!(!host.commands.palette.read(cx).is_open());
+        });
+
+        // Sidebar should now stay on Search mode with both files' hits visible.
+        assert!(window.debug_bounds("project-search-segment").is_some());
+        assert!(
+            window
+                .debug_bounds("project-search-hit:src/alpha.rs:2")
+                .is_some()
+        );
+        let beta_hit = window
+            .debug_bounds("project-search-hit:src/beta.rs:2")
+            .expect("beta.rs hit stays in sidebar");
+        window.simulate_click(beta_hit.center(), Default::default());
+        window.run_until_parked();
+
+        // Clicking a second result opens beta.rs while keeping alpha.rs hit in sidebar.
+        host.read_with(window, |host, cx| {
+            let files = host.project_files.read(cx);
+            assert!(files.is_search_mode());
+            assert_eq!(
+                files.search.selected,
+                Some(("src/beta.rs".to_owned(), 2))
+            );
+            let active = files.active.expect("active document");
+            assert!(files.documents[active].path.ends_with("beta.rs"));
+        });
+        assert!(
+            window
+                .debug_bounds("project-search-hit:src/alpha.rs:2")
+                .is_some()
+        );
+    }
+
+    #[gpui::test]
+    fn search_sidebar_virtualizes_large_result_sets_and_caches_rows(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        cx.update(crate::initialize);
+        let (files, window) = cx.add_window_view(|_, cx| ProjectFiles::new(cx));
+        window.simulate_resize(size(px(1100.), px(720.)));
+
+        let mut matches = Vec::with_capacity(500);
+        for file_idx in 0..50 {
+            let path = format!("src/file_{file_idx:02}.rs");
+            for line in 1..=10 {
+                matches.push(crate::project_search::TextMatch {
+                    path: path.clone(),
+                    line,
+                    excerpt: format!("let needle_{file_idx}_{line} = needle;"),
+                    match_range: Some(4..10),
+                });
+            }
+        }
+
+        files.update(window, |files, cx| {
+            files.sync_search_results("needle".to_owned(), Some(matches), None, true, cx);
+        });
+        window.run_until_parked();
+
+        files.read_with(window, |files, _| {
+            assert!(files.is_search_mode());
+            assert_eq!(files.search.file_count, 50);
+            assert_eq!(files.search.hit_count, 500);
+            assert_eq!(files.search.rows.len(), 550);
+        });
+
+        // Uniform list virtualizes: visible top rows have bounds, distant tail rows do not.
+        assert!(
+            window
+                .debug_bounds("project-search-file:src/file_00.rs")
+                .is_some()
+        );
+        assert!(
+            window
+                .debug_bounds("project-search-hit:src/file_00.rs:1")
+                .is_some()
+        );
+        assert!(
+            window
+                .debug_bounds("project-search-hit:src/file_49.rs:10")
+                .is_none()
+        );
+
+        // Collapsing one 10-hit file updates cached rows cleanly.
+        let file_header = window
+            .debug_bounds("project-search-file:src/file_00.rs")
+            .expect("first file header bounds");
+        window.simulate_click(file_header.center(), Default::default());
+        window.run_until_parked();
+        files.read_with(window, |files, _| {
+            assert_eq!(files.search.file_count, 50);
+            assert_eq!(files.search.hit_count, 500);
+            assert_eq!(files.search.rows.len(), 540);
+        });
+        assert!(
+            window
+                .debug_bounds("project-search-hit:src/file_00.rs:1")
+                .is_none()
+        );
+
+        // Dismissing a visible hit updates hit_count and cached rows without changing query.
+        let dismiss = window
+            .debug_bounds("project-search-dismiss:src/file_01.rs:1")
+            .expect("dismiss button bounds");
+        window.simulate_click(dismiss.center(), Default::default());
+        window.run_until_parked();
+        files.read_with(window, |files, _| {
+            assert_eq!(files.search.hit_count, 499);
+            assert_eq!(files.search.rows.len(), 539);
+        });
     }
 }

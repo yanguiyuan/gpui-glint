@@ -13,7 +13,7 @@ impl Workbench {
             .size_full()
             .flex()
             .items_center()
-            .gap_3()
+            .gap_2()
             .pl(px(if self.host_shell.is_some() {
                 0.
             } else if cfg!(target_os = "macos") {
@@ -28,22 +28,27 @@ impl Workbench {
                     .child(div().font_weight(FontWeight::SEMIBOLD).child("Glint API"))
             })
             .when(self.page != crate::Page::Vault, |bar| {
-                bar.child(self.workspace_trigger(cx))
+                bar.child(self.workspace_trigger(cx)).child(
+                    div()
+                        .text_color(rgb(self.theme.palette().text_muted))
+                        .opacity(0.45)
+                        .child("/"),
+                )
             })
             .child(
                 div()
                     .text_color(rgb(self.theme.palette().text_muted))
                     .child(if self.page == crate::Page::Vault {
-                        "›  密码箱".into()
+                        "密码箱".into()
                     } else if self.page == crate::Page::Proxies {
-                        "›  代理管理".into()
+                        "代理管理".into()
                     } else if self.page == crate::Page::Mcp {
-                        "›  MCP".into()
+                        "MCP".into()
                     } else if self.page == crate::Page::Plugins {
-                        "›  插件管理".into()
+                        "插件管理".into()
                     } else if self.page == crate::Page::Environments {
                         format!(
-                            "›  环境管理  ›  {}",
+                            "环境管理 / {}",
                             self.environment_name(self.editing_environment)
                         )
                     } else {
@@ -52,16 +57,16 @@ impl Workbench {
                             .get(self.active)
                             .map(|request| {
                                 if request.group.is_empty() {
-                                    format!("›  {}", request.collection)
+                                    request.collection.clone()
                                 } else {
                                     format!(
-                                        "›  {}  ›  {}",
+                                        "{} / {}",
                                         request.collection,
-                                        request.group.replace('/', "  ›  ")
+                                        request.group.replace('/', " / ")
                                     )
                                 }
                             })
-                            .unwrap_or_else(|| "›  暂无请求".into())
+                            .unwrap_or_else(|| "暂无请求".into())
                     }),
             )
             .child(gpui_glint::components::window_drag_region())

@@ -437,8 +437,6 @@ impl AgentWorkspace {
             .h(px(26.))
             .max_w(px(150.))
             .px(px(8.))
-            .rounded(px(6.))
-            .bg(rgb(p.surface_subtle))
             .hover(move |style| style.bg(rgb(p.accent_tint)))
             .cursor_pointer()
             .flex()
@@ -750,6 +748,8 @@ impl AgentWorkspace {
         .plain()
         .theme(self.theme)
         .render()
+        .size(px(26.))
+        .rounded(px(0.))
         .debug_selector(|| "project-action-run".into())
         .text_color(rgb(play_color))
         .on_click(cx.listener(move |this, _, window, cx| {
@@ -766,8 +766,11 @@ impl AgentWorkspace {
         div()
             .flex()
             .items_center()
-            .gap_1()
+            .rounded(px(6.))
+            .bg(rgb(p.surface_subtle))
+            .overflow_hidden()
             .child(selector)
+            .child(div().w(px(1.)).h(px(14.)).bg(rgb(p.border)))
             .child(run_button)
     }
     pub(super) fn project_action_editor(&self, cx: &mut Context<Self>) -> gpui::AnyElement {

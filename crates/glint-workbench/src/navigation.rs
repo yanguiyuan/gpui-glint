@@ -13,6 +13,7 @@ pub enum Route {
 pub enum Action {
     Navigate(Route),
     NewSession,
+    ToggleTerminal,
     ToggleTheme,
 }
 
@@ -115,6 +116,7 @@ mod tests {
                 Action::Navigate(Route::Api(glint_api::Page::Vault)),
             ),
             ("nav-new-session", Action::NewSession),
+            ("nav-terminal", Action::ToggleTerminal),
             ("nav-theme", Action::ToggleTheme),
         ] {
             let bounds = window.debug_bounds(selector).unwrap();
@@ -127,6 +129,8 @@ mod tests {
 pub struct Navigation {
     route: Route,
     theme: ThemePreset,
+    terminal_open: bool,
+    terminal_running: bool,
 }
 
 impl Default for Navigation {
@@ -134,6 +138,8 @@ impl Default for Navigation {
         Self {
             route: Route::Agent(glint_agent::Page::Chat),
             theme: ThemePreset::Moonstone,
+            terminal_open: false,
+            terminal_running: false,
         }
     }
 }
@@ -145,6 +151,19 @@ impl Navigation {
         if self.route != route || self.theme != theme {
             self.route = route;
             self.theme = theme;
+            cx.notify();
+        }
+    }
+
+    pub fn set_terminal_state(
+        &mut self,
+        open: bool,
+        running: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.terminal_open != open || self.terminal_running != running {
+            self.terminal_open = open;
+            self.terminal_running = running;
             cx.notify();
         }
     }
@@ -241,6 +260,11 @@ impl Render for Navigation {
         ));
         agent.push(item(&routes[3]));
         let mut footer: Vec<_> = routes[8..].iter().map(item).collect();
+        let terminal_item = NavigationItem::new("nav-terminal", "项目终端", Icon::Shell)
+            .active(self.terminal_open)
+            .status_dot(self.terminal_running.then_some(0x22c55e));
+        let insert_at = footer.len().saturating_sub(1);
+        footer.insert(insert_at, terminal_item);
         footer.push(NavigationItem::new(
             "nav-theme",
             "切换明暗主题",
@@ -267,6 +291,7 @@ impl Render for Navigation {
                 cx.listener(move |_, id: &gpui::SharedString, _, cx| match id.as_ref() {
                     "nav-projects" => cx.emit(Action::Navigate(Route::Agent(Agent::Projects))),
                     "nav-new-session" => cx.emit(Action::NewSession),
+                    "nav-terminal" => cx.emit(Action::ToggleTerminal),
                     "nav-theme" => cx.emit(Action::ToggleTheme),
                     _ => {
                         if let Some((_, _, _, route)) =

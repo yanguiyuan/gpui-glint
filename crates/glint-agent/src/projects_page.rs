@@ -188,13 +188,36 @@ impl AgentWorkspace {
 
     pub(super) fn projects_topbar(&self, cx: &mut Context<Self>) -> gpui::Div {
         let p = self.theme.palette();
+        let explorer_visible = self.project_files.read(cx).is_explorer_visible();
         div()
             .size_full()
             .flex()
             .items_center()
-            .gap_3()
-            .px_3()
+            .gap_2()
+            .pl(px(if self.host_shell.is_some() {
+                0.
+            } else if cfg!(target_os = "macos") {
+                80.
+            } else {
+                16.
+            }))
+            .pr_3()
+            .text_size(px(12.))
             .debug_selector(|| "projects-topbar".into())
+            .child(
+                IconButton::new(Icon::Sidebar, "展开或收起文件目录")
+                    .plain()
+                    .theme(self.theme)
+                    .render()
+                    .debug_selector(|| "project-topbar-sidebar".into())
+                    .when(explorer_visible, |button| {
+                        button.text_color(rgb(p.text))
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.project_files
+                            .update(cx, |files, cx| files.toggle_explorer(cx));
+                    })),
+            )
             .child(self.project_selector_at(project_ui::WorkspacePicker::BrowserProject, cx))
             .when_some(self.browser_repositories.select.clone(), |bar, select| {
                 if select.read(cx).theme_preset() != self.theme {
@@ -212,43 +235,10 @@ impl AgentWorkspace {
                 bar.child(div().truncate().text_color(rgb(p.text_muted)).child(error))
             })
             .child(window_drag_region())
-            .child(
-                IconButton::new(Icon::Shell, "打开项目终端")
-                    .theme(self.theme)
-                    .render()
-                    .debug_selector(|| "project-topbar-terminal".into())
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.open_project_terminal(window, cx)),
-                    ),
-            )
-            .child(
-                div()
-                    .id("project-command-trigger")
-                    .debug_selector(|| "project-topbar-search".into())
-                    .w(px(240.))
-                    .h(px(30.))
-                    .px_3()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .rounded(px(9.))
-                    .border_1()
-                    .border_color(rgb(p.border))
-                    .bg(rgb(p.panel))
-                    .text_color(rgb(p.text_muted))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(rgb(p.surface)))
-                    .child(Icon::Search.render(15.))
-                    .child(div().flex_1().child("命令面板"))
-                    .child(if cfg!(target_os = "macos") {
-                        "⌘ K"
-                    } else {
-                        "Ctrl K"
-                    })
-                    .on_click(cx.listener(|this, _, window, cx| this.open_commands(window, cx))),
-            )
+            .child(self.command_palette_trigger("project-command-trigger", "project-topbar-search", cx))
             .child(
                 IconButton::new(Icon::Refresh, "刷新项目")
+                    .plain()
                     .theme(self.theme)
                     .render()
                     .on_click(cx.listener(|this, _, _, cx| {

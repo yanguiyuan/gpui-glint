@@ -563,6 +563,7 @@ impl IconButton {
     pub fn render(self) -> gpui::Stateful<gpui::Div> {
         let theme = self.theme;
         let plain = self.plain;
+        let p = theme.palette();
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         self.label.hash(&mut hasher);
         let button = div()
@@ -572,15 +573,25 @@ impl IconButton {
             .items_center()
             .justify_center()
             .rounded(px(7.))
-            .text_color(rgb(theme.color(0x505661)))
+            .text_color(rgb(if plain {
+                p.text_muted
+            } else {
+                theme.color(0x505661)
+            }))
             .cursor_pointer()
             .hover(move |style| {
                 let p = theme.palette();
-                let style = style.text_color(rgb(theme.color(0x0874e8)));
                 if plain {
-                    style.bg(rgb(p.surface_subtle))
+                    let hover_bg = if theme.is_dark() {
+                        gpui::rgba(0xffffff14)
+                    } else {
+                        rgb(p.surface_subtle).into()
+                    };
+                    style.text_color(rgb(p.text)).bg(hover_bg)
                 } else {
-                    style.bg(rgb(theme.color(0xf0f4f9)))
+                    style
+                        .text_color(rgb(theme.color(0x0874e8)))
+                        .bg(rgb(theme.color(0xf0f4f9)))
                 }
             })
             .active(move |style| style.opacity(0.82))

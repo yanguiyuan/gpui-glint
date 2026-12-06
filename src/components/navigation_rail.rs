@@ -12,6 +12,8 @@ pub struct NavigationItem {
     pub id: SharedString,
     pub label: SharedString,
     pub icon: Icon,
+    pub active: bool,
+    pub status_dot: Option<u32>,
 }
 impl NavigationItem {
     pub fn new(id: impl Into<SharedString>, label: impl Into<SharedString>, icon: Icon) -> Self {
@@ -19,7 +21,19 @@ impl NavigationItem {
             id: id.into(),
             label: label.into(),
             icon,
+            active: false,
+            status_dot: None,
         }
+    }
+
+    pub fn active(mut self, active: bool) -> Self {
+        self.active = active;
+        self
+    }
+
+    pub fn status_dot(mut self, color: Option<u32>) -> Self {
+        self.status_dot = color;
+        self
     }
 }
 /// A visual group. Empty groups create neither a gap nor a divider.
@@ -90,8 +104,8 @@ impl NavigationRail {
             .flex()
             .flex_col()
             .items_center()
-            .gap_2()
-            .py_3();
+            .gap(px(3.))
+            .py_2();
         let mut first = true;
         for group in self.groups.iter().filter(|group| !group.items.is_empty()) {
             if !first {
@@ -128,15 +142,33 @@ impl NavigationRail {
         let selector = item.id.clone();
         let handler = self.on_select.clone();
         let palette = self.theme.palette();
+        let selected = self.selected.as_ref() == Some(&item.id);
         let trigger = IconButton::new(item.icon, item.label.clone())
+            .plain()
             .theme(self.theme)
             .render()
             .id(item.id.clone())
             .debug_selector(move || selector.to_string())
-            .when(self.selected.as_ref() == Some(&item.id), |button| {
+            .when(selected, |button| {
                 button
                     .bg(rgb(palette.accent_tint))
                     .text_color(rgb(palette.accent))
+            })
+            .when(!selected && item.active, |button| {
+                button
+                    .bg(rgb(palette.surface_subtle))
+                    .text_color(rgb(palette.accent))
+            })
+            .when_some(item.status_dot, |button, dot_color| {
+                button.relative().child(
+                    div()
+                        .absolute()
+                        .top(px(5.))
+                        .right(px(5.))
+                        .size(px(5.))
+                        .rounded_full()
+                        .bg(rgb(dot_color)),
+                )
             })
             .on_click(move |_, window, cx| {
                 if let Some(handler) = &handler {
