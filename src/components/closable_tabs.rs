@@ -206,11 +206,7 @@ impl ClosableTabs {
                 rgb(p.surface)
             }
         } else if is_doc_pill {
-            if dark {
-                rgba(0xffffff03)
-            } else {
-                rgb(p.panel)
-            }
+            if dark { rgba(0xffffff03) } else { rgb(p.panel) }
         } else if dark {
             rgba(0xffffff03)
         } else {
@@ -230,7 +226,9 @@ impl ClosableTabs {
                     .border_color(rgb(p.border))
             })
             .when(is_pill, |strip| strip.py(px(5.)).px(px(8.)).items_center())
-            .when(is_doc_pill, |strip| strip.py(px(7.)).px(px(8.)).items_center())
+            .when(is_doc_pill, |strip| {
+                strip.py(px(7.)).px(px(8.)).items_center()
+            })
             .when(is_folder, |strip| strip.pt(px(6.)).px(px(6.)).items_end())
             // 标签变多时优先压缩自身宽度，只有压缩到最小宽度仍然放不下时才横向滚动。
             .max_w_full()

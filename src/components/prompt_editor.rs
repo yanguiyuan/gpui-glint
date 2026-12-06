@@ -124,12 +124,7 @@ impl gpui::Asset for AttachmentThumbnail {
                     } else {
                         image::imageops::thumbnail(&*crop, extent, extent)
                     };
-                    Some(image::Frame::from_parts(
-                        thumb,
-                        0,
-                        0,
-                        decoded.delay(index),
-                    ))
+                    Some(image::Frame::from_parts(thumb, 0, 0, decoded.delay(index)))
                 })
                 .collect::<Vec<_>>();
             if frames.is_empty() {

@@ -1563,13 +1563,16 @@ impl Workbench {
                                     &item.default,
                                     placeholder,
                                     item.label.to_owned(),
-                                    move |value| presigned_upload::validate_setting(field_name, value),
+                                    move |value| {
+                                        presigned_upload::validate_setting(field_name, value)
+                                    },
                                     cx,
                                 );
                                 let typed = entry.read(cx).value().trim().to_owned();
                                 let customized = !typed.is_empty() && typed != item.default;
                                 any_customized |= customized;
-                                let error = presigned_upload::validate_setting(field_name, &typed).err();
+                                let error =
+                                    presigned_upload::validate_setting(field_name, &typed).err();
                                 reset_targets.push((entry.clone(), item.default.clone()));
                                 let hint_el = div()
                                     .text_size(px(11.))
@@ -2133,8 +2136,7 @@ impl Workbench {
                                             this.selected_plugin_detail = None;
                                             (this.plugin_catalog, this.plugin_errors) =
                                                 plugins::catalog();
-                                            let message =
-                                                format!("已卸载本地插件：{plugin_name}");
+                                            let message = format!("已卸载本地插件：{plugin_name}");
                                             this.notice = message.clone();
                                             this.toasts.update(cx, |host, cx| {
                                                 host.push(

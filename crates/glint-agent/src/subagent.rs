@@ -370,9 +370,8 @@ impl Runner {
                     if !config.enabled {
                         return Err(format!("外部代理 `{agent_id}` 当前已禁用"));
                     }
-                    let timeout = Duration::from_secs(
-                        args.timeout_seconds.unwrap_or(config.timeout_seconds),
-                    );
+                    let timeout =
+                        Duration::from_secs(args.timeout_seconds.unwrap_or(config.timeout_seconds));
                     let mut prompt = args.task.clone();
                     if let Some(space) = &context.agentspace {
                         prompt = format!("{}\n\n---\n\n{}", space.instructions(), prompt);
@@ -406,7 +405,9 @@ impl Runner {
                 .worktree_path
                 .as_ref()
                 .zip(recording.trace.worktree_branch.as_ref())
-                .map(|(path, branch)| format!("\n\n[Worktree: {} (branch: {branch})]", path.display()));
+                .map(|(path, branch)| {
+                    format!("\n\n[Worktree: {} (branch: {branch})]", path.display())
+                });
             result.map(|completion| match worktree_suffix {
                 Some(suffix) => format!("{}{suffix}", completion.text),
                 None => completion.text,
@@ -1062,7 +1063,10 @@ mod tests {
             let mut stream = loop {
                 match listener.accept() {
                     Ok((stream, _)) => break stream,
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && start.elapsed() < Duration::from_secs(5) => {
+                    Err(e)
+                        if e.kind() == std::io::ErrorKind::WouldBlock
+                            && start.elapsed() < Duration::from_secs(5) =>
+                    {
                         std::thread::sleep(Duration::from_millis(10));
                     }
                     Err(e) => panic!("{e}"),
@@ -1110,7 +1114,13 @@ mod tests {
         assert_eq!(trace.status, Status::Completed);
         let wt_path = trace.worktree_path.as_ref().unwrap();
         assert!(wt_path.exists());
-        assert!(trace.worktree_branch.as_deref().unwrap().starts_with("glint-agent/"));
+        assert!(
+            trace
+                .worktree_branch
+                .as_deref()
+                .unwrap()
+                .starts_with("glint-agent/")
+        );
     }
 
     #[tokio::test]
@@ -1141,9 +1151,17 @@ mod tests {
                 tokio::io::AsyncWriteExt::flush(w).await.unwrap();
             };
             let init = read_next().await;
-            send(&mut s_write, json!({"jsonrpc":"2.0","id":init["id"],"result":{"protocolVersion":1}})).await;
+            send(
+                &mut s_write,
+                json!({"jsonrpc":"2.0","id":init["id"],"result":{"protocolVersion":1}}),
+            )
+            .await;
             let ns = read_next().await;
-            send(&mut s_write, json!({"jsonrpc":"2.0","id":ns["id"],"result":{"sessionId":"s1"}})).await;
+            send(
+                &mut s_write,
+                json!({"jsonrpc":"2.0","id":ns["id"],"result":{"sessionId":"s1"}}),
+            )
+            .await;
             let pr = read_next().await;
             send(
                 &mut s_write,
@@ -1164,7 +1182,11 @@ mod tests {
                 json!({"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ext-done"}}}}),
             )
             .await;
-            send(&mut s_write, json!({"jsonrpc":"2.0","id":pr["id"],"result":{"stopReason":"end_turn"}})).await;
+            send(
+                &mut s_write,
+                json!({"jsonrpc":"2.0","id":pr["id"],"result":{"stopReason":"end_turn"}}),
+            )
+            .await;
         });
 
         let trace_id = uuid::Uuid::new_v4();
@@ -1210,9 +1232,7 @@ mod tests {
         let approver = tokio::spawn(async move {
             while let Ok(ev) = parent_rx.recv().await {
                 if let ToolEvent::Approval {
-                    agent_id,
-                    respond,
-                    ..
+                    agent_id, respond, ..
                 } = ev
                 {
                     assert_eq!(agent_id, Some(trace_id));

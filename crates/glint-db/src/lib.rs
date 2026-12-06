@@ -231,7 +231,8 @@ impl DbWorkspace {
             return;
         }
         self.theme = theme;
-        self.database_select.update(cx, |s, cx| s.set_theme(theme, cx));
+        self.database_select
+            .update(cx, |s, cx| s.set_theme(theme, cx));
         self.table_filter.update(cx, |e, cx| e.set_theme(theme, cx));
         self.sql_editor.update(cx, |c, cx| c.set_theme(theme, cx));
         self.toasts.update(cx, |t, cx| t.set_theme(theme, cx));
@@ -270,7 +271,12 @@ impl DbWorkspace {
         let _ = storage::save(&self.storage_path, &state);
     }
 
-    fn push_toast(&self, message: impl Into<SharedString>, kind: ToastKind, cx: &mut Context<Self>) {
+    fn push_toast(
+        &self,
+        message: impl Into<SharedString>,
+        kind: ToastKind,
+        cx: &mut Context<Self>,
+    ) {
         let msg = message.into();
         self.toasts.update(cx, |q, cx| {
             q.push(Toast::new(msg).kind(kind), cx);
@@ -395,8 +401,8 @@ impl DbWorkspace {
         self.browse_table = None;
         self.structure_columns.clear();
         self.structure_table = None;
-        self.selected_database = (!config.database.trim().is_empty())
-            .then(|| config.database.trim().to_owned());
+        self.selected_database =
+            (!config.database.trim().is_empty()).then(|| config.database.trim().to_owned());
         cx.notify();
 
         let default_db = self.selected_database.clone();
@@ -508,8 +514,9 @@ impl DbWorkspace {
             Some(DbKind::MySql) => format!("`{table}`"),
             _ => format!("\"{table}\""),
         };
-        self.sql_editor
-            .update(cx, |ed, cx| ed.set_content(format!("SELECT * FROM {quoted} LIMIT 100;"), cx));
+        self.sql_editor.update(cx, |ed, cx| {
+            ed.set_content(format!("SELECT * FROM {quoted} LIMIT 100;"), cx)
+        });
         self.reload_active_table(cx);
     }
 
@@ -962,7 +969,11 @@ impl DbWorkspace {
         let first_line = text.lines().next().unwrap_or("");
         let mut width = 0.0f32;
         for ch in first_line.chars().take(64) {
-            width += if ch.is_ascii() { char_px } else { char_px * 1.65 };
+            width += if ch.is_ascii() {
+                char_px
+            } else {
+                char_px * 1.65
+            };
         }
         width
     }
@@ -996,10 +1007,8 @@ impl DbWorkspace {
                 }
             }
             if !any_flex {
-                if let Some((max_idx, _)) = widths
-                    .iter()
-                    .enumerate()
-                    .max_by(|a, b| a.1.total_cmp(b.1))
+                if let Some((max_idx, _)) =
+                    widths.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1))
                 {
                     flexible[max_idx] = true;
                 }
@@ -1231,7 +1240,9 @@ impl DbWorkspace {
                     .items_center()
                     .gap_2()
                     .cursor_pointer()
-                    .when(selected, |d| d.bg(rgb(p.accent_tint)).text_color(rgb(p.accent)))
+                    .when(selected, |d| {
+                        d.bg(rgb(p.accent_tint)).text_color(rgb(p.accent))
+                    })
                     .when(!selected, |d| {
                         d.text_color(rgb(p.text))
                             .hover(|s| s.bg(rgb(p.surface_subtle)))
@@ -1500,23 +1511,27 @@ impl DbWorkspace {
                         let weak = cx.entity().downgrade();
                         let weak_size = cx.entity().downgrade();
                         content = content.child(
-                            PaginationBar::new(self.browse_page, self.browse_page_size, res.rows.len())
-                                .total_items(res.total_rows)
-                                .theme(self.theme)
-                                .on_page_change(move |next_page, _, cx| {
-                                    let _ = weak.update(cx, |this, cx| {
-                                        this.browse_page = next_page;
-                                        this.reload_active_table(cx);
-                                    });
-                                })
-                                .on_page_size_change(move |next_size, _, cx| {
-                                    let _ = weak_size.update(cx, |this, cx| {
-                                        this.browse_page_size = next_size;
-                                        this.browse_page = 1;
-                                        this.reload_active_table(cx);
-                                    });
-                                })
-                                .render(),
+                            PaginationBar::new(
+                                self.browse_page,
+                                self.browse_page_size,
+                                res.rows.len(),
+                            )
+                            .total_items(res.total_rows)
+                            .theme(self.theme)
+                            .on_page_change(move |next_page, _, cx| {
+                                let _ = weak.update(cx, |this, cx| {
+                                    this.browse_page = next_page;
+                                    this.reload_active_table(cx);
+                                });
+                            })
+                            .on_page_size_change(move |next_size, _, cx| {
+                                let _ = weak_size.update(cx, |this, cx| {
+                                    this.browse_page_size = next_size;
+                                    this.browse_page = 1;
+                                    this.reload_active_table(cx);
+                                });
+                            })
+                            .render(),
                         );
                     }
                 } else {
@@ -1606,40 +1621,38 @@ impl DbWorkspace {
                         ResizableDivider::vertical("db-query-split")
                             .theme(self.theme)
                             .dragging(self.query_split_resize.is_some())
-                            .on_drag_start(cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
-                                this.query_split_resize =
-                                    Some((event.position.y, this.query_editor_height));
-                                cx.stop_propagation();
-                            })),
+                            .on_drag_start(cx.listener(
+                                |this, event: &gpui::MouseDownEvent, _, cx| {
+                                    this.query_split_resize =
+                                        Some((event.position.y, this.query_editor_height));
+                                    cx.stop_propagation();
+                                },
+                            )),
                     )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .p_2()
-                            .child(if let Some(table) = &self.query_table {
-                                table.clone().into_any_element()
-                            } else if let Some(err) = &self.error {
-                                div()
-                                    .p_3()
-                                    .rounded(px(8.))
-                                    .bg(rgb(p.surface_subtle))
-                                    .text_size(px(12.))
-                                    .text_color(rgb(0xd9342b))
-                                    .child(err.clone())
-                                    .into_any_element()
-                            } else {
-                                div()
-                                    .size_full()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .text_size(px(12.))
-                                    .text_color(rgb(p.text_muted))
-                                    .child("输入 SQL 并点击“执行 SQL”查看结果")
-                                    .into_any_element()
-                            }),
-                    )
+                    .child(div().flex_1().min_h_0().p_2().child(
+                        if let Some(table) = &self.query_table {
+                            table.clone().into_any_element()
+                        } else if let Some(err) = &self.error {
+                            div()
+                                .p_3()
+                                .rounded(px(8.))
+                                .bg(rgb(p.surface_subtle))
+                                .text_size(px(12.))
+                                .text_color(rgb(0xd9342b))
+                                .child(err.clone())
+                                .into_any_element()
+                        } else {
+                            div()
+                                .size_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(12.))
+                                .text_color(rgb(p.text_muted))
+                                .child("输入 SQL 并点击“执行 SQL”查看结果")
+                                .into_any_element()
+                        },
+                    ))
                     .into_any_element()
             }
         };
@@ -1899,8 +1912,9 @@ impl Render for DbWorkspace {
                     cx.notify();
                 } else if let Some((start_y, start_h)) = this.query_split_resize {
                     if event.dragging() {
-                        this.query_editor_height = (start_h + f32::from(event.position.y - start_y))
-                            .clamp(QUERY_EDITOR_MIN_HEIGHT, QUERY_EDITOR_MAX_HEIGHT);
+                        this.query_editor_height = (start_h
+                            + f32::from(event.position.y - start_y))
+                        .clamp(QUERY_EDITOR_MIN_HEIGHT, QUERY_EDITOR_MAX_HEIGHT);
                     } else {
                         this.query_split_resize = None;
                     }
@@ -1966,8 +1980,12 @@ mod tests {
             "CREATE TABLE items (id INTEGER PRIMARY KEY, label TEXT)",
         )
         .unwrap();
-        driver::execute_query(&cfg, None, "INSERT INTO items (id, label) VALUES (1, 'alpha')")
-            .unwrap();
+        driver::execute_query(
+            &cfg,
+            None,
+            "INSERT INTO items (id, label) VALUES (1, 'alpha')",
+        )
+        .unwrap();
         storage::save(
             &storage_path,
             &storage::SavedWorkspace {

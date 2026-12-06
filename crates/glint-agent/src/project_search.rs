@@ -136,7 +136,10 @@ pub(super) fn find_match_range(
                     .chars()
                     .next_back()
                     .is_none_or(|c| !is_word_char(c));
-                let right_ok = excerpt[end..].chars().next().is_none_or(|c| !is_word_char(c));
+                let right_ok = excerpt[end..]
+                    .chars()
+                    .next()
+                    .is_none_or(|c| !is_word_char(c));
                 if !left_ok || !right_ok {
                     continue;
                 }

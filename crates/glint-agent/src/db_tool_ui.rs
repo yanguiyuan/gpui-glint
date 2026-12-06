@@ -162,11 +162,11 @@ fn render_connections(value: &Value, theme: ThemePreset) -> AnyElement {
                     .flex()
                     .items_center()
                     .gap(px(6.))
-                    .child(
-                        Icon::Database
-                            .render(13.)
-                            .text_color(rgb(if active { p.accent } else { p.text_muted })),
-                    )
+                    .child(Icon::Database.render(13.).text_color(rgb(if active {
+                        p.accent
+                    } else {
+                        p.text_muted
+                    })))
                     .child(
                         div()
                             .text_size(px(12.))
@@ -208,7 +208,10 @@ fn render_connections(value: &Value, theme: ThemePreset) -> AnyElement {
 
 fn render_databases(value: &Value, theme: ThemePreset) -> AnyElement {
     let p = theme.palette();
-    let conn = value["connection"].as_str().unwrap_or("默认连接").to_owned();
+    let conn = value["connection"]
+        .as_str()
+        .unwrap_or("默认连接")
+        .to_owned();
     let kind = value["kind"].as_str().unwrap_or("").to_owned();
     let dbs = value["databases"].as_array();
     let count = dbs.map_or(0, Vec::len);
@@ -539,8 +542,17 @@ fn render_query_result(record: &ToolRecord, value: &Value, theme: ThemePreset) -
     }
     let header = meta_header(connection_label(value), badges, theme);
 
-    let mut root = div().w_full().min_w_0().flex().flex_col().gap_2().child(header);
-    if let Some(sql) = record.call.arguments["sql"].as_str().filter(|s| !s.trim().is_empty()) {
+    let mut root = div()
+        .w_full()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(header);
+    if let Some(sql) = record.call.arguments["sql"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+    {
         root = root.child(sql_preview_box(sql, theme));
     }
 
@@ -584,34 +596,38 @@ fn render_query_result(record: &ToolRecord, value: &Value, theme: ThemePreset) -
         }));
 
     let shown_count = rows.len().min(MAX_PREVIEW_ROWS);
-    let body_rows = rows.iter().take(MAX_PREVIEW_ROWS).enumerate().map(|(idx, row)| {
-        div()
-            .flex()
-            .items_center()
-            .when(idx % 2 == 1, |r| r.bg(alt_row))
-            .border_b_1()
-            .border_color(rgb(p.border))
-            .children(columns.iter().map(|col| {
-                let cell_text = match &row[col] {
-                    Value::Null => "NULL".to_owned(),
-                    Value::String(s) => s.clone(),
-                    other => other.to_string(),
-                };
-                let is_null = row[col].is_null();
-                div()
-                    .w(col_width)
-                    .flex_shrink_0()
-                    .px(px(10.))
-                    .py(px(5.))
-                    .border_r_1()
-                    .border_color(rgb(p.border))
-                    .truncate()
-                    .text_size(px(12.))
-                    .font_family("monospace")
-                    .text_color(rgb(if is_null { p.text_muted } else { p.text }))
-                    .child(cell_text)
-            }))
-    });
+    let body_rows = rows
+        .iter()
+        .take(MAX_PREVIEW_ROWS)
+        .enumerate()
+        .map(|(idx, row)| {
+            div()
+                .flex()
+                .items_center()
+                .when(idx % 2 == 1, |r| r.bg(alt_row))
+                .border_b_1()
+                .border_color(rgb(p.border))
+                .children(columns.iter().map(|col| {
+                    let cell_text = match &row[col] {
+                        Value::Null => "NULL".to_owned(),
+                        Value::String(s) => s.clone(),
+                        other => other.to_string(),
+                    };
+                    let is_null = row[col].is_null();
+                    div()
+                        .w(col_width)
+                        .flex_shrink_0()
+                        .px(px(10.))
+                        .py(px(5.))
+                        .border_r_1()
+                        .border_color(rgb(p.border))
+                        .truncate()
+                        .text_size(px(12.))
+                        .font_family("monospace")
+                        .text_color(rgb(if is_null { p.text_muted } else { p.text }))
+                        .child(cell_text)
+                }))
+        });
 
     root = root.child(
         div()
@@ -634,7 +650,10 @@ fn render_query_result(record: &ToolRecord, value: &Value, theme: ThemePreset) -
             div()
                 .text_size(px(11.))
                 .text_color(rgb(p.text_muted))
-                .child(format!("表格预览仅展示前 {shown_count} 行（共返回 {} 行）", rows.len())),
+                .child(format!(
+                    "表格预览仅展示前 {shown_count} 行（共返回 {} 行）",
+                    rows.len()
+                )),
         );
     }
     root.into_any_element()
@@ -656,8 +675,17 @@ fn render_execute_result(record: &ToolRecord, value: &Value, theme: ThemePreset)
     }
     let header = meta_header(connection_label(value), badges, theme);
 
-    let mut root = div().w_full().min_w_0().flex().flex_col().gap_2().child(header);
-    if let Some(sql) = record.call.arguments["sql"].as_str().filter(|s| !s.trim().is_empty()) {
+    let mut root = div()
+        .w_full()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(header);
+    if let Some(sql) = record.call.arguments["sql"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+    {
         root = root.child(sql_preview_box(sql, theme));
     }
     root = root.child(

@@ -364,14 +364,12 @@ impl Workbench {
 
 impl Render for Workbench {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .size_full()
-            .child(match self.route {
-                Route::Agent(_) => self.agent.clone().into_any_element(),
-                Route::Api(_) => self.api.clone().into_any_element(),
-                Route::Db => self.db.clone().into_any_element(),
-                Route::Markdown => self.markdown.clone().into_any_element(),
-            })
+        div().size_full().child(match self.route {
+            Route::Agent(_) => self.agent.clone().into_any_element(),
+            Route::Api(_) => self.api.clone().into_any_element(),
+            Route::Db => self.db.clone().into_any_element(),
+            Route::Markdown => self.markdown.clone().into_any_element(),
+        })
     }
 }
 
@@ -402,34 +400,40 @@ fn main() {
     #[cfg(target_os = "macos")]
     app.on_reopen(glint_agent::macos_desktop::reopen);
     app.run(|cx: &mut App| {
-            app_icon::install();
-            gpui_glint::desktop::install_appearance_preferences(cx);
-            glint_api::initialize(cx);
-            glint_agent::initialize(cx);
-            glint_mdeditor::bind_workspace_keys(cx);
-            #[cfg(not(target_os = "macos"))]
-            cx.on_window_closed(|cx, _| {
-                if cx.windows().is_empty() {
-                    cx.quit();
-                }
-            })
-            .detach();
-            #[cfg(target_os = "macos")]
-            glint_agent::macos_desktop::install(
-                cx, "Glint Workbench", open_workbench_window,
-                |app, window, cx| {
-                    app.dispatch(Action::Navigate(Route::Agent(glint_agent::Page::Chat)), window, cx);
-                    app.agent.clone()
-                },
-                |app, cx| {
-                    app.api.update(cx, |api, cx| api.flush(cx));
-                    app.markdown.update(cx, |markdown, cx| markdown.flush(cx))
-                },
-            );
-            #[cfg(not(target_os = "macos"))]
-            open_workbench_window(cx);
-            cx.activate(true);
-        });
+        app_icon::install();
+        gpui_glint::desktop::install_appearance_preferences(cx);
+        glint_api::initialize(cx);
+        glint_agent::initialize(cx);
+        glint_mdeditor::bind_workspace_keys(cx);
+        #[cfg(not(target_os = "macos"))]
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
+        #[cfg(target_os = "macos")]
+        glint_agent::macos_desktop::install(
+            cx,
+            "Glint Workbench",
+            open_workbench_window,
+            |app, window, cx| {
+                app.dispatch(
+                    Action::Navigate(Route::Agent(glint_agent::Page::Chat)),
+                    window,
+                    cx,
+                );
+                app.agent.clone()
+            },
+            |app, cx| {
+                app.api.update(cx, |api, cx| api.flush(cx));
+                app.markdown.update(cx, |markdown, cx| markdown.flush(cx))
+            },
+        );
+        #[cfg(not(target_os = "macos"))]
+        open_workbench_window(cx);
+        cx.activate(true);
+    });
 }
 
 fn open_workbench_window(cx: &mut App) -> gpui::WindowHandle<Workbench> {
@@ -452,9 +456,7 @@ fn open_workbench_window(cx: &mut App) -> gpui::WindowHandle<Workbench> {
             let markdown = app.read(cx).markdown.downgrade();
             window.on_window_should_close(cx, move |_, cx| {
                 let _ = api.update(cx, |api, cx| api.flush(cx));
-                markdown
-                    .update(cx, |md, cx| md.flush(cx))
-                    .unwrap_or(true)
+                markdown.update(cx, |md, cx| md.flush(cx)).unwrap_or(true)
             });
             app.update(cx, |app, cx| {
                 app.dispatch(

@@ -3,10 +3,9 @@ use crate::theme::ThemePreset;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     Animation, AnimationExt as _, App, AppContext, BoxShadow, ColorExt, Context, Entity,
-    EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyBinding,
-    MouseButton, ObjectFit, ParentElement, Render, SharedString, StatefulInteractiveElement,
-    Styled, StyledImage, Subscription, Window, actions, deferred, div, img, point, px, relative,
-    rgb, rgba,
+    EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyBinding, MouseButton,
+    ObjectFit, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
+    StyledImage, Subscription, Window, actions, deferred, div, img, point, px, relative, rgb, rgba,
 };
 use std::{collections::HashMap, ops::Range};
 
@@ -1449,9 +1448,9 @@ impl Render for Composer {
                 .cloned()
                 .or_else(|| chip.default_selected.clone())
                 .or_else(|| chip.options.first().map(|option| option.value.clone()));
-            let selected_option = selection.as_ref().and_then(|value| {
-                chip.options.iter().find(|option| &option.value == value)
-            });
+            let selected_option = selection
+                .as_ref()
+                .and_then(|value| chip.options.iter().find(|option| &option.value == value));
             let full_label: Option<SharedString> = selected_option.map(|option| {
                 if let Some(group) = &option.group {
                     format!("{group} · {}", option.label).into()
@@ -1544,7 +1543,8 @@ impl Render for Composer {
             }
             let chip_label = selected_label.or_else(|| chip.label.clone());
             if let Some(label) = &chip_label {
-                chip_element = chip_element.child(div().min_w_0().text_ellipsis().child(label.clone()));
+                chip_element =
+                    chip_element.child(div().min_w_0().text_ellipsis().child(label.clone()));
             }
             if chip.chevron {
                 chip_element = chip_element.child(Icon::disclosure(
@@ -1741,7 +1741,9 @@ impl Render for Composer {
             } else {
                 rgb(p.surface)
             })
-            .when(dark && !crate::desktop::reduce_transparency(cx), |card| card.backdrop_blur(px(48.)))
+            .when(dark && !crate::desktop::reduce_transparency(cx), |card| {
+                card.backdrop_blur(px(48.))
+            })
             .shadow(vec![BoxShadow {
                 inset: false,
                 color: gpui::rgb_to_hsla(rgba(if dark { 0x0000002e } else { 0x00000014 })),
@@ -2669,7 +2671,9 @@ impl Composer {
             .border_1()
             .border_color(surface_border)
             .bg(surface_bg)
-            .when(dark && !crate::desktop::reduce_transparency(cx), |panel| panel.backdrop_blur(px(48.)))
+            .when(dark && !crate::desktop::reduce_transparency(cx), |panel| {
+                panel.backdrop_blur(px(48.))
+            })
             .shadow_xl()
             .occlude()
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
@@ -3535,9 +3539,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn grouped_options_render_group_headers_and_prefix_chip_label(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn grouped_options_render_group_headers_and_prefix_chip_label(cx: &mut gpui::TestAppContext) {
         struct Host(Entity<Composer>);
         impl Render for Host {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -3562,8 +3564,16 @@ mod tests {
         window.run_until_parked();
 
         // Check group headers are rendered
-        assert!(window.debug_bounds("composer-option-group:model:Zhipu").is_some());
-        assert!(window.debug_bounds("composer-option-group:model:ChatGPT").is_some());
+        assert!(
+            window
+                .debug_bounds("composer-option-group:model:Zhipu")
+                .is_some()
+        );
+        assert!(
+            window
+                .debug_bounds("composer-option-group:model:ChatGPT")
+                .is_some()
+        );
 
         // Check option labels exist
         assert!(window.debug_bounds("composer-option:model:glm5").is_some());

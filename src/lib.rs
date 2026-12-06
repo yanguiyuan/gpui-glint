@@ -14,9 +14,9 @@
 //! and Windows.
 #[cfg(target_os = "macos")]
 mod apple;
-pub mod desktop;
 pub mod code_font;
 pub mod components;
+pub mod desktop;
 pub mod paths;
 pub mod syntax;
 pub mod theme;

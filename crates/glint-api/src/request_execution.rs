@@ -414,7 +414,10 @@ impl Workbench {
                 Err(error) => Err(error),
             };
             let elapsed_ms = started.elapsed().as_millis();
-            let mut next_upload: Option<(presigned_upload::PendingUpload, presigned_upload::UploadTarget)> = None;
+            let mut next_upload: Option<(
+                presigned_upload::PendingUpload,
+                presigned_upload::UploadTarget,
+            )> = None;
             let _ = this.update(cx, |this, cx| {
                 this.with_request_executor(&request_id, cx, |this, cx| {
                     let index = this.active;
@@ -572,7 +575,8 @@ impl Workbench {
                                         }
                                     }
                                 } else {
-                                    let message = "第一步响应不是有效 JSON，无法提取上传地址".to_owned();
+                                    let message =
+                                        "第一步响应不是有效 JSON，无法提取上传地址".to_owned();
                                     this.push_trace(format!("预签名上传中止：{message}"), cx);
                                     this.presigned_upload_status =
                                         Some(presigned_upload::UploadStatus {
@@ -602,9 +606,7 @@ impl Workbench {
                                         title: pending.title,
                                         file_name: pending.file.file_name,
                                         file_size: pending.file.file_size,
-                                        state: presigned_upload::UploadPhase::Failed(
-                                            error.clone(),
-                                        ),
+                                        state: presigned_upload::UploadPhase::Failed(error.clone()),
                                     });
                             }
                             this.error = Some(error);
@@ -637,8 +639,8 @@ impl Workbench {
             if let Some((pending, target)) = next_upload {
                 let result_label = pending.spec.result_label().to_owned();
                 let result_value = target.result_value.clone();
-                let upload_skip_tls =
-                    skip_tls_verification || (upload_proxy.enabled && upload_proxy.skip_tls_verification);
+                let upload_skip_tls = skip_tls_verification
+                    || (upload_proxy.enabled && upload_proxy.skip_tls_verification);
                 let upload_proxy = upload_proxy.enabled.then_some(upload_proxy);
                 let upload_result = cx
                     .background_executor()
@@ -662,10 +664,9 @@ impl Workbench {
                                         "文件上传完成 · {} · {result_label} = {value}",
                                         status_label(response.status)
                                     ),
-                                    None => format!(
-                                        "文件上传完成 · {}",
-                                        status_label(response.status)
-                                    ),
+                                    None => {
+                                        format!("文件上传完成 · {}", status_label(response.status))
+                                    }
                                 };
                                 this.push_trace(trace_msg, cx);
                                 if let Some(value) = &result_value {
@@ -694,13 +695,8 @@ impl Workbench {
                                     );
                                 });
                                 this.notice = match &result_value {
-                                    Some(_) => format!(
-                                        "快速上传完成 · 已复制 {result_label}"
-                                    ),
-                                    None => format!(
-                                        "快速上传完成 · {}",
-                                        pending.file.file_name
-                                    ),
+                                    Some(_) => format!("快速上传完成 · 已复制 {result_label}"),
+                                    None => format!("快速上传完成 · {}", pending.file.file_name),
                                 };
                                 this.presigned_upload_status =
                                     Some(presigned_upload::UploadStatus {

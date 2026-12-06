@@ -603,9 +603,7 @@ impl FilePreview {
             Page::Photo(_) | Page::Pdf(_) => true,
             _ => false,
         };
-        if can_hold
-            && (!self.markdown_preview || self.markdown.is_some())
-        {
+        if can_hold && (!self.markdown_preview || self.markdown.is_some()) {
             cx.notify();
             true
         } else {
@@ -654,38 +652,98 @@ impl FilePreview {
     }
 
     #[cfg(target_os = "macos")]
-    pub fn set_photo(&mut self, path: String, parent: Option<String>, bytes: Vec<u8>, cx: &mut Context<Self>) {
-        self.set_photo_source(path, parent, crate::apple::raster::Source::Bytes(bytes.into()), cx);
+    pub fn set_photo(
+        &mut self,
+        path: String,
+        parent: Option<String>,
+        bytes: Vec<u8>,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_photo_source(
+            path,
+            parent,
+            crate::apple::raster::Source::Bytes(bytes.into()),
+            cx,
+        );
     }
 
     #[cfg(target_os = "macos")]
-    pub fn set_local_photo(&mut self, path: std::path::PathBuf, parent: Option<String>, cx: &mut Context<Self>) {
-        self.set_photo_source(path.to_string_lossy().into_owned(), parent, crate::apple::raster::Source::Local(path), cx);
+    pub fn set_local_photo(
+        &mut self,
+        path: std::path::PathBuf,
+        parent: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_photo_source(
+            path.to_string_lossy().into_owned(),
+            parent,
+            crate::apple::raster::Source::Local(path),
+            cx,
+        );
     }
 
     #[cfg(target_os = "macos")]
-    fn set_photo_source(&mut self, path: String, parent: Option<String>, source: crate::apple::raster::Source, cx: &mut Context<Self>) {
+    fn set_photo_source(
+        &mut self,
+        path: String,
+        parent: Option<String>,
+        source: crate::apple::raster::Source,
+        cx: &mut Context<Self>,
+    ) {
         let photo = cx.new(|cx| super::apple_preview::PhotoPreview::new(source, self.theme, cx));
         self.set_media_page(path, parent, Page::Photo(photo), cx);
     }
 
     #[cfg(target_os = "macos")]
-    pub fn set_pdf(&mut self, path: String, parent: Option<String>, bytes: Vec<u8>, cx: &mut Context<Self>) {
-        self.set_pdf_source(path, parent, crate::apple::raster::Source::Bytes(bytes.into()), cx);
+    pub fn set_pdf(
+        &mut self,
+        path: String,
+        parent: Option<String>,
+        bytes: Vec<u8>,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_pdf_source(
+            path,
+            parent,
+            crate::apple::raster::Source::Bytes(bytes.into()),
+            cx,
+        );
     }
 
     #[cfg(target_os = "macos")]
-    pub fn set_local_pdf(&mut self, path: std::path::PathBuf, parent: Option<String>, cx: &mut Context<Self>) {
-        self.set_pdf_source(path.to_string_lossy().into_owned(), parent, crate::apple::raster::Source::Local(path), cx);
+    pub fn set_local_pdf(
+        &mut self,
+        path: std::path::PathBuf,
+        parent: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_pdf_source(
+            path.to_string_lossy().into_owned(),
+            parent,
+            crate::apple::raster::Source::Local(path),
+            cx,
+        );
     }
 
     #[cfg(target_os = "macos")]
-    fn set_pdf_source(&mut self, path: String, parent: Option<String>, source: crate::apple::raster::Source, cx: &mut Context<Self>) {
+    fn set_pdf_source(
+        &mut self,
+        path: String,
+        parent: Option<String>,
+        source: crate::apple::raster::Source,
+        cx: &mut Context<Self>,
+    ) {
         let pdf = cx.new(|cx| super::apple_preview::PdfPreview::new(source, self.theme, cx));
         self.set_media_page(path, parent, Page::Pdf(pdf), cx);
     }
 
-    fn set_media_page(&mut self, path: String, parent: Option<String>, page: Page, cx: &mut Context<Self>) {
+    fn set_media_page(
+        &mut self,
+        path: String,
+        parent: Option<String>,
+        page: Page,
+        cx: &mut Context<Self>,
+    ) {
         self.loading_path = None;
         self.markdown_task = None;
         self.markdown_available = false;
@@ -710,7 +768,9 @@ impl FilePreview {
         cx: &mut Context<Self>,
     ) {
         if let Page::File(Some(editor)) = &self.page {
-            editor.update(cx, |editor, cx| editor.set_line_annotations(content, lines, cx));
+            editor.update(cx, |editor, cx| {
+                editor.set_line_annotations(content, lines, cx)
+            });
         }
     }
 
@@ -807,13 +867,13 @@ impl FilePreview {
             }
         });
         self.subscriptions
-            .push(cx.subscribe(&editor, |this, _, event: &CodeCardEvent, cx| {
-                match event {
+            .push(
+                cx.subscribe(&editor, |this, _, event: &CodeCardEvent, cx| match event {
                     CodeCardEvent::QuoteRequested => this.quote(cx),
                     CodeCardEvent::Changed(_) if this.editable => cx.notify(),
                     _ => {}
-                }
-            }));
+                }),
+            );
         self.page = Page::File(Some(editor));
     }
     fn step_search(&mut self, previous: bool, cx: &mut Context<Self>) {
@@ -1031,7 +1091,9 @@ impl FilePreview {
             self.set_rendered_preview(false, cx);
         }
         if let Page::File(Some(editor)) = &self.page {
-            editor.update(cx, |editor, cx| editor.reveal_line_range(range.0, range.1, cx));
+            editor.update(cx, |editor, cx| {
+                editor.reveal_line_range(range.0, range.1, cx)
+            });
             cx.notify();
         } else if matches!(self.page, Page::Loading) {
             self.pending_line = Some(range);
@@ -1613,25 +1675,26 @@ impl FilePreview {
         if state.window != window.window_handle().window_id() {
             return None;
         }
-        let menu = context_menu_surface_with_preferences("file-preview-tree-menu", self.theme, 212., cx)
-            .debug_selector(|| "file-preview-tree-menu".into())
-            .track_focus(&state.focus)
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.tree_menu = None;
-                cx.notify();
-            }))
-            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" {
+        let menu =
+            context_menu_surface_with_preferences("file-preview-tree-menu", self.theme, 212., cx)
+                .debug_selector(|| "file-preview-tree-menu".into())
+                .track_focus(&state.focus)
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                     this.tree_menu = None;
-                    cx.stop_propagation();
                     cx.notify();
-                }
-            }))
-            .children(
-                self.tree_menu_entries(state, cx)
-                    .into_iter()
-                    .map(|entry| entry.render(self.theme)),
-            );
+                }))
+                .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                    if event.keystroke.key == "escape" {
+                        this.tree_menu = None;
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                }))
+                .children(
+                    self.tree_menu_entries(state, cx)
+                        .into_iter()
+                        .map(|entry| entry.render(self.theme)),
+                );
         Some(
             gpui::deferred(
                 gpui::anchored()
@@ -1807,7 +1870,11 @@ impl FilePreview {
     }
 
     fn request_directory_if_needed(&mut self, dir_path: &str, cx: &mut Context<Self>) {
-        if self.navigation.as_ref().is_some_and(|(root, _)| root == dir_path) {
+        if self
+            .navigation
+            .as_ref()
+            .is_some_and(|(root, _)| root == dir_path)
+        {
             return;
         }
         let node = self.folders.entry(dir_path.to_owned()).or_default();
@@ -1949,9 +2016,15 @@ impl FilePreview {
 
                     let icon = if entry.directory {
                         if is_folder_expanded {
-                            Icon::FolderOpen.render(13.).text_color(rgb(p.text_muted)).into_any_element()
+                            Icon::FolderOpen
+                                .render(13.)
+                                .text_color(rgb(p.text_muted))
+                                .into_any_element()
                         } else {
-                            Icon::Folder.render(13.).text_color(rgb(p.text_muted)).into_any_element()
+                            Icon::Folder
+                                .render(13.)
+                                .text_color(rgb(p.text_muted))
+                                .into_any_element()
                         }
                     } else if is_placeholder {
                         div().w(px(13.)).into_any_element()
@@ -1989,9 +2062,10 @@ impl FilePreview {
                         .pr(px(8.))
                         .py(px(4.))
                         .rounded(px(4.))
-                        .when(is_active || (is_dir && is_folder_expanded && depth == 0), |el| {
-                            el.bg(rgb(p.surface_subtle))
-                        })
+                        .when(
+                            is_active || (is_dir && is_folder_expanded && depth == 0),
+                            |el| el.bg(rgb(p.surface_subtle)),
+                        )
                         .hover(|el| el.bg(rgb(p.surface_subtle)))
                         .when(!is_placeholder, |el| el.cursor_pointer());
 
@@ -2007,23 +2081,21 @@ impl FilePreview {
                         );
                     }
 
-                    entry_row = entry_row
-                        .child(icon)
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_ellipsis()
-                                .text_size(px(12.))
-                                .text_color(if is_active {
-                                    rgb(p.accent)
-                                } else if is_placeholder {
-                                    rgb(p.text_muted)
-                                } else {
-                                    rgb(p.text)
-                                })
-                                .child(entry.name),
-                        );
+                    entry_row = entry_row.child(icon).child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_ellipsis()
+                            .text_size(px(12.))
+                            .text_color(if is_active {
+                                rgb(p.accent)
+                            } else if is_placeholder {
+                                rgb(p.text_muted)
+                            } else {
+                                rgb(p.text)
+                            })
+                            .child(entry.name),
+                    );
 
                     if is_dir {
                         entry_row = entry_row.on_click(cx.listener(move |this, _, _, cx| {
@@ -2096,7 +2168,10 @@ impl FilePreview {
             let weak_click = weak.clone();
             list = list.child(
                 div()
-                    .id(SharedString::from(format!("breadcrumb-ellipsis-item-{}", seg.name)))
+                    .id(SharedString::from(format!(
+                        "breadcrumb-ellipsis-item-{}",
+                        seg.name
+                    )))
                     .debug_selector(move || format!("breadcrumb-ellipsis-item:{}", seg_clone.name))
                     .cursor_pointer()
                     .flex()
@@ -2114,13 +2189,7 @@ impl FilePreview {
                             .text_color(rgb(p.text_muted))
                             .child(Icon::Folder.render(13.)),
                     )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child(seg.name.clone()),
-                    )
+                    .child(div().flex_1().min_w_0().truncate().child(seg.name.clone()))
                     .on_click({
                         let seg_dir_path = seg.dir_path.clone();
                         move |_, _, cx| {
@@ -2150,9 +2219,9 @@ impl FilePreview {
         let segments = split_breadcrumbs(path, is_leaf_file);
         let p = self.theme.palette();
 
-        let available_width = self
-            .breadcrumb_width
-            .unwrap_or(if self.expanded { 1200.0 } else { 260.0 });
+        let available_width =
+            self.breadcrumb_width
+                .unwrap_or(if self.expanded { 1200.0 } else { 260.0 });
         let start_idx = calculate_visible_breadcrumb_start(&segments, available_width);
 
         let weak = cx.entity().downgrade();
@@ -2163,7 +2232,10 @@ impl FilePreview {
                 let width = f32::from(scroll_handle.bounds().size.width);
                 if width > 0.0 {
                     let _ = weak.update(cx, |this, cx| {
-                        if this.breadcrumb_width.map_or(true, |w| (w - width).abs() >= 8.0) {
+                        if this
+                            .breadcrumb_width
+                            .map_or(true, |w| (w - width).abs() >= 8.0)
+                        {
                             this.breadcrumb_width = Some(width);
                             let id = cx.entity_id();
                             cx.defer(move |cx| cx.notify(id));
@@ -2273,11 +2345,7 @@ impl FilePreview {
                 .py(px(2.))
                 .rounded(px(4.))
                 .text_size(px(12.))
-                .text_color(if is_open {
-                    rgb(p.accent)
-                } else {
-                    rgb(p.text)
-                })
+                .text_color(if is_open { rgb(p.accent) } else { rgb(p.text) })
                 .hover(|el| el.bg(rgb(p.surface_subtle)).text_color(rgb(p.text)))
                 .when(seg.is_file, |el| {
                     let file_icon = Icon::for_file_name(&seg.name);
@@ -2532,16 +2600,16 @@ impl Render for FilePreview {
                 )
             })
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-            if this.editable
-                && event.keystroke.modifiers.platform
-                && event.keystroke.key.eq_ignore_ascii_case("s")
-            {
-                this.request_save(cx);
-                cx.stop_propagation();
-            }
-        }))
-        .children(self.tree_context_menu(window, cx))
-        .when(
+                if this.editable
+                    && event.keystroke.modifiers.platform
+                    && event.keystroke.key.eq_ignore_ascii_case("s")
+                {
+                    this.request_save(cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .children(self.tree_context_menu(window, cx))
+            .when(
                 self.content_only
                     && self.search_open
                     && !self.markdown_preview
@@ -3011,7 +3079,10 @@ mod tests {
 
     #[test]
     fn split_breadcrumbs_handles_various_paths() {
-        let segs = split_breadcrumbs("/Users/ygy/Workspace/gpui-glint/src/components/icon.rs", true);
+        let segs = split_breadcrumbs(
+            "/Users/ygy/Workspace/gpui-glint/src/components/icon.rs",
+            true,
+        );
         assert_eq!(segs.len(), 6);
         assert_eq!(segs[0].name, "ygy");
         assert_eq!(segs[0].path, "/Users/ygy");
@@ -3022,12 +3093,21 @@ mod tests {
         assert_eq!(segs[2].name, "gpui-glint");
         assert_eq!(segs[3].name, "src");
         assert_eq!(segs[4].name, "components");
-        assert_eq!(segs[4].dir_path, "/Users/ygy/Workspace/gpui-glint/src/components");
+        assert_eq!(
+            segs[4].dir_path,
+            "/Users/ygy/Workspace/gpui-glint/src/components"
+        );
         assert!(!segs[4].is_file);
 
         assert_eq!(segs[5].name, "icon.rs");
-        assert_eq!(segs[5].path, "/Users/ygy/Workspace/gpui-glint/src/components/icon.rs");
-        assert_eq!(segs[5].dir_path, "/Users/ygy/Workspace/gpui-glint/src/components");
+        assert_eq!(
+            segs[5].path,
+            "/Users/ygy/Workspace/gpui-glint/src/components/icon.rs"
+        );
+        assert_eq!(
+            segs[5].dir_path,
+            "/Users/ygy/Workspace/gpui-glint/src/components"
+        );
         assert!(segs[5].is_file);
 
         // Directory leaf
@@ -3052,7 +3132,10 @@ mod tests {
         let ssh_segs = split_breadcrumbs("ssh://user@host/home/user/app/index.js", true);
         assert_eq!(ssh_segs[0].name, "user");
         assert_eq!(ssh_segs.last().unwrap().name, "index.js");
-        assert_eq!(ssh_segs.last().unwrap().dir_path, "ssh://user@host/home/user/app");
+        assert_eq!(
+            ssh_segs.last().unwrap().dir_path,
+            "ssh://user@host/home/user/app"
+        );
 
         #[cfg(windows)]
         {
@@ -3168,12 +3251,22 @@ mod tests {
 
         // Check header and entries inside popover dropdown are rendered
         assert!(window.debug_bounds("breadcrumb-dropdown-header").is_some());
-        assert!(window.debug_bounds("breadcrumb-entry:/Users/ygy/Workspace/gpui-glint/src/components/code_card").is_some());
+        assert!(
+            window
+                .debug_bounds(
+                    "breadcrumb-entry:/Users/ygy/Workspace/gpui-glint/src/components/code_card"
+                )
+                .is_some()
+        );
         // source_syntax.rs should not be visible yet because code_card is collapsed
         assert!(window.debug_bounds("breadcrumb-entry:/Users/ygy/Workspace/gpui-glint/src/components/code_card/source_syntax.rs").is_none());
 
         // Click code_card directory to expand it
-        let dir_bounds = window.debug_bounds("breadcrumb-entry:/Users/ygy/Workspace/gpui-glint/src/components/code_card").unwrap();
+        let dir_bounds = window
+            .debug_bounds(
+                "breadcrumb-entry:/Users/ygy/Workspace/gpui-glint/src/components/code_card",
+            )
+            .unwrap();
         window.simulate_click(dir_bounds.center(), Default::default());
         window.run_until_parked();
 
@@ -3187,7 +3280,13 @@ mod tests {
         window.run_until_parked();
 
         // Verify OpenRequested was emitted for the nested child and popover closed
-        assert_eq!(*opened.borrow(), vec!["/Users/ygy/Workspace/gpui-glint/src/components/code_card/source_syntax.rs".to_owned()]);
+        assert_eq!(
+            *opened.borrow(),
+            vec![
+                "/Users/ygy/Workspace/gpui-glint/src/components/code_card/source_syntax.rs"
+                    .to_owned()
+            ]
+        );
         assert_eq!(view.read_with(window, |p, _| p.open_breadcrumb()), None);
     }
 
@@ -3265,14 +3364,14 @@ mod tests {
         window.run_until_parked();
 
         // Hidden root item "ygy" should now be in the ellipsis dropdown
-        assert!(window
-            .debug_bounds("breadcrumb-ellipsis-item:ygy")
-            .is_some());
+        assert!(
+            window
+                .debug_bounds("breadcrumb-ellipsis-item:ygy")
+                .is_some()
+        );
 
         // Click "ygy" in the ellipsis dropdown
-        let ygy_bounds = window
-            .debug_bounds("breadcrumb-ellipsis-item:ygy")
-            .unwrap();
+        let ygy_bounds = window.debug_bounds("breadcrumb-ellipsis-item:ygy").unwrap();
         window.simulate_click(ygy_bounds.center(), Default::default());
         window.run_until_parked();
 
@@ -3421,10 +3520,30 @@ mod tests {
         });
         window.run_until_parked();
 
-        assert!(window.debug_bounds("preview-git-status:/repo/src").is_some());
-        assert!(window.debug_bounds("preview-git-status:/repo/main.rs").is_some());
-        assert!(window.debug_bounds("preview-git-status:/repo/new.rs").is_some());
-        assert!(window.debug_bounds("preview-git-status:/repo/target").is_none());
-        assert!(window.debug_bounds("preview-git-status:/repo/clean.rs").is_none());
+        assert!(
+            window
+                .debug_bounds("preview-git-status:/repo/src")
+                .is_some()
+        );
+        assert!(
+            window
+                .debug_bounds("preview-git-status:/repo/main.rs")
+                .is_some()
+        );
+        assert!(
+            window
+                .debug_bounds("preview-git-status:/repo/new.rs")
+                .is_some()
+        );
+        assert!(
+            window
+                .debug_bounds("preview-git-status:/repo/target")
+                .is_none()
+        );
+        assert!(
+            window
+                .debug_bounds("preview-git-status:/repo/clean.rs")
+                .is_none()
+        );
     }
 }

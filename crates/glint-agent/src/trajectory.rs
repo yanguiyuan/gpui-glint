@@ -1055,7 +1055,9 @@ mod tests {
         host.update(window, |h, cx| {
             for i in 0..40 {
                 h.history.active_mut().push(Role::User, format!("turn {i}"));
-                h.history.active_mut().push(Role::Agent, format!("reply {i}"));
+                h.history
+                    .active_mut()
+                    .push(Role::Agent, format!("reply {i}"));
             }
             h.trajectory.open = true;
             cx.notify();

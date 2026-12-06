@@ -276,7 +276,8 @@ pub fn save(file: &Conflict, result: &str) -> Result<(), String> {
 /// Stage a conflict file from disk only after verifying all conflict markers are gone.
 pub fn stage_resolved(root: &Path, label: &str) -> Result<(), String> {
     let path = root.join(label);
-    let text = std::fs::read_to_string(&path).map_err(|_| "无法读取冲突文件，请确认文件为 UTF-8 文本".to_owned())?;
+    let text = std::fs::read_to_string(&path)
+        .map_err(|_| "无法读取冲突文件，请确认文件为 UTF-8 文本".to_owned())?;
     if has_markers(&text) {
         return Err("文件仍包含冲突标记，请先解决所有冲突".into());
     }

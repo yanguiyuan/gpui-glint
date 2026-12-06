@@ -7,10 +7,10 @@ use gpui_glint::{
     components::{
         AppLayout, Button, ButtonKind, ButtonSize, CodeCard, CodeCardEvent, DocumentEditor,
         DocumentEvent, DocumentTocStyle, DropdownGroup, DropdownItem, GroupedDropdown, Icon,
-        IconButton, MenuItem,
-        ResizableDivider, SearchInput, SegmentOption, SegmentedControl, ShellRenderer, TextEntry,
-        Toast, ToastHost, ToastKind, Tooltip, WorkspaceSlots, bind_document_editor_keys,
-        bind_text_entry_keys, context_menu_surface_with_preferences, menu_separator,
+        IconButton, MenuItem, ResizableDivider, SearchInput, SegmentOption, SegmentedControl,
+        ShellRenderer, TextEntry, Toast, ToastHost, ToastKind, Tooltip, WorkspaceSlots,
+        bind_document_editor_keys, bind_text_entry_keys, context_menu_surface_with_preferences,
+        menu_separator,
     },
     theme::ThemePreset,
 };
@@ -259,7 +259,9 @@ impl MarkdownWorkspace {
             if let Some(theme) = session["theme"].as_str().and_then(ThemePreset::from_id) {
                 this.theme = theme;
             }
-            if let Ok(toc_style) = serde_json::from_value::<DocumentTocStyle>(session["toc_style"].clone()) {
+            if let Ok(toc_style) =
+                serde_json::from_value::<DocumentTocStyle>(session["toc_style"].clone())
+            {
                 this.toc_style = toc_style;
             }
             if let Some(pinned) = session["pinned"].as_array() {
@@ -655,9 +657,7 @@ impl MarkdownWorkspace {
             }));
         }
         if let Some(preview) = live_preview {
-            preview.update(cx, |editor, cx| {
-                editor.sync_preview_markdown(&content, cx)
-            });
+            preview.update(cx, |editor, cx| editor.sync_preview_markdown(&content, cx));
         }
         cx.notify();
     }
@@ -794,9 +794,7 @@ impl MarkdownWorkspace {
         doc.source
             .update(cx, |card, cx| card.sync_content(source.clone(), cx));
         if let Some(preview) = &doc.split_preview {
-            preview.update(cx, |editor, cx| {
-                editor.sync_preview_markdown(&source, cx)
-            });
+            preview.update(cx, |editor, cx| editor.sync_preview_markdown(&source, cx));
         }
         self.refresh_modified(&path);
         self.refresh_search(cx);
@@ -886,12 +884,7 @@ impl MarkdownWorkspace {
         }
     }
 
-    fn rename_document_at(
-        &mut self,
-        path: PathBuf,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn rename_document_at(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         self.open_path(path, cx);
         if let Some(doc) = self
             .documents
@@ -926,129 +919,134 @@ impl MarkdownWorkspace {
         let is_pinned = self.pinned.iter().any(|p| p == &path);
         let confirm_delete = state.confirm_delete;
         let can_send = self.send_to_agent.is_some();
-        let menu = context_menu_surface_with_preferences("markdown-sidebar-menu", self.theme, 196., cx)
-            .debug_selector(|| "markdown-sidebar-menu".into())
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.sidebar_menu = None;
-                cx.notify();
-            }))
-            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
-                MenuItem::new("sidebar-menu-open", "打开")
-                    .icon(Icon::Text)
-                    .theme(self.theme)
-                    .render()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.sidebar_menu = None;
-                        this.open_path(open_path.clone(), cx);
-                    })),
-            )
-            .child(
-                MenuItem::new(
-                    "sidebar-menu-pin",
-                    if is_pinned { "取消置顶" } else { "置顶文档" },
-                )
-                .icon(Icon::Star)
-                .theme(self.theme)
-                .render()
-                .debug_selector(|| "sidebar-menu-pin".into())
-                .on_click(cx.listener(move |this, _, _, cx| {
+        let menu =
+            context_menu_surface_with_preferences("markdown-sidebar-menu", self.theme, 196., cx)
+                .debug_selector(|| "markdown-sidebar-menu".into())
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                     this.sidebar_menu = None;
-                    this.toggle_pin(&pin_path, cx);
-                })),
-            )
-            .when(is_workspace, |menu| {
-                menu.child(
-                    MenuItem::new("sidebar-menu-rename", "重命名")
-                        .icon(Icon::Pencil)
-                        .theme(self.theme)
-                        .render()
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.sidebar_menu = None;
-                            this.rename_document_at(rename_path.clone(), window, cx);
-                        })),
-                )
-            })
-            .child(
-                MenuItem::new("sidebar-menu-copy", "复制 Markdown")
-                    .icon(Icon::Copy)
-                    .theme(self.theme)
-                    .render()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.sidebar_menu = None;
-                        this.copy_document_markdown(&copy_path, cx);
-                    })),
-            )
-            .when(can_send, |menu| {
-                menu.child(
-                    MenuItem::new("sidebar-menu-send", "发给 Agent")
-                        .icon(Icon::Sparkles)
-                        .theme(self.theme)
-                        .render()
-                        .debug_selector(|| "sidebar-menu-send-to-agent".into())
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.sidebar_menu = None;
-                            this.send_path_to_agent(&send_path, window, cx);
-                        })),
-                )
-            })
-            .child(menu_separator(self.theme))
-            .child(
-                MenuItem::new("sidebar-menu-reveal", reveal_label)
-                    .icon(Icon::FolderOpen)
-                    .theme(self.theme)
-                    .render()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.sidebar_menu = None;
-                        cx.reveal_path(&reveal_path);
-                        cx.notify();
-                    })),
-            )
-            .child(menu_separator(self.theme))
-            .child(if is_workspace {
-                MenuItem::new(
-                    "sidebar-menu-delete",
-                    if confirm_delete {
-                        "确认删除？"
-                    } else {
-                        "删除文档"
-                    },
-                )
-                .icon(Icon::Trash)
-                .theme(self.theme)
-                .render()
-                .when(confirm_delete, |row| {
-                    let p = self.theme.palette();
-                    row.bg(rgb(if self.theme.is_dark() {
-                        0x492b2d
-                    } else {
-                        0xffe9e7
-                    }))
-                    .text_color(rgb(p.text))
-                })
-                .debug_selector(|| "sidebar-menu-delete".into())
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(menu) = this.sidebar_menu.as_mut()
-                        && !menu.confirm_delete
-                    {
-                        menu.confirm_delete = true;
-                        cx.notify();
-                        return;
-                    }
-                    this.sidebar_menu = None;
-                    this.delete_document(&remove_path, cx);
+                    cx.notify();
                 }))
-            } else {
-                MenuItem::new("sidebar-menu-remove", "从列表移除")
-                    .icon(Icon::Close)
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    MenuItem::new("sidebar-menu-open", "打开")
+                        .icon(Icon::Text)
+                        .theme(self.theme)
+                        .render()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.sidebar_menu = None;
+                            this.open_path(open_path.clone(), cx);
+                        })),
+                )
+                .child(
+                    MenuItem::new(
+                        "sidebar-menu-pin",
+                        if is_pinned {
+                            "取消置顶"
+                        } else {
+                            "置顶文档"
+                        },
+                    )
+                    .icon(Icon::Star)
                     .theme(self.theme)
                     .render()
-                    .debug_selector(|| "sidebar-menu-remove".into())
+                    .debug_selector(|| "sidebar-menu-pin".into())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.sidebar_menu = None;
-                        this.remove_from_recent(&remove_path, cx);
+                        this.toggle_pin(&pin_path, cx);
+                    })),
+                )
+                .when(is_workspace, |menu| {
+                    menu.child(
+                        MenuItem::new("sidebar-menu-rename", "重命名")
+                            .icon(Icon::Pencil)
+                            .theme(self.theme)
+                            .render()
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.sidebar_menu = None;
+                                this.rename_document_at(rename_path.clone(), window, cx);
+                            })),
+                    )
+                })
+                .child(
+                    MenuItem::new("sidebar-menu-copy", "复制 Markdown")
+                        .icon(Icon::Copy)
+                        .theme(self.theme)
+                        .render()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.sidebar_menu = None;
+                            this.copy_document_markdown(&copy_path, cx);
+                        })),
+                )
+                .when(can_send, |menu| {
+                    menu.child(
+                        MenuItem::new("sidebar-menu-send", "发给 Agent")
+                            .icon(Icon::Sparkles)
+                            .theme(self.theme)
+                            .render()
+                            .debug_selector(|| "sidebar-menu-send-to-agent".into())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.sidebar_menu = None;
+                                this.send_path_to_agent(&send_path, window, cx);
+                            })),
+                    )
+                })
+                .child(menu_separator(self.theme))
+                .child(
+                    MenuItem::new("sidebar-menu-reveal", reveal_label)
+                        .icon(Icon::FolderOpen)
+                        .theme(self.theme)
+                        .render()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.sidebar_menu = None;
+                            cx.reveal_path(&reveal_path);
+                            cx.notify();
+                        })),
+                )
+                .child(menu_separator(self.theme))
+                .child(if is_workspace {
+                    MenuItem::new(
+                        "sidebar-menu-delete",
+                        if confirm_delete {
+                            "确认删除？"
+                        } else {
+                            "删除文档"
+                        },
+                    )
+                    .icon(Icon::Trash)
+                    .theme(self.theme)
+                    .render()
+                    .when(confirm_delete, |row| {
+                        let p = self.theme.palette();
+                        row.bg(rgb(if self.theme.is_dark() {
+                            0x492b2d
+                        } else {
+                            0xffe9e7
+                        }))
+                        .text_color(rgb(p.text))
+                    })
+                    .debug_selector(|| "sidebar-menu-delete".into())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(menu) = this.sidebar_menu.as_mut()
+                            && !menu.confirm_delete
+                        {
+                            menu.confirm_delete = true;
+                            cx.notify();
+                            return;
+                        }
+                        this.sidebar_menu = None;
+                        this.delete_document(&remove_path, cx);
                     }))
-            });
+                } else {
+                    MenuItem::new("sidebar-menu-remove", "从列表移除")
+                        .icon(Icon::Close)
+                        .theme(self.theme)
+                        .render()
+                        .debug_selector(|| "sidebar-menu-remove".into())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.sidebar_menu = None;
+                            this.remove_from_recent(&remove_path, cx);
+                        }))
+                });
         Some(
             gpui::deferred(
                 gpui::anchored()
@@ -1284,9 +1282,7 @@ impl MarkdownWorkspace {
                         source.sync_content(doc.markdown.clone(), cx)
                     });
                 }
-            } else if mode == EditorMode::Visual
-                && doc.editor.read(cx).markdown() != doc.markdown
-            {
+            } else if mode == EditorMode::Visual && doc.editor.read(cx).markdown() != doc.markdown {
                 doc.editor
                     .update(cx, |editor, cx| editor.set_markdown(&doc.markdown, cx));
             }
@@ -1624,7 +1620,11 @@ impl Render for MarkdownWorkspace {
                                 } else {
                                     p.text_muted
                                 }))),
-                            if preview { "返回编辑" } else { "只读预览" },
+                            if preview {
+                                "返回编辑"
+                            } else {
+                                "只读预览"
+                            },
                         )
                         .render(cx),
                     )
@@ -1794,7 +1794,11 @@ impl Render for MarkdownWorkspace {
                         }
                         .render(14.)
                         .flex_shrink_0()
-                        .text_color(rgb(if selected { p.text } else { p.text_muted })),
+                        .text_color(rgb(if selected {
+                            p.text
+                        } else {
+                            p.text_muted
+                        })),
                     )
                     .child(
                         div()
@@ -1880,10 +1884,10 @@ impl Render for MarkdownWorkspace {
             );
         }
         let sidebar = div()
-                    .id("markdown-sidebar-root")
-                    .debug_selector(|| "markdown-sidebar-root".into())
-                    .size_full()
-                    .p_3()
+            .id("markdown-sidebar-root")
+            .debug_selector(|| "markdown-sidebar-root".into())
+            .size_full()
+            .p_3()
             .flex()
             .flex_col()
             .gap_3()
@@ -2014,11 +2018,7 @@ impl Render for MarkdownWorkspace {
                                 )
                                 .when_some(split_preview, |row, preview| {
                                     row.child(
-                                        div()
-                                            .w(px(1.))
-                                            .h_full()
-                                            .flex_shrink_0()
-                                            .bg(rgb(p.border)),
+                                        div().w(px(1.)).h_full().flex_shrink_0().bg(rgb(p.border)),
                                     )
                                     .child(
                                         div()
@@ -2175,15 +2175,12 @@ impl Render for MarkdownWorkspace {
                             .child("下一篇，从这里开始"),
                     )
                     .child("新建一篇文档，或从左侧打开已有 Markdown。")
-                    .child(
-                        Button::new("新建文档")
-                            .theme(self.theme)
-                            .render()
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.create_document(cx);
-                                this.focus_active_title(window, cx);
-                            })),
-                    ),
+                    .child(Button::new("新建文档").theme(self.theme).render().on_click(
+                        cx.listener(|this, _, window, cx| {
+                            this.create_document(cx);
+                            this.focus_active_title(window, cx);
+                        }),
+                    )),
             );
         }
         let resize_handle = ResizableDivider::horizontal("markdown-sidebar-resize")
@@ -2329,11 +2326,7 @@ pub fn bind_workspace_keys(cx: &mut App) {
 }
 
 #[allow(dead_code)]
-pub fn open_external(
-    workspace: &Entity<MarkdownWorkspace>,
-    path: PathBuf,
-    cx: &mut App,
-) {
+pub fn open_external(workspace: &Entity<MarkdownWorkspace>, path: PathBuf, cx: &mut App) {
     workspace.update(cx, |workspace, cx| workspace.open_external(path, cx));
 }
 
@@ -2350,10 +2343,7 @@ fn display_path(path: &Path) -> String {
 }
 
 fn format_relative_time(modified: SystemTime, now: SystemTime) -> String {
-    let seconds = now
-        .duration_since(modified)
-        .unwrap_or_default()
-        .as_secs();
+    let seconds = now.duration_since(modified).unwrap_or_default().as_secs();
     if seconds < 60 {
         "刚刚".to_owned()
     } else if seconds < 3600 {
@@ -2375,17 +2365,10 @@ mod tests {
     use gpui::{px, size};
 
     #[gpui::test]
-    fn ctrl_f_opens_document_search_steps_matches_and_escape_closes(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn ctrl_f_opens_document_search_steps_matches_and_escape_closes(cx: &mut gpui::TestAppContext) {
         cx.update(bind_workspace_keys);
         let dir = tempfile::tempdir().unwrap();
-        storage::create(
-            dir.path(),
-            "测试文档",
-            "第一段 关键词\n\n第二段 关键词\n",
-        )
-        .unwrap();
+        storage::create(dir.path(), "测试文档", "第一段 关键词\n\n第二段 关键词\n").unwrap();
         let (workspace, window) =
             cx.add_window_view(|_, cx| MarkdownWorkspace::new(dir.path().to_path_buf(), cx));
         window.simulate_resize(size(px(1200.), px(800.)));
@@ -2558,7 +2541,10 @@ mod tests {
         window.run_until_parked();
         let alpha_bounds = window.debug_bounds("library-document:Alpha").unwrap();
         let beta_bounds = window.debug_bounds("library-document:Beta").unwrap();
-        assert!(beta_bounds.top() < alpha_bounds.top(), "pinned item must appear first");
+        assert!(
+            beta_bounds.top() < alpha_bounds.top(),
+            "pinned item must appear first"
+        );
 
         // Open external Alpha.md, verify title rename guard.
         workspace.update(window, |ws, cx| {
@@ -2567,7 +2553,10 @@ mod tests {
             ws.rename_title(ext_id, "RenamedShouldBeIgnored", cx);
         });
         window.run_until_parked();
-        assert!(ext_same_name.exists(), "external file must not be renamed by title edits");
+        assert!(
+            ext_same_name.exists(),
+            "external file must not be renamed by title edits"
+        );
 
         // External disk edit conflict + reload_document recovery loop.
         fs::write(&first, "disk-updated\n").unwrap();
@@ -2596,7 +2585,11 @@ mod tests {
         window.simulate_keystrokes("ctrl-\\");
         window.run_until_parked();
         workspace.read_with(window, |ws, _| {
-            let doc = ws.documents.iter().find(|d| Some(d.id) == ws.active).unwrap();
+            let doc = ws
+                .documents
+                .iter()
+                .find(|d| Some(d.id) == ws.active)
+                .unwrap();
             assert_eq!(doc.mode, EditorMode::Source);
         });
 
@@ -2608,7 +2601,11 @@ mod tests {
         window2.run_until_parked();
         reopened.read_with(window2, |ws, _| {
             assert_eq!(ws.pinned, vec![second.clone()]);
-            let active = ws.documents.iter().find(|d| Some(d.id) == ws.active).unwrap();
+            let active = ws
+                .documents
+                .iter()
+                .find(|d| Some(d.id) == ws.active)
+                .unwrap();
             assert_eq!(active.path, ext_same_name);
         });
     }
@@ -2645,7 +2642,11 @@ mod tests {
         window.simulate_click(preview_btn.center(), Default::default());
         window.run_until_parked();
         workspace.read_with(window, |ws, cx| {
-            let doc = ws.documents.iter().find(|d| Some(d.id) == ws.active).unwrap();
+            let doc = ws
+                .documents
+                .iter()
+                .find(|d| Some(d.id) == ws.active)
+                .unwrap();
             assert!(doc.editor.read(cx).is_preview());
         });
 
@@ -2664,7 +2665,10 @@ mod tests {
     fn relative_time_formats_human_readable_buckets() {
         use std::time::Duration;
         let now = SystemTime::UNIX_EPOCH + Duration::from_secs(40_000_000);
-        assert_eq!(format_relative_time(now - Duration::from_secs(20), now), "刚刚");
+        assert_eq!(
+            format_relative_time(now - Duration::from_secs(20), now),
+            "刚刚"
+        );
         assert_eq!(
             format_relative_time(now - Duration::from_secs(5 * 60), now),
             "5 分钟前"
@@ -2724,7 +2728,11 @@ mod tests {
         assert!(window.debug_bounds("markdown-source-editor").is_some());
         assert!(window.debug_bounds("markdown-split-preview").is_some());
         workspace.read_with(window, |ws, cx| {
-            let doc = ws.documents.iter().find(|d| Some(d.id) == ws.active).unwrap();
+            let doc = ws
+                .documents
+                .iter()
+                .find(|d| Some(d.id) == ws.active)
+                .unwrap();
             let preview = doc.split_preview.as_ref().unwrap();
             assert_eq!(preview.read(cx).markdown(), "# 实时标题\n\n新段落");
         });
@@ -2751,7 +2759,11 @@ mod tests {
         });
         window.run_until_parked();
         workspace.read_with(window, |ws, _| {
-            let active = ws.documents.iter().find(|d| Some(d.id) == ws.active).unwrap();
+            let active = ws
+                .documents
+                .iter()
+                .find(|d| Some(d.id) == ws.active)
+                .unwrap();
             assert_eq!(active.path, dropped_md);
         });
 

@@ -725,11 +725,7 @@ impl Workbench {
                     .py_2p5()
                     .rounded(px(8.))
                     .border_1()
-                    .border_color(rgb(if selected {
-                        p.accent_tint
-                    } else {
-                        p.border
-                    }))
+                    .border_color(rgb(if selected { p.accent_tint } else { p.border }))
                     .bg(rgb(if selected { p.accent_tint } else { p.surface }))
                     .cursor_pointer()
                     .hover(move |style| {
@@ -747,11 +743,7 @@ impl Workbench {
                             .child(
                                 Icon::Shuffle
                                     .render(14.)
-                                    .text_color(rgb(if selected {
-                                        p.accent
-                                    } else {
-                                        p.text_muted
-                                    }))
+                                    .text_color(rgb(if selected { p.accent } else { p.text_muted }))
                                     .flex_shrink_0(),
                             )
                             .child(
@@ -786,11 +778,7 @@ impl Workbench {
                                         div()
                                             .size(px(5.))
                                             .rounded_full()
-                                            .bg(rgb(if enabled {
-                                                0x22c55e
-                                            } else {
-                                                p.text_muted
-                                            }))
+                                            .bg(rgb(if enabled { 0x22c55e } else { p.text_muted }))
                                             .when(!enabled, |d| d.opacity(0.45)),
                                     )
                                     .child(if enabled { "已启用" } else { "已停用" }),
@@ -920,13 +908,16 @@ impl Workbench {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(div().text_size(px(11.5)).text_color(rgb(p.text_muted)).child(
-                                if input.enabled {
-                                    "环境代理已启用"
-                                } else {
-                                    "环境代理已停用"
-                                },
-                            ))
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(rgb(p.text_muted))
+                                    .child(if input.enabled {
+                                        "环境代理已启用"
+                                    } else {
+                                        "环境代理已停用"
+                                    }),
+                            )
                             .child(
                                 Switch::new("")
                                     .checked(input.enabled)
@@ -975,7 +966,12 @@ impl Workbench {
                             .flex()
                             .items_center()
                             .gap_3()
-                            .child(div().flex_shrink_0().text_color(rgb(p.text_muted)).child("类型"))
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_color(rgb(p.text_muted))
+                                    .child("类型"),
+                            )
                             .child(
                                 SegmentedControl::new([
                                     SegmentOption::new("内置映射"),
@@ -1215,17 +1211,20 @@ impl Workbench {
                         .flex_wrap()
                         .items_center()
                         .gap_3()
-                        .child(div().flex_shrink_0().font_weight(FontWeight::SEMIBOLD).child(
-                            if input.search.read(cx).value().trim().is_empty() {
-                                format!("域名映射 · {} 条", input.mappings.len())
-                            } else {
-                                format!(
-                                    "域名映射 · {} / {} 条",
-                                    input.table.read(cx).matching_row_count(),
-                                    input.mappings.len()
-                                )
-                            },
-                        ))
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(if input.search.read(cx).value().trim().is_empty() {
+                                    format!("域名映射 · {} 条", input.mappings.len())
+                                } else {
+                                    format!(
+                                        "域名映射 · {} / {} 条",
+                                        input.table.read(cx).matching_row_count(),
+                                        input.mappings.len()
+                                    )
+                                }),
+                        )
                         .child(div().flex_1())
                         .child(
                             div()
@@ -1251,7 +1250,11 @@ impl Workbench {
                         .flex()
                         .flex_col()
                         .gap_2()
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child("外部代理地址"))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("外部代理地址"),
+                        )
                         .child(
                             gpui_glint::components::InputField::new("http://127.0.0.1:7890")
                                 .control(input.url.clone())

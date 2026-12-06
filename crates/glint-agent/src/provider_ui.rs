@@ -519,7 +519,10 @@ impl AgentWorkspace {
             }
             if let Some(rest) = value.strip_prefix("external:") {
                 if self.history.active().partner_id.is_some() {
-                    return Err("伙伴会话暂不支持切换为外部 Agent，请新建普通会话或使用内置模型。".to_owned());
+                    return Err(
+                        "伙伴会话暂不支持切换为外部 Agent，请新建普通会话或使用内置模型。"
+                            .to_owned(),
+                    );
                 }
                 if !self.external_agent_ui.catalog.agents.contains_key(rest)
                     && !rest.split_once(':').is_some_and(|(id, _)| {
@@ -550,7 +553,10 @@ impl AgentWorkspace {
                         let model = rest[prefix_match.len() + 1..].to_owned();
                         (prefix_match, (!model.is_empty()).then_some(model))
                     } else if let Some((id, model)) = rest.split_once(':') {
-                        (id.to_owned(), (!model.is_empty()).then_some(model.to_owned()))
+                        (
+                            id.to_owned(),
+                            (!model.is_empty()).then_some(model.to_owned()),
+                        )
                     } else {
                         (rest.to_owned(), None)
                     };
@@ -1153,7 +1159,13 @@ impl AgentWorkspace {
 
     fn tools_page(&self, cx: &mut Context<Self>) -> gpui::Div {
         let p = self.theme.palette();
-        let query = self.provider_settings.search.read(cx).value().trim().to_lowercase();
+        let query = self
+            .provider_settings
+            .search
+            .read(cx)
+            .value()
+            .trim()
+            .to_lowercase();
         let groups = self.collect_toggleable_tools();
         let all_names: Vec<String> = groups
             .iter()
@@ -2216,12 +2228,7 @@ impl AgentWorkspace {
             .border_color(rgb(self.theme.palette().border))
     }
 
-    fn overview_row(
-        &self,
-        title: &str,
-        description: String,
-        value: String,
-    ) -> gpui::Div {
+    fn overview_row(&self, title: &str, description: String, value: String) -> gpui::Div {
         let muted = rgb(self.theme.palette().text_muted);
         div()
             .py_4()
@@ -2235,10 +2242,25 @@ impl AgentWorkspace {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(div().font_weight(FontWeight::MEDIUM).child(title.to_owned()))
-                    .child(div().text_size(px(12.)).text_color(muted).child(description)),
+                    .child(
+                        div()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(title.to_owned()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(muted)
+                            .child(description),
+                    ),
             )
-            .child(div().max_w(px(280.)).text_size(px(12.)).text_color(muted).child(value))
+            .child(
+                div()
+                    .max_w(px(280.))
+                    .text_size(px(12.))
+                    .text_color(muted)
+                    .child(value),
+            )
     }
 
     fn commit_prompt_settings(&self, cx: &mut Context<Self>) -> gpui::Div {
@@ -2267,12 +2289,12 @@ impl AgentWorkspace {
             .when(can_save, |button| {
                 button.on_click(cx.listener(|this, _, _, cx| {
                     let draft = this.provider_settings.commit_prompt.read(cx).value().trim();
-                    this.history.commit_message.prompt =
-                        if draft == commit_message::DEFAULT_PROMPT {
-                            String::new()
-                        } else {
-                            draft.to_owned()
-                        };
+                    this.history.commit_message.prompt = if draft == commit_message::DEFAULT_PROMPT
+                    {
+                        String::new()
+                    } else {
+                        draft.to_owned()
+                    };
                     this.sync_saved_commit_prompt(cx);
                 }))
             });
@@ -2424,7 +2446,12 @@ impl AgentWorkspace {
                     });
                 page = page.child(card);
                 page = page
-                    .child(div().mt_4().font_weight(FontWeight::SEMIBOLD).child("提交信息"))
+                    .child(
+                        div()
+                            .mt_4()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("提交信息"),
+                    )
                     .child(self.commit_prompt_settings(cx));
             }
             Section::Appearance => {
@@ -3247,7 +3274,10 @@ mod context_tests {
         window.run_until_parked();
 
         for (selector, expected) in [
-            ("diff-style-bridge", gpui_glint::components::DiffStyle::Bridge),
+            (
+                "diff-style-bridge",
+                gpui_glint::components::DiffStyle::Bridge,
+            ),
             ("diff-style-split", gpui_glint::components::DiffStyle::Split),
             (
                 "diff-style-classic",

@@ -214,7 +214,10 @@ impl ProjectFiles {
     }
 
     pub(super) fn rust_process(&self) -> Option<(&Path, ProcessState)> {
-        Some((self.root()?, self.rust_definitions.as_ref()?.process_state()))
+        Some((
+            self.root()?,
+            self.rust_definitions.as_ref()?.process_state(),
+        ))
     }
 
     pub(super) fn go_process(&self) -> Option<(&Path, ProcessState)> {
@@ -442,12 +445,7 @@ impl ProjectFiles {
                             .and_then(|state| state.snapshot.as_ref())
                             .and_then(|snapshot| snapshot.conflict_label(path))
                             .map(str::to_owned)
-                            .or_else(|| {
-                                changes
-                                    .read(cx)
-                                    .conflict_label(path)
-                                    .map(str::to_owned)
-                            });
+                            .or_else(|| changes.read(cx).conflict_label(path).map(str::to_owned));
                         if let Some(label) = conflict {
                             this.open_conflict(path.clone(), label, cx);
                         } else {
@@ -642,12 +640,7 @@ impl ProjectFiles {
         });
     }
 
-    fn stage_conflicts(
-        &mut self,
-        root: PathBuf,
-        labels: Vec<String>,
-        cx: &mut Context<Self>,
-    ) {
+    fn stage_conflicts(&mut self, root: PathBuf, labels: Vec<String>, cx: &mut Context<Self>) {
         if self.commit_task.is_some() {
             return;
         }
@@ -992,11 +985,11 @@ impl ProjectFiles {
                                 .child(
                                     div().flex_shrink_0().child(
                                         Tooltip::new(
-                                        submit,
-                                        if submitting { "提交中…" } else { "提交" },
-                                    )
-                                    .theme(self.theme)
-                                    .render(cx),
+                                            submit,
+                                            if submitting { "提交中…" } else { "提交" },
+                                        )
+                                        .theme(self.theme)
+                                        .render(cx),
                                     ),
                                 ),
                         ),
@@ -1656,9 +1649,10 @@ impl ProjectFiles {
                     view.set_file(path, parent, language, content, cx);
                     if let Some((path, content)) = blame_target
                         && let Some(root) = blame_root.clone()
-                        && let Ok(job) = provider::Job::start(async move {
-                            git_project::blame(&root, &path).await
-                        })
+                        && let Ok(job) =
+                            provider::Job::start(
+                                async move { git_project::blame(&root, &path).await },
+                            )
                     {
                         let weak = cx.weak_entity();
                         cx.spawn(async move |_, cx| {
@@ -1824,9 +1818,12 @@ impl ProjectFiles {
             return None;
         }
         let items = self.tab_menu_entries(state.tab, cx)?;
-        let menu = gpui_glint::components::context_menu_surface_with_preferences("project-document-tab-menu",
+        let menu = gpui_glint::components::context_menu_surface_with_preferences(
+            "project-document-tab-menu",
             self.theme,
-            196., cx)
+            196.,
+            cx,
+        )
         .track_focus(&state.focus)
         .on_mouse_down_out(cx.listener(|this, _, _, cx| {
             this.tab_menu = None;
@@ -1967,8 +1964,7 @@ impl ProjectFiles {
                                 directory: directory_name.clone(),
                                 sources: sources.clone(),
                             });
-                            this.change_action_focus =
-                                vec![cx.focus_handle(), cx.focus_handle()];
+                            this.change_action_focus = vec![cx.focus_handle(), cx.focus_handle()];
                             window.focus(&this.change_action_focus[0], cx);
                             cx.notify();
                         },
@@ -2577,10 +2573,16 @@ impl Render for ProjectFiles {
                                                 .plain()
                                                 .theme(self.theme)
                                                 .render()
-                                                .debug_selector(|| "project-explorer-refresh".into())
-                                                .on_click(cx.listener(|this, _, _, cx| match this.mode {
-                                                    ExplorerMode::Changes => this.refresh_changes(cx),
-                                                    _ => this.refresh_graph(cx),
+                                                .debug_selector(|| {
+                                                    "project-explorer-refresh".into()
+                                                })
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    match this.mode {
+                                                        ExplorerMode::Changes => {
+                                                            this.refresh_changes(cx)
+                                                        }
+                                                        _ => this.refresh_graph(cx),
+                                                    }
                                                 })),
                                         )
                                     },
@@ -3582,10 +3584,7 @@ mod tests {
         host.read_with(window, |host, cx| {
             let files = host.project_files.read(cx);
             assert!(files.is_search_mode());
-            assert_eq!(
-                files.search.selected,
-                Some(("src/beta.rs".to_owned(), 2))
-            );
+            assert_eq!(files.search.selected, Some(("src/beta.rs".to_owned(), 2)));
             let active = files.active.expect("active document");
             assert!(files.documents[active].path.ends_with("beta.rs"));
         });
@@ -3597,9 +3596,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn search_sidebar_virtualizes_large_result_sets_and_caches_rows(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn search_sidebar_virtualizes_large_result_sets_and_caches_rows(cx: &mut gpui::TestAppContext) {
         cx.executor().allow_parking();
         cx.update(crate::initialize);
         let (files, window) = cx.add_window_view(|_, cx| ProjectFiles::new(cx));

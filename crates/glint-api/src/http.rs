@@ -618,15 +618,18 @@ pub async fn execute_file_upload(
         } else {
             client
         };
-        let file = std::fs::File::open(&file_path)
-            .map_err(|e| format!("无法打开待上传文件：{e}"))?;
+        let file =
+            std::fs::File::open(&file_path).map_err(|e| format!("无法打开待上传文件：{e}"))?;
         let stream = futures_util::stream::unfold(file, |mut file| async move {
             let mut buf = vec![0u8; 64 * 1024];
             match std::io::Read::read(&mut file, &mut buf) {
                 Ok(0) => None,
                 Ok(n) => {
                     buf.truncate(n);
-                    Some((Ok::<bytes::Bytes, std::io::Error>(bytes::Bytes::from(buf)), file))
+                    Some((
+                        Ok::<bytes::Bytes, std::io::Error>(bytes::Bytes::from(buf)),
+                        file,
+                    ))
                 }
                 Err(error) => Some((Err(error), file)),
             }

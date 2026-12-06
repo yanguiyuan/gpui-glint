@@ -144,7 +144,10 @@ impl AcpTransport {
                                         let outcome = if let Some(error) = message.get("error") {
                                             Err(format_rpc_error(error))
                                         } else {
-                                            Ok(message.get("result").cloned().unwrap_or(Value::Null))
+                                            Ok(message
+                                                .get("result")
+                                                .cloned()
+                                                .unwrap_or(Value::Null))
                                         };
                                         let _ = sender.send(outcome);
                                     }
@@ -220,8 +223,7 @@ impl AcpTransport {
             let _ = self.pending.lock().map(|mut map| map.remove(&id));
             return Err(self.eof_error("无法写入 ACP 请求"));
         }
-        rx.await
-            .map_err(|_| self.eof_error("ACP 连接已中断"))?
+        rx.await.map_err(|_| self.eof_error("ACP 连接已中断"))?
     }
 
     fn notify(&self, method: &str, params: Value) -> Result<(), String> {
@@ -915,7 +917,9 @@ pub(crate) fn build_handoff_prompt(
         }
     };
 
-    format!("以下是本会话此前的历史对话摘要（供延续上下文参考）：\n\n{context}\n\n[最新用户请求]\n{latest_prompt}")
+    format!(
+        "以下是本会话此前的历史对话摘要（供延续上下文参考）：\n\n{context}\n\n[最新用户请求]\n{latest_prompt}"
+    )
 }
 
 async fn set_config_option(
@@ -1055,7 +1059,9 @@ pub async fn run_session_turn(
             drop_off_ui_thread(vec![live]);
             return Err(err);
         }
-        let outcome = live.run_turn(prompt, &access, &events, timeout_duration).await;
+        let outcome = live
+            .run_turn(prompt, &access, &events, timeout_duration)
+            .await;
         if let Ok(mut completion) = outcome {
             completion.external_session_id = Some(live.session_id.clone());
             if !live.config_state.models.is_empty() {
@@ -1550,11 +1556,7 @@ async fn handle_incoming_request(
     wait_tx: &mpsc::UnboundedSender<bool>,
 ) {
     if req.method != "session/request_permission" {
-        transport.respond_error(
-            req.id,
-            -32601,
-            "Method not supported by Glint ACP client",
-        );
+        transport.respond_error(req.id, -32601, "Method not supported by Glint ACP client");
         return;
     }
 
@@ -1585,10 +1587,7 @@ async fn handle_incoming_request(
         });
     let reject_option_id = pick_option_id(&options, &["reject_once", "reject_always"], "reject");
 
-    let mode = access
-        .lock()
-        .map(|g| *g)
-        .unwrap_or(AccessMode::Ask);
+    let mode = access.lock().map(|g| *g).unwrap_or(AccessMode::Ask);
 
     let approved = if mode == AccessMode::Ask {
         let tool_call = req.params.get("toolCall").unwrap_or(&Value::Null);
@@ -1636,12 +1635,16 @@ async fn handle_incoming_request(
 
     let outcome = if approved {
         match allow_option_id {
-            Some(option_id) => json!({ "outcome": { "outcome": "selected", "optionId": option_id } }),
+            Some(option_id) => {
+                json!({ "outcome": { "outcome": "selected", "optionId": option_id } })
+            }
             None => json!({ "outcome": { "outcome": "cancelled" } }),
         }
     } else {
         match reject_option_id {
-            Some(option_id) => json!({ "outcome": { "outcome": "selected", "optionId": option_id } }),
+            Some(option_id) => {
+                json!({ "outcome": { "outcome": "selected", "optionId": option_id } })
+            }
             None => json!({ "outcome": { "outcome": "cancelled" } }),
         }
     };
@@ -1961,10 +1964,7 @@ fn extract_content_text(value: Option<&Value>) -> Option<String> {
             .and_then(|r| r.get("text"))
             .and_then(Value::as_str)
             .map(str::to_owned),
-        Some("resource_link") => obj
-            .get("uri")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
+        Some("resource_link") => obj.get("uri").and_then(Value::as_str).map(str::to_owned),
         _ => obj.get("text").and_then(Value::as_str).map(str::to_owned),
     }
 }
@@ -2080,17 +2080,16 @@ mod tests {
         (c_read, c_write, s_read, s_write)
     }
 
-    async fn read_msg(reader: &mut BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>) -> Value {
+    async fn read_msg(
+        reader: &mut BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>,
+    ) -> Value {
         let mut line = String::new();
         let n = reader.read_line(&mut line).await.unwrap();
         assert!(n > 0, "unexpected EOF waiting for client message");
         serde_json::from_str(line.trim()).unwrap()
     }
 
-    async fn send_msg(
-        writer: &mut tokio::io::WriteHalf<tokio::io::DuplexStream>,
-        msg: Value,
-    ) {
+    async fn send_msg(writer: &mut tokio::io::WriteHalf<tokio::io::DuplexStream>, msg: Value) {
         let line = format!("{}\n", serde_json::to_string(&msg).unwrap());
         writer.write_all(line.as_bytes()).await.unwrap();
         writer.flush().await.unwrap();
@@ -2136,7 +2135,10 @@ mod tests {
         assert_eq!(info.agent_version.as_deref(), Some("1.2.3"));
         assert_eq!(
             info.capabilities,
-            vec!["loadSession".to_owned(), "promptCapabilities.image".to_owned()]
+            vec![
+                "loadSession".to_owned(),
+                "promptCapabilities.image".to_owned()
+            ]
         );
         assert_eq!(
             info.auth_methods,
@@ -2291,7 +2293,10 @@ mod tests {
         assert_eq!(completion.tool_records.len(), 1);
         assert!(completion.tool_records[0].success);
         assert_eq!(completion.tool_records[0].result, "all 5 passed");
-        assert_eq!(completion.tool_records[0].call.name, "external:claude:execute");
+        assert_eq!(
+            completion.tool_records[0].call.name,
+            "external:claude:execute"
+        );
 
         let mut saw_todos = false;
         while let Ok(ev) = events_rx.try_recv() {
@@ -2974,7 +2979,10 @@ mod tests {
             text,
             time: chrono::Local::now(),
         };
-        msgs.push(make(crate::model::Role::User, "最初目标：重构登录模块".into()));
+        msgs.push(make(
+            crate::model::Role::User,
+            "最初目标：重构登录模块".into(),
+        ));
         msgs.push(make(crate::model::Role::Notice, "系统通知应忽略".into()));
         msgs.push(make(crate::model::Role::Agent, "收到，已分析文件".into()));
         let small = build_handoff_prompt(&msgs, "请继续");
@@ -3055,7 +3063,11 @@ mod tests {
                 .await;
                 let close = read_msg(&mut reader).await;
                 assert_eq!(close["method"], "session/close");
-                send_msg(&mut s_write, json!({"jsonrpc": "2.0", "id": close["id"], "result": {}})).await;
+                send_msg(
+                    &mut s_write,
+                    json!({"jsonrpc": "2.0", "id": close["id"], "result": {}}),
+                )
+                .await;
             });
 
             let (info, models, default_model) =
@@ -3264,7 +3276,11 @@ mod tests {
                 let fallback = read_msg(&mut reader).await;
                 assert_eq!(fallback["method"], "session/set_model");
                 assert_eq!(fallback["params"]["modelId"], "gpt-5");
-                send_msg(&mut s_write, json!({"jsonrpc": "2.0", "id": fallback["id"], "result": {}})).await;
+                send_msg(
+                    &mut s_write,
+                    json!({"jsonrpc": "2.0", "id": fallback["id"], "result": {}}),
+                )
+                .await;
             });
 
             let (mut live, _) = start_session_over_streams(
@@ -3280,13 +3296,9 @@ mod tests {
             )
             .await
             .unwrap();
-            apply_session_preferences(
-                &mut live,
-                Some("gpt-5"),
-                crate::provider::Thinking::Default,
-            )
-            .await
-            .unwrap();
+            apply_session_preferences(&mut live, Some("gpt-5"), crate::provider::Thinking::Default)
+                .await
+                .unwrap();
             assert_eq!(live.config_state.current_model.as_deref(), Some("gpt-5"));
             drop(live);
             server.await.unwrap();

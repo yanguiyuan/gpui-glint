@@ -184,7 +184,11 @@ fn groups_equal(a: &[GroupListGroup], b: &[GroupListGroup]) -> bool {
         && a.iter().zip(b).all(|(ga, gb)| {
             header_equal(&ga.header, &gb.header)
                 && ga.items.len() == gb.items.len()
-                && ga.items.iter().zip(&gb.items).all(|(ia, ib)| item_equal(ia, ib))
+                && ga
+                    .items
+                    .iter()
+                    .zip(&gb.items)
+                    .all(|(ia, ib)| item_equal(ia, ib))
                 && groups_equal(&ga.children, &gb.children)
         })
 }
@@ -372,9 +376,9 @@ impl GroupList {
     /// Returns true if all current groups (including nested) are collapsed.
     pub fn all_collapsed(&self) -> bool {
         fn check(groups: &[GroupListGroup], collapsed: &HashSet<SharedString>) -> bool {
-            groups
-                .iter()
-                .all(|group| collapsed.contains(&group.header.id) && check(&group.children, collapsed))
+            groups.iter().all(|group| {
+                collapsed.contains(&group.header.id) && check(&group.children, collapsed)
+            })
         }
         !self.groups.is_empty() && check(&self.groups, &self.collapsed)
     }

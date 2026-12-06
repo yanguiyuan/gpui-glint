@@ -81,7 +81,9 @@ impl ApiTools {
                 }
                 if call.name.starts_with("glint_db_") {
                     let job = db
-                        .read_with(cx, |db, _| db.prepare_agent_tool(&call.name, call.arguments))
+                        .read_with(cx, |db, _| {
+                            db.prepare_agent_tool(&call.name, call.arguments)
+                        })
                         .unwrap_or_else(|_| Err("数据库工作区已关闭".into()));
                     let reply = call.reply;
                     match job {

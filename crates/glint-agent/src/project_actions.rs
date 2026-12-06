@@ -424,9 +424,7 @@ impl AgentWorkspace {
             .as_ref()
             .and_then(|r| self.project_actions.runs.get(r))
             .is_some_and(|r| r.terminal.read(cx).busy());
-        let selected_action = root
-            .as_ref()
-            .and_then(|r| self.selected_project_action(r));
+        let selected_action = root.as_ref().and_then(|r| self.selected_project_action(r));
         let selector_label = selected_action
             .as_ref()
             .map(|action| action.name.clone())
@@ -559,7 +557,9 @@ impl AgentWorkspace {
                                     .w(px(14.))
                                     .flex_shrink_0()
                                     .text_color(rgb(p.text))
-                                    .when(is_selected, |check| check.child(Icon::Check.render(13.))),
+                                    .when(is_selected, |check| {
+                                        check.child(Icon::Check.render(13.))
+                                    }),
                             )
                             .child(
                                 div()

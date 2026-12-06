@@ -172,10 +172,7 @@ fn parse_blame(source: &str, now: i64) -> Vec<String> {
                 let note = if current.bytes().all(|b| b == b'0') {
                     "未提交的更改".to_owned()
                 } else {
-                    format!(
-                        "{author} · {} · {summary}",
-                        relative_age(now - time)
-                    )
+                    format!("{author} · {} · {summary}", relative_age(now - time))
                 };
                 notes.insert(current.clone(), note);
             }

@@ -1060,7 +1060,8 @@ pub fn run_collection_import(
         }),
         variables,
     };
-    let output = isolated(&job).map_err(|error| format!("集合导入插件「{}」失败：{error}", entry.title))?;
+    let output =
+        isolated(&job).map_err(|error| format!("集合导入插件「{}」失败：{error}", entry.title))?;
     super::collection_import::ImportedCollection::parse_output(output)
 }
 
@@ -1146,10 +1147,7 @@ pub(crate) fn install_local_plugin_into(
             .file_name()
             .is_some_and(|name| name == "glint-plugin.json")
     {
-        source
-            .parent()
-            .ok_or("无法确定插件所在目录")?
-            .to_path_buf()
+        source.parent().ok_or("无法确定插件所在目录")?.to_path_buf()
     } else if source.is_dir() {
         source.to_path_buf()
     } else {
@@ -1220,8 +1218,7 @@ pub(crate) fn uninstall_local_plugin_from(
             }
             let path = entry.path();
             if Plugin::load(&path).is_ok_and(|plugin| plugin.manifest.id == plugin_id) {
-                std::fs::remove_dir_all(&path)
-                    .map_err(|e| format!("移除本地插件目录失败：{e}"))?;
+                std::fs::remove_dir_all(&path).map_err(|e| format!("移除本地插件目录失败：{e}"))?;
                 removed = true;
             }
         }

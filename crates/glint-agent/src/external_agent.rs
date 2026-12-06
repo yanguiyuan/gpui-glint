@@ -159,7 +159,9 @@ impl ExternalAgentCatalog {
     pub fn load(path: &Path) -> Result<Self, String> {
         let bytes = match std::fs::read(path) {
             Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Self::default());
+            }
             Err(error) => return Err(format!("无法读取外部代理配置：{error}")),
         };
         let catalog: Self =
@@ -290,7 +292,12 @@ mod tests {
         assert!(!serialized.contains("top-secret"));
         assert!(!serialized.contains("SECRET_TOKEN"));
         assert!(!serialized.contains("disabled-agent"));
-        assert!(loaded.prompt_instructions().unwrap().contains("claude-code"));
+        assert!(
+            loaded
+                .prompt_instructions()
+                .unwrap()
+                .contains("claude-code")
+        );
 
         let legacy = serde_json::json!({
             "agents": {

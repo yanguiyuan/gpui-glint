@@ -92,7 +92,10 @@ fn resolve_connection(
     default_db: Option<&str>,
     args: &Value,
 ) -> Result<(ConnectionConfig, Option<String>), String> {
-    let conn = if let Some(id_str) = args["connection_id"].as_str().filter(|s| !s.trim().is_empty()) {
+    let conn = if let Some(id_str) = args["connection_id"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+    {
         let id = Uuid::parse_str(id_str.trim())
             .map_err(|_| format!("无效的 connection_id：{id_str}"))?;
         connections
@@ -137,7 +140,15 @@ fn is_read_only_sql(sql: &str) -> bool {
         .to_ascii_uppercase();
     matches!(
         first.as_str(),
-        "SELECT" | "WITH" | "SHOW" | "PRAGMA" | "DESCRIBE" | "DESC" | "EXPLAIN" | "VALUES" | "TABLE"
+        "SELECT"
+            | "WITH"
+            | "SHOW"
+            | "PRAGMA"
+            | "DESCRIBE"
+            | "DESC"
+            | "EXPLAIN"
+            | "VALUES"
+            | "TABLE"
     )
 }
 
@@ -302,19 +313,35 @@ mod tests {
             "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)",
         )
         .unwrap();
-        driver::execute_query(&cfg, None, "INSERT INTO users (id, name) VALUES (1, 'alice')")
-            .unwrap();
+        driver::execute_query(
+            &cfg,
+            None,
+            "INSERT INTO users (id, name) VALUES (1, 'alice')",
+        )
+        .unwrap();
 
         let conns = vec![cfg.clone()];
-        let listed = prepare(&conns, Some(cfg.id), None, "glint_db_list_connections", json!({}))
-            .unwrap()()
-            .unwrap();
+        let listed = prepare(
+            &conns,
+            Some(cfg.id),
+            None,
+            "glint_db_list_connections",
+            json!({}),
+        )
+        .unwrap()()
+        .unwrap();
         assert_eq!(listed["count"], 1);
         assert!(!listed.to_string().contains("secret-should-not-leak"));
 
-        let tables = prepare(&conns, Some(cfg.id), None, "glint_db_list_tables", json!({}))
-            .unwrap()()
-            .unwrap();
+        let tables = prepare(
+            &conns,
+            Some(cfg.id),
+            None,
+            "glint_db_list_tables",
+            json!({}),
+        )
+        .unwrap()()
+        .unwrap();
         assert_eq!(tables["tables"][0]["name"], "users");
 
         let desc = prepare(

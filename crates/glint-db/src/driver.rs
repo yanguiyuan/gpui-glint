@@ -201,8 +201,8 @@ fn open_sqlite(config: &ConnectionConfig) -> Result<rusqlite::Connection, String
     if config.file_path.trim().is_empty() {
         return Err("SQLite 文件路径不能为空".into());
     }
-    let conn =
-        rusqlite::Connection::open(config.file_path.trim()).map_err(|e| format!("打开 SQLite 失败：{e}"))?;
+    let conn = rusqlite::Connection::open(config.file_path.trim())
+        .map_err(|e| format!("打开 SQLite 失败：{e}"))?;
     let _ = conn.busy_timeout(Duration::from_secs(3));
     Ok(conn)
 }
@@ -266,7 +266,15 @@ fn looks_like_query(sql: &str) -> bool {
         .to_ascii_uppercase();
     matches!(
         first.as_str(),
-        "SELECT" | "WITH" | "PRAGMA" | "SHOW" | "DESCRIBE" | "DESC" | "EXPLAIN" | "VALUES" | "TABLE"
+        "SELECT"
+            | "WITH"
+            | "PRAGMA"
+            | "SHOW"
+            | "DESCRIBE"
+            | "DESC"
+            | "EXPLAIN"
+            | "VALUES"
+            | "TABLE"
     )
 }
 
@@ -620,12 +628,13 @@ fn execute_query_inner(
                 let mut stmt = conn
                     .prepare(sql)
                     .map_err(|e| format!("SQL 语法或执行错误：{e}"))?;
-                let columns: Vec<String> =
-                    stmt.column_names().iter().map(|s| (*s).to_owned()).collect();
+                let columns: Vec<String> = stmt
+                    .column_names()
+                    .iter()
+                    .map(|s| (*s).to_owned())
+                    .collect();
                 let col_count = columns.len();
-                let mut rows_iter = stmt
-                    .query([])
-                    .map_err(|e| format!("查询执行失败：{e}"))?;
+                let mut rows_iter = stmt.query([]).map_err(|e| format!("查询执行失败：{e}"))?;
                 let mut rows = Vec::new();
                 while let Some(row) = rows_iter
                     .next()

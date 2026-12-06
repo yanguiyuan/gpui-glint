@@ -210,9 +210,7 @@ impl AgentWorkspace {
                     .theme(self.theme)
                     .render()
                     .debug_selector(|| "project-topbar-sidebar".into())
-                    .when(explorer_visible, |button| {
-                        button.text_color(rgb(p.text))
-                    })
+                    .when(explorer_visible, |button| button.text_color(rgb(p.text)))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.project_files
                             .update(cx, |files, cx| files.toggle_explorer(cx));
@@ -235,7 +233,11 @@ impl AgentWorkspace {
                 bar.child(div().truncate().text_color(rgb(p.text_muted)).child(error))
             })
             .child(window_drag_region())
-            .child(self.command_palette_trigger("project-command-trigger", "project-topbar-search", cx))
+            .child(self.command_palette_trigger(
+                "project-command-trigger",
+                "project-topbar-search",
+                cx,
+            ))
             .child(
                 IconButton::new(Icon::Refresh, "刷新项目")
                     .plain()

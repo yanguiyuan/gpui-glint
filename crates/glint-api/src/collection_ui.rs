@@ -243,17 +243,15 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         let collection_name = imported.unique_collection_name(&self.workspace.collections);
-        let mut group = match RequestGroups::create_collection(
-            &collection_name,
-            &self.workspace.collections,
-        ) {
-            Ok(group) => group,
-            Err(error) => {
-                self.notice = format!("导入集合失败：{error}");
-                cx.notify();
-                return;
-            }
-        };
+        let mut group =
+            match RequestGroups::create_collection(&collection_name, &self.workspace.collections) {
+                Ok(group) => group,
+                Err(error) => {
+                    self.notice = format!("导入集合失败：{error}");
+                    cx.notify();
+                    return;
+                }
+            };
         for folder in &imported.folders {
             collection_import::ensure_folder_path(&mut group, folder);
         }
@@ -348,11 +346,9 @@ impl Workbench {
                 Toast::new("集合导入完成")
                     .kind(ToastKind::Success)
                     .description(toast_desc)
-                    .duration(Some(std::time::Duration::from_secs(if imported.warnings.is_empty() {
-                        6
-                    } else {
-                        10
-                    }))),
+                    .duration(Some(std::time::Duration::from_secs(
+                        if imported.warnings.is_empty() { 6 } else { 10 },
+                    ))),
                 cx,
             );
         });

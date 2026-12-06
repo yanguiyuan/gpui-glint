@@ -51,10 +51,7 @@ impl AgentWorkspace {
         self.panel_repository_root(Panel::Diff)
     }
 
-    pub(super) fn link_fallback_roots_for(
-        &self,
-        origin: Option<&std::path::Path>,
-    ) -> Vec<PathBuf> {
+    pub(super) fn link_fallback_roots_for(&self, origin: Option<&std::path::Path>) -> Vec<PathBuf> {
         let Some(home) = origin else {
             return Vec::new();
         };

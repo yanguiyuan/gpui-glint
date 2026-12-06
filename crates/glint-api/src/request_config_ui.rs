@@ -197,13 +197,9 @@ impl Workbench {
                 if busy {
                     button = button.disabled();
                 }
-                head = head.child(
-                    button
-                        .render()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.start_presigned_upload(entry.clone(), cx);
-                        })),
-                );
+                head = head.child(button.render().on_click(cx.listener(move |this, _, _, cx| {
+                    this.start_presigned_upload(entry.clone(), cx);
+                })));
             }
             head = head.child(
                 Button::new("格式化 JSON")
@@ -553,7 +549,8 @@ impl Workbench {
                 let matched = entry.spec.matches_request(&method, &url);
                 let active = self.presigned_upload_active(&request_id, &method, &url, &entry);
                 let subtitle = if matched {
-                    "已自动匹配当前请求 · 选文件后自动完成哈希、获取上传地址与流式 PUT 上传".to_owned()
+                    "已自动匹配当前请求 · 选文件后自动完成哈希、获取上传地址与流式 PUT 上传"
+                        .to_owned()
                 } else if let Some(rule) = entry.spec.match_description() {
                     format!("自动匹配规则：{rule} · 手动开启后即可在当前请求使用")
                 } else {

@@ -814,8 +814,7 @@ impl AgentWorkspace {
     }
 
     pub(super) fn collapse_all_session_groups(&mut self, cx: &mut Context<Self>) {
-        self.group_list
-            .update(cx, |list, cx| list.collapse_all(cx));
+        self.group_list.update(cx, |list, cx| list.collapse_all(cx));
     }
 
     pub(super) fn session_context_section(&self) -> Option<ComposerContextSection> {
@@ -840,13 +839,10 @@ impl AgentWorkspace {
                     ),
                     None => time,
                 };
-                ComposerContextEntry::new(
-                    format!("session:{}", session.id),
-                    session.title.clone(),
-                )
-                .icon(Icon::Clock)
-                .description(description)
-                .insert_mention(false)
+                ComposerContextEntry::new(format!("session:{}", session.id), session.title.clone())
+                    .icon(Icon::Clock)
+                    .description(description)
+                    .insert_mention(false)
             })
             .collect();
         (!entries.is_empty()).then(|| ComposerContextSection::new("会话", entries))
@@ -940,7 +936,11 @@ impl AgentWorkspace {
                 let toggle_group = group.clone();
                 entries.push(project_menu_action(
                     "session-ctx-toggle-group",
-                    if collapsed { "展开此分组" } else { "收缩此分组" },
+                    if collapsed {
+                        "展开此分组"
+                    } else {
+                        "收缩此分组"
+                    },
                     if collapsed {
                         Icon::ChevronDown
                     } else {
@@ -1488,8 +1488,7 @@ mod tests {
         let path = directory.path().join("sessions.json");
         history.save(&path).unwrap();
 
-        let (host, window) =
-            cx.add_window_view(|_, cx| AgentWorkspace::with_path(path, cx));
+        let (host, window) = cx.add_window_view(|_, cx| AgentWorkspace::with_path(path, cx));
         host.update(window, |_, cx| cx.notify());
 
         let selector: &'static str =
@@ -1547,7 +1546,10 @@ mod tests {
             host.select_session_context(&target_id.to_string(), cx);
             let refs = host.composer.read(cx).references(cx);
             assert_eq!(refs.len(), 1);
-            assert_eq!(refs[0].session_id.as_deref(), Some(target_id.to_string().as_str()));
+            assert_eq!(
+                refs[0].session_id.as_deref(),
+                Some(target_id.to_string().as_str())
+            );
             assert!(refs[0].prompt().contains("session_read"));
         });
     }

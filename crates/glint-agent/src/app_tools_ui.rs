@@ -128,16 +128,19 @@ fn command_text(call: &tools::ToolCall) -> String {
 }
 
 fn format_command_prompt(call: &tools::ToolCall, preview_root: Option<&std::path::Path>) -> String {
-    let cwd_val = call.arguments["cwd"].as_str().filter(|s| !s.trim().is_empty());
+    let cwd_val = call.arguments["cwd"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty());
     let cwd = cwd_val.map(std::path::Path::new).or(preview_root);
     let folder_name = cwd
         .and_then(|p| p.file_name())
         .and_then(|n| n.to_str())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| {
-            cwd.and_then(|p| p.to_str()).unwrap_or("project")
-        });
-    let folder_name = folder_name.rsplit(['/', '\\']).next().unwrap_or(folder_name);
+        .unwrap_or_else(|| cwd.and_then(|p| p.to_str()).unwrap_or("project"));
+    let folder_name = folder_name
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(folder_name);
     format!("~/.../{folder_name} $ ")
 }
 
@@ -286,7 +289,16 @@ fn highlight_command_line(prompt: &str, cmd: &str, theme: ThemePreset) -> gpui::
             is_command_start = false;
             if matches!(
                 word,
-                "cargo" | "git" | "npm" | "pnpm" | "bun" | "yarn" | "docker" | "kubectl" | "go" | "rustup"
+                "cargo"
+                    | "git"
+                    | "npm"
+                    | "pnpm"
+                    | "bun"
+                    | "yarn"
+                    | "docker"
+                    | "kubectl"
+                    | "go"
+                    | "rustup"
             ) {
                 expect_subcommand = true;
             }
@@ -544,8 +556,8 @@ fn tool_presentation_with_body(record: &tools::ToolRecord, include_body: bool) -
             format!("{} 个调用", record.nested_tools.len()),
         ),
         "run_command" => {
-            let target = command_description(&record.call)
-                .unwrap_or_else(|| command_summary(&record.call));
+            let target =
+                command_description(&record.call).unwrap_or_else(|| command_summary(&record.call));
             (
                 Icon::Shell,
                 if running {
@@ -2827,10 +2839,7 @@ fn thinking_summary(text: &str, active: bool, elapsed_ms: Option<u64>) -> String
 }
 
 fn truncate_single_line(text: &str, max_chars: usize) -> String {
-    let normalized = text
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
+    let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut chars = normalized.chars();
     let head: String = chars.by_ref().take(max_chars).collect();
     if chars.next().is_some() {
@@ -2840,10 +2849,7 @@ fn truncate_single_line(text: &str, max_chars: usize) -> String {
     }
 }
 
-fn action_label_for_tool(
-    call: &tools::ToolCall,
-    record: Option<&tools::ToolRecord>,
-) -> String {
+fn action_label_for_tool(call: &tools::ToolCall, record: Option<&tools::ToolRecord>) -> String {
     let pending;
     let record = if let Some(record) = record {
         record
@@ -4075,9 +4081,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn sticky_working_header_pins_when_scrolled_past_live_response(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn sticky_working_header_pins_when_scrolled_past_live_response(cx: &mut gpui::TestAppContext) {
         let directory = tempfile::tempdir().unwrap();
         std::fs::write(
             directory.path().join("providers.json"),
@@ -4990,10 +4994,7 @@ mod tests {
             });
             let panel = host.update(cx, |h, cx| h.tool_panel("test-key", &with_desc, cx));
             panel.update(cx, |p, cx| p.set_expanded(true, cx));
-            CommandPreview {
-                _host: host,
-                panel,
-            }
+            CommandPreview { _host: host, panel }
         });
         window.run_until_parked();
 

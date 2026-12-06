@@ -187,9 +187,9 @@ impl AgentWorkspace {
         state.enabled = config.enabled;
         state.models = config.models;
         state.default_model = config.default_model;
-        state
-            .name
-            .update(cx, |entry, cx| entry.set_value(id.clone().unwrap_or_default(), cx));
+        state.name.update(cx, |entry, cx| {
+            entry.set_value(id.clone().unwrap_or_default(), cx)
+        });
         state
             .command
             .update(cx, |entry, cx| entry.set_value(config.command, cx));
@@ -205,11 +205,9 @@ impl AgentWorkspace {
                 cx,
             )
         });
-        state
-            .auth_method
-            .update(cx, |entry, cx| {
-                entry.set_value(config.auth_method.unwrap_or_default(), cx)
-            });
+        state.auth_method.update(cx, |entry, cx| {
+            entry.set_value(config.auth_method.unwrap_or_default(), cx)
+        });
         state
             .description
             .update(cx, |entry, cx| entry.set_value(config.description, cx));
@@ -253,15 +251,11 @@ impl AgentWorkspace {
         };
         self.select_external_agent(None, cx);
         let state = &mut self.external_agent_ui;
-        state
-            .name
-            .update(cx, |entry, cx| entry.set_value(id, cx));
+        state.name.update(cx, |entry, cx| entry.set_value(id, cx));
         state
             .command
             .update(cx, |entry, cx| entry.set_value(command, cx));
-        state
-            .args
-            .update(cx, |entry, cx| entry.set_value(args, cx));
+        state.args.update(cx, |entry, cx| entry.set_value(args, cx));
         state
             .auth_method
             .update(cx, |entry, cx| entry.set_value(auth_method, cx));
@@ -348,12 +342,15 @@ impl AgentWorkspace {
     }
 
     fn test_external_agent(&mut self, cx: &mut Context<Self>) {
-        let result = self.external_agent_ui.form_entry(cx).and_then(|(_, config)| {
-            let root = self.history.active().project.clone();
-            provider::Job::start(async move {
-                crate::external_agent::acp::probe(&config, root.as_deref()).await
-            })
-        });
+        let result = self
+            .external_agent_ui
+            .form_entry(cx)
+            .and_then(|(_, config)| {
+                let root = self.history.active().project.clone();
+                provider::Job::start(async move {
+                    crate::external_agent::acp::probe(&config, root.as_deref()).await
+                })
+            });
         match result {
             Err(error) => self.external_agent_ui.notice = Some(error),
             Ok(task) => {
@@ -369,10 +366,7 @@ impl AgentWorkspace {
                         this.external_agent_ui.testing = None;
                         match result {
                             Ok(info) => {
-                                let name = info
-                                    .agent_name
-                                    .as_deref()
-                                    .unwrap_or("ACP Agent");
+                                let name = info.agent_name.as_deref().unwrap_or("ACP Agent");
                                 let ver = info
                                     .agent_version
                                     .as_deref()
@@ -395,14 +389,17 @@ impl AgentWorkspace {
     }
 
     fn sync_external_agent_models(&mut self, cx: &mut Context<Self>) {
-        let result = self.external_agent_ui.form_entry(cx).and_then(|(id, config)| {
-            let root = self.history.active().project.clone();
-            provider::Job::start(async move {
-                crate::external_agent::acp::discover_models(&config, root.as_deref())
-                    .await
-                    .map(|res| (id, config, res))
-            })
-        });
+        let result = self
+            .external_agent_ui
+            .form_entry(cx)
+            .and_then(|(id, config)| {
+                let root = self.history.active().project.clone();
+                provider::Job::start(async move {
+                    crate::external_agent::acp::discover_models(&config, root.as_deref())
+                        .await
+                        .map(|res| (id, config, res))
+                })
+            });
         match result {
             Err(error) => self.external_agent_ui.notice = Some(error),
             Ok(task) => {
@@ -525,32 +522,32 @@ impl AgentWorkspace {
                 })
         };
 
-        let mut list = div()
-            .w(px(208.))
-            .flex_shrink_0()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(
-                div()
-                    .h(px(30.))
-                    .mb_2()
-                    .px_2()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(p.text_muted))
-                            .child(format!("代理 · {count}")),
-                    )
-                    .child(
-                        quiet("刷新")
-                            .on_click(cx.listener(|this, _, _, cx| this.reload_external_agents(cx))),
-                    ),
-            );
+        let mut list =
+            div()
+                .w(px(208.))
+                .flex_shrink_0()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .h(px(30.))
+                        .mb_2()
+                        .px_2()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(p.text_muted))
+                                .child(format!("代理 · {count}")),
+                        )
+                        .child(quiet("刷新").on_click(
+                            cx.listener(|this, _, _, cx| this.reload_external_agents(cx)),
+                        )),
+                );
         for (index, (id, config)) in agents.iter().enumerate() {
             let selected = state.selected.as_ref() == Some(id);
             let id_click = id.clone();
@@ -561,58 +558,59 @@ impl AgentWorkspace {
             } else {
                 format!("已启用 · {}", config.protocol.label())
             };
-            list = list.child(
-                div()
-                    .id(("external-agent-item", index))
-                    .w_full()
-                    .px_3()
-                    .py(px(9.))
-                    .flex()
-                    .gap_3()
-                    .items_center()
-                    .rounded(px(9.))
-                    .border_1()
-                    .border_color(if selected {
-                        rgb(p.border)
-                    } else {
-                        gpui::rgba(0x00000000)
-                    })
-                    .cursor_pointer()
-                    .when(selected, |s| s.bg(rgb(p.surface_subtle)))
-                    .hover(|s| s.bg(rgb(p.surface_subtle)))
-                    .child(div().w(px(6.)).h(px(6.)).rounded_full().bg(rgb(
-                        if config.enabled {
-                            p.accent
+            list =
+                list.child(
+                    div()
+                        .id(("external-agent-item", index))
+                        .w_full()
+                        .px_3()
+                        .py(px(9.))
+                        .flex()
+                        .gap_3()
+                        .items_center()
+                        .rounded(px(9.))
+                        .border_1()
+                        .border_color(if selected {
+                            rgb(p.border)
                         } else {
-                            p.text_muted
-                        },
-                    )))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.))
-                            .child(
-                                div()
-                                    .text_size(px(13.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .truncate()
-                                    .child(id.clone()),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .text_color(rgb(p.text_muted))
-                                    .truncate()
-                                    .child(status_text),
-                            ),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.select_external_agent(Some(id_click.clone()), cx)
-                    })),
-            );
+                            gpui::rgba(0x00000000)
+                        })
+                        .cursor_pointer()
+                        .when(selected, |s| s.bg(rgb(p.surface_subtle)))
+                        .hover(|s| s.bg(rgb(p.surface_subtle)))
+                        .child(div().w(px(6.)).h(px(6.)).rounded_full().bg(rgb(
+                            if config.enabled {
+                                p.accent
+                            } else {
+                                p.text_muted
+                            },
+                        )))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .child(
+                                    div()
+                                        .text_size(px(13.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .truncate()
+                                        .child(id.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(rgb(p.text_muted))
+                                        .truncate()
+                                        .child(status_text),
+                                ),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.select_external_agent(Some(id_click.clone()), cx)
+                        })),
+                );
         }
         if count == 0 {
             list = list.child(
@@ -623,7 +621,9 @@ impl AgentWorkspace {
                     .flex_col()
                     .gap_2()
                     .child(div().text_size(px(13.)).child("还没有外部代理"))
-                    .child(caption("接入本地 ACP 编码代理，由主 Agent 编排协同或隔离执行。")),
+                    .child(caption(
+                        "接入本地 ACP 编码代理，由主 Agent 编排协同或隔离执行。",
+                    )),
             );
         }
         let creating = state.selected.is_none();
@@ -669,9 +669,9 @@ impl AgentWorkspace {
                 .size(ButtonSize::Small)
                 .theme(theme)
                 .render()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.apply_external_agent_preset(id, cx)
-                }))
+                .on_click(
+                    cx.listener(move |this, _, _, cx| this.apply_external_agent_preset(id, cx)),
+                )
         };
         let presets = div()
             .debug_selector(|| "external-agent-presets".into())
@@ -872,7 +872,9 @@ impl AgentWorkspace {
                                         "新建外部代理"
                                     }),
                             )
-                            .child(caption("通过标准 ACP (stdio NDJSON) 作为异构子代理协同执行任务")),
+                            .child(caption(
+                                "通过标准 ACP (stdio NDJSON) 作为异构子代理协同执行任务",
+                            )),
                     )
                     .child(Icon::External.render(18.).text_color(rgb(p.text_muted))),
             )
@@ -917,29 +919,29 @@ impl AgentWorkspace {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(
-                        div().when(state.selected.is_some(), |s| {
-                            s.child(
-                                Button::new(if state.confirm_delete {
-                                    "确认删除"
-                                } else {
-                                    "删除代理"
-                                })
-                                .kind(ButtonKind::DangerTinted)
-                                .size(ButtonSize::Small)
-                                .theme(theme)
-                                .render()
-                                .on_click(cx.listener(|this, _, _, cx| {
+                    .child(div().when(state.selected.is_some(), |s| {
+                        s.child(
+                            Button::new(if state.confirm_delete {
+                                "确认删除"
+                            } else {
+                                "删除代理"
+                            })
+                            .kind(ButtonKind::DangerTinted)
+                            .size(ButtonSize::Small)
+                            .theme(theme)
+                            .render()
+                            .on_click(cx.listener(
+                                |this, _, _, cx| {
                                     if this.external_agent_ui.confirm_delete {
                                         this.save_external_agent(true, cx);
                                     } else {
                                         this.external_agent_ui.confirm_delete = true;
                                         cx.notify();
                                     }
-                                })),
-                            )
-                        }),
-                    )
+                                },
+                            )),
+                        )
+                    }))
                     .child(
                         div()
                             .flex()
@@ -968,9 +970,11 @@ impl AgentWorkspace {
                                 .theme(theme)
                                 .when(state.testing.is_some(), |b| b.disabled())
                                 .render()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.sync_external_agent_models(cx)
-                                })),
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.sync_external_agent_models(cx)
+                                    }),
+                                ),
                             )
                             .child(Button::new("保存配置").theme(theme).render().on_click(
                                 cx.listener(|this, _, _, cx| this.save_external_agent(false, cx)),
@@ -1065,7 +1069,10 @@ impl AgentWorkspace {
                         div()
                             .text_size(px(13.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(format!("已同步模型 ({}){default_label}", state.models.len())),
+                            .child(format!(
+                                "已同步模型 ({}){default_label}",
+                                state.models.len()
+                            )),
                     )
                     .child(caption(&list_preview)),
             );

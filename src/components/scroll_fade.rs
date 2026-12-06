@@ -1,4 +1,6 @@
-use gpui::{ParentElement, ScrollHandle, Styled, div, linear_color_stop, linear_gradient, px, rgb, rgba};
+use gpui::{
+    ParentElement, ScrollHandle, Styled, div, linear_color_stop, linear_gradient, px, rgb, rgba,
+};
 
 /// Non-interactive top/bottom linear gradient fade overlay for scrollable containers.
 /// Attach inside a `.relative()` (and optionally `.overflow_hidden()`) parent.
@@ -106,7 +108,10 @@ mod tests {
 
     #[test]
     fn scroll_fade_respects_manual_edges() {
-        let fade = ScrollFade::new(0xffffff).height(24.).top(true).bottom(false);
+        let fade = ScrollFade::new(0xffffff)
+            .height(24.)
+            .top(true)
+            .bottom(false);
         assert!(fade.show_top);
         assert!(!fade.show_bottom);
         assert_eq!(fade.height, 24.);

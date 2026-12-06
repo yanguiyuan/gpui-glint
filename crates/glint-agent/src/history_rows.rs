@@ -62,8 +62,8 @@ impl Render for HistoryRows {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let width = window.viewport_size().width;
         let scroll_width = self.scroll.bounds().size.width;
-        let can_clip = self.measured.len() == self.rows.len()
-            && self.scroll.bounds().size.height > px(0.);
+        let can_clip =
+            self.measured.len() == self.rows.len() && self.scroll.bounds().size.height > px(0.);
         let mut mounted = Vec::with_capacity(self.rows.len());
         let mut body = div().w_full().min_w_0().flex().flex_col().gap_2();
         self.mounted = 0;

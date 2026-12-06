@@ -1433,7 +1433,10 @@ mod tests {
         assert_eq!(tasks.len(), 1);
         let id = uuid::Uuid::parse_str(v["run_id"].as_str().unwrap()).unwrap();
         assert_eq!(tasks[0].id, id);
-        assert_eq!(tasks[0].state, gpui_glint::components::BackgroundTaskState::Running);
+        assert_eq!(
+            tasks[0].state,
+            gpui_glint::components::BackgroundTaskState::Running
+        );
 
         let args = json!({"run_id": v["run_id"]});
         let _ = poll(&c, &args, true).await;

@@ -15,7 +15,9 @@ pub struct SavedWorkspace {
 
 pub fn default_path() -> PathBuf {
     if let Ok(home) = std::env::var("HOME") {
-        return PathBuf::from(home).join(".glint").join("db_connections.json");
+        return PathBuf::from(home)
+            .join(".glint")
+            .join("db_connections.json");
     }
     PathBuf::from(".glint").join("db_connections.json")
 }

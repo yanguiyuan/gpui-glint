@@ -35,10 +35,7 @@ impl CollectionImportSpec {
                 let t = ext.trim();
                 t.is_empty() || t.len() > 16 || !t.bytes().all(|b| b.is_ascii_alphanumeric())
             })
-            || spec
-                .description
-                .as_deref()
-                .is_some_and(|d| d.len() > 512)
+            || spec.description.as_deref().is_some_and(|d| d.len() > 512)
         {
             return Err(invalid());
         }
@@ -155,7 +152,11 @@ impl ImportedCollection {
 
     pub fn unique_collection_name(&self, existing: &[super::model::RequestGroups]) -> String {
         let base = self.name.trim();
-        let base = if base.is_empty() { "导入的集合" } else { base };
+        let base = if base.is_empty() {
+            "导入的集合"
+        } else {
+            base
+        };
         if !existing.iter().any(|c| c.collection == base) {
             return base.to_owned();
         }
@@ -227,7 +228,11 @@ impl ImportedRequest {
             Some(ImportedAuth::Basic { username, password }) => {
                 let encoded = base64::engine::general_purpose::STANDARD
                     .encode(format!("{username}:{password}"));
-                headers.push(Pair::new("Authorization", &format!("Basic {encoded}"), "Basic Auth"));
+                headers.push(Pair::new(
+                    "Authorization",
+                    &format!("Basic {encoded}"),
+                    "Basic Auth",
+                ));
                 (false, String::new())
             }
             _ => (false, String::new()),
@@ -371,12 +376,15 @@ mod tests {
         // Generic prerequest expression conversion should convert `pm.variables.set(..., Math.floor(Date.now() / 1000))`
         // into `{{timestamp()}}`, and report remaining custom signing scripts via warnings.
         assert!(imported.converted_expressions > 0);
-        assert!(imported
-            .requests
-            .iter()
-            .any(|req| req.body.contains("{{timestamp()}}")));
+        assert!(
+            imported
+                .requests
+                .iter()
+                .any(|req| req.body.contains("{{timestamp()}}"))
+        );
         assert!(!imported.warnings.is_empty());
-        let mut group = crate::model::RequestGroups::create_collection(&imported.name, &[]).unwrap();
+        let mut group =
+            crate::model::RequestGroups::create_collection(&imported.name, &[]).unwrap();
         for folder in &imported.folders {
             ensure_folder_path(&mut group, folder);
         }
@@ -446,9 +454,16 @@ mod tests {
         })
         .unwrap();
         let imported = ImportedCollection::parse_output(output).unwrap();
-        assert!(imported.warnings.is_empty(), "warnings: {:?}", imported.warnings);
+        assert!(
+            imported.warnings.is_empty(),
+            "warnings: {:?}",
+            imported.warnings
+        );
         let draft = imported.requests[0].into_draft();
-        assert_eq!(draft.url, "{{host}}/sessions?t={{timestamp()}}&ms={{timestamp_ms()}}");
+        assert_eq!(
+            draft.url,
+            "{{host}}/sessions?t={{timestamp()}}&ms={{timestamp_ms()}}"
+        );
         assert_eq!(draft.headers[0].value, "{{uuid()}}");
         assert_eq!(draft.headers[1].value, "{{uuid()}}");
         assert_eq!(

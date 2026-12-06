@@ -950,18 +950,19 @@ impl CodeCard {
             return None;
         }
         let theme = self.reference_theme();
-        let menu = super::context_menu_surface_with_preferences("code-card-context-menu", theme, 220., cx)
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.context_menu = None;
-                cx.notify();
-            }))
-            .children(
-                self.context_menu_entries(cx)
-                    .into_iter()
-                    .map(|entry| entry.render(theme)),
-            );
+        let menu =
+            super::context_menu_surface_with_preferences("code-card-context-menu", theme, 220., cx)
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                    this.context_menu = None;
+                    cx.notify();
+                }))
+                .children(
+                    self.context_menu_entries(cx)
+                        .into_iter()
+                        .map(|entry| entry.render(theme)),
+                );
         Some(
             gpui::deferred(
                 gpui::anchored()
@@ -1077,7 +1078,12 @@ impl CodeCard {
     }
 
     /// Reveal and highlight an inclusive one-based source line range in the read-only viewport.
-    pub fn reveal_line_range(&mut self, start_line: usize, end_line: usize, cx: &mut Context<Self>) {
+    pub fn reveal_line_range(
+        &mut self,
+        start_line: usize,
+        end_line: usize,
+        cx: &mut Context<Self>,
+    ) {
         let (start_line, end_line) = if start_line <= end_line {
             (start_line, end_line)
         } else {
@@ -3833,28 +3839,23 @@ impl CodeCard {
                                 .child(div().flex_1().text_right().child(line_number)),
                         )
                         .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .h_full()
-                                .overflow_hidden()
-                                .child(
-                                    div()
-                                        .relative()
-                                        .ml(px(8.) + scroll_x)
-                                        .w(shaped.width.max(px(1.)) + px(18.))
-                                        .h_full()
-                                        .flex()
-                                        .items_center()
-                                        .child(CodeLine {
-                                            input: input.clone(),
-                                            start,
-                                            width: shaped.width,
-                                            line: shaped,
-                                            line_height,
-                                            search_matches: Vec::new(),
-                                        }),
-                                ),
+                            div().flex_1().min_w_0().h_full().overflow_hidden().child(
+                                div()
+                                    .relative()
+                                    .ml(px(8.) + scroll_x)
+                                    .w(shaped.width.max(px(1.)) + px(18.))
+                                    .h_full()
+                                    .flex()
+                                    .items_center()
+                                    .child(CodeLine {
+                                        input: input.clone(),
+                                        start,
+                                        width: shaped.width,
+                                        line: shaped,
+                                        line_height,
+                                        search_matches: Vec::new(),
+                                    }),
+                            ),
                         )
                         .into_any_element(),
                 )
@@ -3921,7 +3922,10 @@ impl CodeCard {
             ranges.push(start..self.content.len());
         }
         let hunks = Self::parse_inline_conflicts(&self.content, &ranges);
-        let Some((s, m, e, _, _)) = hunks.get(hunk_index).map(|(s, m, e, _, _)| (*s, *m, *e, (), ())) else {
+        let Some((s, m, e, _, _)) = hunks
+            .get(hunk_index)
+            .map(|(s, m, e, _, _)| (*s, *m, *e, (), ()))
+        else {
             return;
         };
         let replace_start = ranges[s].start;
@@ -4252,9 +4256,9 @@ impl CodeCard {
                                                     marked.start < to && marked.end > from
                                                 })
                                                 .map(|_| UnderlineStyle {
-                                                    color: Some(gpui::rgb_to_hsla(rgb(
-                                                        colors.text,
-                                                    ))),
+                                                    color: Some(gpui::rgb_to_hsla(
+                                                        rgb(colors.text),
+                                                    )),
                                                     thickness: px(1.),
                                                     wavy: false,
                                                 }),
@@ -4286,16 +4290,15 @@ impl CodeCard {
                             px(LINE_HEIGHT),
                             cx,
                         );
-                        let conflict_role = inline_conflicts
-                            .iter()
-                            .enumerate()
-                            .find_map(|(h, (s, m, e, ours_lbl, theirs_lbl))| {
+                        let conflict_role = inline_conflicts.iter().enumerate().find_map(
+                            |(h, (s, m, e, ours_lbl, theirs_lbl))| {
                                 if index < *s || index > *e {
                                     None
                                 } else {
                                     Some((h, *s, *m, *e, ours_lbl.clone(), theirs_lbl.clone()))
                                 }
-                            });
+                            },
+                        );
                         let row_bg = match &conflict_role {
                             Some((_, s, m, e, _, _)) => {
                                 if index == *s {
@@ -4350,62 +4353,51 @@ impl CodeCard {
                                 row = row.debug_selector(move || format!("merge-side:{h}:1"));
                             }
                         }
-                        let row = row
-                            .child(
-                                div()
-                                    .w(gutter_width)
-                                    .h_full()
-                                    .flex_shrink_0()
-                                    .flex()
-                                    .items_center()
-                                    .font_family(crate::code_font::family())
-                                    .overflow_hidden()
-                                    .pr(px(if folding { 5. } else { 9. }))
-                                    .border_r_1()
-                                    .border_color(rgb(colors.border))
-                                    .when(selected, |gutter| {
-                                        gutter
-                                            .border_color(rgb(colors.key))
-                                            .text_color(rgb(colors.key))
-                                    })
-                                    .child(
-                                        div().flex_1().text_right().child((index + 1).to_string()),
+                        let row = row.child(
+                            div()
+                                .w(gutter_width)
+                                .h_full()
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .font_family(crate::code_font::family())
+                                .overflow_hidden()
+                                .pr(px(if folding { 5. } else { 9. }))
+                                .border_r_1()
+                                .border_color(rgb(colors.border))
+                                .when(selected, |gutter| {
+                                    gutter
+                                        .border_color(rgb(colors.key))
+                                        .text_color(rgb(colors.key))
+                                })
+                                .child(div().flex_1().text_right().child((index + 1).to_string()))
+                                .when(folding, |gutter| {
+                                    gutter.child(
+                                        div()
+                                            .id(("json-fold", index))
+                                            .w(px(16.))
+                                            .h_full()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .when(fold.is_some(), |button| {
+                                                button
+                                                    .debug_selector(move || {
+                                                        format!("json-fold-{}", index + 1).into()
+                                                    })
+                                                    .cursor(gpui::CursorStyle::PointingHand)
+                                                    .child(if collapsed { "▸" } else { "▾" })
+                                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                        cx.stop_propagation()
+                                                    })
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        cx.stop_propagation();
+                                                        this.toggle_json_fold(index, cx);
+                                                    }))
+                                            }),
                                     )
-                                    .when(folding, |gutter| {
-                                        gutter.child(
-                                            div()
-                                                .id(("json-fold", index))
-                                                .w(px(16.))
-                                                .h_full()
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .when(fold.is_some(), |button| {
-                                                    button
-                                                        .debug_selector(move || {
-                                                            format!("json-fold-{}", index + 1)
-                                                                .into()
-                                                        })
-                                                        .cursor(gpui::CursorStyle::PointingHand)
-                                                        .child(if collapsed {
-                                                            "▸"
-                                                        } else {
-                                                            "▾"
-                                                        })
-                                                        .on_mouse_down(
-                                                            MouseButton::Left,
-                                                            |_, _, cx| cx.stop_propagation(),
-                                                        )
-                                                        .on_click(cx.listener(
-                                                            move |this, _, _, cx| {
-                                                                cx.stop_propagation();
-                                                                this.toggle_json_fold(index, cx);
-                                                            },
-                                                        ))
-                                                }),
-                                        )
-                                    }),
-                            );
+                                }),
+                        );
                         if let Some((h, s, m, e, ours_lbl, theirs_lbl)) = conflict_role
                             && (index == s || index == m || index == e)
                         {
@@ -4472,11 +4464,11 @@ impl CodeCard {
                                                 }),
                                             ),
                                     )
-                                    .child(
-                                        div()
-                                            .text_color(rgb(colors.comment))
-                                            .child(format!("{}/{}", h + 1, conflict_total)),
-                                    )
+                                    .child(div().text_color(rgb(colors.comment)).child(format!(
+                                        "{}/{}",
+                                        h + 1,
+                                        conflict_total
+                                    )))
                             } else if index == m {
                                 let label = if theirs_lbl.is_empty() {
                                     "传入".to_owned()
@@ -4505,15 +4497,16 @@ impl CodeCard {
                             return row.child(bar).into_any_element();
                         }
                         row.child(
-                                div().flex_1().min_w_0().h_full().overflow_hidden().child(
-                                    div()
-                                        .relative()
-                                        .ml(px(8.) + offset)
-                                        .w(row_width + px(18.))
-                                        .h_full()
-                                        .flex()
-                                        .items_center()
-                                        .child(div().flex_shrink_0().child(CodeLine {
+                            div().flex_1().min_w_0().h_full().overflow_hidden().child(
+                                div()
+                                    .relative()
+                                    .ml(px(8.) + offset)
+                                    .w(row_width + px(18.))
+                                    .h_full()
+                                    .flex()
+                                    .items_center()
+                                    .child(
+                                        div().flex_shrink_0().child(CodeLine {
                                             input: input.clone(),
                                             start,
                                             width: line.width,
@@ -4527,39 +4520,40 @@ impl CodeCard {
                                                     (from < to).then_some(from..to)
                                                 })
                                                 .collect(),
-                                        }))
-                                        .children(summary.map(|summary| {
-                                            div()
-                                                .flex_shrink_0()
-                                                .whitespace_nowrap()
-                                                .text_color(rgb(colors.comment))
-                                                .child(summary)
-                                        }))
-                                        .children(
-                                            annotations
-                                                .as_ref()
-                                                .and_then(|lines| lines.get(index))
-                                                .filter(|note| !note.is_empty())
-                                                .map(|note| {
-                                                    div()
-                                                        .ml(px(32.))
-                                                        .flex_shrink_0()
-                                                        .whitespace_nowrap()
-                                                        .text_size(px(11.))
-                                                        .italic()
-                                                        .text_color(rgb(colors.comment).opacity(0.8))
-                                                        .invisible()
-                                                        .group_hover(
-                                                            format!("code-row-{index}"),
-                                                            |style| style.visible(),
-                                                        )
-                                                        .child(note.clone())
-                                                }),
-                                        )
-                                        .children(reference_tooltips),
-                                ),
-                            )
-                            .into_any_element()
+                                        }),
+                                    )
+                                    .children(summary.map(|summary| {
+                                        div()
+                                            .flex_shrink_0()
+                                            .whitespace_nowrap()
+                                            .text_color(rgb(colors.comment))
+                                            .child(summary)
+                                    }))
+                                    .children(
+                                        annotations
+                                            .as_ref()
+                                            .and_then(|lines| lines.get(index))
+                                            .filter(|note| !note.is_empty())
+                                            .map(|note| {
+                                                div()
+                                                    .ml(px(32.))
+                                                    .flex_shrink_0()
+                                                    .whitespace_nowrap()
+                                                    .text_size(px(11.))
+                                                    .italic()
+                                                    .text_color(rgb(colors.comment).opacity(0.8))
+                                                    .invisible()
+                                                    .group_hover(
+                                                        format!("code-row-{index}"),
+                                                        |style| style.visible(),
+                                                    )
+                                                    .child(note.clone())
+                                            }),
+                                    )
+                                    .children(reference_tooltips),
+                            ),
+                        )
+                        .into_any_element()
                     })
                     .collect::<Vec<_>>()
             }),
@@ -4589,7 +4583,9 @@ impl CodeCard {
             .on_action(cx.listener(Self::shrink_selection))
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::quote_selection))
-            .when(!self.read_only, |card| self.attach_editing_actions(card, cx))
+            .when(!self.read_only, |card| {
+                self.attach_editing_actions(card, cx)
+            })
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" && this.context_menu.take().is_some() {
                     cx.stop_propagation();
@@ -4633,7 +4629,10 @@ impl CodeCard {
                                             if !read_only {
                                                 window.handle_input(
                                                     &focus,
-                                                    ElementInputHandler::new(bounds, strong.clone()),
+                                                    ElementInputHandler::new(
+                                                        bounds,
+                                                        strong.clone(),
+                                                    ),
                                                     cx,
                                                 );
                                             }
@@ -5144,68 +5143,69 @@ impl Render for CodeCard {
                         .render(10.)
                         .text_color(rgb(colors.comment)),
                 );
-            let menu_content = if self.language_menu_open {
-                let mut options: Vec<SharedString> = PRESET_LANGUAGES
-                    .iter()
-                    .map(|&name| SharedString::from(name))
-                    .collect();
-                if !options
-                    .iter()
-                    .any(|option| option.eq_ignore_ascii_case(active_language.as_ref()))
-                {
-                    options.insert(0, active_language.clone());
-                }
-                div()
-                    .id("code-card-language-menu")
-                    .max_h(px(260.))
-                    .overflow_y_scroll()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .children(options.into_iter().map(|lang| {
-                        let selected = lang.eq_ignore_ascii_case(active_language.as_ref());
-                        let option_lang = lang.clone();
-                        let selector = format!("code-card-language-option:{lang}");
-                        div()
-                            .id(SharedString::from(selector.clone()))
-                            .debug_selector(move || selector.clone())
-                            .px(px(8.))
-                            .py(px(5.))
-                            .rounded(px(5.))
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .text_size(px(12.))
-                            .cursor_pointer()
-                            .text_color(rgb(if selected { p.accent } else { p.text }))
-                            .bg(if selected {
-                                rgb(p.accent_tint)
-                            } else {
-                                rgba(0x00000000)
-                            })
-                            .hover(|style| style.bg(rgb(p.surface_subtle)))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.language_menu_open = false;
-                                this.set_language(option_lang.clone(), cx);
-                                cx.emit(CodeCardEvent::LanguageChanged(this.language.clone()));
-                                cx.notify();
-                            }))
-                            .child(super::Icon::for_language(&lang).render(13.).text_color(rgb(
-                                if selected { p.accent } else { p.text_muted },
-                            )))
-                            .child(div().flex_1().child(lang))
-                            .when(selected, |row| {
-                                row.child(
-                                    super::Icon::CheckCircle
-                                        .render(11.)
-                                        .text_color(rgb(p.accent)),
-                                )
-                            })
-                    }))
-                    .into_any_element()
-            } else {
-                div().into_any_element()
-            };
+            let menu_content =
+                if self.language_menu_open {
+                    let mut options: Vec<SharedString> = PRESET_LANGUAGES
+                        .iter()
+                        .map(|&name| SharedString::from(name))
+                        .collect();
+                    if !options
+                        .iter()
+                        .any(|option| option.eq_ignore_ascii_case(active_language.as_ref()))
+                    {
+                        options.insert(0, active_language.clone());
+                    }
+                    div()
+                        .id("code-card-language-menu")
+                        .max_h(px(260.))
+                        .overflow_y_scroll()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .children(options.into_iter().map(|lang| {
+                            let selected = lang.eq_ignore_ascii_case(active_language.as_ref());
+                            let option_lang = lang.clone();
+                            let selector = format!("code-card-language-option:{lang}");
+                            div()
+                                .id(SharedString::from(selector.clone()))
+                                .debug_selector(move || selector.clone())
+                                .px(px(8.))
+                                .py(px(5.))
+                                .rounded(px(5.))
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .text_size(px(12.))
+                                .cursor_pointer()
+                                .text_color(rgb(if selected { p.accent } else { p.text }))
+                                .bg(if selected {
+                                    rgb(p.accent_tint)
+                                } else {
+                                    rgba(0x00000000)
+                                })
+                                .hover(|style| style.bg(rgb(p.surface_subtle)))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.language_menu_open = false;
+                                    this.set_language(option_lang.clone(), cx);
+                                    cx.emit(CodeCardEvent::LanguageChanged(this.language.clone()));
+                                    cx.notify();
+                                }))
+                                .child(super::Icon::for_language(&lang).render(13.).text_color(
+                                    rgb(if selected { p.accent } else { p.text_muted }),
+                                ))
+                                .child(div().flex_1().child(lang))
+                                .when(selected, |row| {
+                                    row.child(
+                                        super::Icon::CheckCircle
+                                            .render(11.)
+                                            .text_color(rgb(p.accent)),
+                                    )
+                                })
+                        }))
+                        .into_any_element()
+                } else {
+                    div().into_any_element()
+                };
             let weak = cx.entity().downgrade();
             super::Popover::new("code-card-language-popover", trigger, menu_content)
                 .open(self.language_menu_open)

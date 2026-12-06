@@ -2943,10 +2943,8 @@ impl AgentWorkspace {
                 } else {
                     label.clone()
                 };
-                let tab = gpui_glint::components::ClosableTab::new(
-                    view.entity_id().as_u64(),
-                    tab_label,
-                );
+                let tab =
+                    gpui_glint::components::ClosableTab::new(view.entity_id().as_u64(), tab_label);
                 if running {
                     tab.status_dot(0x22c55e)
                 } else if view_state.completed_successfully() {

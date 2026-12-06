@@ -9,11 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use serde_json_path::JsonPath;
 use sha2::{Digest, Sha256};
-use std::{
-    fs::File,
-    io::Read,
-    path::PathBuf,
-};
+use std::{fs::File, io::Read, path::PathBuf};
 
 const MAX_FIELD_LEN: usize = 128;
 const MAX_PATH_LEN: usize = 512;
@@ -500,10 +496,7 @@ pub fn validate_setting(field: &str, value: &str) -> Result<(), String> {
             }
             Ok(())
         }
-        "response_url"
-        | "response_method"
-        | "response_headers"
-        | "response_params"
+        "response_url" | "response_method" | "response_headers" | "response_params"
         | "response_result" => {
             if trimmed.len() > MAX_PATH_LEN {
                 return Err(format!("JSONPath 不能超过 {MAX_PATH_LEN} 个字符"));
@@ -572,7 +565,9 @@ pub fn inspect_file(path: PathBuf, algorithm: ChecksumAlgorithm) -> Result<Local
     let mut buf = [0u8; HASH_CHUNK_BYTES];
     let mut file_size = 0u64;
     loop {
-        let read = file.read(&mut buf).map_err(|e| format!("读取文件失败：{e}"))?;
+        let read = file
+            .read(&mut buf)
+            .map_err(|e| format!("读取文件失败：{e}"))?;
         if read == 0 {
             break;
         }
@@ -605,13 +600,28 @@ pub fn merge_request_body(
             _ => Map::new(),
         }
     };
-    if let Some(key) = fields.file_name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(key) = fields
+        .file_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         object.insert(key.to_owned(), Value::String(meta.file_name.clone()));
     }
-    if let Some(key) = fields.file_size.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(key) = fields
+        .file_size
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         object.insert(key.to_owned(), Value::Number(meta.file_size.into()));
     }
-    if let Some(key) = fields.checksum.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(key) = fields
+        .checksum
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         object.insert(key.to_owned(), Value::String(meta.checksum.clone()));
     }
     serde_json::to_string_pretty(&Value::Object(object))
@@ -912,10 +922,7 @@ mod tests {
             "POST",
             "https://10.13.54.251/path3/path4/openapi/v7/chats/resources/upload"
         ));
-        assert!(spec.matches_request(
-            "post",
-            "{{base_url}}/v7/chats/resources/upload?foo=1"
-        ));
+        assert!(spec.matches_request("post", "{{base_url}}/v7/chats/resources/upload?foo=1"));
         assert!(!spec.matches_request(
             "GET",
             "https://10.13.54.251/path3/path4/openapi/v7/chats/resources/upload"
@@ -951,21 +958,44 @@ mod tests {
         // Verify installation-level setting overrides take effect over manifest defaults.
         let mut overrides = std::collections::BTreeMap::new();
         overrides.insert(
-            setting_key(&installed.identity(), "chat-resource-upload", "match_url_contains"),
+            setting_key(
+                &installed.identity(),
+                "chat-resource-upload",
+                "match_url_contains",
+            ),
             "/custom/upload, /v8/upload".into(),
         );
         overrides.insert(
-            setting_key(&installed.identity(), "chat-resource-upload", "response_result"),
+            setting_key(
+                &installed.identity(),
+                "chat-resource-upload",
+                "response_result",
+            ),
             "$.data.file_id".into(),
         );
         overrides.insert(
-            setting_key(&installed.identity(), "chat-resource-upload", "response_result_label"),
+            setting_key(
+                &installed.identity(),
+                "chat-resource-upload",
+                "response_result_label",
+            ),
             "file_id".into(),
         );
         let customized = crate::plugins::presigned_uploads(&catalog, &disabled, &overrides);
-        assert!(customized[0].spec.matches_request("POST", "https://host/v8/upload"));
-        assert!(!customized[0].spec.matches_request("POST", "https://host/resources/upload"));
-        assert_eq!(customized[0].spec.response.result.as_deref(), Some("$.data.file_id"));
+        assert!(
+            customized[0]
+                .spec
+                .matches_request("POST", "https://host/v8/upload")
+        );
+        assert!(
+            !customized[0]
+                .spec
+                .matches_request("POST", "https://host/resources/upload")
+        );
+        assert_eq!(
+            customized[0].spec.response.result.as_deref(),
+            Some("$.data.file_id")
+        );
         assert_eq!(customized[0].spec.result_label(), "file_id");
 
         let disabled_by_family = std::collections::HashSet::from([installed.family_identity()]);

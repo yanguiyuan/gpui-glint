@@ -178,8 +178,23 @@ mod tests {
 
     #[test]
     fn total_pages_calculates_ceil_with_minimum_one() {
-        assert_eq!(PaginationBar::new(1, 50, 0).total_items(Some(0)).total_pages(), Some(1));
-        assert_eq!(PaginationBar::new(1, 50, 50).total_items(Some(101)).total_pages(), Some(3));
-        assert_eq!(PaginationBar::new(2, 50, 50).total_items(None).total_pages(), None);
+        assert_eq!(
+            PaginationBar::new(1, 50, 0)
+                .total_items(Some(0))
+                .total_pages(),
+            Some(1)
+        );
+        assert_eq!(
+            PaginationBar::new(1, 50, 50)
+                .total_items(Some(101))
+                .total_pages(),
+            Some(3)
+        );
+        assert_eq!(
+            PaginationBar::new(2, 50, 50)
+                .total_items(None)
+                .total_pages(),
+            None
+        );
     }
 }

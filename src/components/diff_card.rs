@@ -1260,10 +1260,9 @@ impl Render for DiffCard {
             let text_extent = if self.diff_style == DiffStyle::Bridge {
                 ((self.viewport_width - px(bridge::BRIDGE_GUTTER_WIDTH)) / 2.
                     - px(bridge::BRIDGE_NUMBER_WIDTH + 16.))
-                    .max(px(1.))
+                .max(px(1.))
             } else {
-                ((self.viewport_width - px(12.))
-                    / if effective_side_by_side { 2. } else { 1. }
+                ((self.viewport_width - px(12.)) / if effective_side_by_side { 2. } else { 1. }
                     - px(if effective_side_by_side { 50. } else { 94. }))
                 .max(px(1.))
             };
@@ -2621,9 +2620,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn bridge_diff_renders_curves_navigates_hunks_and_expands_folds(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn bridge_diff_renders_curves_navigates_hunks_and_expands_folds(cx: &mut gpui::TestAppContext) {
         let mut old = String::new();
         let mut new = String::new();
         for i in 1..=4 {

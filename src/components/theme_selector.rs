@@ -358,11 +358,13 @@ impl Render for ThemeSelector {
                         } else {
                             rgb(p.border)
                         })
-                        .bg(if self.theme.is_dark() && !crate::desktop::reduce_transparency(cx) {
-                            rgba(self.theme.menu_material())
-                        } else {
-                            rgb(p.surface)
-                        })
+                        .bg(
+                            if self.theme.is_dark() && !crate::desktop::reduce_transparency(cx) {
+                                rgba(self.theme.menu_material())
+                            } else {
+                                rgb(p.surface)
+                            },
+                        )
                         .shadow_lg()
                         // Keep wheel events inside the popup from scrolling the
                         // page content behind it.

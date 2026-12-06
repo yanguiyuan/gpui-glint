@@ -454,33 +454,36 @@ impl Workbench {
         if let Some((node, position)) = &self.json_menu {
             let node = node.clone();
             let p = self.theme.palette();
-            let menu = gpui_glint::components::context_menu_surface_with_preferences("json-path-context-menu",
+            let menu = gpui_glint::components::context_menu_surface_with_preferences(
+                "json-path-context-menu",
                 self.theme,
-                260., cx)
+                260.,
+                cx,
+            )
             .p_2()
             .on_mouse_down_out(cx.listener(|host, _, _, cx| {
-                    host.json_menu = None;
-                    cx.notify();
-                }))
-                .child(
-                    div()
-                        .text_size(px(10.))
-                        .text_color(rgb(p.text_muted))
-                        .truncate()
-                        .child(node.path.clone()),
-                )
-                .child(
-                    Button::new("添加为提取规则")
-                        .kind(ButtonKind::Plain)
-                        .size(ButtonSize::Small)
-                        .theme(self.theme)
-                        .render()
-                        .debug_selector(|| "add-json-extractor".into())
-                        .on_click(cx.listener(move |host, _, window, cx| {
-                            cx.stop_propagation();
-                            host.assign_json_node(&node, None, window, cx);
-                        })),
-                );
+                host.json_menu = None;
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .text_size(px(10.))
+                    .text_color(rgb(p.text_muted))
+                    .truncate()
+                    .child(node.path.clone()),
+            )
+            .child(
+                Button::new("添加为提取规则")
+                    .kind(ButtonKind::Plain)
+                    .size(ButtonSize::Small)
+                    .theme(self.theme)
+                    .render()
+                    .debug_selector(|| "add-json-extractor".into())
+                    .on_click(cx.listener(move |host, _, window, cx| {
+                        cx.stop_propagation();
+                        host.assign_json_node(&node, None, window, cx);
+                    })),
+            );
             view = view.child(
                 gpui::deferred(
                     gpui::anchored()

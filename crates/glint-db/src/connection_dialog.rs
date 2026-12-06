@@ -103,8 +103,9 @@ impl ConnectionForm {
         if !kind.is_file_based() {
             let cur_port = self.port.read(cx).value().trim().to_owned();
             if cur_port.is_empty() || cur_port == "3306" || cur_port == "5432" {
-                self.port
-                    .update(cx, |e, cx| e.set_value(&kind.default_port().to_string(), cx));
+                self.port.update(cx, |e, cx| {
+                    e.set_value(&kind.default_port().to_string(), cx)
+                });
             }
             if self.host.read(cx).value().trim().is_empty() {
                 self.host.update(cx, |e, cx| e.set_value("127.0.0.1", cx));
@@ -121,7 +122,8 @@ impl ConnectionForm {
             }
             let cur_db = self.database.read(cx).value().trim().to_owned();
             if kind == DbKind::Postgres && cur_db.is_empty() {
-                self.database.update(cx, |e, cx| e.set_value("postgres", cx));
+                self.database
+                    .update(cx, |e, cx| e.set_value("postgres", cx));
             } else if kind == DbKind::MySql && cur_db == "postgres" {
                 self.database.update(cx, |e, cx| e.set_value("", cx));
             }
@@ -248,7 +250,11 @@ pub fn render_connection_dialog<V: 'static>(
                 on_kind(kind, window, cx);
             }),
         )
-        .child(field_row("连接名称", form.name.clone().into_any_element(), p));
+        .child(field_row(
+            "连接名称",
+            form.name.clone().into_any_element(),
+            p,
+        ));
 
     if form.kind.is_file_based() {
         fields = fields.child(field_row(
@@ -334,13 +340,17 @@ pub fn render_connection_dialog<V: 'static>(
             .justify_between()
             .gap_2()
             .child(
-                Button::new(if form.testing { "测试中…" } else { "测试连接" })
-                    .kind(ButtonKind::Glass)
-                    .size(ButtonSize::Small)
-                    .theme(theme)
-                    .render()
-                    .debug_selector(|| "db-dialog-test".into())
-                    .when(!form.testing, |b| b.on_click(on_test)),
+                Button::new(if form.testing {
+                    "测试中…"
+                } else {
+                    "测试连接"
+                })
+                .kind(ButtonKind::Glass)
+                .size(ButtonSize::Small)
+                .theme(theme)
+                .render()
+                .debug_selector(|| "db-dialog-test".into())
+                .when(!form.testing, |b| b.on_click(on_test)),
             )
             .child(
                 div()

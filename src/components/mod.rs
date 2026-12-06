@@ -23,14 +23,14 @@ pub use git_graph::{
     GitBranchFiles, GitCommit, GitCommitDetails, GitCommitFile, GitComparison, GitGraph,
     GitGraphData, GitGraphEvent,
 };
+mod code_format;
 mod dropdown;
 mod icon;
 mod inputs;
-mod code_format;
-mod selection_expand;
 mod json_folding;
 mod layout;
 mod plugin_card;
+mod selection_expand;
 pub use calendar::{Calendar, CalendarEvent};
 mod pagination;
 pub use pagination::PaginationBar;
@@ -44,8 +44,8 @@ mod project_selector;
 mod rich_text;
 pub use html_reader::HtmlReader;
 pub use image_lightbox::{ImageLightbox, ImageLightboxEvent, image_format_ext};
-mod scrollbar;
 mod scroll_fade;
+mod scrollbar;
 mod search_highlight;
 mod select;
 mod separator;
@@ -181,7 +181,10 @@ mod plugin_page;
 pub use plugin_page::{PluginPage, PluginPageEvent};
 
 mod menu;
-pub use menu::{DropdownMenu, MenuItem, context_menu_surface, context_menu_surface_with_preferences, menu_separator};
+pub use menu::{
+    DropdownMenu, MenuItem, context_menu_surface, context_menu_surface_with_preferences,
+    menu_separator,
+};
 mod popup_menu;
 pub use popup_menu::{PopupMenuAction, PopupMenuEntry, open_context_popup};
 

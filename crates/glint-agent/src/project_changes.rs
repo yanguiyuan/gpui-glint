@@ -276,7 +276,11 @@ mod tests {
     fn tree_rows_groups_directories_toggles_and_stages_directory() {
         let repo = workspace_diff::tests::many_files(2);
         std::fs::create_dir_all(repo.path().join("internal/logic")).unwrap();
-        std::fs::write(repo.path().join("internal/logic/chat.go"), "package logic\n").unwrap();
+        std::fs::write(
+            repo.path().join("internal/logic/chat.go"),
+            "package logic\n",
+        )
+        .unwrap();
         let mut snapshot = ChangeSnapshot::read(repo.path()).unwrap();
         snapshot.conflicts = vec!["internal/logic/chat.go".into()];
         let mut changes = ProjectChanges {

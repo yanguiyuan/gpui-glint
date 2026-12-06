@@ -518,66 +518,69 @@ impl Workbench {
     pub(super) fn tab_context_menu(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let (index, position) = self.tab_menu?;
         let tab_position = self.tabs.iter().position(|&i| i == index)?;
-        let menu = gpui_glint::components::context_menu_surface_with_preferences("request-tab-context-menu",
+        let menu = gpui_glint::components::context_menu_surface_with_preferences(
+            "request-tab-context-menu",
             self.theme,
-            200., cx)
+            200.,
+            cx,
+        )
         .flex()
         .flex_col()
         .gap(px(2.))
         .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                if this.tab_menu.take().is_some() {
-                    cx.notify();
-                }
-            }))
-            .child(
-                MenuItem::new("tab-open-window", "在独立窗口中打开")
-                    .theme(self.theme)
-                    .render()
-                    .debug_selector(|| "tab-open-window".into())
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_request_window(index, window, cx);
-                    })),
-            )
-            .child(
-                MenuItem::new("tab-open-snapshot", "打开只读快照")
-                    .theme(self.theme)
-                    .render()
-                    .debug_selector(|| "tab-open-snapshot".into())
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_request_preview(index, window, cx)
-                    })),
-            )
-            .child(gpui_glint::components::menu_separator(self.theme))
-            .child(
-                MenuItem::new("tab-close-others", "关闭其他标签页")
-                    .disabled(self.tabs.len() <= 1)
-                    .theme(self.theme)
-                    .render()
-                    .debug_selector(|| "tab-close-others".into())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.close_tabs_around(index, TabCloseMode::Others, cx);
-                    })),
-            )
-            .child(
-                MenuItem::new("tab-close-left", "关闭左侧标签页")
-                    .disabled(tab_position == 0)
-                    .theme(self.theme)
-                    .render()
-                    .debug_selector(|| "tab-close-left".into())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.close_tabs_around(index, TabCloseMode::Left, cx);
-                    })),
-            )
-            .child(
-                MenuItem::new("tab-close-right", "关闭右侧标签页")
-                    .disabled(tab_position + 1 == self.tabs.len())
-                    .theme(self.theme)
-                    .render()
-                    .debug_selector(|| "tab-close-right".into())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.close_tabs_around(index, TabCloseMode::Right, cx);
-                    })),
-            );
+            if this.tab_menu.take().is_some() {
+                cx.notify();
+            }
+        }))
+        .child(
+            MenuItem::new("tab-open-window", "在独立窗口中打开")
+                .theme(self.theme)
+                .render()
+                .debug_selector(|| "tab-open-window".into())
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_request_window(index, window, cx);
+                })),
+        )
+        .child(
+            MenuItem::new("tab-open-snapshot", "打开只读快照")
+                .theme(self.theme)
+                .render()
+                .debug_selector(|| "tab-open-snapshot".into())
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_request_preview(index, window, cx)
+                })),
+        )
+        .child(gpui_glint::components::menu_separator(self.theme))
+        .child(
+            MenuItem::new("tab-close-others", "关闭其他标签页")
+                .disabled(self.tabs.len() <= 1)
+                .theme(self.theme)
+                .render()
+                .debug_selector(|| "tab-close-others".into())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.close_tabs_around(index, TabCloseMode::Others, cx);
+                })),
+        )
+        .child(
+            MenuItem::new("tab-close-left", "关闭左侧标签页")
+                .disabled(tab_position == 0)
+                .theme(self.theme)
+                .render()
+                .debug_selector(|| "tab-close-left".into())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.close_tabs_around(index, TabCloseMode::Left, cx);
+                })),
+        )
+        .child(
+            MenuItem::new("tab-close-right", "关闭右侧标签页")
+                .disabled(tab_position + 1 == self.tabs.len())
+                .theme(self.theme)
+                .render()
+                .debug_selector(|| "tab-close-right".into())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.close_tabs_around(index, TabCloseMode::Right, cx);
+                })),
+        );
         Some(
             gpui::deferred(
                 gpui::anchored()

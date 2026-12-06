@@ -241,7 +241,9 @@ impl Protocol {
             ));
         }
         match method {
-            "tools/list" => Some(success(json!({"tools":super::mcp_tools::catalog_for(self.include_vault)}))),
+            "tools/list" => Some(success(
+                json!({"tools":super::mcp_tools::catalog_for(self.include_vault)}),
+            )),
             "tools/call" => {
                 let Some(name) = request["params"]["name"].as_str() else {
                     return Some(rpc_error(id, -32602, "Missing tool name"));

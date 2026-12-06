@@ -155,12 +155,7 @@ impl Navigation {
         }
     }
 
-    pub fn set_terminal_state(
-        &mut self,
-        open: bool,
-        running: bool,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn set_terminal_state(&mut self, open: bool, running: bool, cx: &mut Context<Self>) {
         if self.terminal_open != open || self.terminal_running != running {
             self.terminal_open = open;
             self.terminal_running = running;
@@ -199,12 +194,7 @@ impl Render for Navigation {
                 "日程与定时任务",
                 Route::Agent(Agent::Calendar),
             ),
-            (
-                "nav-api",
-                Icon::Send,
-                "API 请求",
-                Route::Api(Api::Requests),
-            ),
+            ("nav-api", Icon::Send, "API 请求", Route::Api(Api::Requests)),
             (
                 "nav-environments",
                 Icon::Globe,
@@ -249,10 +239,7 @@ impl Render for Navigation {
             NavigationItem::new(*id, *title, *icon)
         };
         let mut agent: Vec<_> = routes[..3].iter().map(item).collect();
-        agent.insert(
-            1,
-            NavigationItem::new("nav-projects", "项目", Icon::Box),
-        );
+        agent.insert(1, NavigationItem::new("nav-projects", "项目", Icon::Box));
         agent.push(NavigationItem::new(
             "nav-new-session",
             "新建 Agent 会话",

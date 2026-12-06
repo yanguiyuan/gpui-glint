@@ -536,7 +536,10 @@ impl AgentWorkspace {
             && self.edits_ui.open
         {
             let menu = gpui_glint::components::context_menu_surface_with_preferences(
-                "diff-file-context-menu", self.theme, 200., cx,
+                "diff-file-context-menu",
+                self.theme,
+                200.,
+                cx,
             )
             .track_focus(self.edits_ui.file_menu_focus.as_ref().unwrap())
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -1669,28 +1672,26 @@ impl AgentWorkspace {
                             .min_w_0()
                             .truncate()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(
-                                if self.edits_ui.single_mode {
-                                    format!("单次修改 · {}", files.len())
-                                } else if workspace_mode
-                                    && files.is_empty()
-                                    && (self.edits_ui.workspace_task.is_some()
-                                        || (self.edits_ui.workspace_conflicts_task.is_some()
-                                            && self.edits_ui.conflicts.is_empty()))
-                                {
-                                    "文件变更 · 读取中".into()
-                                } else {
-                                    format!(
-                                        "文件变更 · {}",
-                                        files.len()
-                                            + if workspace_mode && root_matches {
-                                                self.edits_ui.conflicts.len()
-                                            } else {
-                                                0
-                                            }
-                                    )
-                                },
-                            ),
+                            .child(if self.edits_ui.single_mode {
+                                format!("单次修改 · {}", files.len())
+                            } else if workspace_mode
+                                && files.is_empty()
+                                && (self.edits_ui.workspace_task.is_some()
+                                    || (self.edits_ui.workspace_conflicts_task.is_some()
+                                        && self.edits_ui.conflicts.is_empty()))
+                            {
+                                "文件变更 · 读取中".into()
+                            } else {
+                                format!(
+                                    "文件变更 · {}",
+                                    files.len()
+                                        + if workspace_mode && root_matches {
+                                            self.edits_ui.conflicts.len()
+                                        } else {
+                                            0
+                                        }
+                                )
+                            }),
                     )
                     .children(self.repository_select(crate::panel_repositories::Panel::Diff, cx))
                     .when(!workspace_mode && !self.edits_ui.single_mode, |header| {
@@ -1703,16 +1704,11 @@ impl AgentWorkspace {
                                     .theme(self.theme)
                                     .render()
                                     .debug_selector(|| "undo-session-changes".into())
-                                    .on_click(
-                                        cx.listener(|this, _, _, cx| this.undo_session_edits(None, cx)),
-                                    ),
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.undo_session_edits(None, cx)
+                                    })),
                             )
-                            .child(
-                                div()
-                                    .w(px(1.))
-                                    .h(px(14.))
-                                    .bg(rgb(p.border)),
-                            )
+                            .child(div().w(px(1.)).h(px(14.)).bg(rgb(p.border)))
                     })
                     .child(
                         IconButton::new(
@@ -1781,7 +1777,8 @@ impl AgentWorkspace {
                                         this.edits_ui.workspace_mode = false;
                                         this.edits_ui.single_mode = true;
                                         if this.edits_ui.single_change.is_none() {
-                                            this.edits_ui.single_change = this.latest_session_change();
+                                            this.edits_ui.single_change =
+                                                this.latest_session_change();
                                             if let Some(change) = &this.edits_ui.single_change {
                                                 this.edits_ui.selected = Some(change.path.clone());
                                             }
@@ -1932,7 +1929,8 @@ impl AgentWorkspace {
             && self.edits_ui.conflicts.is_empty()
             && self.edits_ui.workspace_task.is_some();
         if self.edits_ui.expanded && !loading_files {
-            list = self.expanded_edit_files(files.clone(), scope, can_undo, root_matches, window, cx);
+            list =
+                self.expanded_edit_files(files.clone(), scope, can_undo, root_matches, window, cx);
         }
         if loading_files {
             list = list.child(
@@ -2988,7 +2986,13 @@ impl AgentWorkspace {
         layer: bool,
     ) -> impl Iterator<Item = &'a crate::workspace_diff::Source> {
         self.workspace_directory_all_sources(directory)
-            .filter(move |source| if layer { source.staged } else { source.unstaged })
+            .filter(move |source| {
+                if layer {
+                    source.staged
+                } else {
+                    source.unstaged
+                }
+            })
     }
 
     fn workspace_directory_all_sources<'a>(
@@ -4716,7 +4720,9 @@ impl Render for ConflictView {
                         div()
                             .text_size(px(11.))
                             .text_color(rgb(p.text_muted))
-                            .child("可选择冲突块或直接编辑下方完整合并结果，保存后请手动勾选暂存。"),
+                            .child(
+                                "可选择冲突块或直接编辑下方完整合并结果，保存后请手动勾选暂存。",
+                            ),
                     );
                 if dirty {
                     result_header = result_header.child(div().flex_1()).child(
@@ -5125,11 +5131,12 @@ impl Render for FileDiff {
                                     self.loaded.as_ref().unwrap_or(&self.file).lines(),
                                 )
                             };
-                            let (left_title, right_title) = match self.source.as_ref().and_then(|s| s.layer) {
-                                Some(true) => ("HEAD", "已暂存"),
-                                Some(false) => ("暂存区 / HEAD", "工作区"),
-                                None => ("修改前", "修改后"),
-                            };
+                            let (left_title, right_title) =
+                                match self.source.as_ref().and_then(|s| s.layer) {
+                                    Some(true) => ("HEAD", "已暂存"),
+                                    Some(false) => ("暂存区 / HEAD", "工作区"),
+                                    None => ("修改前", "修改后"),
+                                };
                             card.side_by_side(self.side_by_side)
                                 .diff_style(self.diff_style)
                                 .path(self.file.label.clone())
@@ -6295,10 +6302,7 @@ mod tests {
         });
         window.run_until_parked();
         assert_eq!(
-            crate::merge_conflicts::load(repo.path())
-                .unwrap()
-                .0
-                .len(),
+            crate::merge_conflicts::load(repo.path()).unwrap().0.len(),
             1
         );
         assert_eq!(
@@ -6367,10 +6371,7 @@ mod tests {
         window.run_until_parked();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "ours\ntheirs\n");
         assert_eq!(
-            crate::merge_conflicts::load(repo.path())
-                .unwrap()
-                .0
-                .len(),
+            crate::merge_conflicts::load(repo.path()).unwrap().0.len(),
             1
         );
     }

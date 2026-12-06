@@ -44,11 +44,7 @@ impl ToolCommand {
         Self::parse_for(name, arguments, false)
     }
 
-    pub fn parse_for(
-        name: &str,
-        arguments: Value,
-        include_vault: bool,
-    ) -> Result<Self, String> {
+    pub fn parse_for(name: &str, arguments: Value, include_vault: bool) -> Result<Self, String> {
         let spec = crate::mcp_tools::catalog_for(include_vault)
             .into_iter()
             .find(|spec| spec["name"] == name)

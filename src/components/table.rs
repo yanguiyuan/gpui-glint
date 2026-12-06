@@ -721,21 +721,22 @@ impl DataTable {
     }
     fn menu_element(&self, row: &TableRow, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let theme = self.theme;
-        let mut menu = super::context_menu_surface_with_preferences("table-action-menu", self.theme, 180., cx)
-            .absolute()
-            .bottom(px(38.))
-            .right_0()
-            .flex()
-            .flex_col()
-            .gap(px(2.))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|_, _, _, cx| cx.stop_propagation()),
-            )
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.menu = None;
-                cx.notify();
-            }));
+        let mut menu =
+            super::context_menu_surface_with_preferences("table-action-menu", self.theme, 180., cx)
+                .absolute()
+                .bottom(px(38.))
+                .right_0()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|_, _, _, cx| cx.stop_propagation()),
+                )
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                    this.menu = None;
+                    cx.notify();
+                }));
         for (index, action) in row.actions.iter().enumerate() {
             let row_id = row.id.clone();
             let action_id = action.id.clone();
@@ -943,7 +944,9 @@ impl DataTable {
         for (cell_index, column) in self.columns.iter().enumerate() {
             let mut cell = column
                 .container(self.compact)
-                .id(SharedString::from(format!("table-cell-{index}-{cell_index}")))
+                .id(SharedString::from(format!(
+                    "table-cell-{index}-{cell_index}"
+                )))
                 .py(px(if self.compact { 4. } else { 9. }));
             if let Some(content) = row.cells.get(cell_index) {
                 let raw_value = content.text.clone();
@@ -1316,12 +1319,7 @@ impl Render for DataTable {
             if let Some(control) = &column.control {
                 cell = cell.child(control.clone());
             } else {
-                cell = cell.child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .child(column.label.clone()),
-                );
+                cell = cell.child(div().min_w_0().truncate().child(column.label.clone()));
             }
             if column.sortable {
                 let mut sortable = cell
@@ -1572,7 +1570,9 @@ impl Render for DataTable {
                             .w_full()
                             .min_w_0()
                             .min_h_0()
-                            .when(self.fill_height || self.max_height.is_some(), |d| d.flex_1())
+                            .when(self.fill_height || self.max_height.is_some(), |d| {
+                                d.flex_1()
+                            })
                             .overflow_x_scroll()
                             .rounded_t(px(16.))
                             .child(
@@ -2097,9 +2097,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn flex_weight_shares_width_proportionally_and_updates_in_place(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn flex_weight_shares_width_proportionally_and_updates_in_place(cx: &mut gpui::TestAppContext) {
         let table = cx.new(|cx| {
             DataTable::new(
                 cx,

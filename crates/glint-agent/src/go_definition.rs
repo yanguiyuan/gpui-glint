@@ -104,8 +104,13 @@ impl GoDefinitions {
     pub fn start(server: Server, root: PathBuf, first_file: PathBuf) -> Result<Self, String> {
         let (lookups, receiver) = mpsc::channel(4);
         let (status_sender, status) = watch::channel(ProcessState::Starting);
-        let worker =
-            crate::provider::runtime()?.spawn(run(server, root, first_file, receiver, status_sender));
+        let worker = crate::provider::runtime()?.spawn(run(
+            server,
+            root,
+            first_file,
+            receiver,
+            status_sender,
+        ));
         Ok(Self {
             server,
             lookups,
@@ -635,7 +640,8 @@ async fn parse_definition(message: Value) -> Definition {
     let location = result.get(0).unwrap_or(result);
     let uri = location["uri"]
         .as_str()
-        .or(location["targetUri"].as_str()).ok_or("未找到符号定义")?;
+        .or(location["targetUri"].as_str())
+        .ok_or("未找到符号定义")?;
     let line = location
         .pointer("/range/start/line")
         .or(location.pointer("/targetSelectionRange/start/line"))

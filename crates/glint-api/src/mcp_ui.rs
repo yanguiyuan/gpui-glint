@@ -140,8 +140,11 @@ impl Workbench {
         args: Value,
         cx: &mut Context<Self>,
     ) -> Result<Value, String> {
-        let command =
-            crate::workspace_service::ToolCommand::parse_for(tool, args, self.host_shell.is_some())?;
+        let command = crate::workspace_service::ToolCommand::parse_for(
+            tool,
+            args,
+            self.host_shell.is_some(),
+        )?;
         let read_only = command.read_only;
         let args = command.arguments;
         let operation = command.operation.as_str();
@@ -237,9 +240,8 @@ impl Workbench {
                     .into_iter()
                     .find(|entry| entry.id == entry_id)
                     .ok_or("密码箱条目不存在")?;
-                let env_name = (!entry.env_identifier.is_empty()).then(|| {
-                    format!("GLINT_{}_PWD", entry.env_identifier.to_ascii_uppercase())
-                });
+                let env_name = (!entry.env_identifier.is_empty())
+                    .then(|| format!("GLINT_{}_PWD", entry.env_identifier.to_ascii_uppercase()));
                 json!({
                     "status": "unlocked",
                     "redacted": !include_secrets,

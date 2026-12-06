@@ -536,10 +536,9 @@ impl DocumentEditor {
         if self.search_query.is_empty() {
             return 0;
         }
-        let title_matches = self
-            .title
-            .as_deref()
-            .map_or(0, |t| super::search_highlight::match_ranges(t, &self.search_query).len());
+        let title_matches = self.title.as_deref().map_or(0, |t| {
+            super::search_highlight::match_ranges(t, &self.search_query).len()
+        });
         let block_matches: usize = self
             .blocks
             .iter()
@@ -879,10 +878,11 @@ impl DocumentEditor {
                             }
                             editor
                         });
-                        view._subscriptions
-                            .push(cx.subscribe(&editor, move |this, _, event, cx| {
+                        view._subscriptions.push(
+                            cx.subscribe(&editor, move |this, _, event, cx| {
                                 this.inline_event(block_id, index, event, cx)
-                            }));
+                            }),
+                        );
                         view.inline.push(editor);
                     }
                 } else if leaves.len() < view.inline.len() {
@@ -944,24 +944,30 @@ impl DocumentEditor {
                                         }
                                         editor
                                     });
-                                    let sub = cx.subscribe(&cell, move |this, _, event, cx| {
-                                        match event {
-                                            CodeCardEvent::Changed(value) => {
-                                                this.cell_changed(block_id, row + 1, col, value, cx)
-                                            }
-                                            CodeCardEvent::Focused
-                                            | CodeCardEvent::FormatApplied
-                                            | CodeCardEvent::LinkActivated(_) => {
-                                                this.source_event(block_id, event, cx)
-                                            }
-                                            CodeCardEvent::UndoRequested => this.undo(cx),
-                                            CodeCardEvent::RedoRequested => this.redo(cx),
-                                            CodeCardEvent::SelectionStarted { .. } => {
-                                                this.source_event(block_id, event, cx)
-                                            }
-                                            _ => {}
-                                        }
-                                    });
+                                    let sub =
+                                        cx.subscribe(
+                                            &cell,
+                                            move |this, _, event, cx| match event {
+                                                CodeCardEvent::Changed(value) => this.cell_changed(
+                                                    block_id,
+                                                    row + 1,
+                                                    col,
+                                                    value,
+                                                    cx,
+                                                ),
+                                                CodeCardEvent::Focused
+                                                | CodeCardEvent::FormatApplied
+                                                | CodeCardEvent::LinkActivated(_) => {
+                                                    this.source_event(block_id, event, cx)
+                                                }
+                                                CodeCardEvent::UndoRequested => this.undo(cx),
+                                                CodeCardEvent::RedoRequested => this.redo(cx),
+                                                CodeCardEvent::SelectionStarted { .. } => {
+                                                    this.source_event(block_id, event, cx)
+                                                }
+                                                _ => {}
+                                            },
+                                        );
                                     view._subscriptions.push(sub);
                                     view.cell_editors.push(cell);
                                 }
@@ -2465,7 +2471,10 @@ impl DocumentEditor {
                                     cells
                                         .iter()
                                         .map(|cell| {
-                                            let nodes = if let Node::Element(Tag::TableCell, nodes) = cell
+                                            let nodes = if let Node::Element(
+                                                Tag::TableCell,
+                                                nodes,
+                                            ) = cell
                                             {
                                                 nodes.as_slice()
                                             } else {
@@ -2503,9 +2512,7 @@ impl DocumentEditor {
                                             .flex_shrink_1()
                                             .flex_basis(gpui::relative(0.))
                                     } else {
-                                        item.flex_grow_0()
-                                            .flex_shrink_1()
-                                            .flex_basis(px(width))
+                                        item.flex_grow_0().flex_shrink_1().flex_basis(px(width))
                                     };
                                     item = item
                                         .p_2()
@@ -3302,7 +3309,10 @@ fn table_column_layouts(rows: &[Vec<String>]) -> Vec<(f32, f32)> {
         natural_widths.push(natural_w);
 
         if natural_w > SHORT_COL_THRESHOLD {
-            let min_width = header_w.clamp(FLEX_MIN_FLOOR, FLEX_MIN_CEIL).min(natural_w).ceil();
+            let min_width = header_w
+                .clamp(FLEX_MIN_FLOOR, FLEX_MIN_CEIL)
+                .min(natural_w)
+                .ceil();
             layouts.push((min_width, natural_w.min(MAX_FLEX_WEIGHT)));
         } else {
             layouts.push((natural_w.ceil(), 0.0));
@@ -3632,13 +3642,18 @@ impl DocumentEditor {
                         cx.notify();
                     }))
                     .child(
-                        div().w(px(18.)).flex_shrink_0().flex().items_center().child(
-                            div()
-                                .w(px(if is_active { 16. } else { 12. }))
-                                .h(px(if is_active { 3. } else { 2. }))
-                                .rounded(px(2.))
-                                .bg(rgb(if is_active { p.accent } else { muted_bar })),
-                        ),
+                        div()
+                            .w(px(18.))
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .child(
+                                div()
+                                    .w(px(if is_active { 16. } else { 12. }))
+                                    .h(px(if is_active { 3. } else { 2. }))
+                                    .rounded(px(2.))
+                                    .bg(rgb(if is_active { p.accent } else { muted_bar })),
+                            ),
                     )
                     .child(
                         div()
@@ -3971,11 +3986,16 @@ impl DocumentEditor {
             .flex()
             .flex_col()
             .gap(px(12.))
-            .backdrop_blur(px(if theme.is_dark() && !self.embedded_preview && !crate::desktop::reduce_transparency(cx) {
-                36.
-            } else {
-                0.
-            }))
+            .backdrop_blur(px(
+                if theme.is_dark()
+                    && !self.embedded_preview
+                    && !crate::desktop::reduce_transparency(cx)
+                {
+                    36.
+                } else {
+                    0.
+                },
+            ))
             .bg(if self.embedded_preview || self.scrollable_preview {
                 rgba(0x00000000)
             } else if theme.is_dark() && !crate::desktop::reduce_transparency(cx) {
@@ -5119,9 +5139,8 @@ mod tests {
 
     #[gpui::test]
     fn code_block_language_change_updates_markdown_fence(cx: &mut gpui::TestAppContext) {
-        let (doc, window) = cx.add_window_view(|_, cx| {
-            super::DocumentEditor::new(cx, "```go\n{\"ok\":true}\n```")
-        });
+        let (doc, window) =
+            cx.add_window_view(|_, cx| super::DocumentEditor::new(cx, "```go\n{\"ok\":true}\n```"));
         window.simulate_resize(gpui::size(gpui::px(800.), gpui::px(500.)));
         window.run_until_parked();
         let id = doc.read_with(window, |doc, _| doc.blocks[0].id);
@@ -5140,10 +5159,10 @@ mod tests {
     fn sync_preview_markdown_keeps_table_quote_and_suffix_views_mounted(
         cx: &mut gpui::TestAppContext,
     ) {
-        let initial = "# 标题\n\n> 引用一段话\n\n| 列一 | 列二 |\n| --- | --- |\n| A | B |\n\n结尾段落";
-        let (doc, window) = cx.add_window_view(|_, cx| {
-            super::DocumentEditor::new(cx, initial).scrollable_preview()
-        });
+        let initial =
+            "# 标题\n\n> 引用一段话\n\n| 列一 | 列二 |\n| --- | --- |\n| A | B |\n\n结尾段落";
+        let (doc, window) = cx
+            .add_window_view(|_, cx| super::DocumentEditor::new(cx, initial).scrollable_preview());
         window.simulate_resize(gpui::size(gpui::px(800.), gpui::px(600.)));
         window.run_until_parked();
         let (quote_id, table_id, tail_id, quote_inline_id, table_entity_id, tail_inline_id) = doc
@@ -5161,7 +5180,8 @@ mod tests {
                 )
             });
 
-        let edited_cell = "# 标题\n\n> 引用两段话\n\n| 列一 | 列二 |\n| --- | --- |\n| A2 | B |\n\n结尾段落";
+        let edited_cell =
+            "# 标题\n\n> 引用两段话\n\n| 列一 | 列二 |\n| --- | --- |\n| A2 | B |\n\n结尾段落";
         doc.update(window, |doc, cx| doc.sync_preview_markdown(edited_cell, cx));
         window.run_until_parked();
         doc.read_with(window, |doc, _| {
@@ -5197,9 +5217,8 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let initial = "- 第一项\n\n| 列一 | 列二 |\n| --- | --- |\n| R1C1 | R1C2 |";
-        let (doc, window) = cx.add_window_view(|_, cx| {
-            super::DocumentEditor::new(cx, initial).scrollable_preview()
-        });
+        let (doc, window) = cx
+            .add_window_view(|_, cx| super::DocumentEditor::new(cx, initial).scrollable_preview());
         window.simulate_resize(gpui::size(gpui::px(800.), gpui::px(600.)));
         window.run_until_parked();
         let (list_id, table_id, first_item_id, table_entity_id, header_cell_id, row1_cell_id) = doc
@@ -5216,8 +5235,7 @@ mod tests {
                 )
             });
 
-        let streamed =
-            "- 第一项\n- 第二项\n\n| 列一 | 列二 |\n| --- | --- |\n| R1C1 | R1C2 |\n| R2C1 | R2C2 |";
+        let streamed = "- 第一项\n- 第二项\n\n| 列一 | 列二 |\n| --- | --- |\n| R1C1 | R1C2 |\n| R2C1 | R2C2 |";
         doc.update(window, |doc, cx| doc.sync_preview_markdown(streamed, cx));
         window.run_until_parked();
         doc.read_with(window, |doc, cx| {
@@ -5230,10 +5248,22 @@ mod tests {
                 table_entity_id
             );
             assert_eq!(doc.views[&table_id].cell_editors.len(), 6);
-            assert_eq!(doc.views[&table_id].cell_editors[0].entity_id(), header_cell_id);
-            assert_eq!(doc.views[&table_id].cell_editors[2].entity_id(), row1_cell_id);
-            assert_eq!(doc.views[&table_id].cell_editors[4].read(cx).content(), "R2C1");
-            assert_eq!(doc.views[&table_id].cell_editors[5].read(cx).content(), "R2C2");
+            assert_eq!(
+                doc.views[&table_id].cell_editors[0].entity_id(),
+                header_cell_id
+            );
+            assert_eq!(
+                doc.views[&table_id].cell_editors[2].entity_id(),
+                row1_cell_id
+            );
+            assert_eq!(
+                doc.views[&table_id].cell_editors[4].read(cx).content(),
+                "R2C1"
+            );
+            assert_eq!(
+                doc.views[&table_id].cell_editors[5].read(cx).content(),
+                "R2C2"
+            );
         });
     }
 
@@ -5259,7 +5289,11 @@ mod tests {
         assert_eq!(layouts.len(), 5);
         for idx in [0, 1, 3, 4] {
             assert_eq!(layouts[idx].1, 0.0, "column {idx} should stay fixed");
-            assert!(layouts[idx].0 < 110.0, "column {idx} width={}", layouts[idx].0);
+            assert!(
+                layouts[idx].0 < 110.0,
+                "column {idx} width={}",
+                layouts[idx].0
+            );
         }
         assert!(layouts[2].1 > 0.0, "long column should be flexible");
 
@@ -5299,9 +5333,8 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let initial = "| 勾选 | Excel 行 | 用例 | QN 场景 | 状态 |\n| --- | --- | --- | --- | --- |\n| [x] | 19 | Open V7 上传-机器人允许上传且触发安全管控校验 | 212572 | 通过 |";
-        let (doc, window) = cx.add_window_view(|_, cx| {
-            super::DocumentEditor::new(cx, initial).scrollable_preview()
-        });
+        let (doc, window) = cx
+            .add_window_view(|_, cx| super::DocumentEditor::new(cx, initial).scrollable_preview());
         window.simulate_resize(gpui::size(gpui::px(820.), gpui::px(600.)));
         window.run_until_parked();
 
@@ -5354,7 +5387,11 @@ mod tests {
         let rail = window
             .debug_bounds("document-floating-toc-rail")
             .expect("floating TOC rail should render when unhovered");
-        assert!(window.debug_bounds("document-floating-toc-popover").is_none());
+        assert!(
+            window
+                .debug_bounds("document-floating-toc-popover")
+                .is_none()
+        );
         assert!(window.debug_bounds("document-expand-toc").is_none());
 
         window.simulate_mouse_move(rail.center(), None, Default::default());
@@ -5362,8 +5399,16 @@ mod tests {
         let pin = window
             .debug_bounds("document-floating-toc-pin")
             .expect("hovering floating TOC rail should open popover with pin button");
-        assert!(window.debug_bounds("document-floating-toc-popover").is_some());
-        assert!(window.debug_bounds("document-floating-toc-docked").is_none());
+        assert!(
+            window
+                .debug_bounds("document-floating-toc-popover")
+                .is_some()
+        );
+        assert!(
+            window
+                .debug_bounds("document-floating-toc-docked")
+                .is_none()
+        );
         assert!(window.debug_bounds("document-floating-toc-rail").is_none());
 
         // Pin open — transitions to docked left sidebar next to paper.
@@ -5372,7 +5417,11 @@ mod tests {
         let docked = window
             .debug_bounds("document-floating-toc-docked")
             .expect("pinning floating TOC should switch to docked sidebar");
-        assert!(window.debug_bounds("document-floating-toc-popover").is_none());
+        assert!(
+            window
+                .debug_bounds("document-floating-toc-popover")
+                .is_none()
+        );
         assert!(window.debug_bounds("document-floating-toc-rail").is_none());
         let paper = window.debug_bounds("document-paper").unwrap();
         assert!(
@@ -5390,7 +5439,9 @@ mod tests {
         );
         window.run_until_parked();
         assert!(
-            window.debug_bounds("document-floating-toc-docked").is_some(),
+            window
+                .debug_bounds("document-floating-toc-docked")
+                .is_some(),
             "docked floating TOC must stay open when unhovered"
         );
 
@@ -5398,14 +5449,26 @@ mod tests {
         let pin = window.debug_bounds("document-floating-toc-pin").unwrap();
         window.simulate_click(pin.center(), Default::default());
         window.run_until_parked();
-        assert!(window.debug_bounds("document-floating-toc-docked").is_none());
+        assert!(
+            window
+                .debug_bounds("document-floating-toc-docked")
+                .is_none()
+        );
         assert!(window.debug_bounds("document-floating-toc-rail").is_some());
-        assert!(window.debug_bounds("document-floating-toc-popover").is_none());
+        assert!(
+            window
+                .debug_bounds("document-floating-toc-popover")
+                .is_none()
+        );
 
         // Document without headings hides all floating TOC elements.
         doc.update(window, |doc, cx| doc.set_markdown("Just a paragraph", cx));
         window.run_until_parked();
         assert!(window.debug_bounds("document-floating-toc").is_none());
-        assert!(window.debug_bounds("document-floating-toc-docked").is_none());
+        assert!(
+            window
+                .debug_bounds("document-floating-toc-docked")
+                .is_none()
+        );
     }
 }

@@ -226,11 +226,11 @@ impl AgentWorkspace {
             .debug_selector(move || format!("copy-message-{index}"))
             .on_click(cx.listener(move |this, _, _, cx| this.copy_message_markdown(index, cx)));
         Some(
-            div().flex().items_center().h(px(20.)).child(
-                Tooltip::new(button, tooltip)
-                    .theme(self.theme)
-                    .render(cx),
-            ),
+            div()
+                .flex()
+                .items_center()
+                .h(px(20.))
+                .child(Tooltip::new(button, tooltip).theme(self.theme).render(cx)),
         )
     }
 
@@ -300,9 +300,7 @@ mod tests {
     use super::*;
 
     #[gpui::test]
-    fn fork_button_creates_new_session_up_to_selected_agent_message(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn fork_button_creates_new_session_up_to_selected_agent_message(cx: &mut gpui::TestAppContext) {
         cx.executor().allow_parking();
         let dir = tempfile::tempdir().unwrap();
         let (host, window) =

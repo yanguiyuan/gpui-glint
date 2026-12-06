@@ -1,5 +1,8 @@
 use crate::theme::ThemePreset;
-use gpui::{CursorStyle, Div, InteractiveElement, MouseButton, ParentElement, Stateful, Styled, div, px, rgb};
+use gpui::{
+    CursorStyle, Div, InteractiveElement, MouseButton, ParentElement, Stateful, Styled, div, px,
+    rgb,
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum DividerAxis {

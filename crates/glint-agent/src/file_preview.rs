@@ -42,7 +42,11 @@ impl MediaKind {
             #[cfg(target_os = "macos")]
             Self::Photo if bytes.starts_with(b"\xff\xd8") => Ok(Loaded::Photo(bytes)),
             #[cfg(target_os = "macos")]
-            Self::Pdf if bytes[..bytes.len().min(1024)].windows(5).any(|head| head == b"%PDF-") => {
+            Self::Pdf
+                if bytes[..bytes.len().min(1024)]
+                    .windows(5)
+                    .any(|head| head == b"%PDF-") =>
+            {
                 Ok(Loaded::Pdf(bytes))
             }
             _ => Err("文件内容与预览格式不符".into()),
@@ -204,7 +208,9 @@ fn previewable(path: &Path) -> bool {
     let Ok(meta) = std::fs::metadata(path) else {
         return false;
     };
-    if meta.is_file() && let Some(kind) = media_kind(path) {
+    if meta.is_file()
+        && let Some(kind) = media_kind(path)
+    {
         return match kind {
             MediaKind::Png => meta.len() <= kind.limit(),
             #[cfg(target_os = "macos")]
@@ -276,7 +282,11 @@ pub(super) async fn load(target: Target) -> Result<(String, Option<String>, Load
     if let Some(root) = target.root.as_deref().filter(|p| ssh_project::is_remote(p)) {
         let remote = ssh_project::Remote::from_path(root)?;
         let value = remote
-            .action("preview", serde_json::json!({"path":target.path, "apple_media": cfg!(target_os = "macos")}), true)
+            .action(
+                "preview",
+                serde_json::json!({"path":target.path, "apple_media": cfg!(target_os = "macos")}),
+                true,
+            )
             .await?;
         let path = value["path"].as_str().ok_or("远程预览路径无效")?.to_owned();
         let parent = value["parent"].as_str().map(str::to_owned);
@@ -354,24 +364,48 @@ pub(super) async fn load(target: Target) -> Result<(String, Option<String>, Load
         ));
     }
     let metadata = std::fs::metadata(&path).map_err(|_| "无法读取文件属性")?;
-    if metadata.is_file() && let Some(kind) = media_kind(&path) {
+    if metadata.is_file()
+        && let Some(kind) = media_kind(&path)
+    {
         #[cfg(target_os = "macos")]
         match kind {
-            MediaKind::Photo => return Ok((path.to_string_lossy().into_owned(), parent, Loaded::LocalPhoto(path))),
-            MediaKind::Pdf => return Ok((path.to_string_lossy().into_owned(), parent, Loaded::LocalPdf(path))),
+            MediaKind::Photo => {
+                return Ok((
+                    path.to_string_lossy().into_owned(),
+                    parent,
+                    Loaded::LocalPhoto(path),
+                ));
+            }
+            MediaKind::Pdf => {
+                return Ok((
+                    path.to_string_lossy().into_owned(),
+                    parent,
+                    Loaded::LocalPdf(path),
+                ));
+            }
             MediaKind::Png => (),
         }
         use std::io::Read;
         if metadata.len() > kind.limit() {
-            return Err(format!("文件超过 {} MB 预览上限", kind.limit() / 1024 / 1024));
+            return Err(format!(
+                "文件超过 {} MB 预览上限",
+                kind.limit() / 1024 / 1024
+            ));
         }
         let mut bytes = Vec::new();
-        std::fs::File::open(&path).map_err(|_| "无法读取文件")?
-            .take(kind.limit() + 1).read_to_end(&mut bytes).map_err(|_| "无法读取文件")?;
+        std::fs::File::open(&path)
+            .map_err(|_| "无法读取文件")?
+            .take(kind.limit() + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| "无法读取文件")?;
         if bytes.len() as u64 > kind.limit() {
             return Err("文件超过预览大小上限".into());
         }
-        return Ok((path.to_string_lossy().into_owned(), parent, kind.load(bytes)?));
+        return Ok((
+            path.to_string_lossy().into_owned(),
+            parent,
+            kind.load(bytes)?,
+        ));
     }
     let content = std::fs::read_to_string(&path).map_err(|_| "该文件不是可预览的 UTF-8 文本")?;
     if content.as_bytes().contains(&0) {
@@ -834,11 +868,15 @@ impl AgentWorkspace {
                         );
                     }
                     #[cfg(target_os = "macos")]
-                    Ok((path, parent, Loaded::Photo(bytes))) => view.set_photo(path, parent, bytes, cx),
+                    Ok((path, parent, Loaded::Photo(bytes))) => {
+                        view.set_photo(path, parent, bytes, cx)
+                    }
                     #[cfg(target_os = "macos")]
                     Ok((path, parent, Loaded::Pdf(bytes))) => view.set_pdf(path, parent, bytes, cx),
                     #[cfg(target_os = "macos")]
-                    Ok((_, parent, Loaded::LocalPhoto(path))) => view.set_local_photo(path, parent, cx),
+                    Ok((_, parent, Loaded::LocalPhoto(path))) => {
+                        view.set_local_photo(path, parent, cx)
+                    }
                     #[cfg(target_os = "macos")]
                     Ok((_, parent, Loaded::LocalPdf(path))) => view.set_local_pdf(path, parent, cx),
                     Ok((path, parent, Loaded::File(content))) => {
@@ -1624,11 +1662,8 @@ mod tests {
         window.run_until_parked();
 
         host.update(window, |host, cx| {
-            let editor = host.markdown_text(
-                "agentspace-link".into(),
-                "[TODO](docs/todo.md#L12)",
-                cx,
-            );
+            let editor =
+                host.markdown_text("agentspace-link".into(), "[TODO](docs/todo.md#L12)", cx);
             editor.update(cx, |_, cx| {
                 cx.emit(gpui_glint::components::DocumentEvent::LinkActivated(
                     "docs/todo.md#L12".into(),

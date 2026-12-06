@@ -232,26 +232,29 @@ impl Workbench {
         let (index, position) = self.response_header_menu?;
         let (name, value) = self.response_data.as_ref()?.headers.get(index)?.clone();
         let p = self.theme.palette();
-        let mut menu = gpui_glint::components::context_menu_surface_with_preferences("response-header-context-menu",
+        let mut menu = gpui_glint::components::context_menu_surface_with_preferences(
+            "response-header-context-menu",
             self.theme,
-            300., cx)
+            300.,
+            cx,
+        )
         .debug_selector(|| "response-header-context-menu".into())
         .flex()
         .flex_col()
         .gap(px(2.))
         .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.response_header_menu = None;
-                cx.notify();
-            }))
-            .child(
-                div()
-                    .px_2()
-                    .pb_1()
-                    .text_size(px(10.))
-                    .text_color(rgb(p.text_muted))
-                    .truncate()
-                    .child(format!("{name}: {value}")),
-            );
+            this.response_header_menu = None;
+            cx.notify();
+        }))
+        .child(
+            div()
+                .px_2()
+                .pb_1()
+                .text_size(px(10.))
+                .text_color(rgb(p.text_muted))
+                .truncate()
+                .child(format!("{name}: {value}")),
+        );
         for (row, (label, text)) in [("复制值", value.clone()), ("复制名称", name.clone())]
             .into_iter()
             .enumerate()

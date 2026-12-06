@@ -2,8 +2,8 @@ use super::{Icon, Popover};
 use crate::theme::ThemePreset;
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    App, ColorExt, ElementId, InteractiveElement, IntoElement, ParentElement, SharedString,
-    Styled, Window, div, px, rgb, rgba,
+    App, ColorExt, ElementId, InteractiveElement, IntoElement, ParentElement, SharedString, Styled,
+    Window, div, px, rgb, rgba,
 };
 
 /// A compact action row shared by application dropdown menus.
@@ -65,9 +65,8 @@ impl MenuItem {
             .text_size(px(13.))
             .text_color(rgb(if self.disabled { p.text_muted } else { p.text }))
             .when(!self.disabled, |row| {
-                row.cursor_pointer().hover(move |s| {
-                    s.bg(rgb(hover_bg)).text_color(rgb(0xffffff))
-                })
+                row.cursor_pointer()
+                    .hover(move |s| s.bg(rgb(hover_bg)).text_color(rgb(0xffffff)))
             })
             .child(
                 div()

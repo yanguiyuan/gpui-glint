@@ -422,7 +422,9 @@ impl ProjectFiles {
                 let toggle_path = rel_path.clone();
                 let header_selector = rel_path.clone();
                 div()
-                    .id(SharedString::from(format!("project-search-file:{rel_path}")))
+                    .id(SharedString::from(format!(
+                        "project-search-file:{rel_path}"
+                    )))
                     .debug_selector(move || format!("project-search-file:{header_selector}"))
                     .h(px(SEARCH_ROW_HEIGHT))
                     .w_full()
@@ -635,113 +637,108 @@ impl ProjectFiles {
         let hit_count = self.search.hit_count;
         let all_collapsed = self.search.all_collapsed;
 
-        let option_button = |id: &'static str,
-                             selector: &'static str,
-                             text: &'static str,
-                             tip: &'static str,
-                             active: bool,
-                             cx: &mut Context<Self>,
-                             on_toggle: Box<dyn Fn(&mut ProjectFiles, &mut Context<ProjectFiles>)>| {
-            let button = div()
-                .id(id)
-                .debug_selector(move || selector.into())
-                .h(px(22.))
-                .px_1p5()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(5.))
-                .text_size(px(11.))
-                .font_family("Menlo")
-                .font_weight(FontWeight::MEDIUM)
-                .cursor_pointer()
-                .bg(rgb(if active {
-                    p.accent_tint
-                } else if self.theme.is_dark() {
-                    0x00000000
-                } else {
-                    p.surface
-                }))
-                .text_color(rgb(if active { p.accent } else { p.text_muted }))
-                .hover(|s| {
-                    s.bg(rgb(if active {
-                        p.accent_tint
-                    } else {
-                        p.surface_subtle
-                    }))
-                })
-                .child(text)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    on_toggle(this, cx);
-                    let query = this.search.last_input_value.clone();
-                    this.run_sidebar_search(query, cx);
-                }));
-            Tooltip::new(button, tip).theme(self.theme).render(cx)
-        };
-
-        let search_box = div()
-            .px_3()
-            .pt_2p5()
-            .pb_1p5()
-            .child(
-                div()
-                    .h(px(30.))
-                    .w_full()
-                    .px_2()
-                    .rounded(px(7.))
-                    .border_1()
-                    .border_color(rgb(p.border))
-                    .bg(rgb(p.surface))
+        let option_button =
+            |id: &'static str,
+             selector: &'static str,
+             text: &'static str,
+             tip: &'static str,
+             active: bool,
+             cx: &mut Context<Self>,
+             on_toggle: Box<dyn Fn(&mut ProjectFiles, &mut Context<ProjectFiles>)>| {
+                let button = div()
+                    .id(id)
+                    .debug_selector(move || selector.into())
+                    .h(px(22.))
+                    .px_1p5()
                     .flex()
                     .items_center()
-                    .gap_1p5()
-                    .child(
-                        Icon::Search
-                            .render(13.)
-                            .flex_shrink_0()
-                            .text_color(rgb(p.text_muted)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .debug_selector(|| "project-search-input".into())
-                            .child(self.search.input.clone()),
-                    )
-                    .child(option_button(
-                        "project-search-case",
-                        "project-search-case",
-                        "Aa",
-                        "区分大小写",
-                        self.search.options.case_sensitive,
-                        cx,
-                        Box::new(|this, _| {
-                            this.search.options.case_sensitive = !this.search.options.case_sensitive
-                        }),
-                    ))
-                    .child(option_button(
-                        "project-search-word",
-                        "project-search-word",
-                        "ab",
-                        "全词匹配",
-                        self.search.options.whole_word,
-                        cx,
-                        Box::new(|this, _| {
-                            this.search.options.whole_word = !this.search.options.whole_word
-                        }),
-                    ))
-                    .child(option_button(
-                        "project-search-regex",
-                        "project-search-regex",
-                        ".*",
-                        "正则表达式",
-                        self.search.options.regex,
-                        cx,
-                        Box::new(|this, _| {
-                            this.search.options.regex = !this.search.options.regex
-                        }),
-                    )),
-            );
+                    .justify_center()
+                    .rounded(px(5.))
+                    .text_size(px(11.))
+                    .font_family("Menlo")
+                    .font_weight(FontWeight::MEDIUM)
+                    .cursor_pointer()
+                    .bg(rgb(if active {
+                        p.accent_tint
+                    } else if self.theme.is_dark() {
+                        0x00000000
+                    } else {
+                        p.surface
+                    }))
+                    .text_color(rgb(if active { p.accent } else { p.text_muted }))
+                    .hover(|s| {
+                        s.bg(rgb(if active {
+                            p.accent_tint
+                        } else {
+                            p.surface_subtle
+                        }))
+                    })
+                    .child(text)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        on_toggle(this, cx);
+                        let query = this.search.last_input_value.clone();
+                        this.run_sidebar_search(query, cx);
+                    }));
+                Tooltip::new(button, tip).theme(self.theme).render(cx)
+            };
+
+        let search_box = div().px_3().pt_2p5().pb_1p5().child(
+            div()
+                .h(px(30.))
+                .w_full()
+                .px_2()
+                .rounded(px(7.))
+                .border_1()
+                .border_color(rgb(p.border))
+                .bg(rgb(p.surface))
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .child(
+                    Icon::Search
+                        .render(13.)
+                        .flex_shrink_0()
+                        .text_color(rgb(p.text_muted)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .debug_selector(|| "project-search-input".into())
+                        .child(self.search.input.clone()),
+                )
+                .child(option_button(
+                    "project-search-case",
+                    "project-search-case",
+                    "Aa",
+                    "区分大小写",
+                    self.search.options.case_sensitive,
+                    cx,
+                    Box::new(|this, _| {
+                        this.search.options.case_sensitive = !this.search.options.case_sensitive
+                    }),
+                ))
+                .child(option_button(
+                    "project-search-word",
+                    "project-search-word",
+                    "ab",
+                    "全词匹配",
+                    self.search.options.whole_word,
+                    cx,
+                    Box::new(|this, _| {
+                        this.search.options.whole_word = !this.search.options.whole_word
+                    }),
+                ))
+                .child(option_button(
+                    "project-search-regex",
+                    "project-search-regex",
+                    ".*",
+                    "正则表达式",
+                    self.search.options.regex,
+                    cx,
+                    Box::new(|this, _| this.search.options.regex = !this.search.options.regex),
+                )),
+        );
 
         let summary_text = if self.search.loading {
             "正在搜索项目…".to_owned()

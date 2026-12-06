@@ -39,7 +39,6 @@ mod generation;
 mod git_project;
 mod git_ui;
 mod go_definition;
-mod symbol_definition;
 mod images;
 mod mcp;
 mod mcp_ui;
@@ -82,6 +81,7 @@ mod steering_ui;
 mod storage;
 mod subagent;
 mod subagent_ui;
+mod symbol_definition;
 mod terminal_ui;
 mod titles;
 mod todo;
@@ -302,7 +302,13 @@ impl AgentWorkspace {
         if let Some(card) = self.git_ui.diff.as_ref().and_then(|d| d.card.as_ref()) {
             card.update(cx, |card, cx| card.set_diff_style(style, cx));
         }
-        let views: Vec<_> = self.edits_ui.file_views.borrow().values().cloned().collect();
+        let views: Vec<_> = self
+            .edits_ui
+            .file_views
+            .borrow()
+            .values()
+            .cloned()
+            .collect();
         for view in views {
             view.update(cx, |view, cx| view.set_diff_style(style, cx));
         }
@@ -390,10 +396,9 @@ impl AgentWorkspace {
         ));
         let schedule_editor = schedule_ui::ScheduleEditor::new(cx);
         let draft = history.active().draft.clone();
-        let external_agents = external_agent::ExternalAgentCatalog::load(
-            &external_agent::config_path(&path),
-        )
-        .unwrap_or_default();
+        let external_agents =
+            external_agent::ExternalAgentCatalog::load(&external_agent::config_path(&path))
+                .unwrap_or_default();
         let initial_external = history
             .active()
             .partner_id
@@ -827,10 +832,7 @@ impl AgentWorkspace {
                         gpui_glint::components::ImageLightboxEvent::CloseRequested => cx.notify(),
                         gpui_glint::components::ImageLightboxEvent::CopyRequested(_) => {
                             this.git_ui.toasts.update(cx, |toasts, cx| {
-                                toasts.push(
-                                    gpui_glint::components::Toast::new("已复制图片"),
-                                    cx,
-                                );
+                                toasts.push(gpui_glint::components::Toast::new("已复制图片"), cx);
                             });
                         }
                         gpui_glint::components::ImageLightboxEvent::SaveRequested(image, index) => {
@@ -1057,10 +1059,16 @@ impl AgentWorkspace {
     }
 
     pub(crate) fn maybe_fetch_external_models(&mut self, agent_id: String, cx: &mut Context<Self>) {
-        let Some(config) = self.external_agent_ui.catalog.get_enabled(&agent_id).cloned() else {
+        let Some(config) = self
+            .external_agent_ui
+            .catalog
+            .get_enabled(&agent_id)
+            .cloned()
+        else {
             return;
         };
-        if !config.models.is_empty() || !self.external_agent_ui.auto_fetched.insert(agent_id.clone())
+        if !config.models.is_empty()
+            || !self.external_agent_ui.auto_fetched.insert(agent_id.clone())
         {
             return;
         }
@@ -1942,7 +1950,12 @@ impl AgentWorkspace {
                             if let Some((models, default_model)) = discovered_models
                                 && let Some(ext_agent) = session.external_agent.clone()
                             {
-                                this.cache_external_agent_models(&ext_agent, models, default_model, cx);
+                                this.cache_external_agent_models(
+                                    &ext_agent,
+                                    models,
+                                    default_model,
+                                    cx,
+                                );
                             }
                         }
                         Err(error) => {
@@ -2163,12 +2176,7 @@ impl AgentWorkspace {
             )
             .when(self.page == crate::Page::Chat, |bar| {
                 bar.child(self.project_selector_at(project_ui::WorkspacePicker::ChatProject, cx))
-                    .child(
-                        div()
-                            .text_color(rgb(p.text_muted))
-                            .opacity(0.45)
-                            .child("/"),
-                    )
+                    .child(div().text_color(rgb(p.text_muted)).opacity(0.45).child("/"))
                     .child(self.session_selector(cx))
             })
             .when(self.page != crate::Page::Chat, |bar| {
@@ -2748,9 +2756,9 @@ impl AgentWorkspace {
                     let _ = workspace.update(cx, |this, cx| {
                         let width = this.scroll.bounds().size.width;
                         let layout = &mut this.message_layout;
-                        let same_session_theme = layout
-                            .context
-                            .is_some_and(|(id, theme, _)| id == layout_context.0 && theme == layout_context.1);
+                        let same_session_theme = layout.context.is_some_and(|(id, theme, _)| {
+                            id == layout_context.0 && theme == layout_context.1
+                        });
                         if !same_session_theme
                             || (layout.width != width && this.right_sidebar_resize.is_none())
                         {
@@ -2942,69 +2950,91 @@ impl AgentWorkspace {
                                 .flex_col()
                                 .items_end()
                                 .gap_2()
-                                .when(!self.is_editing_message(index) && !message.images.is_empty(), |col| {
-                                    let slots: Vec<Option<std::sync::Arc<Image>>> = message
-                                        .images
-                                        .iter()
-                                        .enumerate()
-                                        .map(|(i, img)| {
-                                            let key = format!("{}:{index}:img{i}", self.history.active);
-                                            self.user_image(key, img, cx)
-                                        })
-                                        .collect();
-                                    let gallery: Vec<std::sync::Arc<Image>> =
-                                        slots.iter().flatten().cloned().collect();
-                                    let mut gallery_cursor = 0usize;
-                                    col.child(div().flex().flex_wrap().justify_end().gap_2().children(
-                                        slots.into_iter().enumerate().map(|(image_index, source)| {
-                                            let selector =
-                                                format!("message-image:{index}:{image_index}");
-                                            let card = div()
-                                                .id(("message-image", index * 16 + image_index))
-                                                .debug_selector(move || selector.clone())
-                                                .w(px(160.))
-                                                .h(px(120.))
-                                                .flex_shrink_0()
-                                                .overflow_hidden()
-                                                .rounded(px(12.))
-                                                .border_1()
-                                                .border_color(rgb(p.border));
-                                            if let Some(source) = source {
-                                                let gallery = gallery.clone();
-                                                let gallery_index = gallery_cursor;
-                                                gallery_cursor += 1;
-                                                card.cursor_pointer()
-                                                    .hover(|style| {
-                                                        style.border_color(rgb(p.accent))
-                                                    })
-                                                    .child(
-                                                        img(source)
-                                                            .size_full()
-                                                            .object_fit(ObjectFit::Cover),
-                                                    )
-                                                    .on_click(cx.listener(
-                                                        move |this, _, window, cx| {
-                                                            this.open_image_preview(
-                                                                gallery.clone(),
-                                                                gallery_index,
-                                                                window,
-                                                                cx,
-                                                            );
-                                                        },
-                                                    ))
-                                            } else {
-                                                card.bg(rgb(bubble_bg))
-                                                    .flex()
-                                                    .items_center()
-                                                    .justify_center()
-                                                    .px_3()
-                                                    .text_size(px(12.))
-                                                    .text_color(rgb(p.text_muted))
-                                                    .child("图片无法显示")
-                                            }
-                                        }),
-                                    ))
-                                })
+                                .when(
+                                    !self.is_editing_message(index) && !message.images.is_empty(),
+                                    |col| {
+                                        let slots: Vec<Option<std::sync::Arc<Image>>> = message
+                                            .images
+                                            .iter()
+                                            .enumerate()
+                                            .map(|(i, img)| {
+                                                let key = format!(
+                                                    "{}:{index}:img{i}",
+                                                    self.history.active
+                                                );
+                                                self.user_image(key, img, cx)
+                                            })
+                                            .collect();
+                                        let gallery: Vec<std::sync::Arc<Image>> =
+                                            slots.iter().flatten().cloned().collect();
+                                        let mut gallery_cursor = 0usize;
+                                        col.child(
+                                            div()
+                                                .flex()
+                                                .flex_wrap()
+                                                .justify_end()
+                                                .gap_2()
+                                                .children(slots.into_iter().enumerate().map(
+                                                    |(image_index, source)| {
+                                                        let selector = format!(
+                                                            "message-image:{index}:{image_index}"
+                                                        );
+                                                        let card = div()
+                                                            .id((
+                                                                "message-image",
+                                                                index * 16 + image_index,
+                                                            ))
+                                                            .debug_selector(move || {
+                                                                selector.clone()
+                                                            })
+                                                            .w(px(160.))
+                                                            .h(px(120.))
+                                                            .flex_shrink_0()
+                                                            .overflow_hidden()
+                                                            .rounded(px(12.))
+                                                            .border_1()
+                                                            .border_color(rgb(p.border));
+                                                        if let Some(source) = source {
+                                                            let gallery = gallery.clone();
+                                                            let gallery_index = gallery_cursor;
+                                                            gallery_cursor += 1;
+                                                            card.cursor_pointer()
+                                                                .hover(|style| {
+                                                                    style
+                                                                        .border_color(rgb(p.accent))
+                                                                })
+                                                                .child(
+                                                                    img(source)
+                                                                        .size_full()
+                                                                        .object_fit(
+                                                                            ObjectFit::Cover,
+                                                                        ),
+                                                                )
+                                                                .on_click(cx.listener(
+                                                                    move |this, _, window, cx| {
+                                                                        this.open_image_preview(
+                                                                            gallery.clone(),
+                                                                            gallery_index,
+                                                                            window,
+                                                                            cx,
+                                                                        );
+                                                                    },
+                                                                ))
+                                                        } else {
+                                                            card.bg(rgb(bubble_bg))
+                                                                .flex()
+                                                                .items_center()
+                                                                .justify_center()
+                                                                .px_3()
+                                                                .text_size(px(12.))
+                                                                .text_color(rgb(p.text_muted))
+                                                                .child("图片无法显示")
+                                                        }
+                                                    },
+                                                )),
+                                        )
+                                    },
+                                )
                                 .when_some(self.message_retry_editor(index, cx), |col, editor| {
                                     col.child(div().w_full().max_w(px(620.)).child(editor))
                                 })
@@ -3040,7 +3070,10 @@ impl AgentWorkspace {
                                                 .into_any_element()
                                             } else if has_rich_markdown {
                                                 self.markdown_text(
-                                                    format!("{}:{index}:legacy", self.history.active),
+                                                    format!(
+                                                        "{}:{index}:legacy",
+                                                        self.history.active
+                                                    ),
                                                     &user_display,
                                                     cx,
                                                 )
@@ -3076,122 +3109,129 @@ impl AgentWorkspace {
                                 }),
                         );
                     } else {
-                        messages = messages.child(
-                            div()
-                                .id(("message", index))
-                                .group(SharedString::from(format!("message-actions-{index}")))
-                                .flex_shrink_0()
-                                .w_full()
-                                .max_w(px(800.))
-                                .flex()
-                                .flex_col()
-                                .items_start()
-                                .gap_2()
-                                .children(self.message_retry_editor(index, cx))
-                                .when(!self.is_editing_message(index), |body| {
-                                    body.child(if message.blocks.is_empty() {
-                                        div()
-                                            .w_full()
-                                            .min_w_0()
-                                            .child(self.markdown_text(
-                                                format!("{}:{index}:legacy", self.history.active),
-                                                &message.display_markdown(self.history.active, index),
-                                                cx,
-                                            ))
-                                            .when(!message.tools.is_empty(), |body| {
-                                                body.child(self.tool_records(
-                                                    &format!("{}:{index}", self.history.active),
-                                                    &message.tools,
-                                                    cx,
-                                                ))
-                                            })
-                                    } else {
-                                        div()
-                                            .w_full()
-                                            .min_w_0()
-                                            .child(self.response_view(
-                                                &format!("{}:{index}", self.history.active),
-                                                &message.blocks,
-                                                message.stats.as_ref(),
-                                                &message.thinking_ms,
-                                                true,
-                                                cx,
-                                            ))
-                                            .when(message.role == Role::Notice, |body| {
-                                                body.child(self.markdown_text(
+                        messages =
+                            messages.child(
+                                div()
+                                    .id(("message", index))
+                                    .group(SharedString::from(format!("message-actions-{index}")))
+                                    .flex_shrink_0()
+                                    .w_full()
+                                    .max_w(px(800.))
+                                    .flex()
+                                    .flex_col()
+                                    .items_start()
+                                    .gap_2()
+                                    .children(self.message_retry_editor(index, cx))
+                                    .when(!self.is_editing_message(index), |body| {
+                                        body.child(if message.blocks.is_empty() {
+                                            div()
+                                                .w_full()
+                                                .min_w_0()
+                                                .child(self.markdown_text(
                                                     format!(
-                                                        "{}:{index}:notice",
+                                                        "{}:{index}:legacy",
                                                         self.history.active
                                                     ),
-                                                    &message.text,
+                                                    &message.display_markdown(
+                                                        self.history.active,
+                                                        index,
+                                                    ),
                                                     cx,
                                                 ))
-                                            })
-                                    })
-                                })
-                                .when_some(message.memory_recall.as_ref(), |body, recall| {
-                                    body.child(
-                                        div()
-                                            .text_size(px(10.))
-                                            .text_color(rgb(p.text_muted))
-                                            .child(format!(
-                                                "自动回忆 {} 条：{}",
-                                                recall.matches.len(),
-                                                recall
-                                                    .matches
-                                                    .iter()
-                                                    .map(|memory| memory.title.as_str())
-                                                    .collect::<Vec<_>>()
-                                                    .join("、")
-                                            )),
-                                    )
-                                })
-                                .when(!message.tools.is_empty(), |body| {
-                                    body.child(self.edits_summary(
-                                        &format!("{}:{index}:edits", self.history.active),
-                                        &message.tools,
-                                        cx,
-                                    ))
-                                })
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_3()
-                                        .text_size(px(11.))
-                                        .text_color(rgb(p.text_muted))
-                                        .child(time_label)
-                                        .when_some(message.stats.as_ref(), |row, stats| {
-                                            row.child(stats.caption())
+                                                .when(!message.tools.is_empty(), |body| {
+                                                    body.child(self.tool_records(
+                                                        &format!("{}:{index}", self.history.active),
+                                                        &message.tools,
+                                                        cx,
+                                                    ))
+                                                })
+                                        } else {
+                                            div()
+                                                .w_full()
+                                                .min_w_0()
+                                                .child(self.response_view(
+                                                    &format!("{}:{index}", self.history.active),
+                                                    &message.blocks,
+                                                    message.stats.as_ref(),
+                                                    &message.thinking_ms,
+                                                    true,
+                                                    cx,
+                                                ))
+                                                .when(message.role == Role::Notice, |body| {
+                                                    body.child(self.markdown_text(
+                                                        format!(
+                                                            "{}:{index}:notice",
+                                                            self.history.active
+                                                        ),
+                                                        &message.text,
+                                                        cx,
+                                                    ))
+                                                })
                                         })
-                                        .children(self.message_retry_action(index, cx))
-                                        .children(self.message_fork_action(index, cx))
-                                        .children(self.message_copy_action(index, cx)),
-                                )
-                                .when(
-                                    self.history.quick_replies_enabled
-                                        && message.role == Role::Agent
-                                        && index + 1 == session.messages.len()
-                                        && !self.session_busy(self.history.active)
-                                        && !message.quick_replies.is_empty(),
-                                    |body| {
-                                        body.child(self.quick_reply_bubbles(
-                                            index,
-                                            &message.quick_replies,
+                                    })
+                                    .when_some(message.memory_recall.as_ref(), |body, recall| {
+                                        body.child(
+                                            div()
+                                                .text_size(px(10.))
+                                                .text_color(rgb(p.text_muted))
+                                                .child(format!(
+                                                    "自动回忆 {} 条：{}",
+                                                    recall.matches.len(),
+                                                    recall
+                                                        .matches
+                                                        .iter()
+                                                        .map(|memory| memory.title.as_str())
+                                                        .collect::<Vec<_>>()
+                                                        .join("、")
+                                                )),
+                                        )
+                                    })
+                                    .when(!message.tools.is_empty(), |body| {
+                                        body.child(self.edits_summary(
+                                            &format!("{}:{index}:edits", self.history.active),
+                                            &message.tools,
                                             cx,
                                         ))
-                                    },
-                                )
-                                .when_some(compacted_label, |body, label| {
-                                    body.child(
+                                    })
+                                    .child(
                                         div()
-                                            .debug_selector(|| "context-compacted".into())
-                                            .text_size(px(12.))
+                                            .flex()
+                                            .items_center()
+                                            .gap_3()
+                                            .text_size(px(11.))
                                             .text_color(rgb(p.text_muted))
-                                            .child(label),
+                                            .child(time_label)
+                                            .when_some(message.stats.as_ref(), |row, stats| {
+                                                row.child(stats.caption())
+                                            })
+                                            .children(self.message_retry_action(index, cx))
+                                            .children(self.message_fork_action(index, cx))
+                                            .children(self.message_copy_action(index, cx)),
                                     )
-                                }),
-                        );
+                                    .when(
+                                        self.history.quick_replies_enabled
+                                            && message.role == Role::Agent
+                                            && index + 1 == session.messages.len()
+                                            && !self.session_busy(self.history.active)
+                                            && !message.quick_replies.is_empty(),
+                                        |body| {
+                                            body.child(self.quick_reply_bubbles(
+                                                index,
+                                                &message.quick_replies,
+                                                cx,
+                                            ))
+                                        },
+                                    )
+                                    .when_some(compacted_label, |body, label| {
+                                        body.child(
+                                            div()
+                                                .debug_selector(|| "context-compacted".into())
+                                                .text_size(px(12.))
+                                                .text_color(rgb(p.text_muted))
+                                                .child(label),
+                                        )
+                                    }),
+                            );
                     }
                 }
             }
@@ -3262,7 +3302,8 @@ impl AgentWorkspace {
                 .when_some(sticky_working_label, |wrap, label| {
                     use gpui::AnimationExt as _;
                     let scroll = self.scroll.clone();
-                    let dark = self.theme.is_dark() && !gpui_glint::desktop::reduce_transparency(cx);
+                    let dark =
+                        self.theme.is_dark() && !gpui_glint::desktop::reduce_transparency(cx);
                     wrap.child(
                         div()
                             .id("sticky-working-header")
@@ -3555,9 +3596,8 @@ impl Render for AgentWorkspace {
             .read(cx)
             .is_open()
             .then(|| self.image_preview.clone().into_any_element());
-        let maximum = (f32::from(viewport.width)
-            - if self.show_sessions { 706. } else { 446. })
-        .clamp(240., 1000.);
+        let maximum = (f32::from(viewport.width) - if self.show_sessions { 706. } else { 446. })
+            .clamp(240., 1000.);
         self.right_sidebar_width = self.right_sidebar_width.clamp(240., maximum);
         div()
             .relative()
@@ -3593,8 +3633,8 @@ impl Render for AgentWorkspace {
                     }
                     if let Some((start, width)) = this.right_sidebar_resize {
                         if event.dragging() {
-                            let next = (width + f32::from(start - event.position.x))
-                                .clamp(240., maximum);
+                            let next =
+                                (width + f32::from(start - event.position.x)).clamp(240., maximum);
                             if (this.right_sidebar_width - next).abs() >= 1. {
                                 this.right_sidebar_width = next;
                                 cx.notify();
@@ -3925,9 +3965,7 @@ fn model_chip(
                 if config.default_model.as_deref() == Some(model.id.as_str()) {
                     default_candidate = Some(value.clone());
                 }
-                if active_external == Some(id)
-                    && active_external_model == Some(model.id.as_str())
-                {
+                if active_external == Some(id) && active_external_model == Some(model.id.as_str()) {
                     matched_selected = Some(value.clone());
                 }
                 chip = chip.grouped_option(group.clone(), value, model.display_name().to_owned());
@@ -4032,7 +4070,8 @@ fn open_agent_window(cx: &mut App) -> gpui::WindowHandle<AgentWorkspace> {
             window.focus(&app.read(cx).composer.focus_handle(cx), cx);
             app
         },
-    ).expect("无法打开 Glint Agent 窗口")
+    )
+    .expect("无法打开 Glint Agent 窗口")
 }
 
 pub fn run() {
@@ -4044,12 +4083,21 @@ pub fn run() {
         gpui_glint::desktop::install_appearance_preferences(cx);
         initialize(cx);
         #[cfg(target_os = "macos")]
-        macos_desktop::install(cx, "Glint Agent", open_agent_window, |_, _, cx| cx.entity(), |_, _| true);
+        macos_desktop::install(
+            cx,
+            "Glint Agent",
+            open_agent_window,
+            |_, _, cx| cx.entity(),
+            |_, _| true,
+        );
         #[cfg(not(target_os = "macos"))]
         {
             cx.on_window_closed(|cx, _| {
-                if cx.windows().is_empty() { cx.quit(); }
-            }).detach();
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
             open_agent_window(cx);
         }
         cx.activate(true);

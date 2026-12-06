@@ -5,7 +5,8 @@ use gpui::prelude::FluentBuilder;
 use gpui::{
     Context, CursorStyle, EventEmitter, FocusHandle, FontWeight, Image, ImageFormat,
     InteractiveElement, IntoElement, MouseButton, ObjectFit, ParentElement, Pixels, Point, Render,
-    StatefulInteractiveElement, Styled, StyledImage, Window, deferred, div, img, point, px, rgb, rgba,
+    StatefulInteractiveElement, Styled, StyledImage, Window, deferred, div, img, point, px, rgb,
+    rgba,
 };
 use std::sync::Arc;
 

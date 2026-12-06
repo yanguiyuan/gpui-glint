@@ -1729,7 +1729,10 @@ pub(crate) mod tests {
 
         discard_directory(&root, "vendor", &sources).unwrap();
 
-        assert_eq!(std::fs::read_to_string(root.join("vendor/a.txt")).unwrap(), "a\n");
+        assert_eq!(
+            std::fs::read_to_string(root.join("vendor/a.txt")).unwrap(),
+            "a\n"
+        );
         assert_eq!(
             std::fs::read_to_string(root.join("vendor/sub/b.txt")).unwrap(),
             "b\n"
@@ -1776,7 +1779,9 @@ pub(crate) mod tests {
             Some(TreeGitStatus::Added)
         );
         assert_eq!(
-            statuses.get(&key("crates/app/src/new_untracked.rs")).copied(),
+            statuses
+                .get(&key("crates/app/src/new_untracked.rs"))
+                .copied(),
             Some(TreeGitStatus::Untracked)
         );
         assert_eq!(statuses.get(&key("crates/app/src/clean.rs")).copied(), None);
