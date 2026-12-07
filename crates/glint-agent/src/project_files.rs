@@ -416,6 +416,12 @@ impl ProjectFiles {
         cx.notify();
     }
 
+    pub(super) fn select_tree_path(&mut self, path: String, cx: &mut Context<Self>) {
+        self.tree.update(cx, |view, cx| {
+            view.set_selected_path(path, cx);
+        });
+    }
+
     pub(super) fn show_file_history(&mut self, path: String, cx: &mut Context<Self>) {
         self.explorer_visible = true;
         self.mode = ExplorerMode::Graph;

@@ -566,7 +566,11 @@ impl State {
                     this.open_file_preview(target, cx);
                 }
             }
-            FilePreviewEvent::SaveRequested { .. } | FilePreviewEvent::HistoryRequested { .. } => {}
+            FilePreviewEvent::SaveRequested { .. }
+            | FilePreviewEvent::HistoryRequested { .. } => {}
+            FilePreviewEvent::RevealInProject { path } => {
+                this.reveal_preview_in_project(path.clone(), window, cx);
+            }
         })
         .detach();
         Self {
@@ -583,6 +587,79 @@ impl State {
         }
     }
 }
+impl AgentWorkspace {
+    fn reveal_preview_in_project(
+        &mut self,
+        path: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target_root = self
+            .file_preview
+            .target
+            .as_ref()
+            .and_then(|target| target.root.clone())
+            .or_else(|| self.current_git_project())
+            .or_else(|| self.project_files.read(cx).root().map(PathBuf::from));
+        let normalized_root = target_root.map(|root| {
+            if crate::ssh_project::is_remote(&root) {
+                root
+            } else {
+                root.canonicalize().unwrap_or(root)
+            }
+        });
+        let target_path = if let Some(root) = &normalized_root {
+            if crate::ssh_project::is_remote(root) {
+                if path.starts_with("ssh://") {
+                    path
+                } else {
+                    match crate::ssh_project::Remote::from_path(root) {
+                        Ok(mut remote) => {
+                            let rel = path.trim_start_matches('/');
+                            let base = remote.directory.trim_end_matches('/');
+                            remote.directory = if rel.is_empty() {
+                                base.to_owned()
+                            } else {
+                                format!("{base}/{rel}")
+                            };
+                            remote.uri().to_string_lossy().into_owned()
+                        }
+                        Err(_) => path,
+                    }
+                }
+            } else {
+                let candidate = PathBuf::from(&path);
+                let resolved = if candidate.is_absolute() {
+                    candidate
+                } else {
+                    root.join(candidate)
+                };
+                resolved.canonicalize().unwrap_or(resolved).to_string_lossy().into_owned()
+            }
+        } else {
+            path
+        };
+
+        self.navigate(crate::Page::Projects, window, cx);
+        if let Some(root) = normalized_root {
+            if self.project_files.read(cx).root() != Some(root.as_path()) {
+                if self.select_browser_repository(&root, cx) {
+                    self.open_browser_directory(root, cx);
+                } else {
+                    self.choose_project(root, cx);
+                }
+            }
+        }
+        let open_path = target_path.clone();
+        let select_path = target_path;
+        self.project_files.update(cx, |files, cx| {
+            files.explorer_visible = true;
+            files.mode = project_files::ExplorerMode::Tree;
+            files.open_at(open_path, None, cx);
+            files.select_tree_path(select_path, cx);
+        });
+        cx.notify();
+    }
 impl AgentWorkspace {
     pub fn reload_preview_after_undo(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
         if !self.file_preview.open {

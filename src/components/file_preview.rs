@@ -293,6 +293,9 @@ pub enum FilePreviewEvent {
     HistoryRequested {
         path: String,
     },
+    RevealInProject {
+        path: String,
+    },
     SaveRequested {
         path: String,
         content: String,
@@ -345,6 +348,7 @@ pub struct FilePreview {
     content_only: bool,
     editable: bool,
     history_action: bool,
+    reveal_in_project_action: bool,
     saved_content: String,
     navigation: Option<(String, Vec<FilePreviewEntry>)>,
     navigation_scroll: gpui::UniformListScrollHandle,
@@ -409,6 +413,7 @@ impl FilePreview {
             content_only: false,
             editable: false,
             history_action: false,
+            reveal_in_project_action: false,
             saved_content: String::new(),
             navigation: None,
             navigation_scroll: Default::default(),
@@ -458,6 +463,12 @@ impl FilePreview {
     /// Offer a "查看文件改动历史" action in file content and tree context menus.
     pub fn history_action(mut self, enabled: bool) -> Self {
         self.history_action = enabled;
+        self
+    }
+
+    /// Offer a "转到项目" action in file content and tree context menus.
+    pub fn reveal_in_project_action(mut self, enabled: bool) -> Self {
+        self.reveal_in_project_action = enabled;
         self
     }
 
@@ -904,6 +915,7 @@ impl FilePreview {
         let text = self.saved_content.clone();
         let editable = self.editable;
         let history_action = self.history_action;
+        let reveal_in_project_action = self.reveal_in_project_action;
         let editor = cx.new(|cx| {
             let editor = CodeCard::new(cx, language, text)
                 .read_only(!editable)
@@ -911,7 +923,7 @@ impl FilePreview {
                 .track_selected_line(true)
                 .json_folding(true)
                 .format_action(editable)
-                .history_action(history_action)
+                .history_action(history_action || reveal_in_project_action)
                 .show_header(false)
                 .viewport()
                 .theme(self.theme);
@@ -925,9 +937,16 @@ impl FilePreview {
                 cx.subscribe(&editor, |this, _, event: &CodeCardEvent, cx| match event {
                     CodeCardEvent::QuoteRequested => this.quote(cx),
                     CodeCardEvent::HistoryRequested if !this.path.is_empty() => {
-                        cx.emit(FilePreviewEvent::HistoryRequested {
-                            path: this.path.clone(),
-                        });
+                        if this.history_action {
+                            cx.emit(FilePreviewEvent::HistoryRequested {
+                                path: this.path.clone(),
+                            });
+                        }
+                        if this.reveal_in_project_action {
+                            cx.emit(FilePreviewEvent::RevealInProject {
+                                path: this.path.clone(),
+                            });
+                        }
                     }
                     CodeCardEvent::Changed(_) if this.editable => cx.notify(),
                     _ => {}
@@ -1722,6 +1741,24 @@ impl FilePreview {
                     move |this, _, cx| {
                         this.tree_menu = None;
                         cx.emit(FilePreviewEvent::OpenRequested(open_path.clone()));
+                        cx.notify();
+                    },
+                )
+                .into(),
+            );
+        }
+        if !state.directory && self.reveal_in_project_action {
+            let reveal_path = path.clone();
+            items.push(
+                PopupMenuAction::in_context(
+                    "tree-menu-reveal-in-project",
+                    "转到项目",
+                    cx,
+                    move |this, _, cx| {
+                        this.tree_menu = None;
+                        cx.emit(FilePreviewEvent::RevealInProject {
+                            path: reveal_path.clone(),
+                        });
                         cx.notify();
                     },
                 )
