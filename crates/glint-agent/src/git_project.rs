@@ -408,24 +408,93 @@ pub async fn switch(root: &Path, branch: &str) -> Result<(), String> {
 }
 
 const FORMAT: &str = "--format=%H%x1f%P%x1f%an%x1f%ad%x1f%s%x1f%D";
+const FILE_HISTORY_FORMAT: &str = "--format=%x1e%H%x1f%P%x1f%an%x1f%ad%x1f%s%x1f%D%x1e";
+fn parse_commit_header(line: &str) -> Option<GitCommit> {
+    let fields = line.splitn(6, '\x1f').collect::<Vec<_>>();
+    if fields.len() != 6 {
+        return None;
+    }
+    Some(GitCommit {
+        id: fields[0].into(),
+        parents: fields[1].split_whitespace().map(str::to_owned).collect(),
+        author: fields[2].into(),
+        date: fields[3].into(),
+        summary: fields[4].into(),
+        references: fields[5].into(),
+    })
+}
+
 fn commits(source: &str) -> Vec<GitCommit> {
-    source
-        .lines()
-        .filter_map(|line| {
-            let fields = line.splitn(6, '\x1f').collect::<Vec<_>>();
-            if fields.len() != 6 {
-                return None;
-            }
-            Some(GitCommit {
-                id: fields[0].into(),
-                parents: fields[1].split_whitespace().map(str::to_owned).collect(),
-                author: fields[2].into(),
-                date: fields[3].into(),
-                summary: fields[4].into(),
-                references: fields[5].into(),
-            })
+    source.lines().filter_map(parse_commit_header).collect()
+}
+
+fn parse_file_history(
+    source: &str,
+    fallback_path: &str,
+) -> (Vec<GitCommit>, std::collections::HashMap<String, String>) {
+    let mut result = Vec::new();
+    let mut paths = std::collections::HashMap::new();
+    let mut parts = source.split('\x1e');
+    let _ = parts.next();
+    while let Some(header) = parts.next() {
+        let files_section = parts.next().unwrap_or_default();
+        let Some(commit) = parse_commit_header(header.trim()) else {
+            continue;
+        };
+        let commit_path = files_section
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .unwrap_or(fallback_path)
+            .to_owned();
+        paths.insert(commit.id.clone(), commit_path);
+        result.push(commit);
+    }
+    (result, paths)
+}
+
+fn repo_relative_path(root: &Path, worktree: &Path, path: &str) -> Result<String, String> {
+    if crate::ssh_project::is_remote(root) {
+        let repo_dir = crate::ssh_project::Remote::from_path(worktree)?.directory;
+        let repo_dir = repo_dir.trim_end_matches('/');
+        let candidate = if path.starts_with("ssh://") {
+            crate::ssh_project::Remote::from_path(Path::new(path))?.directory
+        } else {
+            path.to_owned()
+        };
+        let relative = if let Some(rest) = candidate.strip_prefix(repo_dir) {
+            rest.trim_start_matches('/').to_owned()
+        } else if candidate.starts_with('/') {
+            return Err("该文件不在当前 Git 仓库内".into());
+        } else {
+            candidate
+        };
+        if relative.is_empty() {
+            return Err("无效的仓库文件路径".into());
+        }
+        return Ok(relative);
+    }
+    let input = Path::new(path);
+    let relative = if input.is_absolute() {
+        let normalized = git_path(root, path)?;
+        normalized
+            .strip_prefix(worktree)
+            .map(Path::to_path_buf)
+            .map_err(|_| "该文件不在当前 Git 仓库内".to_owned())?
+    } else {
+        input.to_path_buf()
+    };
+    let parts = relative
+        .components()
+        .map(|component| match component {
+            std::path::Component::Normal(part) => Ok(part.to_string_lossy().into_owned()),
+            _ => Err("无效的仓库文件路径".to_owned()),
         })
-        .collect()
+        .collect::<Result<Vec<_>, _>>()?;
+    if parts.is_empty() {
+        return Err("无效的仓库文件路径".into());
+    }
+    Ok(parts.join("/"))
 }
 
 async fn log(root: &Path, revision: &str, limit: usize) -> Result<(Vec<GitCommit>, bool), String> {
@@ -507,6 +576,57 @@ pub async fn graph_window(
         file_changes: Some(branch_files(&repo.worktree, target_id).await),
     });
     Ok(data)
+}
+
+pub async fn file_history_window(
+    root: &Path,
+    path: &str,
+    limit: usize,
+) -> Result<(GitGraphData, std::collections::HashMap<String, String>), String> {
+    let repo = repository(root)
+        .await?
+        .ok_or("当前项目尚未初始化 Git 仓库")?;
+    let rel_path = repo_relative_path(root, &repo.worktree, path)?;
+    let head = run(root, &["rev-parse", "--verify", "HEAD^{commit}"]).await?;
+    let mut data = GitGraphData {
+        current_branch: repo.current,
+        branches: repo.branches,
+        file_filter: Some(rel_path.clone()),
+        ..Default::default()
+    };
+    if !head.status.success() {
+        return Ok((data, std::collections::HashMap::new()));
+    }
+    let limit = limit.max(1);
+    let max_count = format!("--max-count={}", limit + 1);
+    let output = text(
+        run(
+            root,
+            &[
+                "-c",
+                "core.quotePath=false",
+                "log",
+                "--follow",
+                "--name-only",
+                max_count.as_str(),
+                "--date=short",
+                FILE_HISTORY_FORMAT,
+                "HEAD",
+                "--",
+                &rel_path,
+            ],
+        )
+        .await?,
+    )?;
+    let (mut commits, mut file_paths) = parse_file_history(&output, &rel_path);
+    let has_more = commits.len() > limit;
+    commits.truncate(limit);
+    let kept: std::collections::HashSet<&str> =
+        commits.iter().map(|commit| commit.id.as_str()).collect();
+    file_paths.retain(|id, _| kept.contains(id.as_str()));
+    data.commits = commits;
+    data.has_more = has_more;
+    Ok((data, file_paths))
 }
 
 pub async fn details(root: &Path, id: &str) -> Result<GitCommitDetails, String> {
@@ -1312,5 +1432,56 @@ mod tests {
             text(compare(literal).await.unwrap()),
             ["base content", "updated worktree"]
         );
+    }
+
+    #[tokio::test]
+    async fn file_history_window_follows_renames_and_tracks_historical_paths() {
+        let dir = init();
+        let root = dir.path();
+        std::fs::write(root.join("alpha.txt"), "v1\n").unwrap();
+        git(root, &["add", "alpha.txt"]);
+        commit(root, "add alpha");
+
+        std::fs::write(root.join("other.txt"), "unrelated\n").unwrap();
+        git(root, &["add", "other.txt"]);
+        commit(root, "add other");
+
+        git(root, &["mv", "alpha.txt", "beta.txt"]);
+        commit(root, "rename alpha to beta");
+
+        std::fs::write(root.join("beta.txt"), "v2\n").unwrap();
+        git(root, &["add", "beta.txt"]);
+        commit(root, "update beta");
+
+        let abs_path = root.join("beta.txt").to_string_lossy().into_owned();
+        let (data, paths) = file_history_window(root, &abs_path, 10).await.unwrap();
+        assert_eq!(data.file_filter.as_deref(), Some("beta.txt"));
+        assert!(!data.has_more);
+        let summaries: Vec<&str> = data
+            .commits
+            .iter()
+            .map(|commit| commit.summary.as_str())
+            .collect();
+        assert_eq!(
+            summaries,
+            vec!["update beta", "rename alpha to beta", "add alpha"]
+        );
+        assert_eq!(
+            paths.get(&data.commits[0].id).map(String::as_str),
+            Some("beta.txt")
+        );
+        assert_eq!(
+            paths.get(&data.commits[2].id).map(String::as_str),
+            Some("alpha.txt")
+        );
+
+        let diff = file_diff(
+            root,
+            &data.commits[2].id,
+            paths.get(&data.commits[2].id).unwrap(),
+        )
+        .await
+        .unwrap();
+        assert!(diff.iter().any(|line| line.text.as_ref() == "v1"));
     }
 }

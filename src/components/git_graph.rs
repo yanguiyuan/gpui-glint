@@ -73,6 +73,8 @@ pub struct GitGraphData {
     pub comparison_error: Option<String>,
     /// True when the host truncated the history window; the viewer then offers `LoadMore`.
     pub has_more: bool,
+    /// When set, commits are filtered to this repository-relative file path.
+    pub file_filter: Option<String>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GitGraphEvent {
@@ -90,6 +92,7 @@ pub enum GitGraphEvent {
     Refresh,
     /// Request a wider history window from the host.
     LoadMore,
+    ClearFileFilter,
     CloseRequested,
 }
 
@@ -338,7 +341,7 @@ impl GitGraph {
             s.set_selected(Some(data.compare_branch.clone().into()), cx);
         });
         self.lanes = lanes(&data.commits);
-        if data.compare_branch.is_empty() {
+        if data.compare_branch.is_empty() || data.file_filter.is_some() {
             self.tab = GraphTab::History;
         }
         if let Some(Ok(files)) = data
@@ -1165,7 +1168,11 @@ impl Render for GitGraph {
             if visible.is_empty() && !self.loading && self.error.is_none() {
                 body = body.child(div().text_color(rgb(p.text_muted)).child(
                     if self.data.commits.is_empty() {
-                        "尚无提交"
+                        if self.data.file_filter.is_some() {
+                            "该文件尚无提交记录"
+                        } else {
+                            "尚无提交"
+                        }
                     } else {
                         "没有匹配的提交"
                     },
@@ -1280,43 +1287,79 @@ impl GitGraph {
                         ))
                     }),
             )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child("对比")
-                    .child(self.compare.clone()),
-            )
-            .child(
-                SegmentedControl::new([
-                    SegmentOption::new("提交历史").debug_selector("git-tab-history"),
-                    SegmentOption::new("分支差异")
-                        .debug_selector("git-tab-comparison")
-                        .disabled(!self.comparison_available()),
-                    SegmentOption::new("文件差异")
-                        .debug_selector("git-tab-files")
-                        .disabled(!self.comparison_available()),
-                ])
-                .id("git-graph-tabs")
-                .theme(self.theme)
-                .selected(tab as usize)
-                .on_change(move |index, _, cx| {
-                    let _ = weak.update(cx, |this, cx| {
-                        let tab = match index {
-                            1 => GraphTab::Comparison,
-                            2 => GraphTab::Files,
-                            _ => GraphTab::History,
-                        };
-                        if tab == GraphTab::Files && this.tab != tab && !this.loading {
-                            cx.emit(GitGraphEvent::RefreshFiles);
-                        }
-                        this.tab = tab;
-                        this.scroll = ScrollHandle::new();
-                        cx.notify();
-                    });
-                }),
-            )
+            .when_some(self.data.file_filter.clone(), |bar, file_path| {
+                bar.child(
+                    div()
+                        .debug_selector(|| "git-file-filter-banner".into())
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .px_2()
+                        .py_1()
+                        .rounded(px(6.))
+                        .bg(rgb(p.surface))
+                        .border_1()
+                        .border_color(rgb(p.border))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(11.))
+                                .text_color(rgb(p.text))
+                                .child(format!("文件历史：{file_path}")),
+                        )
+                        .child(
+                            IconButton::new(Icon::Close, "清除文件筛选")
+                                .plain()
+                                .theme(self.theme)
+                                .render()
+                                .debug_selector(|| "git-clear-file-filter".into())
+                                .on_click(cx.listener(|_, _, _, cx| {
+                                    cx.emit(GitGraphEvent::ClearFileFilter);
+                                })),
+                        ),
+                )
+            })
+            .when(self.data.file_filter.is_none(), |bar| {
+                bar.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child("对比")
+                        .child(self.compare.clone()),
+                )
+                .child(
+                    SegmentedControl::new([
+                        SegmentOption::new("提交历史").debug_selector("git-tab-history"),
+                        SegmentOption::new("分支差异")
+                            .debug_selector("git-tab-comparison")
+                            .disabled(!self.comparison_available()),
+                        SegmentOption::new("文件差异")
+                            .debug_selector("git-tab-files")
+                            .disabled(!self.comparison_available()),
+                    ])
+                    .id("git-graph-tabs")
+                    .theme(self.theme)
+                    .selected(tab as usize)
+                    .on_change(move |index, _, cx| {
+                        let _ = weak.update(cx, |this, cx| {
+                            let tab = match index {
+                                1 => GraphTab::Comparison,
+                                2 => GraphTab::Files,
+                                _ => GraphTab::History,
+                            };
+                            if tab == GraphTab::Files && this.tab != tab && !this.loading {
+                                cx.emit(GitGraphEvent::RefreshFiles);
+                            }
+                            this.tab = tab;
+                            this.scroll = ScrollHandle::new();
+                            cx.notify();
+                        });
+                    }),
+                )
+            })
             .when(history, |row| {
                 row.child(
                     SearchInput::new("搜索提交、Hash、作者")
@@ -1739,5 +1782,43 @@ mod tests {
             assert!(g.details.is_none());
             assert!(g.data.commits.is_empty());
         });
+    }
+
+    #[gpui::test]
+    fn file_filter_banner_hides_branch_tabs_and_emits_clear_event(cx: &mut gpui::TestAppContext) {
+        let (graph, window) = cx.add_window_view(|_, cx| {
+            let mut graph = GitGraph::new(cx);
+            graph.set_data(
+                GitGraphData {
+                    current_branch: "main".into(),
+                    branches: vec!["main".into()],
+                    file_filter: Some("src/image_cache.rs".into()),
+                    commits: vec![GitCommit {
+                        id: "12345678".into(),
+                        summary: "update image cache".into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+                cx,
+            );
+            graph
+        });
+        window.simulate_resize(gpui::size(px(400.), px(600.)));
+        let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let received = events.clone();
+        let _observer = window.new(|cx: &mut Context<()>| {
+            cx.subscribe(&graph, move |_, _, event: &GitGraphEvent, _| {
+                received.borrow_mut().push(event.clone())
+            })
+            .detach();
+        });
+        window.run_until_parked();
+        assert!(window.debug_bounds("git-file-filter-banner").is_some());
+        assert!(window.debug_bounds("git-tab-comparison").is_none());
+        let clear = window.debug_bounds("git-clear-file-filter").unwrap();
+        window.simulate_click(clear.center(), Default::default());
+        window.run_until_parked();
+        assert_eq!(*events.borrow(), vec![GitGraphEvent::ClearFileFilter]);
     }
 }

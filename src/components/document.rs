@@ -1184,7 +1184,7 @@ impl DocumentEditor {
     }
     fn source_event(&mut self, id: u64, event: &CodeCardEvent, cx: &mut Context<Self>) {
         match event {
-            CodeCardEvent::QuoteRequested => {}
+            CodeCardEvent::QuoteRequested | CodeCardEvent::HistoryRequested => {}
             CodeCardEvent::LinkActivated(url) => {
                 if self.preview && self.preview_links {
                     cx.emit(DocumentEvent::LinkActivated(url.clone()));

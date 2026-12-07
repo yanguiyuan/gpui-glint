@@ -146,6 +146,8 @@ pub(super) struct ProjectFiles {
     pub(super) mode: ExplorerMode,
     compare_branch: String,
     history_limit: usize,
+    history_file: Option<String>,
+    history_file_paths: std::collections::HashMap<String, String>,
     graph_task: Option<Task<()>>,
     changes_task: Option<Task<()>>,
     changes_by_root: std::collections::HashMap<PathBuf, ProjectChanges>,
@@ -226,7 +228,7 @@ impl ProjectFiles {
 
     pub fn new(cx: &mut Context<Self>) -> Self {
         let tree = cx.new(|cx| {
-            let mut view = FilePreview::new(cx);
+            let mut view = FilePreview::new(cx).history_action(true);
             view.set_standalone(true, cx);
             view.set_expanded(true, cx);
             view.set_content_only(true, cx);
@@ -236,6 +238,9 @@ impl ProjectFiles {
             FilePreviewEvent::OpenRequested(path) => this.open(path.clone(), cx),
             FilePreviewEvent::DirectoryRequested { path, request } => {
                 this.expand(path.clone(), *request, cx)
+            }
+            FilePreviewEvent::HistoryRequested { path } => {
+                this.show_file_history(path.clone(), cx);
             }
             _ => {}
         })
@@ -250,6 +255,8 @@ impl ProjectFiles {
             mode: ExplorerMode::Tree,
             compare_branch: "master".into(),
             history_limit: git_project::DEFAULT_HISTORY_LIMIT,
+            history_file: None,
+            history_file_paths: Default::default(),
             graph_task: None,
             changes_task: None,
             changes_by_root: Default::default(),
@@ -326,6 +333,8 @@ impl ProjectFiles {
         self.definition_error = None;
         self.compare_branch = "master".into();
         self.history_limit = git_project::DEFAULT_HISTORY_LIMIT;
+        self.history_file = None;
+        self.history_file_paths.clear();
         for document in &self.documents {
             if let DocumentView::File(view) = &document.view {
                 view.update(cx, |view, cx| view.set_active(false, cx));
@@ -350,8 +359,7 @@ impl ProjectFiles {
         }
     }
 
-    pub(super) fn show_git_graph(&mut self, cx: &mut Context<Self>) {
-        self.mode = ExplorerMode::Graph;
+    fn ensure_git_graph(&mut self, cx: &mut Context<Self>) {
         if self.graph.is_none() {
             let graph = cx.new(|cx| {
                 let mut graph = GitGraph::new(cx)
@@ -365,7 +373,14 @@ impl ProjectFiles {
                     this.compare_branch = branch.clone();
                     this.refresh_graph(cx);
                 }
-                GitGraphEvent::SelectCommit(id) => this.load_commit(id.clone(), cx),
+                GitGraphEvent::SelectCommit(id) => {
+                    this.load_commit(id.clone(), cx);
+                    if this.history_file.is_some()
+                        && let Some(path) = this.history_file_paths.get(id).cloned()
+                    {
+                        this.open_diff(CommitDiff::new(id.clone(), path), cx);
+                    }
+                }
                 GitGraphEvent::OpenFile { commit, path } => {
                     this.open_diff(CommitDiff::new(commit.clone(), path.clone()), cx)
                 }
@@ -378,6 +393,12 @@ impl ProjectFiles {
                     this.history_limit += git_project::DEFAULT_HISTORY_LIMIT;
                     this.load_graph(false, cx);
                 }
+                GitGraphEvent::ClearFileFilter => {
+                    this.history_file = None;
+                    this.history_file_paths.clear();
+                    this.history_limit = git_project::DEFAULT_HISTORY_LIMIT;
+                    this.refresh_graph(cx);
+                }
                 GitGraphEvent::CloseRequested => {
                     this.mode = ExplorerMode::Tree;
                     cx.notify();
@@ -386,6 +407,22 @@ impl ProjectFiles {
             .detach();
             self.graph = Some(graph);
         }
+    }
+
+    pub(super) fn show_git_graph(&mut self, cx: &mut Context<Self>) {
+        self.mode = ExplorerMode::Graph;
+        self.ensure_git_graph(cx);
+        self.refresh_graph(cx);
+        cx.notify();
+    }
+
+    pub(super) fn show_file_history(&mut self, path: String, cx: &mut Context<Self>) {
+        self.explorer_visible = true;
+        self.mode = ExplorerMode::Graph;
+        self.history_file = Some(path);
+        self.history_file_paths.clear();
+        self.history_limit = git_project::DEFAULT_HISTORY_LIMIT;
+        self.ensure_git_graph(cx);
         self.refresh_graph(cx);
         cx.notify();
     }
@@ -402,11 +439,17 @@ impl ProjectFiles {
         self.graph_task = None;
         let branch = self.compare_branch.clone();
         let limit = self.history_limit;
+        let file_filter = self.history_file.clone();
         if show_loading {
             graph.update(cx, |graph, cx| graph.set_loading(cx));
         }
         let job = match provider::Job::start(async move {
-            git_project::graph_window(&root, branch, limit).await
+            match file_filter {
+                Some(path) => git_project::file_history_window(&root, &path, limit).await,
+                None => git_project::graph_window(&root, branch, limit)
+                    .await
+                    .map(|data| (data, std::collections::HashMap::new())),
+            }
         }) {
             Ok(job) => job,
             Err(error) => {
@@ -415,12 +458,19 @@ impl ProjectFiles {
             }
         };
         let graph = graph.downgrade();
-        self.graph_task = Some(cx.spawn(async move |_, cx| {
+        self.graph_task = Some(cx.spawn(async move |weak, cx| {
             let result = job.result().await;
-            let _ = graph.update(cx, |graph, cx| match result {
-                Ok(data) => graph.set_data(data, cx),
-                Err(error) => graph.set_error(error, cx),
-            });
+            match result {
+                Ok((data, paths)) => {
+                    let _ = weak.update(cx, |this, _| {
+                        this.history_file_paths = paths;
+                    });
+                    let _ = graph.update(cx, |graph, cx| graph.set_data(data, cx));
+                }
+                Err(error) => {
+                    let _ = graph.update(cx, |graph, cx| graph.set_error(error, cx));
+                }
+            }
         }));
     }
 
@@ -1576,6 +1626,7 @@ impl ProjectFiles {
         let view = cx.new(|cx| {
             FilePreview::new(cx)
                 .editable(true)
+                .history_action(true)
                 .quote_label("交给 Agent")
         });
         cx.observe(&view, |_, _, cx| cx.notify()).detach();
@@ -1592,6 +1643,9 @@ impl ProjectFiles {
                             selection: selection.clone(),
                         });
                     }
+                }
+                FilePreviewEvent::HistoryRequested { path } => {
+                    this.show_file_history(path.clone(), cx);
                 }
                 FilePreviewEvent::SaveRequested { path, content } => {
                     let save_path = std::path::PathBuf::from(path);
@@ -3670,6 +3724,63 @@ mod tests {
         files.read_with(window, |files, _| {
             assert_eq!(files.search.hit_count, 499);
             assert_eq!(files.search.rows.len(), 539);
+        });
+    }
+
+    #[gpui::test]
+    fn show_file_history_filters_git_graph_and_opens_diff_on_commit_select(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let repo = workspace_diff::tests::many_files(1);
+        let root = repo.path().canonicalize().unwrap();
+        let target_path = root.join("vendor/0000.rs").to_string_lossy().into_owned();
+        let (files, window) = cx.add_window_view(|_, cx| ProjectFiles::new(cx));
+        window.simulate_resize(size(px(1100.), px(720.)));
+        files.update(window, |files, cx| {
+            files.set_root(root.clone(), cx);
+            files.explorer_visible = false;
+            files.show_file_history(target_path.clone(), cx);
+        });
+        for _ in 0..80 {
+            window.run_until_parked();
+            let loaded = files.read_with(window, |files, _| !files.history_file_paths.is_empty());
+            if loaded {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+
+        let commit_id = files.read_with(window, |files, _| {
+            assert!(files.explorer_visible);
+            assert!(matches!(files.mode, ExplorerMode::Graph));
+            assert_eq!(files.history_file.as_deref(), Some(target_path.as_str()));
+            files
+                .history_file_paths
+                .keys()
+                .next()
+                .cloned()
+                .expect("at least one commit for file")
+        });
+        assert!(window.debug_bounds("git-file-filter-banner").is_some());
+
+        let commit_selector: &'static str =
+            Box::leak(format!("git-commit:{commit_id}").into_boxed_str());
+        let row = window
+            .debug_bounds(commit_selector)
+            .expect("commit row bounds");
+        window.simulate_click(row.center(), Default::default());
+        window.run_until_parked();
+
+        files.read_with(window, |files, _| {
+            let active = files.active.expect("active diff document");
+            match &files.documents[active].view {
+                DocumentView::Diff(diff) => {
+                    assert_eq!(diff.commit, commit_id);
+                    assert_eq!(diff.path, "vendor/0000.rs");
+                }
+                _ => panic!("expected CommitDiff document to open"),
+            }
         });
     }
 }

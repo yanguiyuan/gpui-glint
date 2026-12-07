@@ -566,7 +566,7 @@ impl State {
                     this.open_file_preview(target, cx);
                 }
             }
-            FilePreviewEvent::SaveRequested { .. } => {}
+            FilePreviewEvent::SaveRequested { .. } | FilePreviewEvent::HistoryRequested { .. } => {}
         })
         .detach();
         Self {

@@ -290,6 +290,9 @@ pub enum FilePreviewEvent {
         path: String,
         selection: CodeSelection,
     },
+    HistoryRequested {
+        path: String,
+    },
     SaveRequested {
         path: String,
         content: String,
@@ -341,6 +344,7 @@ pub struct FilePreview {
     standalone: bool,
     content_only: bool,
     editable: bool,
+    history_action: bool,
     saved_content: String,
     navigation: Option<(String, Vec<FilePreviewEntry>)>,
     navigation_scroll: gpui::UniformListScrollHandle,
@@ -404,6 +408,7 @@ impl FilePreview {
             standalone: false,
             content_only: false,
             editable: false,
+            history_action: false,
             saved_content: String::new(),
             navigation: None,
             navigation_scroll: Default::default(),
@@ -447,6 +452,12 @@ impl FilePreview {
 
     pub fn editable(mut self, editable: bool) -> Self {
         self.editable = editable;
+        self
+    }
+
+    /// Offer a "查看文件改动历史" action in file content and tree context menus.
+    pub fn history_action(mut self, enabled: bool) -> Self {
+        self.history_action = enabled;
         self
     }
 
@@ -892,6 +903,7 @@ impl FilePreview {
         let language = self.source_language.clone();
         let text = self.saved_content.clone();
         let editable = self.editable;
+        let history_action = self.history_action;
         let editor = cx.new(|cx| {
             let editor = CodeCard::new(cx, language, text)
                 .read_only(!editable)
@@ -899,6 +911,7 @@ impl FilePreview {
                 .track_selected_line(true)
                 .json_folding(true)
                 .format_action(editable)
+                .history_action(history_action)
                 .show_header(false)
                 .viewport()
                 .theme(self.theme);
@@ -911,6 +924,11 @@ impl FilePreview {
             .push(
                 cx.subscribe(&editor, |this, _, event: &CodeCardEvent, cx| match event {
                     CodeCardEvent::QuoteRequested => this.quote(cx),
+                    CodeCardEvent::HistoryRequested if !this.path.is_empty() => {
+                        cx.emit(FilePreviewEvent::HistoryRequested {
+                            path: this.path.clone(),
+                        });
+                    }
                     CodeCardEvent::Changed(_) if this.editable => cx.notify(),
                     _ => {}
                 }),
@@ -1704,6 +1722,24 @@ impl FilePreview {
                     move |this, _, cx| {
                         this.tree_menu = None;
                         cx.emit(FilePreviewEvent::OpenRequested(open_path.clone()));
+                        cx.notify();
+                    },
+                )
+                .into(),
+            );
+        }
+        if !state.directory && self.history_action {
+            let history_path = path.clone();
+            items.push(
+                PopupMenuAction::in_context(
+                    "tree-menu-file-history",
+                    "查看文件改动历史",
+                    cx,
+                    move |this, _, cx| {
+                        this.tree_menu = None;
+                        cx.emit(FilePreviewEvent::HistoryRequested {
+                            path: history_path.clone(),
+                        });
                         cx.notify();
                     },
                 )
@@ -3683,6 +3719,96 @@ mod tests {
             window
                 .debug_bounds("preview-git-status:/repo/clean.rs")
                 .is_none()
+        );
+    }
+
+    #[gpui::test]
+    fn tree_and_file_context_menus_emit_file_history_when_enabled(cx: &mut gpui::TestAppContext) {
+        let (view, window) = cx.add_window_view(|_, cx| FilePreview::new(cx).history_action(true));
+        window.simulate_resize(gpui::size(px(900.), px(600.)));
+        let requested = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let sink = requested.clone();
+        let _observer = window.new(|cx: &mut Context<()>| {
+            cx.subscribe(&view, move |_, _, event: &FilePreviewEvent, _| {
+                if let FilePreviewEvent::HistoryRequested { path } = event {
+                    sink.borrow_mut().push(path.clone());
+                }
+            })
+            .detach();
+        });
+
+        view.update(window, |preview, cx| {
+            let entries = vec![
+                FilePreviewEntry {
+                    name: "src".into(),
+                    path: "/repo/src".into(),
+                    directory: true,
+                    previewable: false,
+                },
+                FilePreviewEntry {
+                    name: "main.rs".into(),
+                    path: "/repo/main.rs".into(),
+                    directory: false,
+                    previewable: true,
+                },
+            ];
+            preview.set_expanded(true, cx);
+            preview.set_navigation("/repo".into(), entries.clone(), false, cx);
+            preview.set_directory("/repo".into(), None, entries, cx);
+        });
+        window.run_until_parked();
+
+        // Directory context menu should not offer file history.
+        let dir_bounds = window.debug_bounds("preview-entry:/repo/src").unwrap();
+        window.simulate_mouse_down(
+            dir_bounds.center(),
+            gpui::MouseButton::Right,
+            Default::default(),
+        );
+        window.run_until_parked();
+        assert!(window.debug_bounds("tree-menu-file-history").is_none());
+        window.simulate_keystrokes("escape");
+        window.run_until_parked();
+
+        // File entry in tree should offer file history and emit HistoryRequested.
+        let file_bounds = window.debug_bounds("preview-entry:/repo/main.rs").unwrap();
+        window.simulate_mouse_down(
+            file_bounds.center(),
+            gpui::MouseButton::Right,
+            Default::default(),
+        );
+        window.run_until_parked();
+        let history_item = window.debug_bounds("tree-menu-file-history").unwrap();
+        window.simulate_click(history_item.center(), Default::default());
+        window.run_until_parked();
+        assert_eq!(*requested.borrow(), vec!["/repo/main.rs".to_owned()]);
+
+        // File content context menu should also offer file history and emit HistoryRequested.
+        view.update(window, |preview, cx| {
+            preview.navigation = None;
+            preview.set_standalone(true, cx);
+            preview.set_content_only(true, cx);
+            preview.set_file(
+                "/repo/src/lib.rs".into(),
+                Some("/repo/src".into()),
+                "rust".into(),
+                "fn main() {}\n".into(),
+                cx,
+            );
+        });
+        window.run_until_parked();
+        window.simulate_mouse_down(
+            gpui::point(px(120.), px(60.)),
+            gpui::MouseButton::Right,
+            Default::default(),
+        );
+        window.run_until_parked();
+        let editor_history = window.debug_bounds("code-card-history").unwrap();
+        window.simulate_click(editor_history.center(), Default::default());
+        window.run_until_parked();
+        assert_eq!(
+            *requested.borrow(),
+            vec!["/repo/main.rs".to_owned(), "/repo/src/lib.rs".to_owned()]
         );
     }
 }

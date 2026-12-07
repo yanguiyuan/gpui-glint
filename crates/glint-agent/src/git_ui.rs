@@ -150,6 +150,7 @@ impl State {
                     this.git_ui.history_limit += git_project::DEFAULT_HISTORY_LIMIT;
                     this.load_git_graph(false, cx);
                 }
+                GitGraphEvent::ClearFileFilter => {}
                 GitGraphEvent::CloseRequested => this.git_ui.open = false,
             }
             cx.notify();

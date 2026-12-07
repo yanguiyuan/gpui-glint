@@ -107,6 +107,7 @@ pub struct CodeSelection {
 #[derive(Clone, Debug)]
 pub enum CodeCardEvent {
     QuoteRequested,
+    HistoryRequested,
     LinkActivated(SharedString),
     Changed(SharedString),
     LanguageChanged(SharedString),
@@ -251,6 +252,7 @@ pub struct CodeCard {
     language_menu_open: bool,
     read_only: bool,
     format_action: bool,
+    history_action: bool,
     line_annotations: Option<(SharedString, Rc<Vec<SharedString>>)>,
     selection_history: Vec<Range<usize>>,
     preview_links: bool,
@@ -658,6 +660,7 @@ impl CodeCard {
             language_menu_open: false,
             read_only: false,
             format_action: false,
+            history_action: false,
             line_annotations: None,
             selection_history: Vec::new(),
             preview_links: false,
@@ -896,7 +899,7 @@ impl CodeCard {
     ) {
         // Embedded hosts may provide a domain-specific context menu (e.g.
         // JSONPath picking). Intercept right-click only when opted in.
-        if !self.quote_context {
+        if !self.quote_context && !self.history_action {
             return;
         }
         self.activate_window(window, cx);
@@ -962,6 +965,22 @@ impl CodeCard {
             .command_key('a')
             .into(),
         ]);
+        if self.history_action {
+            items.extend([
+                PopupMenuEntry::Separator,
+                PopupMenuAction::in_context(
+                    "code-card-history",
+                    "查看文件改动历史",
+                    cx,
+                    |this, _, cx| {
+                        this.context_menu = None;
+                        cx.emit(CodeCardEvent::HistoryRequested);
+                        cx.notify();
+                    },
+                )
+                .into(),
+            ]);
+        }
         items
     }
 
@@ -1171,6 +1190,12 @@ impl CodeCard {
     /// Offer a "格式化" context-menu action when the language has a formatter.
     pub fn format_action(mut self, enabled: bool) -> Self {
         self.format_action = enabled;
+        self
+    }
+
+    /// Offer a "查看文件改动历史" context-menu action.
+    pub fn history_action(mut self, enabled: bool) -> Self {
+        self.history_action = enabled;
         self
     }
 
