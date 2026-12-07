@@ -1,21 +1,51 @@
 //! Filesystem path labels. Formatting must never replace stored paths or I/O targets.
+use std::borrow::Cow;
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
+
+/// Normalizes a Windows verbatim path (`\\?\...`, `\\?\UNC\...`) or its
+/// CommonMark-unescaped single-backslash form (`\?\...`, `\?\UNC\...`) into a
+/// standard drive/UNC path so `Path::is_absolute()` and `file://` parsing work.
+pub fn normalize_windows_verbatim_path(path: &str) -> Cow<'_, str> {
+    if let Some(share) = path
+        .strip_prefix(r"\\?\UNC\")
+        .or_else(|| path.strip_prefix(r"\?\UNC\"))
+    {
+        return Cow::Owned(format!(r"\\{share}"));
+    }
+    if let Some(drive) = path
+        .strip_prefix(r"\\?\")
+        .or_else(|| path.strip_prefix(r"\?\"))
+    {
+        let bytes = drive.as_bytes();
+        if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1..3] == *b":\\" {
+            return Cow::Borrowed(drive);
+        }
+    }
+    Cow::Borrowed(path)
+}
+
+/// Extracts a local filesystem path from a `file://` URI, handling Windows
+/// drive letters (`file:///D:/...`, `file://D:\...`) and verbatim prefixes
+/// (`\\?\`, `\?\`). Returns `None` if `value` does not start with `file://`.
+pub fn strip_file_uri(value: &str) -> Option<Cow<'_, str>> {
+    let rest = value.strip_prefix("file://")?;
+    let trimmed = rest.trim_start_matches('/');
+    let normalized = normalize_windows_verbatim_path(trimmed);
+    let bytes = normalized.as_bytes();
+    if (bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':')
+        || normalized.starts_with(r"\\")
+    {
+        return Some(normalized);
+    }
+    Some(Cow::Borrowed(rest))
+}
 
 /// Show familiar Windows drive/UNC syntax without changing device paths,
 /// relative paths, POSIX paths, or SSH URIs. No filesystem access is performed.
 pub fn display_path(path: impl AsRef<Path>) -> String {
     let path = path.as_ref().to_string_lossy();
-    if let Some(share) = path.strip_prefix(r"\\?\UNC\") {
-        return format!(r"\\{share}");
-    }
-    if let Some(drive) = path.strip_prefix(r"\\?\") {
-        let bytes = drive.as_bytes();
-        if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1..3] == *b":\\" {
-            return drive.to_owned();
-        }
-    }
-    path.into_owned()
+    normalize_windows_verbatim_path(&path).into_owned()
 }
 
 fn same_path_component(a: &OsStr, b: &OsStr) -> bool {
@@ -84,6 +114,34 @@ mod tests {
         ] {
             assert_eq!(display_path(path), expected);
         }
+    }
+
+    #[test]
+    fn strip_file_uri_and_verbatim_handle_commonmark_unescaped_windows_paths() {
+        assert_eq!(
+            normalize_windows_verbatim_path(r"\?\D:\Workspace\IM\main.go"),
+            r"D:\Workspace\IM\main.go"
+        );
+        assert_eq!(
+            normalize_windows_verbatim_path(r"\?\UNC\server\share\main.go"),
+            r"\\server\share\main.go"
+        );
+        assert_eq!(
+            strip_file_uri(r"file://\?\D:\Workspace\IM\main.go").as_deref(),
+            Some(r"D:\Workspace\IM\main.go")
+        );
+        assert_eq!(
+            strip_file_uri(r"file:///\\?\D:\Workspace\IM\main.go").as_deref(),
+            Some(r"D:\Workspace\IM\main.go")
+        );
+        assert_eq!(
+            strip_file_uri("file:///D:/Workspace/IM/main.go").as_deref(),
+            Some("D:/Workspace/IM/main.go")
+        );
+        assert_eq!(
+            strip_file_uri("file:///tmp/main.rs").as_deref(),
+            Some("/tmp/main.rs")
+        );
     }
 
     #[test]

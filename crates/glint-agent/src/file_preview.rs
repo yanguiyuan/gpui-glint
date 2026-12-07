@@ -130,11 +130,10 @@ fn target_with_fallbacks(
             return None;
         }
         value = reqwest::Url::parse(&value)
-            .ok()?
-            .to_file_path()
-            .ok()?
-            .to_string_lossy()
-            .into_owned();
+            .ok()
+            .and_then(|url| url.to_file_path().ok())
+            .map(|path| path.to_string_lossy().into_owned())
+            .or_else(|| gpui_glint::paths::strip_file_uri(&value).map(|p| p.into_owned()))?;
     } else if value.starts_with("ssh://") {
         let active = ssh_project::Remote::from_path(root.as_deref()?).ok()?;
         let cited = ssh_project::Remote::parse(&value, "~").ok()?;
@@ -159,7 +158,8 @@ fn target_with_fallbacks(
     let path = if let Some(suffix) = value.strip_prefix("~/") {
         PathBuf::from(std::env::var_os("HOME")?).join(suffix)
     } else {
-        let path = PathBuf::from(&value);
+        let normalized = gpui_glint::paths::normalize_windows_verbatim_path(&value);
+        let path = PathBuf::from(normalized.as_ref());
         if path.is_absolute() {
             path
         } else {
@@ -1681,5 +1681,19 @@ mod tests {
             );
             assert_eq!(target.line, Some(12));
         });
+    }
+
+    #[test]
+    fn target_handles_commonmark_unescaped_windows_verbatim_paths() {
+        let root = Some(PathBuf::from(r"D:\Workspace\IM"));
+        for input in [
+            r"\?\D:\Workspace\IM\kim\chat_member_v7.go#L123",
+            r"file://\?\D:\Workspace\IM\kim\chat_member_v7.go#L123",
+            r"file:///\\?\D:\Workspace\IM\kim\chat_member_v7.go#L123",
+        ] {
+            let resolved = target(input, &root).unwrap();
+            assert_eq!(resolved.path, r"D:\Workspace\IM\kim\chat_member_v7.go");
+            assert_eq!(resolved.line, Some(123));
+        }
     }
 }

@@ -3112,17 +3112,9 @@ fn link_tooltip_label(
         Some((path, anchor)) => (path, Some(anchor)),
         None => (url, None),
     };
-    let path = match path.strip_prefix("file://") {
-        Some(rest) => {
-            let trimmed = rest.trim_start_matches('/');
-            let bytes = trimmed.as_bytes();
-            if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
-                trimmed
-            } else {
-                rest
-            }
-        }
-        None => path,
+    let path = match crate::paths::strip_file_uri(path) {
+        Some(stripped) => stripped,
+        None => crate::paths::normalize_windows_verbatim_path(path),
     };
     let format_target = |target: &std::path::Path| {
         let display = crate::paths::display_path(target);
@@ -3131,12 +3123,12 @@ fn link_tooltip_label(
             None => display,
         }
     };
-    if std::path::Path::new(path).is_absolute() {
-        return format_target(std::path::Path::new(path));
+    if std::path::Path::new(path.as_ref()).is_absolute() {
+        return format_target(std::path::Path::new(path.as_ref()));
     }
     match root {
         Some(root) => format_target(&crate::paths::resolve_relative_link(
-            std::path::Path::new(path),
+            std::path::Path::new(path.as_ref()),
             root,
             fallback_roots,
         )),
@@ -7121,6 +7113,18 @@ mod tests {
         assert_eq!(
             link_tooltip_label(r"\\?\D:\Workspace\IM\main.go#L10", None, &[]),
             r"D:\Workspace\IM\main.go（第 10 行）"
+        );
+        assert_eq!(
+            link_tooltip_label(r"\?\D:\Workspace\IM\main.go#L123", Some(root), &[]),
+            r"D:\Workspace\IM\main.go（第 123 行）"
+        );
+        assert_eq!(
+            link_tooltip_label(r"file://\?\D:\Workspace\IM\main.go#L123", Some(root), &[]),
+            r"D:\Workspace\IM\main.go（第 123 行）"
+        );
+        assert_eq!(
+            link_tooltip_label(r"file:///\\?\D:\Workspace\IM\main.go#L123", Some(root), &[]),
+            r"D:\Workspace\IM\main.go（第 123 行）"
         );
     }
 
