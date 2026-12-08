@@ -1802,6 +1802,7 @@ impl AgentWorkspace {
                                 .debug_selector(|| "command-card".into())
                                 .w_full()
                                 .min_w_0()
+                                .flex_shrink_0()
                                 .flex()
                                 .flex_col()
                                 .rounded(px(8.))
@@ -1815,6 +1816,7 @@ impl AgentWorkspace {
                                         .debug_selector(|| "command-card-header".into())
                                         .w_full()
                                         .min_w_0()
+                                        .flex_shrink_0()
                                         .flex()
                                         .items_start()
                                         .justify_between()
@@ -1826,12 +1828,20 @@ impl AgentWorkspace {
                                         .bg(rgb(header_bg))
                                         .child(
                                             div()
+                                                .id("command-card-cmd-scroll")
                                                 .flex_1()
                                                 .min_w_0()
+                                                .max_h(px(140.))
+                                                .overflow_y_scroll()
                                                 .font_family("monospace")
                                                 .text_size(px(12.))
                                                 .line_height(px(19.))
-                                                .child(styled_cmd),
+                                                .child(
+                                                    div()
+                                                        .w_full()
+                                                        .min_w_0()
+                                                        .child(styled_cmd),
+                                                ),
                                         )
                                         .child(
                                             div()

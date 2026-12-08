@@ -326,7 +326,13 @@ impl Render for CollapsePanel {
             && (self.expanded || animating)
             && let Some(content) = &self.content
         {
-            let body = div().py(px(2.)).flex_shrink_0();
+            let body = div()
+                .w_full()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .py(px(2.))
+                .flex_shrink_0();
             // The hairline doubles as the indent guide: drop both together so a
             // lined body stays aligned with the trigger icon above it.
             let body = if self.guard_line {
@@ -357,6 +363,8 @@ impl Render for CollapsePanel {
                 root = root.child(
                     div()
                         .w_full()
+                        .min_w_0()
+                        .flex_shrink_0()
                         .overflow_hidden()
                         .child(inner)
                         .with_animation(
