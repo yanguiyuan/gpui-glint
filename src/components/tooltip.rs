@@ -42,6 +42,7 @@ struct TooltipLabel(SharedString, ThemePreset);
 
 impl Render for TooltipLabel {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        use gpui::AnimationExt as _;
         let theme = self.1;
         div()
             .px_2()
@@ -63,5 +64,11 @@ impl Render for TooltipLabel {
             .max_w(px(320.))
             .shadow_md()
             .child(self.0.clone())
+            .with_animation(
+                "glass-tooltip-enter",
+                gpui::Animation::new(std::time::Duration::from_millis(110))
+                    .with_easing(gpui::ease_out_quint()),
+                |view, t| view.opacity(0.6 + 0.4 * t).mt(px(2. * (1. - t))),
+            )
     }
 }

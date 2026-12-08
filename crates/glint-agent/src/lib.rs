@@ -21,6 +21,7 @@ mod command_runner;
 mod commit_message;
 mod db_tool_ui;
 mod schedule_memory_tool_ui;
+mod skill_tool_ui;
 mod executable;
 mod external_agent;
 mod external_agent_ui;

@@ -892,6 +892,7 @@ impl AgentWorkspace {
                     workspace,
                     theme: self.theme,
                     expanded: false,
+                    expand_generation: 0,
                 }),
             )
         });
@@ -3569,6 +3570,7 @@ pub(super) struct ConflictView {
     theme: ThemePreset,
     language: &'static str,
     expanded: bool,
+    expand_generation: u64,
     standalone: bool,
     /// Conflict hunks in the pristine file, shown in the collapsed badge.
     count: usize,
@@ -3734,6 +3736,7 @@ impl ConflictView {
             theme,
             language,
             expanded: false,
+            expand_generation: 0,
             standalone: false,
             count,
             editor,
@@ -4182,6 +4185,9 @@ impl Render for ConflictView {
                     })
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.expanded = !this.expanded;
+                        if this.expanded {
+                            this.expand_generation = this.expand_generation.wrapping_add(1);
+                        }
                         cx.notify();
                     })),
             );
@@ -4553,7 +4559,23 @@ impl Render for ConflictView {
                     )
                     .child(floating_bar);
             }
-            row = row.child(content);
+            use gpui::AnimationExt as _;
+            let anim_id = SharedString::from(format!(
+                "conflict-diff-expand-{}-{}",
+                self.file.label, self.expand_generation
+            ));
+            row = row.child(
+                div()
+                    .w_full()
+                    .overflow_hidden()
+                    .child(content)
+                    .with_animation(
+                        anim_id,
+                        gpui::Animation::new(std::time::Duration::from_millis(160))
+                            .with_easing(gpui::ease_out_quint()),
+                        |el, t| el.opacity(t).mt(px(-6. * (1. - t))),
+                    ),
+            );
         }
         row
     }
@@ -4579,6 +4601,7 @@ pub(super) struct FileDiff {
     file: Change,
     theme: ThemePreset,
     expanded: bool,
+    expand_generation: u64,
     side_by_side: bool,
     diff_style: gpui_glint::components::DiffStyle,
     card: Option<Entity<DiffCard>>,
@@ -4605,6 +4628,7 @@ impl FileDiff {
             file,
             theme,
             expanded: false,
+            expand_generation: 0,
             side_by_side: false,
             diff_style: gpui_glint::components::DiffStyle::default(),
             card: None,
@@ -4968,7 +4992,9 @@ impl Render for FileDiff {
                             return;
                         }
                         this.expanded = !this.expanded;
-                        if !this.expanded {
+                        if this.expanded {
+                            this.expand_generation = this.expand_generation.wrapping_add(1);
+                        } else {
                             this.card = None;
                             this.loaded = None;
                             this.prepared = None;
@@ -4980,6 +5006,31 @@ impl Render for FileDiff {
                     })),
             );
         if expanded {
+            use gpui::AnimationExt as _;
+            let detail = self.detail;
+            let anim_id = if detail {
+                SharedString::from(format!("file-diff-detail-{}", self.file.id))
+            } else {
+                SharedString::from(format!(
+                    "file-diff-expand-{}-{}",
+                    self.file.id, self.expand_generation
+                ))
+            };
+            let animate_body = |body: gpui::Div| {
+                let anim = gpui::Animation::new(std::time::Duration::from_millis(if detail {
+                    110
+                } else {
+                    160
+                }))
+                .with_easing(gpui::ease_out_quint());
+                body.overflow_hidden().with_animation(anim_id, anim, move |el, t| {
+                    if detail {
+                        el.opacity(0.6 + 0.4 * t)
+                    } else {
+                        el.opacity(t).mt(px(-6. * (1. - t)))
+                    }
+                })
+            };
             if self.load_task.is_some() {
                 let pane = |id: &'static str| {
                     div()
@@ -5003,7 +5054,7 @@ impl Render for FileDiff {
                                 .theme(self.theme),
                         )
                 };
-                return row.child(
+                return row.child(animate_body(
                     div()
                         .px_2()
                         .pb_2()
@@ -5029,10 +5080,10 @@ impl Render for FileDiff {
                                         .child(pane("diff-loading-after"))
                                 }),
                         ),
-                );
+                ));
             }
             if let Some(error) = &self.load_error {
-                return row.child(
+                return row.child(animate_body(
                     div()
                         .w_full()
                         .min_h(px(180.))
@@ -5064,10 +5115,10 @@ impl Render for FileDiff {
                                 },
                             )),
                         ),
-                );
+                ));
             }
             let card = card.expect("diff card is ready when expanded without load errors");
-            row = row.child(
+            row = row.child(animate_body(
                 div()
                     .px_2()
                     .pb_2()
@@ -5075,7 +5126,7 @@ impl Render for FileDiff {
                         body.flex_1().min_h_0().flex().flex_col()
                     })
                     .child(card),
-            );
+            ));
         }
         row
     }
@@ -5095,6 +5146,7 @@ struct Summary {
     workspace: gpui::WeakEntity<AgentWorkspace>,
     theme: ThemePreset,
     expanded: bool,
+    expand_generation: u64,
 }
 impl Render for Summary {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -5166,14 +5218,19 @@ impl Render for Summary {
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.expanded = !this.expanded;
+                        if this.expanded {
+                            this.expand_generation = this.expand_generation.wrapping_add(1);
+                        }
                         cx.notify();
                     })),
             );
         if self.expanded {
+            use gpui::AnimationExt as _;
+            let mut list = div().overflow_hidden().flex().flex_col();
             for file in self.files.iter() {
                 let weak = self.workspace.clone();
                 let path = file.path.clone();
-                panel = panel.child(
+                list = list.child(
                     div()
                         .id(SharedString::from(format!("edit-summary:{}", file.id)))
                         .debug_selector({
@@ -5202,6 +5259,12 @@ impl Render for Summary {
                         }),
                 );
             }
+            panel = panel.child(list.with_animation(
+                ("edit-summary-expand", self.expand_generation),
+                gpui::Animation::new(std::time::Duration::from_millis(150))
+                    .with_easing(gpui::ease_out_quint()),
+                |el, t| el.opacity(t).mt(px(-4. * (1. - t))),
+            ));
         }
         panel
     }
@@ -6975,6 +7038,7 @@ mod tests {
             workspace: gpui::WeakEntity::new_invalid(),
             theme: ThemePreset::default(),
             expanded: false,
+            expand_generation: 0,
         });
         window.run_until_parked();
         assert!(window.debug_bounds("edit-summary-header").is_some());

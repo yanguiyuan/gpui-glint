@@ -353,6 +353,115 @@ impl SegmentOption {
     }
 }
 
+const SEGMENT_ANIM_MS: u64 = 160;
+const SEGMENT_CACHE_LIMIT: usize = 256;
+
+#[derive(Clone, Copy)]
+struct SegmentTransition {
+    from_left: f32,
+    from_width: f32,
+    to_left: f32,
+    to_width: f32,
+    started_at: std::time::Instant,
+    generation: u64,
+}
+
+impl SegmentTransition {
+    fn current_rect(&self, now: std::time::Instant) -> Option<(f32, f32)> {
+        let elapsed = now.saturating_duration_since(self.started_at).as_secs_f32();
+        let duration = SEGMENT_ANIM_MS as f32 / 1000.0;
+        if elapsed >= duration {
+            return None;
+        }
+        let raw = (elapsed / duration).clamp(0.0, 1.0);
+        // Matches gpui::ease_out_quint().
+        let eased = 1.0 - (1.0 - raw).powi(5);
+        Some((
+            self.from_left + (self.to_left - self.from_left) * eased,
+            self.from_width + (self.to_width - self.from_width) * eased,
+        ))
+    }
+}
+
+#[derive(Default)]
+struct SegmentAnimState {
+    last_selected: Option<usize>,
+    rects: Vec<(f32, f32)>,
+    transition: Option<SegmentTransition>,
+    generation: u64,
+}
+
+thread_local! {
+    static SEGMENT_ANIM_CACHE: std::cell::RefCell<std::collections::HashMap<ElementId, SegmentAnimState>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+fn prepare_segment_transition(
+    id: &ElementId,
+    selected: usize,
+    option_count: usize,
+) -> Option<SegmentTransition> {
+    let now = std::time::Instant::now();
+    SEGMENT_ANIM_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache.len() > SEGMENT_CACHE_LIMIT && !cache.contains_key(id) {
+            cache.clear();
+        }
+        let state = cache.entry(id.clone()).or_default();
+        if state.rects.len() != option_count {
+            state.rects.clear();
+            state.transition = None;
+            state.last_selected = Some(selected);
+            return None;
+        }
+        if let Some(prev) = state.last_selected {
+            if prev != selected {
+                let from = state
+                    .transition
+                    .and_then(|tr| tr.current_rect(now))
+                    .or_else(|| state.rects.get(prev).copied());
+                let to = state.rects.get(selected).copied();
+                state.last_selected = Some(selected);
+                if let (Some((from_left, from_width)), Some((to_left, to_width))) = (from, to) {
+                    state.generation = state.generation.wrapping_add(1);
+                    let tr = SegmentTransition {
+                        from_left,
+                        from_width,
+                        to_left,
+                        to_width,
+                        started_at: now,
+                        generation: state.generation,
+                    };
+                    state.transition = Some(tr);
+                    return Some(tr);
+                }
+                state.transition = None;
+                return None;
+            }
+        } else {
+            state.last_selected = Some(selected);
+            return None;
+        }
+
+        if let Some(tr) = state.transition {
+            if tr.current_rect(now).is_some() {
+                return Some(tr);
+            }
+            state.transition = None;
+        }
+        None
+    })
+}
+
+fn record_segment_rects(id: &ElementId, rects: Vec<(f32, f32)>) {
+    SEGMENT_ANIM_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if let Some(state) = cache.get_mut(id) {
+            state.rects = rects;
+        }
+    });
+}
+
 /// macOS-style segmented control with a recessed track and raised selected thumb.
 pub struct SegmentedControl {
     id: ElementId,
@@ -427,44 +536,77 @@ impl SegmentedControl {
     }
 
     fn render_inner<T: Render>(self, mut cx: Option<&mut Context<T>>) -> gpui::Div {
+        use gpui::AnimationExt as _;
         let theme = self.theme;
-        let mut track = div()
-            .flex()
-            .items_center()
-            .gap(px(2.))
-            .p(px(2.))
-            .rounded(px(8.))
-            .border_1()
-            .border_color(rgb(theme.tokens().border_subtle))
-            .bg(rgb(theme.tokens().surface_muted));
+        let t = theme.tokens();
+        let option_count = self.options.len();
+        let selected_disabled = self
+            .options
+            .get(self.selected)
+            .is_some_and(|option| option.disabled);
+        let active_transition = if selected_disabled {
+            None
+        } else {
+            prepare_segment_transition(&self.id, self.selected, option_count)
+        };
+        let has_thumb = active_transition.is_some();
+
+        let track_bg = if theme.is_dark() {
+            t.panel
+        } else {
+            t.surface_muted
+        };
+        let thumb_bg = if self.tinted {
+            t.accent
+        } else if theme.is_dark() {
+            t.surface_subtle
+        } else {
+            t.surface
+        };
+
+        let mut inner = div().relative().flex().items_center().gap(px(2.));
         if self.full_width {
-            track = track.w_full();
+            inner = inner.w_full();
+        }
+
+        if let Some(tr) = active_transition {
+            let thumb_id = ElementId::NamedChild(
+                std::sync::Arc::new(self.id.clone()),
+                SharedString::from(format!("glass-segment-thumb-{}", tr.generation)),
+            );
+            let mut thumb = div()
+                .absolute()
+                .top_0()
+                .h(px(24.))
+                .rounded(px(6.))
+                .bg(rgb(thumb_bg))
+                .shadow_sm();
+            if !self.tinted && theme.is_dark() {
+                thumb = thumb.border_1().border_color(rgb(t.border));
+            }
+            inner = inner.child(thumb.with_animation(
+                thumb_id,
+                gpui::Animation::new(std::time::Duration::from_millis(SEGMENT_ANIM_MS))
+                    .with_easing(gpui::ease_out_quint()),
+                move |el, delta| {
+                    let left = tr.from_left + (tr.to_left - tr.from_left) * delta;
+                    let width = tr.from_width + (tr.to_width - tr.from_width) * delta;
+                    el.left(px(left)).w(px(width))
+                },
+            ));
         }
 
         for (index, option) in self.options.into_iter().enumerate() {
             let selected = index == self.selected;
             let disabled = option.disabled;
             let color = if disabled {
-                theme.tokens().text_muted
+                t.text_muted
             } else if selected && self.tinted {
-                0xffffff
+                t.text_on_accent
             } else if selected {
-                theme.tokens().text
+                t.text
             } else {
-                theme.tokens().text_secondary
-            };
-            let background = if disabled {
-                theme.tokens().surface_muted
-            } else if selected && self.tinted {
-                theme.tokens().accent
-            } else if selected {
-                if theme.is_dark() {
-                    0x5a5a5e
-                } else {
-                    theme.tokens().surface
-                }
-            } else {
-                theme.tokens().surface_muted
+                t.text_secondary
             };
 
             let has_tooltip = option.tooltip.is_some() && cx.is_some();
@@ -479,9 +621,16 @@ impl SegmentedControl {
                 .items_center()
                 .gap_1()
                 .rounded(px(6.))
-                .bg(rgb(background))
                 .text_size(px(12.5))
                 .text_color(rgb(color));
+            if selected && !disabled && !has_thumb {
+                button = button.bg(rgb(thumb_bg)).shadow_sm();
+                if !self.tinted && theme.is_dark() {
+                    button = button.border_1().border_color(rgb(t.border));
+                }
+            } else if !selected && !disabled {
+                button = button.hover(move |style| style.text_color(rgb(t.text)));
+            }
             if let Some(icon) = option.icon {
                 button = button.child(icon.render(15.).flex_shrink_0());
             }
@@ -513,17 +662,14 @@ impl SegmentedControl {
                         .text_size(px(10.5))
                         .font_family("monospace")
                         .text_color(rgb(if selected && self.tinted {
-                            theme.tokens().accent_tint_hover
+                            t.text_on_accent
                         } else {
-                            theme.tokens().text_muted
+                            t.text_muted
                         }))
                         .child(count),
                 );
             }
 
-            if selected && !disabled {
-                button = button.shadow_sm();
-            }
             if let Some(selector) = option.selector {
                 button = button.debug_selector(move || selector.to_string());
             }
@@ -543,10 +689,37 @@ impl SegmentedControl {
                 if self.full_width {
                     wrapped = wrapped.flex_1().min_w_0();
                 }
-                track = track.child(wrapped);
+                inner = inner.child(wrapped);
             } else {
-                track = track.child(button);
+                inner = inner.child(button);
             }
+        }
+
+        let id_for_bounds = self.id.clone();
+        let inner = inner.on_children_prepainted(move |children, _, _| {
+            let start = usize::from(has_thumb);
+            if option_count == 0 || children.len() < start + option_count {
+                return;
+            }
+            let base_x = f32::from(children[start].origin.x);
+            let rects = children[start..start + option_count]
+                .iter()
+                .map(|bounds| (f32::from(bounds.origin.x) - base_x, f32::from(bounds.size.width)))
+                .collect();
+            record_segment_rects(&id_for_bounds, rects);
+        });
+
+        let mut track = div()
+            .flex()
+            .items_center()
+            .p(px(2.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(rgb(t.border_subtle))
+            .bg(rgb(track_bg))
+            .child(inner);
+        if self.full_width {
+            track = track.w_full();
         }
         track
     }
@@ -570,6 +743,7 @@ pub fn checkbox_control_themed(
     indeterminate: bool,
     theme: ThemePreset,
 ) -> gpui::Div {
+    use gpui::AnimationExt as _;
     let active = checked || indeterminate;
     let mark = if indeterminate { "−" } else { "✓" };
     let mut control = div()
@@ -594,12 +768,23 @@ pub fn checkbox_control_themed(
         .text_size(px(11.))
         .font_weight(gpui::FontWeight::BOLD)
         .text_color(rgb(if checked {
-            0xffffff
+            theme.tokens().text_on_accent
         } else {
             theme.tokens().text_secondary
         }));
     if active {
-        control = control.child(mark);
+        control = control.child(
+            div().child(mark).with_animation(
+                if indeterminate {
+                    "glass-checkbox-indeterminate"
+                } else {
+                    "glass-checkbox-checked"
+                },
+                gpui::Animation::new(std::time::Duration::from_millis(100))
+                    .with_easing(gpui::ease_out_quint()),
+                |view, t| view.opacity(0.4 + 0.6 * t),
+            ),
+        );
     }
     control
 }
@@ -794,8 +979,14 @@ impl Switch {
     }
 
     pub fn render(self) -> gpui::Stateful<gpui::Div> {
+        use gpui::AnimationExt as _;
         let theme = self.theme;
-        let mut track = div()
+        let checked = self.checked;
+        let thumb_anim_id = SharedString::from(format!(
+            "glass-switch-thumb-{}-{}",
+            self.label, checked
+        ));
+        let track = div()
             .w(px(40.))
             .h(px(24.))
             .p(px(2.))
@@ -803,22 +994,28 @@ impl Switch {
             .items_center()
             .justify_start()
             .rounded(px(999.))
-            .bg(rgb(if self.checked {
-                0x34c759
+            .bg(rgb(if checked {
+                theme.tokens().success
             } else {
                 theme.tokens().surface_muted
-            }));
-        if self.checked {
-            track = track.child(div().flex_1());
-        }
-        track = track.child(
-            div()
-                .w(px(20.))
-                .h(px(20.))
-                .rounded(px(999.))
-                .bg(rgb(0xffffff))
-                .shadow_md(),
-        );
+            }))
+            .child(
+                div()
+                    .w(px(20.))
+                    .h(px(20.))
+                    .rounded(px(999.))
+                    .bg(rgb(0xffffff))
+                    .shadow_md()
+                    .with_animation(
+                        thumb_anim_id,
+                        gpui::Animation::new(std::time::Duration::from_millis(120))
+                            .with_easing(gpui::ease_out_quint()),
+                        move |knob, t| {
+                            let offset = if checked { 16. * t } else { 16. * (1. - t) };
+                            knob.ml(px(offset))
+                        },
+                    ),
+            );
         let mut row = div()
             .id(SharedString::from(format!("glass-switch-{}", self.label)))
             .flex()
@@ -1146,3 +1343,37 @@ impl TokenInput {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn segment_transition_interpolates_measured_bounds_and_resets_on_count_change() {
+        let id = ElementId::Name("test-segmented-anim".into());
+
+        // First render has no measured bounds yet, so no transition is started.
+        assert!(prepare_segment_transition(&id, 0, 3).is_none());
+
+        // Simulate on_children_prepainted recording unequal segment widths.
+        record_segment_rects(&id, vec![(0.0, 64.0), (66.0, 82.0), (150.0, 70.0)]);
+
+        // Staying on the same segment does not start a transition.
+        assert!(prepare_segment_transition(&id, 0, 3).is_none());
+
+        // Switching from 0 -> 2 starts a transition from segment 0 to segment 2.
+        let tr = prepare_segment_transition(&id, 2, 3).expect("transition should start");
+        assert_eq!((tr.from_left, tr.from_width), (0.0, 64.0));
+        assert_eq!((tr.to_left, tr.to_width), (150.0, 70.0));
+        assert_eq!(tr.generation, 1);
+
+        // Interrupting mid-flight to segment 1 starts from the current interpolated rect.
+        let tr2 = prepare_segment_transition(&id, 1, 3).expect("retarget should start");
+        assert_eq!((tr2.to_left, tr2.to_width), (66.0, 82.0));
+        assert_eq!(tr2.generation, 2);
+
+        // Changing option count clears stale bounds and skips animating.
+        assert!(prepare_segment_transition(&id, 0, 2).is_none());
+    }
+}
+

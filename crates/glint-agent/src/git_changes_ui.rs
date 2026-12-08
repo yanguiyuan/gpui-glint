@@ -929,7 +929,11 @@ pub(super) fn render_change_context_menu<V: 'static>(
         gpui::anchored()
             .position(position)
             .snap_to_window_with_margin(px(8.))
-            .child(menu),
+            .child(menu.with_animation(
+                gpui::SharedString::from(format!("{menu_id}-enter")),
+                Animation::new(Duration::from_millis(110)).with_easing(gpui::ease_out_quint()),
+                |view, t| view.opacity(0.65 + 0.35 * t).mt(px(3. * (1. - t))),
+            )),
     )
     .with_priority(80)
     .into_any_element()

@@ -529,7 +529,22 @@ impl ClosableTabs {
             .text_size(px(13.))
             .text_color(rgb(p.text));
         if let Some(content) = active_content {
-            panel = panel.child(content);
+            use gpui::AnimationExt as _;
+            let anim_id = ("closable-tabs-content", self.selected.unwrap_or(0));
+            panel = panel.child(
+                div()
+                    .size_full()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(content)
+                    .with_animation(
+                        anim_id,
+                        gpui::Animation::new(std::time::Duration::from_millis(110))
+                            .with_easing(gpui::ease_out_quint()),
+                        |view, t| view.opacity(0.84 + 0.16 * t),
+                    ),
+            );
         }
         card.child(panel)
     }

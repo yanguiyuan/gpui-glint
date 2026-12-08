@@ -404,12 +404,27 @@ impl Workbench {
 
 impl Render for Workbench {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().child(match self.route {
-            Route::Agent(_) => self.agent.clone().into_any_element(),
-            Route::Api(_) => self.api.clone().into_any_element(),
-            Route::Db => self.ensure_db(cx).into_any_element(),
-            Route::Markdown => self.ensure_markdown(cx).into_any_element(),
-        })
+        use gpui::AnimationExt as _;
+        let route_key = match self.route {
+            Route::Agent(_) => 0usize,
+            Route::Api(_) => 1,
+            Route::Db => 2,
+            Route::Markdown => 3,
+        };
+        div()
+            .size_full()
+            .child(match self.route {
+                Route::Agent(_) => self.agent.clone().into_any_element(),
+                Route::Api(_) => self.api.clone().into_any_element(),
+                Route::Db => self.ensure_db(cx).into_any_element(),
+                Route::Markdown => self.ensure_markdown(cx).into_any_element(),
+            })
+            .with_animation(
+                ("workbench-route-enter", route_key),
+                gpui::Animation::new(std::time::Duration::from_millis(110))
+                    .with_easing(gpui::ease_out_quint()),
+                |view, t| view.opacity(0.88 + 0.12 * t),
+            )
     }
 }
 

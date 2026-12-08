@@ -635,21 +635,42 @@ fn tool_presentation_with_body(record: &tools::ToolRecord, include_body: bool) -
             },
             path.into(),
         ),
-        "skill_list" | "skill_read" => (
+        "skill_list" => (
             Icon::Workflow,
             if running {
-                "正在读取技能"
+                "正在查询技能"
             } else if success {
-                "已读取技能"
+                "已查询技能"
             } else {
-                "技能读取失败"
+                "技能查询失败"
             },
-            args["name"]
+            args["query"]
                 .as_str()
-                .or(args["query"].as_str())
+                .filter(|q| !q.trim().is_empty())
                 .unwrap_or("技能目录")
                 .into(),
         ),
+        "skill_read" => {
+            let name = args["name"].as_str().unwrap_or("技能");
+            let target = match args["path"]
+                .as_str()
+                .filter(|p| !p.is_empty() && *p != "SKILL.md")
+            {
+                Some(path) => format!("{name} · {path}"),
+                None => name.to_owned(),
+            };
+            (
+                Icon::Workflow,
+                if running {
+                    "正在读取技能"
+                } else if success {
+                    "已读取技能"
+                } else {
+                    "技能读取失败"
+                },
+                target,
+            )
+        }
         "command_poll" | "command_stop" => (
             Icon::Shell,
             if running {
@@ -1256,6 +1277,9 @@ impl AgentWorkspace {
                 .then(|| record.clone());
             let schedule_memory_record = ((record.call.name.starts_with("schedule_")
                 || record.call.name.starts_with("memory_"))
+                && tool_succeeded(record))
+            .then(|| record.clone());
+            let skill_record = (matches!(record.call.name.as_str(), "skill_list" | "skill_read")
                 && tool_succeeded(record))
             .then(|| record.clone());
             // A running call with nothing to show yet renders a skeleton where
@@ -1958,6 +1982,18 @@ impl AgentWorkspace {
                                 )
                             {
                                 return sm_preview;
+                            }
+                            if !pending_body
+                                && let Some(skill_preview) = skill_record.as_ref().and_then(|rec| {
+                                    crate::skill_tool_ui::render_skill_tool_preview(
+                                        rec,
+                                        &result_scroll,
+                                        &output_scrollbar,
+                                        theme,
+                                    )
+                                })
+                            {
+                                return skill_preview;
                             }
                             div()
                                 .relative()
