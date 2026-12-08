@@ -3848,4 +3848,65 @@ mod tests {
             vec!["/repo/main.rs".to_owned(), "/repo/src/lib.rs".to_owned()]
         );
     }
+
+    #[gpui::test]
+    fn tree_context_menu_emits_reveal_in_project_for_files_only(cx: &mut gpui::TestAppContext) {
+        let (view, window) =
+            cx.add_window_view(|_, cx| FilePreview::new(cx).reveal_in_project_action(true));
+        window.simulate_resize(gpui::size(px(900.), px(600.)));
+        let revealed = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let sink = revealed.clone();
+        let _observer = window.new(|cx: &mut Context<()>| {
+            cx.subscribe(&view, move |_, _, event: &FilePreviewEvent, _| {
+                if let FilePreviewEvent::RevealInProject { path } = event {
+                    sink.borrow_mut().push(path.clone());
+                }
+            })
+            .detach();
+        });
+
+        view.update(window, |preview, cx| {
+            let entries = vec![
+                FilePreviewEntry {
+                    name: "src".into(),
+                    path: "/repo/src".into(),
+                    directory: true,
+                    previewable: false,
+                },
+                FilePreviewEntry {
+                    name: "main.rs".into(),
+                    path: "/repo/main.rs".into(),
+                    directory: false,
+                    previewable: true,
+                },
+            ];
+            preview.set_expanded(true, cx);
+            preview.set_navigation("/repo".into(), entries.clone(), false, cx);
+            preview.set_directory("/repo".into(), None, entries, cx);
+        });
+        window.run_until_parked();
+
+        let dir_bounds = window.debug_bounds("preview-entry:/repo/src").unwrap();
+        window.simulate_mouse_down(
+            dir_bounds.center(),
+            gpui::MouseButton::Right,
+            Default::default(),
+        );
+        window.run_until_parked();
+        assert!(window.debug_bounds("tree-menu-reveal-in-project").is_none());
+        window.simulate_keystrokes("escape");
+        window.run_until_parked();
+
+        let file_bounds = window.debug_bounds("preview-entry:/repo/main.rs").unwrap();
+        window.simulate_mouse_down(
+            file_bounds.center(),
+            gpui::MouseButton::Right,
+            Default::default(),
+        );
+        window.run_until_parked();
+        let reveal_item = window.debug_bounds("tree-menu-reveal-in-project").unwrap();
+        window.simulate_click(reveal_item.center(), Default::default());
+        window.run_until_parked();
+        assert_eq!(*revealed.borrow(), vec!["/repo/main.rs".to_owned()]);
+    }
 }

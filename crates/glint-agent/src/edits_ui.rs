@@ -296,6 +296,10 @@ pub struct State {
     selected_staged: bool,
     stage_task: Option<Task<()>>,
     commit_task: Option<Task<()>>,
+    git_action_task: Option<Task<()>>,
+    amend_last_commit: bool,
+    last_commit: Option<crate::git_project::LastCommitSummary>,
+    branch_sync: Option<crate::git_project::BranchSyncStatus>,
     commit_drafts: RefCell<HashMap<PathBuf, Entity<PromptEditor>>>,
     commit_notice: Option<(PathBuf, String)>,
     /// One in-flight commit-message request per repository.
@@ -2604,6 +2608,121 @@ impl AgentWorkspace {
         let matches = self.edits_ui.workspace_root.as_ref() == Some(&root);
         let disabled = !self.can_commit_workspace(cx);
         let submitting = self.edits_ui.commit_task.is_some();
+        let syncing_or_undoing = self.edits_ui.git_action_task.is_some();
+        let sync_badge = self.edits_ui.branch_sync.as_ref().map(|s| {
+            if s.ahead > 0 || s.behind > 0 {
+                format!("↓{} ↑{}", s.behind, s.ahead)
+            } else if s.upstream.is_some() {
+                "已同步".to_owned()
+            } else {
+                "未关联上游".to_owned()
+            }
+        });
+        let weak = cx.entity().downgrade();
+        let amend_checkbox = gpui_glint::components::Checkbox::new("修改上次提交")
+            .checked(self.edits_ui.amend_last_commit)
+            .theme(self.theme)
+            .on_change(move |_, _, cx| {
+                let _ = weak.update(cx, |this, cx| this.toggle_amend_workspace_commit(cx));
+            });
+        let amend_row = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                div()
+                    .id("diff-commit-amend")
+                    .debug_selector(|| "diff-commit-amend".into())
+                    .text_size(px(11.))
+                    .child(amend_checkbox.render()),
+            )
+            .child(
+                div()
+                    .id("diff-commit-sync")
+                    .debug_selector(|| "diff-commit-sync".into())
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .px_2()
+                    .py_0p5()
+                    .rounded(px(6.))
+                    .text_size(px(11.))
+                    .text_color(rgb(if syncing_or_undoing {
+                        p.text_muted
+                    } else {
+                        p.accent
+                    }))
+                    .when(!syncing_or_undoing, |btn| {
+                        btn.cursor_pointer()
+                            .hover(move |style| style.bg(rgb(p.accent_tint)))
+                            .on_click(cx.listener(|this, _, _, cx| this.sync_workspace_branch(cx)))
+                    })
+                    .child("同步")
+                    .when_some(sync_badge, |row, badge| {
+                        row.child(div().text_size(px(10.)).text_color(rgb(p.text_muted)).child(badge))
+                    }),
+            );
+        let push_and_submit = div()
+            .id("diff-commit-and-push")
+            .debug_selector(|| "diff-commit-and-push".into())
+            .px_2()
+            .h(px(24.))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(6.))
+            .text_size(px(11.))
+            .text_color(rgb(if disabled { p.text_muted } else { p.text }))
+            .when(!disabled, |button| {
+                button
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(rgb(p.accent_tint)))
+                    .on_click(cx.listener(|this, _, _, cx| this.commit_and_push_workspace(cx)))
+            })
+            .child("提交并推送");
+        let last_commit_row = self.edits_ui.last_commit.as_ref().map(|last| {
+            let can_undo = last.can_undo_to_staged && !syncing_or_undoing && !submitting;
+            div()
+                .id("diff-last-commit-bar")
+                .debug_selector(|| "diff-last-commit-bar".into())
+                .w_full()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .py_1()
+                .rounded(px(6.))
+                .bg(rgb(p.panel))
+                .text_size(px(11.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(rgb(p.text_muted))
+                        .child(format!("{} · {}", last.summary, last.date)),
+                )
+                .when(last.can_undo_to_staged, |row| {
+                    row.child(
+                        div()
+                            .id("diff-undo-last-commit")
+                            .debug_selector(|| "diff-undo-last-commit".into())
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded(px(4.))
+                            .text_color(rgb(if can_undo { p.accent } else { p.text_muted }))
+                            .when(can_undo, |btn| {
+                                btn.cursor_pointer()
+                                    .hover(move |style| style.bg(rgb(p.accent_tint)))
+                                    .on_click(cx.listener(|this, _, _, cx| this.undo_workspace_last_commit(cx)))
+                            })
+                            .child("撤销"),
+                    )
+                })
+        });
         let generating = self.edits_ui.commit_generation.contains_key(&root);
         // Anything the repository can read counts; the wand stays live either
         // way so a click can explain what is missing instead of doing nothing.
@@ -2715,6 +2834,7 @@ impl AgentWorkspace {
                 .flex()
                 .flex_col()
                 .gap_2()
+                .child(amend_row)
                 .child(
                     div()
                         .id("diff-commit-message")
@@ -2745,6 +2865,7 @@ impl AgentWorkspace {
                                 .child(wand)
                                 .child(model)
                                 .child(div().flex_1())
+                                .child(push_and_submit)
                                 .child(
                                     Tooltip::new(
                                         submit,
@@ -2754,8 +2875,62 @@ impl AgentWorkspace {
                                     .render(cx),
                                 ),
                         ),
-                ),
+                )
+                .children(last_commit_row),
         )
+    }
+
+    pub(super) fn refresh_workspace_git_summary(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.diff_repository_root() else {
+            self.edits_ui.last_commit = None;
+            self.edits_ui.branch_sync = None;
+            return;
+        };
+        if crate::ssh_project::is_remote(&root) {
+            self.edits_ui.last_commit = None;
+            self.edits_ui.branch_sync = None;
+            return;
+        }
+        let work_root = root.clone();
+        let Ok(job) = provider::Job::start(async move {
+            let last = crate::git_project::last_commit_summary(&work_root).await?;
+            let sync = crate::git_project::branch_sync_status(&work_root).await?;
+            Ok::<_, String>((last, sync))
+        }) else {
+            return;
+        };
+        cx.spawn(async move |weak, cx| {
+            let result = job.result().await;
+            let _ = weak.update(cx, |this, cx| {
+                if this.diff_repository_root().as_ref() != Some(&root) {
+                    return;
+                }
+                if let Ok((last, sync)) = result {
+                    this.edits_ui.last_commit = last;
+                    this.edits_ui.branch_sync = Some(sync);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn toggle_amend_workspace_commit(&mut self, cx: &mut Context<Self>) {
+        self.edits_ui.amend_last_commit = !self.edits_ui.amend_last_commit;
+        if self.edits_ui.amend_last_commit
+            && let Some(root) = self.diff_repository_root()
+            && let Some(entry) = self.edits_ui.commit_drafts.borrow().get(&root).cloned()
+            && entry.read(cx).value().trim().is_empty()
+            && let Some(last) = &self.edits_ui.last_commit
+        {
+            let message = last.message.clone();
+            entry.update(cx, |entry, cx| {
+                if !entry.is_composing() {
+                    entry.set_value(message, cx);
+                }
+            });
+        }
+        cx.notify();
     }
 
     fn can_commit_workspace(&self, cx: &App) -> bool {
@@ -2769,12 +2944,15 @@ impl AgentWorkspace {
             && self.edits_ui.workspace_conflicts_task.is_none()
             && self.edits_ui.workspace_error.is_none()
             && !self.repository_change_busy(cx)
+            && self.edits_ui.commit_task.is_none()
+            && self.edits_ui.git_action_task.is_none()
             && self.edits_ui.conflicts.is_empty()
-            && self
-                .edits_ui
-                .workspace_sources
-                .values()
-                .any(|source| source.staged)
+            && (self.edits_ui.amend_last_commit
+                || self
+                    .edits_ui
+                    .workspace_sources
+                    .values()
+                    .any(|source| source.staged))
             && self
                 .edits_ui
                 .commit_drafts
@@ -2787,6 +2965,14 @@ impl AgentWorkspace {
     }
 
     fn commit_workspace(&mut self, cx: &mut Context<Self>) {
+        self.run_workspace_commit_action(false, cx);
+    }
+
+    fn commit_and_push_workspace(&mut self, cx: &mut Context<Self>) {
+        self.run_workspace_commit_action(true, cx);
+    }
+
+    fn run_workspace_commit_action(&mut self, and_push: bool, cx: &mut Context<Self>) {
         if !self.can_commit_workspace(cx) {
             return;
         }
@@ -2801,26 +2987,145 @@ impl AgentWorkspace {
         let message = entry.read(cx).value().to_owned();
         let project = root.clone();
         let submitted = message.clone();
+        let amend = self.edits_ui.amend_last_commit;
         self.edits_ui.commit_notice = None;
-        let work = cx
-            .background_executor()
-            .spawn(async move { crate::workspace_diff::commit_staged(&root, &message) });
-        self.edits_ui.commit_task = Some(cx.spawn(async move |weak, cx| {
-            let result = work.await;
+        if and_push {
+            let work_root = root.clone();
+            let Ok(job) = provider::Job::start(async move {
+                crate::git_project::commit_and_push_staged(&work_root, &message, amend).await
+            }) else {
+                self.edits_ui.commit_notice =
+                    Some((project, "提交并推送失败：无法启动异步任务".to_owned()));
+                cx.notify();
+                return;
+            };
+            self.edits_ui.commit_task = Some(cx.spawn(async move |weak, cx| {
+                let result = job.result().await;
+                let _ = weak.update(cx, |this, cx| {
+                    if let Some(task) = this.edits_ui.commit_task.take() {
+                        task.detach();
+                    }
+                    let notice = match result {
+                        Ok(msg) => {
+                            entry.update(cx, |entry, cx| {
+                                if !entry.is_composing() && entry.value() == submitted {
+                                    entry.set_value("", cx);
+                                }
+                            });
+                            this.edits_ui.amend_last_commit = false;
+                            msg
+                        }
+                        Err(error) => format!("提交并推送失败：{error}"),
+                    };
+                    this.edits_ui.commit_notice = Some((project.clone(), notice));
+                    if this.diff_repository_root().as_ref() == Some(&project) {
+                        this.refresh_workspace_edits(cx);
+                    }
+                    cx.notify();
+                });
+            }));
+        } else {
+            let work = cx.background_executor().spawn(async move {
+                crate::workspace_diff::commit_staged_with_options(&root, &message, amend)
+                    .map(|()| if amend { "已修改上次提交".to_owned() } else { "提交成功".to_owned() })
+            });
+            self.edits_ui.commit_task = Some(cx.spawn(async move |weak, cx| {
+                let result = work.await;
+                let _ = weak.update(cx, |this, cx| {
+                    if let Some(task) = this.edits_ui.commit_task.take() {
+                        task.detach();
+                    }
+                    let notice = match result {
+                        Ok(msg) => {
+                            entry.update(cx, |entry, cx| {
+                                if !entry.is_composing() && entry.value() == submitted {
+                                    entry.set_value("", cx);
+                                }
+                            });
+                            this.edits_ui.amend_last_commit = false;
+                            msg
+                        }
+                        Err(error) => {
+                            if amend {
+                                format!("修改上次提交失败：{error}")
+                            } else {
+                                format!("提交失败：{error}")
+                            }
+                        }
+                    };
+                    this.edits_ui.commit_notice = Some((project.clone(), notice));
+                    if this.diff_repository_root().as_ref() == Some(&project) {
+                        this.refresh_workspace_edits(cx);
+                    }
+                    cx.notify();
+                });
+            }));
+        }
+        cx.notify();
+    }
+
+    fn sync_workspace_branch(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.diff_repository_root() else {
+            return;
+        };
+        if crate::ssh_project::is_remote(&root)
+            || self.edits_ui.git_action_task.is_some()
+            || self.edits_ui.commit_task.is_some()
+        {
+            return;
+        }
+        let project = root.clone();
+        self.edits_ui.commit_notice = None;
+        let Ok(job) = provider::Job::start(async move { crate::git_project::sync_branch(&root).await })
+        else {
+            self.edits_ui.commit_notice = Some((project, "同步失败：无法启动异步任务".to_owned()));
+            cx.notify();
+            return;
+        };
+        self.edits_ui.git_action_task = Some(cx.spawn(async move |weak, cx| {
+            let result = job.result().await;
             let _ = weak.update(cx, |this, cx| {
-                if let Some(task) = this.edits_ui.commit_task.take() {
+                if let Some(task) = this.edits_ui.git_action_task.take() {
                     task.detach();
                 }
                 let notice = match result {
-                    Ok(()) => {
-                        entry.update(cx, |entry, cx| {
-                            if !entry.is_composing() && entry.value() == submitted {
-                                entry.set_value("", cx);
-                            }
-                        });
-                        "提交成功".to_owned()
-                    }
-                    Err(error) => format!("提交失败：{error}"),
+                    Ok(msg) => msg,
+                    Err(error) => format!("同步失败：{error}"),
+                };
+                this.edits_ui.commit_notice = Some((project.clone(), notice));
+                if this.diff_repository_root().as_ref() == Some(&project) {
+                    this.refresh_workspace_edits(cx);
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn undo_workspace_last_commit(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.diff_repository_root() else {
+            return;
+        };
+        if crate::ssh_project::is_remote(&root)
+            || self.edits_ui.git_action_task.is_some()
+            || self.edits_ui.commit_task.is_some()
+        {
+            return;
+        }
+        let project = root.clone();
+        self.edits_ui.commit_notice = None;
+        let work = cx.background_executor().spawn(async move {
+            crate::workspace_diff::undo_last_commit_to_staged(&root)
+        });
+        self.edits_ui.git_action_task = Some(cx.spawn(async move |weak, cx| {
+            let result = work.await;
+            let _ = weak.update(cx, |this, cx| {
+                if let Some(task) = this.edits_ui.git_action_task.take() {
+                    task.detach();
+                }
+                let notice = match result {
+                    Ok(()) => "已撤回上次提交到暂存区".to_owned(),
+                    Err(error) => format!("撤回失败：{error}"),
                 };
                 this.edits_ui.commit_notice = Some((project.clone(), notice));
                 if this.diff_repository_root().as_ref() == Some(&project) {

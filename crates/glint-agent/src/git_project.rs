@@ -407,6 +407,141 @@ pub async fn switch(root: &Path, branch: &str) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LastCommitSummary {
+    pub id: String,
+    pub short_id: String,
+    pub summary: String,
+    pub message: String,
+    pub author: String,
+    pub date: String,
+    pub can_undo_to_staged: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BranchSyncStatus {
+    pub upstream: Option<String>,
+    pub ahead: usize,
+    pub behind: usize,
+}
+
+pub async fn last_commit_summary(root: &Path) -> Result<Option<LastCommitSummary>, String> {
+    let Some(repo) = repository(root).await? else {
+        return Ok(None);
+    };
+    let work_root = &repo.worktree;
+    let head = run(work_root, &["rev-parse", "--verify", "HEAD^{commit}"]).await?;
+    if !head.status.success() {
+        return Ok(None);
+    }
+    let raw = text(
+        run(
+            work_root,
+            &["log", "-1", "--format=%H%x1f%h%x1f%s%x1f%an%x1f%ad%x1f%B", "--date=short", "HEAD"],
+        )
+        .await?,
+    )?;
+    let fields = raw.splitn(6, '\x1f').collect::<Vec<_>>();
+    if fields.len() != 6 {
+        return Err("最近提交信息格式无效".into());
+    }
+    let can_undo_to_staged = run(work_root, &["rev-parse", "--verify", "HEAD~1^{commit}"])
+        .await?
+        .status
+        .success();
+    Ok(Some(LastCommitSummary {
+        id: fields[0].to_owned(),
+        short_id: fields[1].to_owned(),
+        summary: fields[2].to_owned(),
+        message: fields[5].trim_end_matches(['\r', '\n']).to_owned(),
+        author: fields[3].to_owned(),
+        date: fields[4].to_owned(),
+        can_undo_to_staged,
+    }))
+}
+
+pub async fn branch_sync_status(root: &Path) -> Result<BranchSyncStatus, String> {
+    let Some(repo) = repository(root).await? else {
+        return Ok(BranchSyncStatus::default());
+    };
+    let work_root = &repo.worktree;
+    let head = run(work_root, &["rev-parse", "--verify", "HEAD^{commit}"]).await?;
+    if !head.status.success() {
+        return Ok(BranchSyncStatus::default());
+    }
+    let upstream_out = run(
+        work_root,
+        &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"],
+    )
+    .await?;
+    if !upstream_out.status.success() {
+        return Ok(BranchSyncStatus {
+            upstream: None,
+            ahead: 0,
+            behind: 0,
+        });
+    }
+    let upstream = text(upstream_out)?;
+    let counts = text(
+        run(
+            work_root,
+            &["rev-list", "--left-right", "--count", "@{upstream}...HEAD"],
+        )
+        .await?,
+    )?;
+    let parts = counts.split_whitespace().collect::<Vec<_>>();
+    let behind = parts.first().and_then(|v| v.parse().ok()).unwrap_or(0);
+    let ahead = parts.get(1).and_then(|v| v.parse().ok()).unwrap_or(0);
+    Ok(BranchSyncStatus {
+        upstream: Some(upstream),
+        ahead,
+        behind,
+    })
+}
+
+pub async fn sync_branch(root: &Path) -> Result<String, String> {
+    let repo = repository(root).await?.ok_or("当前项目不是 Git 工作区")?;
+    let work_root = &repo.worktree;
+    let status = branch_sync_status(work_root).await?;
+    if status.upstream.is_none() {
+        let branch = &repo.current;
+        if branch == "HEAD" || branch.is_empty() {
+            return Err("当前处于分离头指针状态，无法同步分支".into());
+        }
+        text(
+            run(
+                work_root,
+                &["push", "--set-upstream", "origin", &format!("refs/heads/{branch}:refs/heads/{branch}")],
+            )
+            .await?,
+        )?;
+        return Ok(format!("已推送并关联上游 origin/{branch}"));
+    }
+    if status.behind > 0 {
+        text(run(work_root, &["pull", "--rebase", "--autostash"]).await?)?;
+    }
+    let updated = branch_sync_status(work_root).await?;
+    if updated.ahead > 0 {
+        text(run(work_root, &["push"]).await?)?;
+    }
+    Ok(format!("分支 {} 已与上游同步", repo.current))
+}
+
+pub async fn commit_and_push_staged(
+    root: &Path,
+    message: &str,
+    amend: bool,
+) -> Result<String, String> {
+    let work_root = root.to_path_buf();
+    let msg = message.to_owned();
+    tokio::task::spawn_blocking(move || {
+        crate::workspace_diff::commit_staged_with_options(&work_root, &msg, amend)
+    })
+    .await
+    .map_err(|err| format!("提交任务异常：{err}"))??;
+    sync_branch(root).await
+}
+
 const FORMAT: &str = "--format=%H%x1f%P%x1f%an%x1f%ad%x1f%s%x1f%D";
 const FILE_HISTORY_FORMAT: &str = "--format=%x1e%H%x1f%P%x1f%an%x1f%ad%x1f%s%x1f%D%x1e";
 fn parse_commit_header(line: &str) -> Option<GitCommit> {

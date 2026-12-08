@@ -257,6 +257,12 @@ pub fn commit_context(root: &Path) -> Result<String, String> {
 
 /// Commit the index as-is. Never stage working-tree changes implicitly.
 pub fn commit_staged(root: &Path, message: &str) -> Result<(), String> {
+    commit_staged_with_options(root, message, false)
+}
+
+/// Commit the index (or amend `HEAD` when `amend` is true). Never stage
+/// working-tree changes implicitly.
+pub fn commit_staged_with_options(root: &Path, message: &str, amend: bool) -> Result<(), String> {
     let message = message.trim();
     if message.is_empty() {
         return Err("请输入提交信息。".into());
@@ -267,10 +273,28 @@ pub fn commit_staged(root: &Path, message: &str) -> Result<(), String> {
     let staged = git(root, &["diff", "--cached", "--quiet", "--exit-code"])?;
     match staged.status.code() {
         Some(1) => {}
+        Some(0) if amend => {}
         Some(0) => return Err("没有已暂存的更改。".into()),
         _ => return Err(String::from_utf8_lossy(&staged.stderr).trim().to_owned()),
     }
-    checked(root, &["commit", "-m", message])?;
+    if amend {
+        checked(root, &["commit", "--amend", "-m", message])?;
+    } else {
+        checked(root, &["commit", "-m", message])?;
+    }
+    Ok(())
+}
+
+/// Undo the latest commit while keeping its changes in the staging area.
+pub fn undo_last_commit_to_staged(root: &Path) -> Result<(), String> {
+    if !checked(root, &["ls-files", "--unmerged", "-z"])?.is_empty() {
+        return Err("请先解决所有合并冲突。".into());
+    }
+    let has_parent = git(root, &["rev-parse", "--verify", "HEAD~1^{commit}"])?.status.success();
+    if !has_parent {
+        return Err("当前提交没有父提交，无法撤回到暂存区。".into());
+    }
+    checked(root, &["reset", "--soft", "HEAD~1"])?;
     Ok(())
 }
 
@@ -1201,6 +1225,37 @@ pub(crate) mod tests {
                 .contains("冲突")
         );
         assert_eq!(checked(dir.path(), &["rev-parse", "HEAD"]).unwrap(), before);
+    }
+
+    #[test]
+    fn amend_and_undo_last_commit_to_staged_work_as_expected() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        git_ok(root, &["init", "-b", "main"]);
+        std::fs::write(root.join("a.txt"), "one\n").unwrap();
+        git_ok(root, &["add", "a.txt"]);
+        commit_staged(root, "initial commit").unwrap();
+
+        // Root commit cannot be reset to HEAD~1.
+        assert!(undo_last_commit_to_staged(root).is_err());
+
+        std::fs::write(root.join("a.txt"), "two\n").unwrap();
+        git_ok(root, &["add", "a.txt"]);
+        commit_staged(root, "wip commit").unwrap();
+
+        // Amending last commit without new staged changes updates message cleanly.
+        commit_staged_with_options(root, "refined commit", true).unwrap();
+        let msg = String::from_utf8(checked(root, &["log", "-1", "--format=%s"]).unwrap()).unwrap();
+        assert_eq!(msg.trim(), "refined commit");
+
+        // Undoing last commit moves its diff back to the staging area.
+        undo_last_commit_to_staged(root).unwrap();
+        let head_msg =
+            String::from_utf8(checked(root, &["log", "-1", "--format=%s"]).unwrap()).unwrap();
+        assert_eq!(head_msg.trim(), "initial commit");
+        let staged = String::from_utf8(checked(root, &["diff", "--cached", "--name-only"]).unwrap())
+            .unwrap();
+        assert_eq!(staged.trim(), "a.txt");
     }
 
     pub(crate) fn git_ok(root: &Path, args: &[&str]) {

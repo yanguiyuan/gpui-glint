@@ -569,7 +569,7 @@ impl State {
             FilePreviewEvent::SaveRequested { .. }
             | FilePreviewEvent::HistoryRequested { .. } => {}
             FilePreviewEvent::RevealInProject { path } => {
-                this.reveal_preview_in_project(path.clone(), window, cx);
+                this.reveal_preview_in_project(path.clone(), cx);
             }
         })
         .detach();
@@ -588,12 +588,7 @@ impl State {
     }
 }
 impl AgentWorkspace {
-    fn reveal_preview_in_project(
-        &mut self,
-        path: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn reveal_preview_in_project(&mut self, path: String, cx: &mut Context<Self>) {
         let target_root = self
             .file_preview
             .target
@@ -640,7 +635,8 @@ impl AgentWorkspace {
             path
         };
 
-        self.navigate(crate::Page::Projects, window, cx);
+        self.set_page(crate::Page::Projects, cx);
+        self.open_browser_project(cx);
         if let Some(root) = normalized_root {
             if self.project_files.read(cx).root() != Some(root.as_path()) {
                 if self.select_browser_repository(&root, cx) {
@@ -660,6 +656,7 @@ impl AgentWorkspace {
         });
         cx.notify();
     }
+}
 impl AgentWorkspace {
     pub fn reload_preview_after_undo(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
         if !self.file_preview.open {

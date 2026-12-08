@@ -152,6 +152,10 @@ pub(super) struct ProjectFiles {
     changes_task: Option<Task<()>>,
     changes_by_root: std::collections::HashMap<PathBuf, ProjectChanges>,
     commit_task: Option<Task<()>>,
+    git_action_task: Option<Task<()>>,
+    amend_last_commit: bool,
+    last_commit: Option<git_project::LastCommitSummary>,
+    branch_sync: Option<git_project::BranchSyncStatus>,
     /// Git Graph commit-details loads. Kept apart from `commit_task` so a
     /// details request cannot make the commit button look busy, and so a graph
     /// refresh cannot drop (and thereby cancel) a real commit in flight.
@@ -261,6 +265,10 @@ impl ProjectFiles {
             changes_task: None,
             changes_by_root: Default::default(),
             commit_task: None,
+            git_action_task: None,
+            amend_last_commit: false,
+            last_commit: None,
+            branch_sync: None,
             details_task: None,
             commit_entry: None,
             commit_notice: None,
@@ -319,9 +327,13 @@ impl ProjectFiles {
         self.changes = None;
         self.graph_task = None;
         self.changes_task = None;
+        self.git_action_task = None;
         self.tree_git_task = None;
         self.tree_git_debounce = None;
         self.has_git_changes = false;
+        self.last_commit = None;
+        self.branch_sync = None;
+        self.amend_last_commit = false;
         self.search.clear_for_root(cx);
         self.tree
             .update(cx, |view, cx| view.set_git_statuses(Default::default(), cx));
@@ -335,6 +347,9 @@ impl ProjectFiles {
         self.history_limit = git_project::DEFAULT_HISTORY_LIMIT;
         self.history_file = None;
         self.history_file_paths.clear();
+        self.amend_last_commit = false;
+        self.last_commit = None;
+        self.branch_sync = None;
         for document in &self.documents {
             if let DocumentView::File(view) = &document.view {
                 view.update(cx, |view, cx| view.set_active(false, cx));
@@ -636,6 +651,7 @@ impl ProjectFiles {
 
     pub(super) fn refresh_changes(&mut self, cx: &mut Context<Self>) {
         self.refresh_tree_git_status(cx);
+        self.refresh_git_summary(cx);
         let (Some(root), Some(changes)) = (self.root.clone(), self.changes.clone()) else {
             return;
         };
@@ -805,6 +821,56 @@ impl ProjectFiles {
         }));
     }
 
+    fn refresh_git_summary(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        if ssh_project::is_remote(&root) {
+            self.last_commit = None;
+            self.branch_sync = None;
+            return;
+        }
+        let work_root = root.clone();
+        let Ok(job) = provider::Job::start(async move {
+            let last = git_project::last_commit_summary(&work_root).await?;
+            let sync = git_project::branch_sync_status(&work_root).await?;
+            Ok::<_, String>((last, sync))
+        }) else {
+            return;
+        };
+        cx.spawn(async move |weak, cx| {
+            let result = job.result().await;
+            let _ = weak.update(cx, |this, cx| {
+                if this.root.as_ref() != Some(&root) {
+                    return;
+                }
+                if let Ok((last, sync)) = result {
+                    this.last_commit = last;
+                    this.branch_sync = Some(sync);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn toggle_amend_last_commit(&mut self, cx: &mut Context<Self>) {
+        self.amend_last_commit = !self.amend_last_commit;
+        if self.amend_last_commit
+            && let Some(entry) = &self.commit_entry
+            && entry.read(cx).value().trim().is_empty()
+            && let Some(last) = &self.last_commit
+        {
+            let message = last.message.clone();
+            entry.update(cx, |entry, cx| {
+                if !entry.is_composing() {
+                    entry.set_value(message, cx);
+                }
+            });
+        }
+        cx.notify();
+    }
+
     fn can_commit_changes(&self, cx: &App) -> bool {
         let Some(root) = self.root.as_ref() else {
             return false;
@@ -816,10 +882,12 @@ impl ProjectFiles {
                 .get(root)
                 .is_some_and(ProjectChanges::busy)
             && self.commit_task.is_none()
+            && self.git_action_task.is_none()
             && self.changes_task.is_none()
             && self.changes.as_ref().is_some_and(|changes| {
                 let changes = changes.read(cx);
-                changes.staged_count() > 0 && !changes.has_conflicts()
+                let has_staged = changes.staged_count() > 0 || self.amend_last_commit;
+                has_staged && !changes.has_conflicts()
             })
             && self.commit_entry.as_ref().is_some_and(|entry| {
                 let entry = entry.read(cx);
@@ -827,8 +895,16 @@ impl ProjectFiles {
             })
     }
 
-    /// Commit the index from the changes panel, mirroring the diff sidebar footer.
+    /// Commit the index (or amend HEAD) from the changes panel.
     fn commit_changes(&mut self, cx: &mut Context<Self>) {
+        self.run_commit_action(false, cx);
+    }
+
+    fn commit_and_push_changes(&mut self, cx: &mut Context<Self>) {
+        self.run_commit_action(true, cx);
+    }
+
+    fn run_commit_action(&mut self, and_push: bool, cx: &mut Context<Self>) {
         if !self.can_commit_changes(cx) {
             return;
         }
@@ -837,26 +913,129 @@ impl ProjectFiles {
         };
         let message = entry.read(cx).value().to_owned();
         let submitted = message.clone();
+        let amend = self.amend_last_commit;
         self.commit_notice = None;
-        let work = cx
-            .background_executor()
-            .spawn(async move { workspace_diff::commit_staged(&root, &message) });
-        self.commit_task = Some(cx.spawn(async move |weak, cx| {
-            let result = work.await;
+        let work_root = root.clone();
+        if and_push {
+            let Ok(job) = provider::Job::start(async move {
+                git_project::commit_and_push_staged(&work_root, &message, amend).await
+            }) else {
+                self.commit_notice = Some("提交并推送失败：无法启动异步任务".to_owned());
+                cx.notify();
+                return;
+            };
+            self.commit_task = Some(cx.spawn(async move |weak, cx| {
+                let result = job.result().await;
+                let _ = weak.update(cx, |this, cx| {
+                    if let Some(task) = this.commit_task.take() {
+                        task.detach();
+                    }
+                    match result {
+                        Ok(notice) => {
+                            entry.update(cx, |entry, cx| {
+                                if !entry.is_composing() && entry.value() == submitted {
+                                    entry.set_value("", cx);
+                                }
+                            });
+                            this.amend_last_commit = false;
+                            this.commit_notice = Some(notice);
+                        }
+                        Err(error) => {
+                            this.commit_notice = Some(format!("提交并推送失败：{error}"));
+                        }
+                    }
+                    this.refresh_changes(cx);
+                    cx.notify();
+                });
+            }));
+        } else {
+            let work = cx.background_executor().spawn(async move {
+                workspace_diff::commit_staged_with_options(&work_root, &message, amend)
+                    .map(|()| if amend { "已修改上次提交".to_owned() } else { "提交成功".to_owned() })
+            });
+            self.commit_task = Some(cx.spawn(async move |weak, cx| {
+                let result = work.await;
+                let _ = weak.update(cx, |this, cx| {
+                    if let Some(task) = this.commit_task.take() {
+                        task.detach();
+                    }
+                    match result {
+                        Ok(notice) => {
+                            entry.update(cx, |entry, cx| {
+                                if !entry.is_composing() && entry.value() == submitted {
+                                    entry.set_value("", cx);
+                                }
+                            });
+                            this.amend_last_commit = false;
+                            this.commit_notice = Some(notice);
+                        }
+                        Err(error) => {
+                            this.commit_notice = Some(if amend {
+                                format!("修改上次提交失败：{error}")
+                            } else {
+                                format!("提交失败：{error}")
+                            });
+                        }
+                    }
+                    this.refresh_changes(cx);
+                    cx.notify();
+                });
+            }));
+        }
+        cx.notify();
+    }
+
+    fn sync_current_branch(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        if ssh_project::is_remote(&root) || self.git_action_task.is_some() || self.commit_task.is_some() {
+            return;
+        }
+        self.commit_notice = None;
+        let Ok(job) = provider::Job::start(async move { git_project::sync_branch(&root).await })
+        else {
+            self.commit_notice = Some("同步失败：无法启动异步任务".to_owned());
+            cx.notify();
+            return;
+        };
+        self.git_action_task = Some(cx.spawn(async move |weak, cx| {
+            let result = job.result().await;
             let _ = weak.update(cx, |this, cx| {
-                if let Some(task) = this.commit_task.take() {
+                if let Some(task) = this.git_action_task.take() {
                     task.detach();
                 }
                 this.commit_notice = Some(match result {
-                    Ok(()) => {
-                        entry.update(cx, |entry, cx| {
-                            if !entry.is_composing() && entry.value() == submitted {
-                                entry.set_value("", cx);
-                            }
-                        });
-                        "提交成功".to_owned()
-                    }
-                    Err(error) => format!("提交失败：{error}"),
+                    Ok(msg) => msg,
+                    Err(error) => format!("同步失败：{error}"),
+                });
+                this.refresh_changes(cx);
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn undo_last_commit(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        if ssh_project::is_remote(&root) || self.git_action_task.is_some() || self.commit_task.is_some() {
+            return;
+        }
+        self.commit_notice = None;
+        let work = cx
+            .background_executor()
+            .spawn(async move { workspace_diff::undo_last_commit_to_staged(&root) });
+        self.git_action_task = Some(cx.spawn(async move |weak, cx| {
+            let result = work.await;
+            let _ = weak.update(cx, |this, cx| {
+                if let Some(task) = this.git_action_task.take() {
+                    task.detach();
+                }
+                this.commit_notice = Some(match result {
+                    Ok(()) => "已撤回上次提交到暂存区".to_owned(),
+                    Err(error) => format!("撤回失败：{error}"),
                 });
                 this.refresh_changes(cx);
                 cx.notify();
@@ -894,6 +1073,121 @@ impl ProjectFiles {
         });
         let disabled = !self.can_commit_changes(cx);
         let submitting = self.commit_task.is_some();
+        let syncing_or_undoing = self.git_action_task.is_some();
+        let sync_badge = self.branch_sync.as_ref().map(|s| {
+            if s.ahead > 0 || s.behind > 0 {
+                format!("↓{} ↑{}", s.behind, s.ahead)
+            } else if s.upstream.is_some() {
+                "已同步".to_owned()
+            } else {
+                "未关联上游".to_owned()
+            }
+        });
+        let weak = cx.entity().downgrade();
+        let amend_checkbox = gpui_glint::components::Checkbox::new("修改上次提交")
+            .checked(self.amend_last_commit)
+            .theme(self.theme)
+            .on_change(move |_, _, cx| {
+                let _ = weak.update(cx, |this, cx| this.toggle_amend_last_commit(cx));
+            });
+        let amend_row = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                div()
+                    .id("project-commit-amend")
+                    .debug_selector(|| "project-commit-amend".into())
+                    .text_size(px(11.))
+                    .child(amend_checkbox.render()),
+            )
+            .child(
+                div()
+                    .id("project-commit-sync")
+                    .debug_selector(|| "project-commit-sync".into())
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .px_2()
+                    .py_0p5()
+                    .rounded(px(6.))
+                    .text_size(px(11.))
+                    .text_color(rgb(if syncing_or_undoing {
+                        p.text_muted
+                    } else {
+                        p.accent
+                    }))
+                    .when(!syncing_or_undoing, |btn| {
+                        btn.cursor_pointer()
+                            .hover(move |style| style.bg(rgb(p.accent_tint)))
+                            .on_click(cx.listener(|this, _, _, cx| this.sync_current_branch(cx)))
+                    })
+                    .child("同步")
+                    .when_some(sync_badge, |row, badge| {
+                        row.child(div().text_size(px(10.)).text_color(rgb(p.text_muted)).child(badge))
+                    }),
+            );
+        let push_and_submit = div()
+            .id("project-commit-and-push")
+            .debug_selector(|| "project-commit-and-push".into())
+            .px_2()
+            .h(px(24.))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(6.))
+            .text_size(px(11.))
+            .text_color(rgb(if disabled { p.text_muted } else { p.text }))
+            .when(!disabled, |button| {
+                button
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(rgb(p.accent_tint)))
+                    .on_click(cx.listener(|this, _, _, cx| this.commit_and_push_changes(cx)))
+            })
+            .child("提交并推送");
+        let last_commit_row = self.last_commit.as_ref().map(|last| {
+            let can_undo = last.can_undo_to_staged && !syncing_or_undoing && !submitting;
+            div()
+                .id("project-last-commit-bar")
+                .debug_selector(|| "project-last-commit-bar".into())
+                .w_full()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .py_1()
+                .rounded(px(6.))
+                .bg(rgb(p.panel))
+                .text_size(px(11.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(rgb(p.text_muted))
+                        .child(format!("{} · {}", last.summary, last.date)),
+                )
+                .when(last.can_undo_to_staged, |row| {
+                    row.child(
+                        div()
+                            .id("project-undo-last-commit")
+                            .debug_selector(|| "project-undo-last-commit".into())
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded(px(4.))
+                            .text_color(rgb(if can_undo { p.accent } else { p.text_muted }))
+                            .when(can_undo, |btn| {
+                                btn.cursor_pointer()
+                                    .hover(move |style| style.bg(rgb(p.accent_tint)))
+                                    .on_click(cx.listener(|this, _, _, cx| this.undo_last_commit(cx)))
+                            })
+                            .child("撤销"),
+                    )
+                })
+        });
         let generating = self
             .owner
             .as_ref()
@@ -1007,6 +1301,7 @@ impl ProjectFiles {
                 .flex()
                 .flex_col()
                 .gap_2()
+                .child(amend_row)
                 .child(
                     div()
                         .id("project-commit-message")
@@ -1038,6 +1333,7 @@ impl ProjectFiles {
                                 .gap_1()
                                 .child(wand)
                                 .child(div().flex_1().min_w_0().overflow_hidden().child(model))
+                                .child(push_and_submit)
                                 .child(
                                     div().flex_shrink_0().child(
                                         Tooltip::new(
@@ -1049,7 +1345,8 @@ impl ProjectFiles {
                                     ),
                                 ),
                         ),
-                ),
+                )
+                .children(last_commit_row),
         )
     }
 
@@ -3787,6 +4084,60 @@ mod tests {
                 }
                 _ => panic!("expected CommitDiff document to open"),
             }
+        });
+    }
+
+    #[gpui::test]
+    fn reveal_preview_in_project_switches_page_opens_file_and_selects_tree_entry(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let temp = tempfile::tempdir().unwrap();
+        let project_root = temp.path().join("demo-project");
+        std::fs::create_dir_all(project_root.join("src")).unwrap();
+        let target_file = project_root.join("src/app.rs");
+        std::fs::write(&target_file, "pub fn run() {}\n").unwrap();
+        let root_canon = project_root.canonicalize().unwrap();
+        let file_canon = target_file.canonicalize().unwrap();
+
+        let (workspace, window) = cx.add_window_view(|_, cx| {
+            AgentWorkspace::with_path(temp.path().join("sessions.json"), cx)
+        });
+        window.simulate_resize(size(px(1200.), px(800.)));
+        workspace.update(window, |ws, cx| {
+            ws.choose_project(root_canon.clone(), cx);
+            ws.page = crate::Page::Chat;
+            ws.reveal_preview_in_project(file_canon.to_string_lossy().into_owned(), cx);
+        });
+        for _ in 0..80 {
+            window.run_until_parked();
+            let opened = workspace.read_with(window, |ws, cx| {
+                let files = ws.project_files.read(cx);
+                files.root() == Some(root_canon.as_path())
+                    && files.active.is_some()
+                    && matches!(
+                        files.documents[files.active.unwrap()].view,
+                        DocumentView::File(_)
+                    )
+            });
+            if opened {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+
+        workspace.read_with(window, |ws, cx| {
+            assert_eq!(ws.page, crate::Page::Projects);
+            let files = ws.project_files.read(cx);
+            assert_eq!(files.root(), Some(root_canon.as_path()));
+            assert!(files.explorer_visible);
+            assert!(matches!(files.mode, ExplorerMode::Tree));
+            let active = files.active.expect("active file tab");
+            assert_eq!(
+                files.documents[active].path,
+                file_canon.to_string_lossy().into_owned()
+            );
+            let _ = files.tree.read(cx);
         });
     }
 }
