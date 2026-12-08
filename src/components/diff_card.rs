@@ -47,77 +47,7 @@ pub struct DiffLine {
     pub text: SharedString,
 }
 
-/// Colors for diff tints. Independent of the syntax palette; pick by appearance.
-#[derive(Clone, Copy, Debug)]
-pub struct DiffColors {
-    pub deleted_row: u32,
-    pub added_row: u32,
-    pub deleted_word: u32,
-    pub added_word: u32,
-    pub deleted_marker: u32,
-    pub added_marker: u32,
-    pub number: u32,
-    pub expander_bg: u32,
-    pub expander_border: u32,
-    pub whitespace_row: u32,
-    pub whitespace_marker: u32,
-    pub whitespace_text: u32,
-}
-
-impl DiffColors {
-    pub const LIGHT: Self = Self {
-        deleted_row: 0xfdeeee,
-        added_row: 0xe9f6ec,
-        deleted_word: 0xf6c8c8,
-        added_word: 0xbfe8c4,
-        deleted_marker: 0xe05252,
-        added_marker: 0x34a853,
-        number: 0x9a9aa0,
-        expander_bg: 0xf0f0f2,
-        expander_border: 0xdedee3,
-        whitespace_row: 0xf3f3f6,
-        whitespace_marker: 0xb4b4bd,
-        whitespace_text: 0x85858d,
-    };
-
-    pub const DARK: Self = Self {
-        deleted_row: 0x35232a,
-        added_row: 0x1e3026,
-        deleted_word: 0x57282c,
-        added_word: 0x2a4f35,
-        deleted_marker: 0xff6961,
-        added_marker: 0x4bc26b,
-        number: 0x77777e,
-        expander_bg: 0x26282e,
-        expander_border: 0x3c3e45,
-        whitespace_row: 0x25272e,
-        whitespace_marker: 0x5a5a63,
-        whitespace_text: 0x8b8b94,
-    };
-
-    pub const DARK_AMBER: Self = Self {
-        deleted_row: 0x362022,
-        added_row: 0x243122,
-        deleted_word: 0x59292c,
-        added_word: 0x355031,
-        deleted_marker: 0xd97378,
-        added_marker: 0x8ac284,
-        number: 0x7d746a,
-        expander_bg: 0x1e1915,
-        expander_border: 0x362e27,
-        whitespace_row: 0x221c18,
-        whitespace_marker: 0x6b6258,
-        whitespace_text: 0x968c80,
-    };
-
-    pub const fn for_theme(theme: ThemePreset) -> Self {
-        match theme {
-            ThemePreset::DarkAmber => Self::DARK_AMBER,
-            _ if theme.is_dark() => Self::DARK,
-            _ => Self::LIGHT,
-        }
-    }
-}
+pub use crate::theme::DiffColors;
 
 /// Line-level diff with bounded computation time and original line numbers.
 pub fn diff_lines(old_text: &str, new_text: &str) -> Vec<DiffLine> {

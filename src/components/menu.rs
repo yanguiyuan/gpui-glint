@@ -43,13 +43,10 @@ impl MenuItem {
         self
     }
     pub fn render(self) -> gpui::Stateful<gpui::Div> {
-        let p = self.theme.palette();
+        let t = self.theme.tokens();
         let group_name = SharedString::from(format!("menu-item:{}", self.id));
-        let hover_bg = if self.theme.is_dark() {
-            0x2d7df6
-        } else {
-            0x3b82f6
-        };
+        let hover_bg = t.accent;
+        let hover_text = t.text_on_accent;
         div()
             .id(self.id)
             .group(group_name.clone())
@@ -63,10 +60,10 @@ impl MenuItem {
             .gap_3()
             .rounded(px(7.))
             .text_size(px(13.))
-            .text_color(rgb(if self.disabled { p.text_muted } else { p.text }))
+            .text_color(rgb(if self.disabled { t.text_muted } else { t.text }))
             .when(!self.disabled, |row| {
                 row.cursor_pointer()
-                    .hover(move |s| s.bg(rgb(hover_bg)).text_color(rgb(0xffffff)))
+                    .hover(move |s| s.bg(rgb(hover_bg)).text_color(rgb(hover_text)))
             })
             .child(
                 div()
@@ -85,9 +82,9 @@ impl MenuItem {
                     div()
                         .flex_shrink_0()
                         .text_size(px(12.))
-                        .text_color(rgb(p.text_muted))
+                        .text_color(rgb(t.text_muted))
                         .when(!self.disabled, |hint| {
-                            hint.group_hover(group_name, |s| s.text_color(rgba(0xffffffd8)))
+                            hint.group_hover(group_name, move |s| s.text_color(rgb(hover_text)))
                         })
                         .child(shortcut),
                 )

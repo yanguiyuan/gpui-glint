@@ -90,6 +90,214 @@ impl ThemeTokens {
     }
 }
 
+/// Syntax and surface colors for code editors and source viewers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CodeColors {
+    pub surface: u32,
+    pub head: u32,
+    pub border: u32,
+    pub text: u32,
+    pub key: u32,
+    pub string: u32,
+    pub number: u32,
+    pub type_name: u32,
+    pub comment: u32,
+    pub selection: u32,
+}
+
+impl CodeColors {
+    pub const LIGHT: Self = Self {
+        surface: 0xfafafc,
+        head: 0xededef,
+        border: 0xdedee3,
+        text: 0x303036,
+        key: 0x345d8c,
+        string: 0xa24e32,
+        number: 0x7a4ea3,
+        type_name: 0x92683c,
+        comment: 0x787882,
+        selection: 0xb4d3fa,
+    };
+
+    pub const DARK: Self = Self {
+        surface: 0x1b1d23,
+        head: 0x292b31,
+        border: 0x3c3e45,
+        text: 0xe3e3e8,
+        key: 0x88b8ef,
+        string: 0xefac89,
+        number: 0xc8a0ea,
+        type_name: 0xdfba85,
+        comment: 0x9898a3,
+        selection: 0x2c5d94,
+    };
+
+    pub const DARK_AMBER: Self = Self {
+        surface: 0x14100e,
+        head: 0x1e1915,
+        border: 0x362e27,
+        text: 0xebe5dc,
+        key: 0xd49b54,
+        string: 0xa5c998,
+        number: 0xd99b72,
+        type_name: 0xe0b575,
+        comment: 0x8c8276,
+        selection: 0x4a3822,
+    };
+
+    pub const fn for_theme(theme: ThemePreset) -> Self {
+        theme.code_colors()
+    }
+}
+
+/// Colors for unified/inline diff tints.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DiffColors {
+    pub deleted_row: u32,
+    pub added_row: u32,
+    pub deleted_word: u32,
+    pub added_word: u32,
+    pub deleted_marker: u32,
+    pub added_marker: u32,
+    pub number: u32,
+    pub expander_bg: u32,
+    pub expander_border: u32,
+    pub whitespace_row: u32,
+    pub whitespace_marker: u32,
+    pub whitespace_text: u32,
+}
+
+impl DiffColors {
+    pub const LIGHT: Self = Self {
+        deleted_row: 0xfdeeee,
+        added_row: 0xe9f6ec,
+        deleted_word: 0xf6c8c8,
+        added_word: 0xbfe8c4,
+        deleted_marker: 0xe05252,
+        added_marker: 0x34a853,
+        number: 0x9a9aa0,
+        expander_bg: 0xf0f0f2,
+        expander_border: 0xdedee3,
+        whitespace_row: 0xf3f3f6,
+        whitespace_marker: 0xb4b4bd,
+        whitespace_text: 0x85858d,
+    };
+
+    pub const DARK: Self = Self {
+        deleted_row: 0x35232a,
+        added_row: 0x1e3026,
+        deleted_word: 0x57282c,
+        added_word: 0x2a4f35,
+        deleted_marker: 0xff6961,
+        added_marker: 0x4bc26b,
+        number: 0x77777e,
+        expander_bg: 0x26282e,
+        expander_border: 0x3c3e45,
+        whitespace_row: 0x25272e,
+        whitespace_marker: 0x5a5a63,
+        whitespace_text: 0x8b8b94,
+    };
+
+    pub const DARK_AMBER: Self = Self {
+        deleted_row: 0x362022,
+        added_row: 0x243122,
+        deleted_word: 0x59292c,
+        added_word: 0x355031,
+        deleted_marker: 0xd97378,
+        added_marker: 0x8ac284,
+        number: 0x7d746a,
+        expander_bg: 0x1e1915,
+        expander_border: 0x362e27,
+        whitespace_row: 0x221c18,
+        whitespace_marker: 0x6b6258,
+        whitespace_text: 0x968c80,
+    };
+
+    pub const fn for_theme(theme: ThemePreset) -> Self {
+        theme.diff_colors()
+    }
+}
+
+/// Colors for split-diff bridge connectors, center gutter, and folded hunk bars.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DiffBridgeColors {
+    pub added_row: u32,
+    pub added_word: u32,
+    pub added_border: u32,
+    pub added_accent: u32,
+    pub deleted_row: u32,
+    pub deleted_word: u32,
+    pub deleted_border: u32,
+    pub deleted_accent: u32,
+    pub modified_row: u32,
+    pub modified_word: u32,
+    pub modified_border: u32,
+    pub modified_accent: u32,
+    pub gutter_bg: u32,
+    pub fold_bg: u32,
+    pub fold_border: u32,
+}
+
+impl DiffBridgeColors {
+    pub const LIGHT: Self = Self {
+        added_row: 0xdaf0e3,
+        added_word: 0xb6e3ca,
+        added_border: 0x99d1b0,
+        added_accent: 0x2f9e62,
+        deleted_row: 0xfbe3e4,
+        deleted_word: 0xf5c2c5,
+        deleted_border: 0xefb0b4,
+        deleted_accent: 0xd94848,
+        modified_row: 0xdfe8fd,
+        modified_word: 0xb8cdfb,
+        modified_border: 0xa9c1f5,
+        modified_accent: 0x3b6ef5,
+        gutter_bg: 0xfafbfc,
+        fold_bg: 0xf1f3f5,
+        fold_border: 0xe3e6ea,
+    };
+
+    pub const DARK: Self = Self {
+        added_row: 0x1b3428,
+        added_word: 0x28543d,
+        added_border: 0x2e6448,
+        added_accent: 0x4bc26b,
+        deleted_row: 0x392127,
+        deleted_word: 0x5c2b35,
+        deleted_border: 0x6e3743,
+        deleted_accent: 0xff6961,
+        modified_row: 0x1f2d47,
+        modified_word: 0x2d4775,
+        modified_border: 0x3b588c,
+        modified_accent: 0x6b9cff,
+        gutter_bg: 0x1a1c21,
+        fold_bg: 0x252830,
+        fold_border: 0x353944,
+    };
+
+    pub const DARK_AMBER: Self = Self {
+        added_row: 0x243122,
+        added_word: 0x355031,
+        added_border: 0x3d5c38,
+        added_accent: 0x8ac284,
+        deleted_row: 0x362022,
+        deleted_word: 0x59292c,
+        deleted_border: 0x6e353a,
+        deleted_accent: 0xd97378,
+        modified_row: 0x2f2519,
+        modified_word: 0x4d3a23,
+        modified_border: 0x6b502f,
+        modified_accent: 0xd49b54,
+        gutter_bg: 0x181411,
+        fold_bg: 0x1e1915,
+        fold_border: 0x362e27,
+    };
+
+    pub const fn for_theme(theme: ThemePreset) -> Self {
+        theme.diff_bridge_colors()
+    }
+}
+
 /// Six light surface palettes and six dark appearances.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ThemePreset {
@@ -109,6 +317,9 @@ pub enum ThemePreset {
 }
 
 impl ThemePreset {
+    pub const DEFAULT_LIGHT: Self = Self::Moonstone;
+    pub const DEFAULT_DARK: Self = Self::DarkAmber;
+
     pub const ALL: [Self; 12] = [
         Self::FogWhite,
         Self::ShallowBay,
@@ -373,6 +584,57 @@ impl ThemePreset {
         }
     }
 
+    pub const fn code_colors(self) -> CodeColors {
+        match self {
+            Self::FogWhite
+            | Self::ShallowBay
+            | Self::Sage
+            | Self::Linen
+            | Self::SilverGray
+            | Self::Moonstone => CodeColors::LIGHT,
+            Self::DarkFogWhite
+            | Self::DarkShallowBay
+            | Self::DarkLinen
+            | Self::DarkSilverGray
+            | Self::DarkObsidian => CodeColors::DARK,
+            Self::DarkAmber => CodeColors::DARK_AMBER,
+        }
+    }
+
+    pub const fn diff_colors(self) -> DiffColors {
+        match self {
+            Self::FogWhite
+            | Self::ShallowBay
+            | Self::Sage
+            | Self::Linen
+            | Self::SilverGray
+            | Self::Moonstone => DiffColors::LIGHT,
+            Self::DarkFogWhite
+            | Self::DarkShallowBay
+            | Self::DarkLinen
+            | Self::DarkSilverGray
+            | Self::DarkObsidian => DiffColors::DARK,
+            Self::DarkAmber => DiffColors::DARK_AMBER,
+        }
+    }
+
+    pub const fn diff_bridge_colors(self) -> DiffBridgeColors {
+        match self {
+            Self::FogWhite
+            | Self::ShallowBay
+            | Self::Sage
+            | Self::Linen
+            | Self::SilverGray
+            | Self::Moonstone => DiffBridgeColors::LIGHT,
+            Self::DarkFogWhite
+            | Self::DarkShallowBay
+            | Self::DarkLinen
+            | Self::DarkSilverGray
+            | Self::DarkObsidian => DiffBridgeColors::DARK,
+            Self::DarkAmber => DiffBridgeColors::DARK_AMBER,
+        }
+    }
+
     /// Dark wallpaper colors from the corresponding HTML background preset.
     pub const fn wallpaper_colors(self) -> [u32; 4] {
         match self {
@@ -382,7 +644,12 @@ impl ThemePreset {
             Self::DarkSilverGray => [0x2b2e34, 0x303237, 0x333231, 0x292f31],
             Self::DarkObsidian => [0x242429, 0x2b2b30, 0x222226, 0x1e1e23],
             Self::DarkAmber => [0x261f1a, 0x2c241d, 0x231d18, 0x1e1915],
-            _ => [
+            Self::FogWhite
+            | Self::ShallowBay
+            | Self::Sage
+            | Self::Linen
+            | Self::SilverGray
+            | Self::Moonstone => [
                 self.palette().preview_start,
                 self.palette().canvas,
                 self.palette().preview_end,
@@ -393,14 +660,19 @@ impl ThemePreset {
 
     /// Ultra-thin glass: the HTML demo surface is rgba(30,32,38,.44).
     pub const fn panel_material(self) -> u32 {
-        if self.is_dark() {
-            match self {
-                Self::DarkObsidian => 0x26262b70,
-                Self::DarkAmber => 0x1e191570,
-                _ => 0x1e202670,
-            }
-        } else {
-            (self.palette().panel << 8) | 255
+        match self {
+            Self::DarkObsidian => 0x26262b70,
+            Self::DarkAmber => 0x1e191570,
+            Self::DarkFogWhite
+            | Self::DarkShallowBay
+            | Self::DarkLinen
+            | Self::DarkSilverGray => 0x1e202670,
+            Self::FogWhite
+            | Self::ShallowBay
+            | Self::Sage
+            | Self::Linen
+            | Self::SilverGray
+            | Self::Moonstone => (self.palette().panel << 8) | 255,
         }
     }
 
@@ -408,18 +680,19 @@ impl ThemePreset {
     /// follow the wallpaper instead of one shared graphite. The HTML demo
     /// surface is rgba(30,32,38,.95) (--g-menu); each dark preset shifts it.
     pub const fn menu_material(self) -> u32 {
-        if self.is_dark() {
-            match self {
-                Self::DarkFogWhite => 0x1e2225f2,
-                Self::DarkShallowBay => 0x1b2731f2,
-                Self::DarkLinen => 0x28221bf2,
-                Self::DarkSilverGray => 0x1f2227f2,
-                Self::DarkObsidian => 0x262629f2,
-                Self::DarkAmber => 0x221c18f2,
-                _ => unreachable!(),
-            }
-        } else {
-            (self.palette().surface << 8) | 255
+        match self {
+            Self::DarkFogWhite => 0x1e2225f2,
+            Self::DarkShallowBay => 0x1b2731f2,
+            Self::DarkLinen => 0x28221bf2,
+            Self::DarkSilverGray => 0x1f2227f2,
+            Self::DarkObsidian => 0x262629f2,
+            Self::DarkAmber => 0x221c18f2,
+            Self::FogWhite
+            | Self::ShallowBay
+            | Self::Sage
+            | Self::Linen
+            | Self::SilverGray
+            | Self::Moonstone => (self.palette().surface << 8) | 255,
         }
     }
 
@@ -665,6 +938,27 @@ mod tests {
             }
             assert_ne!(t.success, t.warning);
             assert_ne!(t.warning, t.danger);
+
+            let code = theme.code_colors();
+            let code_contrast = if theme.is_dark() {
+                (luminance(code.text) + 0.05) / (luminance(code.surface) + 0.05)
+            } else {
+                (luminance(code.surface) + 0.05) / (luminance(code.text) + 0.05)
+            };
+            assert!(
+                code_contrast >= 4.5,
+                "{} code contrast: {code_contrast}",
+                theme.id()
+            );
+
+            let bridge = theme.diff_bridge_colors();
+            if theme.is_dark() {
+                assert!(luminance(bridge.gutter_bg) < 0.2, "{}", theme.id());
+                assert!(luminance(bridge.fold_bg) < 0.2, "{}", theme.id());
+            } else {
+                assert!(luminance(bridge.gutter_bg) > 0.7, "{}", theme.id());
+                assert!(luminance(bridge.fold_bg) > 0.7, "{}", theme.id());
+            }
         }
     }
 

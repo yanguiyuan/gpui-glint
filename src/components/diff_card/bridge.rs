@@ -18,75 +18,22 @@ pub(super) const BRIDGE_NUMBER_WIDTH: f32 = 46.;
 pub(super) const BRIDGE_FOLD_HEIGHT: f32 = 26.;
 const BRIDGE_BAR_HEIGHT: f32 = 36.;
 
-#[derive(Clone, Copy, Debug)]
-pub(super) struct BridgeColors {
-    pub added_row: u32,
-    pub added_word: u32,
-    pub added_border: u32,
-    pub added_accent: u32,
-    pub deleted_row: u32,
-    pub deleted_word: u32,
-    pub deleted_border: u32,
-    pub deleted_accent: u32,
-    pub modified_row: u32,
-    pub modified_word: u32,
-    pub modified_border: u32,
-    pub modified_accent: u32,
-    pub gutter_bg: u32,
-    pub fold_bg: u32,
-    pub fold_border: u32,
-}
+pub(super) type BridgeColors = crate::theme::DiffBridgeColors;
 
-impl BridgeColors {
-    pub const LIGHT: Self = Self {
-        added_row: 0xdaf0e3,
-        added_word: 0xb6e3ca,
-        added_border: 0x99d1b0,
-        added_accent: 0x2f9e62,
-        deleted_row: 0xfbe3e4,
-        deleted_word: 0xf5c2c5,
-        deleted_border: 0xefb0b4,
-        deleted_accent: 0xd94848,
-        modified_row: 0xdfe8fd,
-        modified_word: 0xb8cdfb,
-        modified_border: 0xa9c1f5,
-        modified_accent: 0x3b6ef5,
-        gutter_bg: 0xfafbfc,
-        fold_bg: 0xf1f3f5,
-        fold_border: 0xe3e6ea,
-    };
-
-    pub const DARK: Self = Self {
-        added_row: 0x1b3428,
-        added_word: 0x28543d,
-        added_border: 0x2e6448,
-        added_accent: 0x4bc26b,
-        deleted_row: 0x392127,
-        deleted_word: 0x5c2b35,
-        deleted_border: 0x6e3743,
-        deleted_accent: 0xff6961,
-        modified_row: 0x1f2d47,
-        modified_word: 0x2d4775,
-        modified_border: 0x3b588c,
-        modified_accent: 0x6b9cff,
-        gutter_bg: 0x1a1c21,
-        fold_bg: 0x252830,
-        fold_border: 0x353944,
-    };
-
-    fn colors_for(self, kind: BridgeBlockKind) -> (u32, u32, u32) {
-        match kind {
-            BridgeBlockKind::Added => (self.added_row, self.added_border, self.added_accent),
-            BridgeBlockKind::Deleted => {
-                (self.deleted_row, self.deleted_border, self.deleted_accent)
-            }
-            BridgeBlockKind::Modified => (
-                self.modified_row,
-                self.modified_border,
-                self.modified_accent,
-            ),
-            BridgeBlockKind::Context | BridgeBlockKind::Fold => (0, 0, 0),
-        }
+fn bridge_block_colors(colors: BridgeColors, kind: BridgeBlockKind) -> (u32, u32, u32) {
+    match kind {
+        BridgeBlockKind::Added => (colors.added_row, colors.added_border, colors.added_accent),
+        BridgeBlockKind::Deleted => (
+            colors.deleted_row,
+            colors.deleted_border,
+            colors.deleted_accent,
+        ),
+        BridgeBlockKind::Modified => (
+            colors.modified_row,
+            colors.modified_border,
+            colors.modified_accent,
+        ),
+        BridgeBlockKind::Context | BridgeBlockKind::Fold => (0, 0, 0),
     }
 }
 
@@ -448,11 +395,7 @@ impl DiffCard {
     ) -> gpui::Div {
         let theme = self.theme;
         let p = theme.palette();
-        let bridge_colors = if theme.is_dark() {
-            BridgeColors::DARK
-        } else {
-            BridgeColors::LIGHT
-        };
+        let bridge_colors = theme.diff_bridge_colors();
         let layout = self.bridge_layout();
         let total_changes = layout.change_blocks.len();
         if total_changes == 0 {
@@ -880,7 +823,7 @@ impl DiffCard {
                             let y1_right = bounds.top() + px(ry1);
 
                             let (fill_hex, border_hex, accent_hex) =
-                                bridge_colors.colors_for(block.kind);
+                                bridge_block_colors(bridge_colors, block.kind);
                             let stroke_hex = if block.change_id == Some(active_change) {
                                 accent_hex
                             } else {
@@ -1273,7 +1216,7 @@ impl DiffCard {
                     .clone();
                 let selection = self.line_selection(hits, row_idx, old, index, colors);
                 let is_active = change_id == Some(active_change);
-                let accent = is_active.then(|| bridge_colors.colors_for(kind).2);
+                let accent = is_active.then(|| bridge_block_colors(bridge_colors, kind).2);
 
                 let num_cell = div()
                     .w(px(BRIDGE_NUMBER_WIDTH))

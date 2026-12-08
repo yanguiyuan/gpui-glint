@@ -2491,9 +2491,9 @@ impl AgentWorkspace {
                             .theme(self.theme)
                             .on_change(move |index, _, cx| {
                                 let theme = if index == 1 {
-                                    ThemePreset::DarkAmber
+                                    ThemePreset::DEFAULT_DARK
                                 } else {
-                                    ThemePreset::Moonstone
+                                    ThemePreset::DEFAULT_LIGHT
                                 };
                                 let _ = weak.update(cx, |this, cx| {
                                     this.theme = theme;

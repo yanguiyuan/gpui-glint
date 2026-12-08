@@ -339,9 +339,9 @@ impl Workbench {
             }
             Action::ToggleTheme => {
                 let next = if self.theme.is_dark() {
-                    ThemePreset::Moonstone
+                    ThemePreset::DEFAULT_LIGHT
                 } else {
-                    ThemePreset::DarkAmber
+                    ThemePreset::DEFAULT_DARK
                 };
                 self.sync_theme(next, cx);
             }

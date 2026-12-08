@@ -2221,66 +2221,7 @@ impl EntityInputHandler for CodeCard {
 const LINE_HEIGHT: f32 = 21.;
 
 /// Semantic syntax colors, shared by the source and the showcase legend.
-#[derive(Clone, Copy)]
-pub struct CodeColors {
-    pub surface: u32,
-    pub head: u32,
-    pub border: u32,
-    pub text: u32,
-    pub key: u32,
-    pub string: u32,
-    pub number: u32,
-    pub type_name: u32,
-    pub comment: u32,
-    pub selection: u32,
-}
-
-impl CodeColors {
-    pub const LIGHT: Self = Self {
-        surface: 0xfafafc,
-        head: 0xededef,
-        border: 0xdedee3,
-        text: 0x303036,
-        key: 0x345d8c,
-        string: 0xa24e32,
-        number: 0x7a4ea3,
-        type_name: 0x92683c,
-        comment: 0x787882,
-        selection: 0xb4d3fa,
-    };
-    pub const DARK: Self = Self {
-        surface: 0x1b1d23,
-        head: 0x292b31,
-        border: 0x3c3e45,
-        text: 0xe3e3e8,
-        key: 0x88b8ef,
-        string: 0xefac89,
-        number: 0xc8a0ea,
-        type_name: 0xdfba85,
-        comment: 0x9898a3,
-        selection: 0x2c5d94,
-    };
-    pub const DARK_AMBER: Self = Self {
-        surface: 0x14100e,
-        head: 0x1e1915,
-        border: 0x362e27,
-        text: 0xebe5dc,
-        key: 0xd49b54,
-        string: 0xa5c998,
-        number: 0xd99b72,
-        type_name: 0xe0b575,
-        comment: 0x8c8276,
-        selection: 0x4a3822,
-    };
-
-    pub const fn for_theme(theme: ThemePreset) -> Self {
-        match theme {
-            ThemePreset::DarkAmber => Self::DARK_AMBER,
-            _ if theme.is_dark() => Self::DARK,
-            _ => Self::LIGHT,
-        }
-    }
-}
+pub use crate::theme::CodeColors;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TokenKind {
