@@ -1302,11 +1302,14 @@ impl Render for DataTable {
         let palette = self.theme.palette();
         let width = self.columns.iter().map(|column| column.width).sum::<f32>()
             + if self.document { 0. } else { 80. };
+        let outer_radius = if self.document { 10. } else { 12. };
+        let inner_radius = outer_radius - 1.;
         let mut header = div()
             .debug_selector(|| "table-header".into())
             .h(px(if self.compact { 28. } else { 35. }))
             .flex()
             .flex_shrink_0()
+            .rounded_t(px(inner_radius))
             .bg(rgb(palette.surface_subtle))
             .border_b_1()
             .border_color(rgb(palette.border))
@@ -1541,7 +1544,8 @@ impl Render for DataTable {
                     this.keyboard(&event.keystroke.key, cx);
                 }
             }))
-            .rounded(px(16.))
+            .rounded(px(outer_radius))
+            .overflow_hidden()
             .border_1()
             .border_color(rgb(palette.border))
             .bg(rgb(if self.document {
@@ -1573,7 +1577,7 @@ impl Render for DataTable {
                                 d.flex_1()
                             })
                             .overflow_x_scroll()
-                            .rounded_t(px(16.))
+                            .rounded_t(px(inner_radius))
                             .child(
                                 div()
                                     .w_full()
