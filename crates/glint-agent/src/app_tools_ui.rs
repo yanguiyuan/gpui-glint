@@ -502,17 +502,76 @@ fn tool_presentation_with_body(record: &tools::ToolRecord, include_body: bool) -
                 target,
             )
         }
-        name if name.starts_with("glint_") => (
-            Icon::ApiDoc,
-            if running {
-                "正在操作 API 工作区"
-            } else if success {
-                "API 工具已完成"
-            } else {
-                "API 工具执行失败"
-            },
-            name.trim_start_matches("glint_").into(),
-        ),
+        name if name.starts_with("glint_") => {
+            let parsed = success
+                .then(|| serde_json::from_str::<serde_json::Value>(&record.result).ok())
+                .flatten();
+            let (run_label, ok_label, err_label) = match name {
+                "glint_workspace_get" => ("正在查询 API 工作区", "已查询 API 工作区", "查询工作区失败"),
+                "glint_request_get" => ("正在读取请求", "已读取请求", "读取请求失败"),
+                "glint_request_create" => ("正在创建请求", "已创建请求", "创建请求失败"),
+                "glint_request_update" => ("正在更新请求", "已更新请求", "更新请求失败"),
+                "glint_request_delete" => ("正在删除请求", "已删除请求", "删除请求失败"),
+                "glint_request_select" => ("正在切换请求", "已切换请求", "切换请求失败"),
+                "glint_request_send" => ("正在发送请求", "已发送请求", "发送请求失败"),
+                "glint_request_status" => ("正在查询请求状态", "已查询请求状态", "查询请求状态失败"),
+                "glint_request_cancel" => ("正在取消请求", "已取消请求", "取消请求失败"),
+                "glint_request_preview" => ("正在预览请求", "已生成请求预览", "预览请求失败"),
+                "glint_response_read" => ("正在读取响应", "已读取响应", "读取响应失败"),
+                "glint_environment_get" => ("正在读取环境", "已读取环境", "读取环境失败"),
+                "glint_environment_select" => ("正在切换环境", "已切换环境", "切换环境失败"),
+                "glint_environment_variable_set" => ("正在更新环境变量", "已更新环境变量", "更新环境变量失败"),
+                _ => ("正在操作 API 工作区", "API 工具已完成", "API 工具执行失败"),
+            };
+            let target = match name {
+                "glint_request_get"
+                | "glint_request_create"
+                | "glint_request_update"
+                | "glint_request_select" => parsed
+                    .as_ref()
+                    .and_then(|v| {
+                        let req_name = v["name"].as_str().filter(|s| !s.is_empty())?;
+                        let method = v["draft"]["method"].as_str().unwrap_or("");
+                        Some(if method.is_empty() {
+                            req_name.to_owned()
+                        } else {
+                            format!("{method} {req_name}")
+                        })
+                    })
+                    .or_else(|| args["name"].as_str().map(str::to_owned))
+                    .unwrap_or_else(|| name.trim_start_matches("glint_").to_owned()),
+                "glint_response_read" => parsed
+                    .as_ref()
+                    .and_then(|v| v["status"].as_u64().map(|code| format!("HTTP {code}")))
+                    .unwrap_or_else(|| "响应正文".to_owned()),
+                "glint_environment_get" | "glint_environment_select" => parsed
+                    .as_ref()
+                    .and_then(|v| {
+                        v["environment"]
+                            .as_str()
+                            .or_else(|| v["name"].as_str())
+                            .map(str::to_owned)
+                    })
+                    .or_else(|| args["environment"].as_str().map(str::to_owned))
+                    .unwrap_or_else(|| "环境".to_owned()),
+                "glint_workspace_get" => parsed
+                    .as_ref()
+                    .and_then(|v| v["selected_environment"].as_str().map(str::to_owned))
+                    .unwrap_or_else(|| "工作区".to_owned()),
+                _ => name.trim_start_matches("glint_").to_owned(),
+            };
+            (
+                Icon::ApiDoc,
+                if running {
+                    run_label
+                } else if success {
+                    ok_label
+                } else {
+                    err_label
+                },
+                target,
+            )
+        }
         "todo_read" | "todo_write" => (
             Icon::Workflow,
             if running {
@@ -1308,6 +1367,10 @@ impl AgentWorkspace {
                 "session_read" | "session_changes"
             ) && tool_succeeded(record))
             .then(|| record.clone());
+            let api_record = (record.call.name.starts_with("glint_")
+                && !record.call.name.starts_with("glint_db_")
+                && tool_succeeded(record))
+            .then(|| record.clone());
             // A running call with nothing to show yet renders a skeleton where
             // the "waiting for the tool" placeholder sentence used to sit.
             let pending_body = record.result == "执行中…"
@@ -2043,6 +2106,18 @@ impl AgentWorkspace {
                                     })
                             {
                                 return session_preview;
+                            }
+                            if !pending_body
+                                && let Some(api_preview) = api_record.as_ref().and_then(|rec| {
+                                    crate::api_tool_ui::render_api_tool_preview(
+                                        rec,
+                                        &result_scroll,
+                                        &output_scrollbar,
+                                        theme,
+                                    )
+                                })
+                            {
+                                return api_preview;
                             }
                             div()
                                 .relative()

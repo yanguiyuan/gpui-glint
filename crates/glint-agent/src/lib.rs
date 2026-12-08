@@ -19,6 +19,7 @@ mod code_mode;
 mod command_output;
 mod command_runner;
 mod commit_message;
+mod api_tool_ui;
 mod db_tool_ui;
 mod schedule_memory_tool_ui;
 mod session_tool_ui;
