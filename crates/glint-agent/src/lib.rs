@@ -37,6 +37,7 @@ mod edits;
 mod edits_ui;
 mod file_preview;
 mod generation;
+mod git_changes_ui;
 mod git_project;
 mod git_ui;
 mod go_definition;
@@ -152,6 +153,7 @@ pub struct AgentWorkspace {
     layout: ConversationLayoutState,
     panel_repositories: panel_repositories::State,
     file_preview: file_preview::State,
+    git_commit: Entity<git_changes_ui::GitCommitState>,
     project_files: Entity<project_files::ProjectFiles>,
     terminal_ui: terminal_ui::State,
     background_tasks: background_tasks_ui::State,
@@ -759,6 +761,7 @@ impl AgentWorkspace {
         ];
         // The session restored on launch opens at its newest message too.
         let opened_session = history.active;
+        let git_commit = cx.new(|_| git_changes_ui::GitCommitState::default());
         let mut workspace = Self {
             trajectory: Default::default(),
             commands: commands::State::new(cx),
@@ -776,12 +779,15 @@ impl AgentWorkspace {
             },
             panel_repositories: Default::default(),
             file_preview: file_preview::State::new(cx),
+            git_commit: git_commit.clone(),
             project_files: {
                 let owner = cx.entity().downgrade();
                 let diff_style = history.diff_style;
+                let commit_state = git_commit.clone();
                 cx.new(|cx| {
                     let mut files = project_files::ProjectFiles::new(cx);
                     files.set_owner(owner, cx);
+                    files.set_commit_state(commit_state, cx);
                     files.set_diff_style(diff_style, cx);
                     files
                 })
@@ -899,6 +905,18 @@ impl AgentWorkspace {
                 });
             }
         }));
+        workspace._subscriptions.push(cx.observe(&workspace.git_commit, |_, _, cx| cx.notify()));
+        workspace._subscriptions.push(cx.subscribe(
+            &workspace.git_commit,
+            |this, _, event: &git_changes_ui::GitCommitEvent, cx| match event {
+                git_changes_ui::GitCommitEvent::Mutated { root } => {
+                    if this.diff_repository_root().as_ref() == Some(root) {
+                        this.refresh_workspace_edits(cx);
+                    }
+                    cx.notify();
+                }
+            },
+        ));
         workspace._subscriptions.push(cx.subscribe(
             &workspace.project_files,
             |this, _, excerpt: &project_files::ProjectExcerpt, cx| {

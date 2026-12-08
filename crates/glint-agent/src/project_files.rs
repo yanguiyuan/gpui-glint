@@ -2,14 +2,19 @@
 use super::*;
 use crate::edits_ui::{ConflictResolved, ConflictView};
 use crate::file_preview::{Loaded, Target};
+use crate::git_changes_ui::{
+    ChangeMenuIds, CommitFooterIds, CommitFooterProps, GitChangeFileAction, GitCommitEvent,
+    GitCommitState, build_change_menu_entries, render_change_action_dialog,
+    render_change_context_menu, render_commit_footer,
+};
 use crate::git_ui::CommitDiff;
 use crate::go_definition::{GoDefinitions, ProcessState, Server};
 use crate::project_changes::{ChangeSnapshot, ProjectChanges, StageSelection};
 use crate::shortcuts::DefinitionModifier;
-use gpui::{Animation, AnimationExt, EventEmitter};
+use gpui::EventEmitter;
 use gpui_glint::components::{
-    ChangeNavigation, ChangeNavigationEvent, CodeSelection, Dialog, FilePreview, FilePreviewEvent,
-    GitGraph, GitGraphEvent, PopupMenuAction, PopupMenuEntry, PromptEditor, Skeleton, Tooltip,
+    ChangeNavigation, ChangeNavigationEvent, CodeSelection, FilePreview, FilePreviewEvent,
+    GitGraph, GitGraphEvent, PopupMenuAction, PopupMenuEntry, Skeleton,
     open_context_popup,
 };
 use std::{ops::Range, path::Path, time::Duration};
@@ -108,35 +113,6 @@ struct ChangeContextMenu {
     focused: std::cell::Cell<bool>,
 }
 
-enum ChangeFileAction {
-    DeleteUntracked(crate::workspace_diff::Source),
-    DiscardTracked(crate::workspace_diff::Source),
-    DiscardDirectory {
-        root: PathBuf,
-        directory: String,
-        sources: Vec<crate::workspace_diff::Source>,
-    },
-}
-
-impl ChangeFileAction {
-    fn label(&self) -> &'static str {
-        match self {
-            Self::DeleteUntracked(_) => "删除文件",
-            Self::DiscardTracked(_) => "撤销更改",
-            Self::DiscardDirectory { .. } => "撤销目录下更改",
-        }
-    }
-
-    fn target_description(&self) -> String {
-        match self {
-            Self::DeleteUntracked(source) | Self::DiscardTracked(source) => source.label.clone(),
-            Self::DiscardDirectory {
-                directory, sources, ..
-            } => format!("{directory}（共 {} 个文件）", sources.len()),
-        }
-    }
-}
-
 pub(super) struct ProjectFiles {
     pub(super) root: Option<PathBuf>,
     tree: Entity<FilePreview>,
@@ -151,17 +127,12 @@ pub(super) struct ProjectFiles {
     graph_task: Option<Task<()>>,
     changes_task: Option<Task<()>>,
     changes_by_root: std::collections::HashMap<PathBuf, ProjectChanges>,
-    commit_task: Option<Task<()>>,
-    git_action_task: Option<Task<()>>,
-    amend_last_commit: bool,
-    last_commit: Option<git_project::LastCommitSummary>,
-    branch_sync: Option<git_project::BranchSyncStatus>,
-    /// Git Graph commit-details loads. Kept apart from `commit_task` so a
+    commit_state: Entity<GitCommitState>,
+    _commit_subscriptions: Vec<gpui::Subscription>,
+    /// Git Graph commit-details loads. Kept apart from commit state so a
     /// details request cannot make the commit button look busy, and so a graph
     /// refresh cannot drop (and thereby cancel) a real commit in flight.
     details_task: Option<Task<()>>,
-    commit_entry: Option<Entity<PromptEditor>>,
-    commit_notice: Option<String>,
     /// The workspace that owns provider and prompt settings for the wand.
     owner: Option<gpui::WeakEntity<AgentWorkspace>>,
     go_definitions: Option<GoDefinitions>,
@@ -174,7 +145,7 @@ pub(super) struct ProjectFiles {
     active: Option<usize>,
     tab_menu: Option<DocumentTabMenu>,
     change_menu: Option<ChangeContextMenu>,
-    change_action: Option<ChangeFileAction>,
+    change_action: Option<GitChangeFileAction>,
     change_action_focus: Vec<gpui::FocusHandle>,
     change_action_task: Option<Task<()>>,
     explorer_width: f32,
@@ -250,7 +221,8 @@ impl ProjectFiles {
         })
         .detach();
         let search = project_search_panel::SearchPanelState::new(ThemePreset::Moonstone, cx);
-        Self {
+        let commit_state = cx.new(|_| GitCommitState::default());
+        let mut this = Self {
             root: None,
             tree,
             graph: None,
@@ -264,14 +236,9 @@ impl ProjectFiles {
             graph_task: None,
             changes_task: None,
             changes_by_root: Default::default(),
-            commit_task: None,
-            git_action_task: None,
-            amend_last_commit: false,
-            last_commit: None,
-            branch_sync: None,
+            commit_state: commit_state.clone(),
+            _commit_subscriptions: Vec::new(),
             details_task: None,
-            commit_entry: None,
-            commit_notice: None,
             owner: None,
             go_definitions: None,
             rust_definitions: None,
@@ -300,7 +267,45 @@ impl ProjectFiles {
             visible: true,
             bottom_panel: None,
             next_document_id: 0,
-        }
+        };
+        this.bind_commit_state(commit_state, cx);
+        this
+    }
+
+    fn bind_commit_state(
+        &mut self,
+        commit_state: Entity<GitCommitState>,
+        cx: &mut Context<Self>,
+    ) {
+        self._commit_subscriptions.clear();
+        self._commit_subscriptions
+            .push(cx.observe(&commit_state, |_, _, cx| cx.notify()));
+        self._commit_subscriptions.push(cx.subscribe(
+            &commit_state,
+            |this, _, event: &GitCommitEvent, cx| match event {
+                GitCommitEvent::Mutated { root } => {
+                    if this.root.as_ref() == Some(root) {
+                        this.refresh_changes(cx);
+                    }
+                    cx.notify();
+                }
+            },
+        ));
+        self.commit_state = commit_state;
+    }
+
+    pub fn set_commit_state(
+        &mut self,
+        commit_state: Entity<GitCommitState>,
+        cx: &mut Context<Self>,
+    ) {
+        self.bind_commit_state(commit_state, cx);
+    }
+
+    #[cfg(test)]
+    fn commit_entry(&self, cx: &App) -> Option<Entity<gpui_glint::components::PromptEditor>> {
+        let root = self.root.as_ref()?;
+        self.commit_state.read(cx).draft(root)
     }
 
     /// Points the commit footer at the workspace that owns model and prompt
@@ -322,34 +327,27 @@ impl ProjectFiles {
         if self.root.as_ref() == Some(&root) {
             return;
         }
-        self.root = Some(root);
+        self.root = Some(root.clone());
         self.graph = None;
         self.changes = None;
         self.graph_task = None;
         self.changes_task = None;
-        self.git_action_task = None;
         self.tree_git_task = None;
         self.tree_git_debounce = None;
         self.has_git_changes = false;
-        self.last_commit = None;
-        self.branch_sync = None;
-        self.amend_last_commit = false;
         self.search.clear_for_root(cx);
         self.tree
             .update(cx, |view, cx| view.set_git_statuses(Default::default(), cx));
-        self.commit_task = None;
         self.details_task = None;
-        self.commit_entry = None;
-        self.commit_notice = None;
+        self.commit_state.update(cx, |state, cx| {
+            state.reset_for_root(Some(&root), cx);
+        });
         self.definition_task = None;
         self.definition_error = None;
         self.compare_branch = "master".into();
         self.history_limit = git_project::DEFAULT_HISTORY_LIMIT;
         self.history_file = None;
         self.history_file_paths.clear();
-        self.amend_last_commit = false;
-        self.last_commit = None;
-        self.branch_sync = None;
         for document in &self.documents {
             if let DocumentView::File(view) = &document.view {
                 view.update(cx, |view, cx| view.set_active(false, cx));
@@ -575,15 +573,13 @@ impl ProjectFiles {
                 },
             )
             .detach();
-            let entry = cx.new(|cx| {
-                PromptEditor::new(cx, "输入提交信息…")
-                    .theme(self.theme)
-                    .min_rows(2)
-            });
-            cx.observe(&entry, |_, _, cx| cx.notify()).detach();
-            self.commit_entry = Some(entry);
             self.changes = Some(changes);
             if let Some(root) = self.root.clone() {
+                if !ssh_project::is_remote(&root) {
+                    self.commit_state.update(cx, |state, cx| {
+                        state.ensure_draft(&root, self.theme, cx);
+                    });
+                }
                 self.publish_changes(&root, true, cx);
             }
         }
@@ -651,7 +647,11 @@ impl ProjectFiles {
 
     pub(super) fn refresh_changes(&mut self, cx: &mut Context<Self>) {
         self.refresh_tree_git_status(cx);
-        self.refresh_git_summary(cx);
+        if let Some(root) = self.root.clone() {
+            self.commit_state.update(cx, |state, cx| {
+                state.refresh_summary(root, cx);
+            });
+        }
         let (Some(root), Some(changes)) = (self.root.clone(), self.changes.clone()) else {
             return;
         };
@@ -713,7 +713,7 @@ impl ProjectFiles {
     }
 
     fn stage_conflicts(&mut self, root: PathBuf, labels: Vec<String>, cx: &mut Context<Self>) {
-        if self.commit_task.is_some() {
+        if self.commit_state.read(cx).is_committing() {
             return;
         }
         let work_root = root.clone();
@@ -747,7 +747,7 @@ impl ProjectFiles {
         staged: bool,
         cx: &mut Context<Self>,
     ) {
-        if self.commit_task.is_some() {
+        if self.commit_state.read(cx).is_committing() {
             return;
         }
         let Some(root) = self.root.clone() else {
@@ -821,372 +821,34 @@ impl ProjectFiles {
         }));
     }
 
-    fn refresh_git_summary(&mut self, cx: &mut Context<Self>) {
-        let Some(root) = self.root.clone() else {
-            return;
-        };
-        if ssh_project::is_remote(&root) {
-            self.last_commit = None;
-            self.branch_sync = None;
-            return;
-        }
-        let work_root = root.clone();
-        let Ok(job) = provider::Job::start(async move {
-            let last = git_project::last_commit_summary(&work_root).await?;
-            let sync = git_project::branch_sync_status(&work_root).await?;
-            Ok::<_, String>((last, sync))
-        }) else {
-            return;
-        };
-        cx.spawn(async move |weak, cx| {
-            let result = job.result().await;
-            let _ = weak.update(cx, |this, cx| {
-                if this.root.as_ref() != Some(&root) {
-                    return;
-                }
-                if let Ok((last, sync)) = result {
-                    this.last_commit = last;
-                    this.branch_sync = Some(sync);
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-    }
-
-    fn toggle_amend_last_commit(&mut self, cx: &mut Context<Self>) {
-        self.amend_last_commit = !self.amend_last_commit;
-        if self.amend_last_commit
-            && let Some(entry) = &self.commit_entry
-            && entry.read(cx).value().trim().is_empty()
-            && let Some(last) = &self.last_commit
-        {
-            let message = last.message.clone();
-            entry.update(cx, |entry, cx| {
-                if !entry.is_composing() {
-                    entry.set_value(message, cx);
-                }
-            });
-        }
-        cx.notify();
-    }
-
     fn can_commit_changes(&self, cx: &App) -> bool {
         let Some(root) = self.root.as_ref() else {
             return false;
         };
+        let commit = self.commit_state.read(cx);
         self.mode == ExplorerMode::Changes
             && !ssh_project::is_remote(root)
             && !self
                 .changes_by_root
                 .get(root)
                 .is_some_and(ProjectChanges::busy)
-            && self.commit_task.is_none()
-            && self.git_action_task.is_none()
+            && !commit.is_committing()
+            && !commit.is_acting()
             && self.changes_task.is_none()
             && self.changes.as_ref().is_some_and(|changes| {
                 let changes = changes.read(cx);
-                let has_staged = changes.staged_count() > 0 || self.amend_last_commit;
+                let has_staged = changes.staged_count() > 0 || commit.amend_last_commit();
                 has_staged && !changes.has_conflicts()
             })
-            && self.commit_entry.as_ref().is_some_and(|entry| {
-                let entry = entry.read(cx);
-                !entry.is_composing() && !entry.value().trim().is_empty()
-            })
-    }
-
-    /// Commit the index (or amend HEAD) from the changes panel.
-    fn commit_changes(&mut self, cx: &mut Context<Self>) {
-        self.run_commit_action(false, cx);
-    }
-
-    fn commit_and_push_changes(&mut self, cx: &mut Context<Self>) {
-        self.run_commit_action(true, cx);
-    }
-
-    fn run_commit_action(&mut self, and_push: bool, cx: &mut Context<Self>) {
-        if !self.can_commit_changes(cx) {
-            return;
-        }
-        let (Some(root), Some(entry)) = (self.root.clone(), self.commit_entry.clone()) else {
-            return;
-        };
-        let message = entry.read(cx).value().to_owned();
-        let submitted = message.clone();
-        let amend = self.amend_last_commit;
-        self.commit_notice = None;
-        let work_root = root.clone();
-        if and_push {
-            let Ok(job) = provider::Job::start(async move {
-                git_project::commit_and_push_staged(&work_root, &message, amend).await
-            }) else {
-                self.commit_notice = Some("提交并推送失败：无法启动异步任务".to_owned());
-                cx.notify();
-                return;
-            };
-            self.commit_task = Some(cx.spawn(async move |weak, cx| {
-                let result = job.result().await;
-                let _ = weak.update(cx, |this, cx| {
-                    if let Some(task) = this.commit_task.take() {
-                        task.detach();
-                    }
-                    match result {
-                        Ok(notice) => {
-                            entry.update(cx, |entry, cx| {
-                                if !entry.is_composing() && entry.value() == submitted {
-                                    entry.set_value("", cx);
-                                }
-                            });
-                            this.amend_last_commit = false;
-                            this.commit_notice = Some(notice);
-                        }
-                        Err(error) => {
-                            this.commit_notice = Some(format!("提交并推送失败：{error}"));
-                        }
-                    }
-                    this.refresh_changes(cx);
-                    cx.notify();
-                });
-            }));
-        } else {
-            let work = cx.background_executor().spawn(async move {
-                workspace_diff::commit_staged_with_options(&work_root, &message, amend)
-                    .map(|()| if amend { "已修改上次提交".to_owned() } else { "提交成功".to_owned() })
-            });
-            self.commit_task = Some(cx.spawn(async move |weak, cx| {
-                let result = work.await;
-                let _ = weak.update(cx, |this, cx| {
-                    if let Some(task) = this.commit_task.take() {
-                        task.detach();
-                    }
-                    match result {
-                        Ok(notice) => {
-                            entry.update(cx, |entry, cx| {
-                                if !entry.is_composing() && entry.value() == submitted {
-                                    entry.set_value("", cx);
-                                }
-                            });
-                            this.amend_last_commit = false;
-                            this.commit_notice = Some(notice);
-                        }
-                        Err(error) => {
-                            this.commit_notice = Some(if amend {
-                                format!("修改上次提交失败：{error}")
-                            } else {
-                                format!("提交失败：{error}")
-                            });
-                        }
-                    }
-                    this.refresh_changes(cx);
-                    cx.notify();
-                });
-            }));
-        }
-        cx.notify();
-    }
-
-    fn sync_current_branch(&mut self, cx: &mut Context<Self>) {
-        let Some(root) = self.root.clone() else {
-            return;
-        };
-        if ssh_project::is_remote(&root) || self.git_action_task.is_some() || self.commit_task.is_some() {
-            return;
-        }
-        self.commit_notice = None;
-        let Ok(job) = provider::Job::start(async move { git_project::sync_branch(&root).await })
-        else {
-            self.commit_notice = Some("同步失败：无法启动异步任务".to_owned());
-            cx.notify();
-            return;
-        };
-        self.git_action_task = Some(cx.spawn(async move |weak, cx| {
-            let result = job.result().await;
-            let _ = weak.update(cx, |this, cx| {
-                if let Some(task) = this.git_action_task.take() {
-                    task.detach();
-                }
-                this.commit_notice = Some(match result {
-                    Ok(msg) => msg,
-                    Err(error) => format!("同步失败：{error}"),
-                });
-                this.refresh_changes(cx);
-                cx.notify();
-            });
-        }));
-        cx.notify();
-    }
-
-    fn undo_last_commit(&mut self, cx: &mut Context<Self>) {
-        let Some(root) = self.root.clone() else {
-            return;
-        };
-        if ssh_project::is_remote(&root) || self.git_action_task.is_some() || self.commit_task.is_some() {
-            return;
-        }
-        self.commit_notice = None;
-        let work = cx
-            .background_executor()
-            .spawn(async move { workspace_diff::undo_last_commit_to_staged(&root) });
-        self.git_action_task = Some(cx.spawn(async move |weak, cx| {
-            let result = work.await;
-            let _ = weak.update(cx, |this, cx| {
-                if let Some(task) = this.git_action_task.take() {
-                    task.detach();
-                }
-                this.commit_notice = Some(match result {
-                    Ok(()) => "已撤回上次提交到暂存区".to_owned(),
-                    Err(error) => format!("撤回失败：{error}"),
-                });
-                this.refresh_changes(cx);
-                cx.notify();
-            });
-        }));
-        cx.notify();
-    }
-
-    /// Asks the workspace to fill the footer's draft from the repository diff.
-    fn request_commit_message(&mut self, cx: &mut Context<Self>) {
-        let (Some(owner), Some(root), Some(entry)) = (
-            self.owner.clone(),
-            self.root.clone(),
-            self.commit_entry.clone(),
-        ) else {
-            return;
-        };
-        let _ = owner.update(cx, |workspace, cx| {
-            workspace.generate_commit_message(root, entry, cx);
-        });
-        cx.notify();
+            && commit.draft_ready(root, cx)
     }
 
     fn commit_footer(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let root = self.root.clone()?;
-        if ssh_project::is_remote(&root) {
-            return None;
-        }
-        let entry = self.commit_entry.clone()?;
-        entry.update(cx, |entry, cx| entry.set_theme(self.theme, cx));
         let p = self.theme.palette();
         let (staged, has_conflicts) = self.changes.as_ref().map_or((0, false), |changes| {
             let changes = changes.read(cx);
             (changes.staged_count(), changes.has_conflicts())
-        });
-        let disabled = !self.can_commit_changes(cx);
-        let submitting = self.commit_task.is_some();
-        let syncing_or_undoing = self.git_action_task.is_some();
-        let sync_badge = self.branch_sync.as_ref().map(|s| {
-            if s.ahead > 0 || s.behind > 0 {
-                format!("↓{} ↑{}", s.behind, s.ahead)
-            } else if s.upstream.is_some() {
-                "已同步".to_owned()
-            } else {
-                "未关联上游".to_owned()
-            }
-        });
-        let weak = cx.entity().downgrade();
-        let amend_checkbox = gpui_glint::components::Checkbox::new("修改上次提交")
-            .checked(self.amend_last_commit)
-            .theme(self.theme)
-            .on_change(move |_, _, cx| {
-                let _ = weak.update(cx, |this, cx| this.toggle_amend_last_commit(cx));
-            });
-        let amend_row = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_2()
-            .child(
-                div()
-                    .id("project-commit-amend")
-                    .debug_selector(|| "project-commit-amend".into())
-                    .text_size(px(11.))
-                    .child(amend_checkbox.render()),
-            )
-            .child(
-                div()
-                    .id("project-commit-sync")
-                    .debug_selector(|| "project-commit-sync".into())
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .px_2()
-                    .py_0p5()
-                    .rounded(px(6.))
-                    .text_size(px(11.))
-                    .text_color(rgb(if syncing_or_undoing {
-                        p.text_muted
-                    } else {
-                        p.accent
-                    }))
-                    .when(!syncing_or_undoing, |btn| {
-                        btn.cursor_pointer()
-                            .hover(move |style| style.bg(rgb(p.accent_tint)))
-                            .on_click(cx.listener(|this, _, _, cx| this.sync_current_branch(cx)))
-                    })
-                    .child("同步")
-                    .when_some(sync_badge, |row, badge| {
-                        row.child(div().text_size(px(10.)).text_color(rgb(p.text_muted)).child(badge))
-                    }),
-            );
-        let push_and_submit = div()
-            .id("project-commit-and-push")
-            .debug_selector(|| "project-commit-and-push".into())
-            .px_2()
-            .h(px(24.))
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(6.))
-            .text_size(px(11.))
-            .text_color(rgb(if disabled { p.text_muted } else { p.text }))
-            .when(!disabled, |button| {
-                button
-                    .cursor_pointer()
-                    .hover(move |style| style.bg(rgb(p.accent_tint)))
-                    .on_click(cx.listener(|this, _, _, cx| this.commit_and_push_changes(cx)))
-            })
-            .child("提交并推送");
-        let last_commit_row = self.last_commit.as_ref().map(|last| {
-            let can_undo = last.can_undo_to_staged && !syncing_or_undoing && !submitting;
-            div()
-                .id("project-last-commit-bar")
-                .debug_selector(|| "project-last-commit-bar".into())
-                .w_full()
-                .min_w_0()
-                .flex()
-                .items_center()
-                .gap_2()
-                .px_2()
-                .py_1()
-                .rounded(px(6.))
-                .bg(rgb(p.panel))
-                .text_size(px(11.))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_color(rgb(p.text_muted))
-                        .child(format!("{} · {}", last.summary, last.date)),
-                )
-                .when(last.can_undo_to_staged, |row| {
-                    row.child(
-                        div()
-                            .id("project-undo-last-commit")
-                            .debug_selector(|| "project-undo-last-commit".into())
-                            .px_1p5()
-                            .py_0p5()
-                            .rounded(px(4.))
-                            .text_color(rgb(if can_undo { p.accent } else { p.text_muted }))
-                            .when(can_undo, |btn| {
-                                btn.cursor_pointer()
-                                    .hover(move |style| style.bg(rgb(p.accent_tint)))
-                                    .on_click(cx.listener(|this, _, _, cx| this.undo_last_commit(cx)))
-                            })
-                            .child("撤销"),
-                    )
-                })
         });
         let generating = self
             .owner
@@ -1199,154 +861,46 @@ impl ProjectFiles {
                     .ok()
             })
             .unwrap_or(false);
-        let submit = div()
-            .id("project-commit-submit")
-            .debug_selector(|| "project-commit-submit".into())
-            .size(px(24.))
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(6.))
-            .text_color(rgb(if disabled { p.text_muted } else { p.accent }))
-            .when(!disabled, |button| {
-                button
-                    .cursor_pointer()
-                    .hover(move |style| style.bg(rgb(p.accent_tint)))
-                    .on_click(cx.listener(|this, _, _, cx| this.commit_changes(cx)))
-            })
-            .child(if submitting {
-                Icon::Spinner
-                    .render(14.)
-                    .with_animation(
-                        "project-commit-spinner",
-                        Animation::new(Duration::from_millis(900)).repeat(),
-                        |spinner, delta| {
-                            spinner.with_transformation(gpui::Transformation::rotate(
-                                gpui::radians(std::f32::consts::TAU * delta),
-                            ))
-                        },
+        let model_picker = self.owner.as_ref().and_then(|owner| {
+            let (label, options, value, open) = owner
+                .read_with(cx, |workspace: &AgentWorkspace, _| {
+                    (
+                        workspace.commit_model_label(),
+                        workspace.commit_model_options(),
+                        workspace.commit_model_value(),
+                        workspace.edits_ui.commit_model_open,
                     )
-                    .into_any_element()
-            } else {
-                Icon::ArrowUp.render(16.).into_any_element()
-            });
-        // The wand reads the index, then the working tree, so any change is
-        // worth a click; it stays live when idle so a click can explain why
-        // nothing can be written.
-        let has_changes = staged > 0 || has_conflicts;
-        let mut wand = div()
-            .id("project-commit-generate")
-            .debug_selector(|| "project-commit-generate".into())
-            .size(px(24.))
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(6.))
-            .text_color(rgb(if has_changes || generating {
-                p.accent
-            } else {
-                p.text_muted
-            }));
-        if !generating {
-            wand = wand
-                .cursor_pointer()
-                .hover(move |style| style.bg(rgb(p.accent_tint)))
-                .on_click(cx.listener(|this, _, _, cx| this.request_commit_message(cx)));
-        }
-        wand = wand.child(if generating {
-            Icon::Spinner
-                .render(14.)
-                .with_animation(
-                    "project-commit-generation-spinner",
-                    Animation::new(Duration::from_millis(900)).repeat(),
-                    |spinner, delta| {
-                        spinner.with_transformation(gpui::Transformation::rotate(gpui::radians(
-                            std::f32::consts::TAU * delta,
-                        )))
-                    },
-                )
-                .into_any_element()
-        } else {
-            Icon::Wand.render(15.).into_any_element()
+                })
+                .ok()?;
+            Some(commit_message::model_picker(
+                CommitFooterIds::PROJECT.model_picker,
+                self.theme,
+                label,
+                options,
+                value,
+                open,
+                owner.clone(),
+                |this: &mut AgentWorkspace, open| this.edits_ui.commit_model_open = open,
+                |this: &mut AgentWorkspace, value, cx| this.choose_commit_model(value, cx),
+            ))
         });
-        let owner = self.owner.clone()?;
-        let (label, options, value, open) = owner
-            .read_with(cx, |workspace: &AgentWorkspace, _| {
-                (
-                    workspace.commit_model_label(),
-                    workspace.commit_model_options(),
-                    workspace.commit_model_value(),
-                    workspace.edits_ui.commit_model_open,
-                )
-            })
-            .ok()?;
-        let model = commit_message::model_picker(
-            "project-commit-model",
-            self.theme,
-            label,
-            options,
-            value,
-            open,
-            owner.clone(),
-            |this: &mut AgentWorkspace, open| this.edits_ui.commit_model_open = open,
-            |this: &mut AgentWorkspace, value, cx| this.choose_commit_model(value, cx),
-        );
-        Some(
-            div()
-                .debug_selector(|| "project-commit-footer".into())
-                .flex_shrink_0()
-                .p_2()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(amend_row)
-                .child(
-                    div()
-                        .id("project-commit-message")
-                        .key_context("DiffCommitMessage")
-                        .w_full()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .p_2()
-                        .rounded(px(12.))
-                        .border_1()
-                        .border_color(rgb(p.border))
-                        .bg(rgb(p.workspace))
-                        .debug_selector(|| "project-commit-message".into())
-                        .child(
-                            div()
-                                .id("project-commit-message-scroll")
-                                .max_h(px(96.))
-                                .overflow_y_scroll()
-                                .child(entry),
-                        )
-                        .child(
-                            div()
-                                .w_full()
-                                .min_w_0()
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .child(wand)
-                                .child(div().flex_1().min_w_0().overflow_hidden().child(model))
-                                .child(push_and_submit)
-                                .child(
-                                    div().flex_shrink_0().child(
-                                        Tooltip::new(
-                                            submit,
-                                            if submitting { "提交中…" } else { "提交" },
-                                        )
-                                        .theme(self.theme)
-                                        .render(cx),
-                                    ),
-                                ),
-                        ),
-                )
-                .children(last_commit_row),
+        render_commit_footer(
+            &self.commit_state,
+            CommitFooterProps {
+                ids: CommitFooterIds::PROJECT,
+                root,
+                theme: self.theme,
+                can_commit: self.can_commit_changes(cx),
+                has_changes: staged > 0 || has_conflicts,
+                generating,
+                model_picker,
+                owner: self.owner.clone(),
+                outer_padding: px(8.),
+                card_radius: px(12.),
+                card_bg: p.workspace,
+                max_editor_height: px(96.),
+            },
+            cx,
         )
     }
 
@@ -2269,91 +1823,43 @@ impl ProjectFiles {
         directory: bool,
         cx: &Context<Self>,
     ) -> Vec<PopupMenuEntry> {
-        let absolute = path.to_string_lossy().into_owned();
-        let relative = label.to_owned();
-        let mut items = vec![
-            PopupMenuAction::in_context(
-                "project-diff-copy-relative-path",
-                "复制相对路径",
-                cx,
-                move |this, _, cx| {
-                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(relative.clone()));
-                    this.change_menu = None;
-                    cx.notify();
-                },
-            )
-            .into(),
-            PopupMenuAction::in_context(
-                "project-diff-copy-absolute-path",
-                "复制绝对路径",
-                cx,
-                move |this, _, cx| {
-                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(absolute.clone()));
-                    this.change_menu = None;
-                    cx.notify();
-                },
-            )
-            .into(),
-        ];
-        let Some(root) = self.root.clone() else {
-            return items;
-        };
-        let Some(snapshot) = self
-            .changes_by_root
-            .get(&root)
-            .and_then(|state| state.snapshot.as_ref())
-        else {
-            return items;
-        };
-        if directory {
-            let sources = snapshot.directory_sources(label);
-            if !sources.is_empty() {
-                let directory_name = label.to_owned();
-                items.push(
-                    PopupMenuAction::in_context(
-                        "project-diff-discard-directory",
-                        "撤销目录下更改…",
-                        cx,
-                        move |this, window, cx| {
-                            this.change_menu = None;
-                            this.change_action = Some(ChangeFileAction::DiscardDirectory {
-                                root: root.clone(),
-                                directory: directory_name.clone(),
-                                sources: sources.clone(),
-                            });
-                            this.change_action_focus = vec![cx.focus_handle(), cx.focus_handle()];
-                            window.focus(&this.change_action_focus[0], cx);
-                            cx.notify();
-                        },
-                    )
-                    .into(),
-                );
-            }
-            return items;
-        }
-        if let Some(source) = snapshot.source(path).cloned() {
-            let untracked = source.status == crate::workspace_diff::FileStatus::Untracked;
-            let (id, label) = if untracked {
-                ("project-diff-delete-untracked", "删除文件…")
-            } else {
-                ("project-diff-discard-tracked", "撤销更改…")
-            };
-            items.push(
-                PopupMenuAction::in_context(id, label, cx, move |this, window, cx| {
-                    this.change_menu = None;
-                    this.change_action = Some(if untracked {
-                        ChangeFileAction::DeleteUntracked(source.clone())
-                    } else {
-                        ChangeFileAction::DiscardTracked(source.clone())
-                    });
-                    this.change_action_focus = vec![cx.focus_handle(), cx.focus_handle()];
-                    window.focus(&this.change_action_focus[0], cx);
-                    cx.notify();
+        let discard_target = self.root.clone().and_then(|root| {
+            let snapshot = self
+                .changes_by_root
+                .get(&root)
+                .and_then(|state| state.snapshot.as_ref())?;
+            if directory {
+                let sources = snapshot.directory_sources(label);
+                (!sources.is_empty()).then(|| GitChangeFileAction::DiscardDirectory {
+                    root,
+                    directory: label.to_owned(),
+                    sources,
                 })
-                .into(),
-            );
-        }
-        items
+            } else {
+                let source = snapshot.source(path)?.clone();
+                if source.status == crate::workspace_diff::FileStatus::Untracked {
+                    Some(GitChangeFileAction::DeleteUntracked(source))
+                } else {
+                    Some(GitChangeFileAction::DiscardTracked(source))
+                }
+            }
+        });
+        build_change_menu_entries(
+            ChangeMenuIds::PROJECT,
+            path,
+            label,
+            directory,
+            discard_target,
+            |this: &mut Self| this.change_menu = None,
+            |this: &mut Self, action, window, cx| {
+                this.change_menu = None;
+                this.change_action = Some(action);
+                this.change_action_focus = vec![cx.focus_handle(), cx.focus_handle()];
+                window.focus(&this.change_action_focus[0], cx);
+                cx.notify();
+            },
+            cx,
+        )
     }
 
     fn change_context_menu(
@@ -2366,114 +1872,33 @@ impl ProjectFiles {
             window.focus(&state.focus, cx);
         }
         let items = self.change_menu_entries(&state.path, &state.label, state.directory, cx);
-        let menu = gpui_glint::components::context_menu_surface_with_preferences(
-            "project-change-context-menu",
+        Some(render_change_context_menu(
+            ChangeMenuIds::PROJECT.menu,
             self.theme,
-            200.,
+            state.position,
+            &state.focus,
+            items,
+            |this: &mut Self| this.change_menu = None,
             cx,
-        )
-        .track_focus(&state.focus)
-        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
-        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-            this.change_menu = None;
-            cx.notify();
-        }))
-        .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-            if event.keystroke.key == "escape" {
-                this.change_menu = None;
-                cx.stop_propagation();
-                cx.notify();
-            }
-        }))
-        .children(items.into_iter().map(|entry| entry.render(self.theme)));
-        Some(
-            gpui::deferred(
-                gpui::anchored()
-                    .position(state.position)
-                    .snap_to_window_with_margin(px(8.))
-                    .child(menu),
-            )
-            .with_priority(80)
-            .into_any_element(),
-        )
+        ))
     }
 
     fn change_action_dialog(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let action = self.change_action.as_ref()?;
-        let body = div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(format!("{}？", action.label())),
-            )
-            .child(div().text_size(px(12.)).child(action.target_description()))
-            .child(match action {
-                ChangeFileAction::DeleteUntracked(_) => "文件将从磁盘永久删除，无法通过 Git 恢复。",
-                ChangeFileAction::DiscardTracked(_) => "将同时撤销此文件的已暂存和未暂存更改，恢复到 HEAD。新增文件将被删除，重命名将恢复原路径。此操作无法撤回。",
-                ChangeFileAction::DiscardDirectory { .. } => "将同时撤销此目录下所有已暂存和未暂存更改，恢复到 HEAD；新增及未跟踪文件将被删除，重命名将恢复原路径。此操作无法撤回。",
-            })
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap_2()
-                    .child(
-                        Button::new("取消")
-                            .kind(ButtonKind::Plain)
-                            .theme(self.theme)
-                            .render()
-                            .track_focus(&self.change_action_focus[0])
-                            .on_key_down(cx.listener(
-                                |this, event: &gpui::KeyDownEvent, _, cx| {
-                                    if event.keystroke.key == "enter" {
-                                        this.change_action = None;
-                                        cx.stop_propagation();
-                                        cx.notify();
-                                    }
-                                },
-                            ))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.change_action = None;
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new(action.label())
-                            .theme(self.theme)
-                            .render()
-                            .debug_selector(|| "confirm-project-change-action".into())
-                            .track_focus(&self.change_action_focus[1])
-                            .on_key_down(cx.listener(
-                                |this, event: &gpui::KeyDownEvent, _, cx| {
-                                    if event.keystroke.key == "enter" {
-                                        this.confirm_change_action(cx);
-                                        cx.stop_propagation();
-                                    }
-                                },
-                            ))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.confirm_change_action(cx);
-                            })),
-                    ),
-            );
-        let weak = cx.entity().downgrade();
-        Some(
-            Dialog::new("project-change-action-dialog", body)
-                .width(460.)
-                .theme(self.theme)
-                .focus_handles(self.change_action_focus.clone())
-                .on_close(move |_, _, cx| {
-                    let _ = weak.update(cx, |this, cx| {
-                        this.change_action = None;
-                        cx.notify();
-                    });
-                })
-                .render(),
-        )
+        Some(render_change_action_dialog(
+            ChangeMenuIds::PROJECT,
+            self.theme,
+            action,
+            &self.change_action_focus,
+            |this: &mut Self, _, cx| {
+                this.change_action = None;
+                cx.notify();
+            },
+            |this: &mut Self, _, cx| {
+                this.confirm_change_action(cx);
+            },
+            cx,
+        ))
     }
 
     fn confirm_change_action(&mut self, cx: &mut Context<Self>) {
@@ -2487,21 +1912,7 @@ impl ProjectFiles {
             return;
         };
         let label = action.label();
-        let work = cx.background_executor().spawn(async move {
-            match action {
-                ChangeFileAction::DeleteUntracked(source) => {
-                    crate::workspace_diff::delete_untracked(&source)
-                }
-                ChangeFileAction::DiscardTracked(source) => {
-                    crate::workspace_diff::discard_tracked(&source)
-                }
-                ChangeFileAction::DiscardDirectory {
-                    root,
-                    directory,
-                    sources,
-                } => crate::workspace_diff::discard_directory(&root, &directory, &sources),
-            }
-        });
+        let work = cx.background_executor().spawn(async move { action.execute() });
         self.change_action_task = Some(cx.spawn(async move |weak, cx| {
             let result = work.await;
             let _ = weak.update(cx, |this, cx| {
@@ -2510,7 +1921,9 @@ impl ProjectFiles {
                     match result {
                         Ok(()) => this.refresh_changes(cx),
                         Err(error) => {
-                            this.commit_notice = Some(format!("{label}失败：{error}"));
+                            this.commit_state.update(cx, |state, cx| {
+                                state.set_notice(root.clone(), format!("{label}失败：{error}"), cx);
+                            });
                         }
                     }
                 }
@@ -3592,8 +3005,7 @@ mod tests {
         assert!(window.debug_bounds(checkbox).is_some());
         files.update(window, |files, cx| {
             files
-                .commit_entry
-                .as_ref()
+                .commit_entry(cx)
                 .unwrap()
                 .update(cx, |entry, cx| {
                     entry.set_value("Resolve merge", cx);
@@ -3704,7 +3116,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         files.update(window, |files, cx| {
-            let entry = files.commit_entry.clone().expect("commit editor");
+            let entry = files.commit_entry(cx).expect("commit editor");
             // A staged file alone is not enough; the message gates the button.
             assert!(!files.can_commit_changes(cx));
             entry.update(cx, |entry, cx| entry.set_value("feat: project commit", cx));
@@ -3728,7 +3140,7 @@ mod tests {
         }
         files.read_with(window, |files, cx| {
             // The draft clears and the index is empty again.
-            let entry = files.commit_entry.clone().unwrap();
+            let entry = files.commit_entry(cx).unwrap();
             assert_eq!(entry.read(cx).value(), "");
             assert!(!files.can_commit_changes(cx));
         });
