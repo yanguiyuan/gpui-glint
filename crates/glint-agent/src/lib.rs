@@ -3811,15 +3811,28 @@ impl Render for AgentWorkspace {
                                 },
                             )
                             .when(self.file_preview.open, |body| {
-                                body.child(self.file_preview_sidebar(cx))
+                                use gpui::AnimationExt as _;
+                                body.child(self.file_preview_sidebar(cx).with_animation(
+                                    "agent-file-preview-enter",
+                                    gpui::Animation::new(std::time::Duration::from_millis(180))
+                                        .with_easing(gpui::ease_out_quint()),
+                                    |view, t| view.opacity(0.65 + 0.35 * t),
+                                ))
                             })
                             .when(self.edits_ui.open, |body| {
-                                body.child(self.edits_sidebar(window, cx))
+                                use gpui::AnimationExt as _;
+                                body.child(self.edits_sidebar(window, cx).with_animation(
+                                    "agent-edits-sidebar-enter",
+                                    gpui::Animation::new(std::time::Duration::from_millis(180))
+                                        .with_easing(gpui::ease_out_quint()),
+                                    |view, t| view.opacity(0.65 + 0.35 * t),
+                                ))
                             })
                             .when(self.terminal_ui.open && !self.terminal_ui.bottom, |body| {
                                 body.child(self.project_terminal_sidebar(cx))
                             })
                             .when(self.git_ui.open, |body| {
+                                use gpui::AnimationExt as _;
                                 body.child(
                                     div()
                                         .w(px(self.layout.right_sidebar_width))
@@ -3828,7 +3841,13 @@ impl Render for AgentWorkspace {
                                         .flex_shrink_0()
                                         .border_l_1()
                                         .border_color(rgb(self.theme.palette().border))
-                                        .child(self.git_sidebar_content(cx)),
+                                        .child(self.git_sidebar_content(cx))
+                                        .with_animation(
+                                            "agent-git-sidebar-enter",
+                                            gpui::Animation::new(std::time::Duration::from_millis(180))
+                                                .with_easing(gpui::ease_out_quint()),
+                                            |view, t| view.opacity(0.65 + 0.35 * t),
+                                        ),
                                 )
                             })
                     })

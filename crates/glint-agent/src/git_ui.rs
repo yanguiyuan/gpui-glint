@@ -1,8 +1,8 @@
 use super::*;
 use gpui::AnimationExt as _;
 use gpui_glint::components::{
-    Dialog, DiffCard, GitGraph, GitGraphEvent, InputField, MenuItem, Skeleton, Toast, ToastHost,
-    ToastKind, Tooltip,
+    Dialog, DiffCard, GitGraph, GitGraphEvent, InputField, MenuItem, SearchInput, Skeleton, Toast,
+    ToastHost, ToastKind, Tooltip,
 };
 use std::time::{Duration, Instant};
 
@@ -14,8 +14,10 @@ pub struct State {
     worktree_actions: Option<PathBuf>,
     pub dialog: Option<WorktreeDialog>,
     branch_name: Entity<TextEntry>,
+    branch_filter: Entity<TextEntry>,
     dialog_focus: [gpui::FocusHandle; 2],
     _branch_observer: Subscription,
+    _filter_observer: Subscription,
     pub(crate) project: Option<PathBuf>,
     pub(crate) repository: Option<git_project::Repository>,
     pub(crate) refreshed: Option<Instant>,
@@ -127,7 +129,9 @@ impl State {
         graph.update(cx, |g, cx| g.set_theme(theme, cx));
         let toasts = cx.new(|_| ToastHost::new().theme(theme));
         let branch_name = cx.new(|cx| TextEntry::new(cx, "例如 feat/abc-ef", "").theme(theme));
+        let branch_filter = cx.new(|cx| TextEntry::new(cx, "搜索或新建分支…", "").theme(theme));
         let branch_observer = cx.observe(&branch_name, |_, _, cx| cx.notify());
+        let filter_observer = cx.observe(&branch_filter, |_, _, cx| cx.notify());
         let subscription = cx.subscribe(&graph, |this, _, event: &GitGraphEvent, cx| {
             match event {
                 GitGraphEvent::CompareBranch(branch) => {
@@ -163,8 +167,10 @@ impl State {
             worktree_actions: None,
             dialog: None,
             branch_name,
+            branch_filter,
             dialog_focus: [cx.focus_handle(), cx.focus_handle()],
             _branch_observer: branch_observer,
+            _filter_observer: filter_observer,
             project: None,
             repository: None,
             refreshed: None,
@@ -344,25 +350,60 @@ impl AgentWorkspace {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(project_name),
             );
-        let create = MenuItem::new("create-worktree-branch", "创建 worktree 分支")
+        let filter_query = self.git_ui.branch_filter.read(cx).value().trim().to_owned();
+        let filter_lower = filter_query.to_lowercase();
+        let filter_box = div()
+            .px_1()
+            .pb_2()
+            .debug_selector(|| "git-branch-filter".into())
+            .child(
+                SearchInput::new("")
+                    .control(self.git_ui.branch_filter.clone())
+                    .pill()
+                    .theme(self.theme)
+                    .full_width()
+                    .render(),
+            );
+        let create_label = if filter_query.is_empty() {
+            "创建 worktree 分支".to_owned()
+        } else {
+            format!("新建 worktree「{filter_query}」")
+        };
+        let create_prefill = filter_query.clone();
+        let create = MenuItem::new("create-worktree-branch", create_label)
             .icon(Icon::Plus)
             .theme(self.theme)
             .render()
             .debug_selector(|| "create-worktree-branch".into())
-            .on_click(cx.listener(|this, _, window, cx| {
+            .on_click(cx.listener(move |this, _, window, cx| {
                 if this.git_ui.switching {
                     return;
                 }
                 if let (Some(root), Some(repo)) =
                     (this.git_ui.project.clone(), this.git_ui.repository.clone())
                 {
+                    let prefill = create_prefill.clone();
                     this.git_ui
                         .branch_name
-                        .update(cx, |input, cx| input.set_value("", cx));
+                        .update(cx, |input, cx| input.set_value(prefill, cx));
                     this.git_ui.dialog = Some(WorktreeDialog::Create { root, repo });
                     this.git_ui.picker_open = false;
                     this.git_ui.worktree_actions = None;
                     window.focus(&this.git_ui.branch_name.focus_handle(cx), cx);
+                    cx.notify();
+                }
+            }));
+        let sync_action = MenuItem::new("sync-branch-from-picker", "同步当前分支")
+            .icon(Icon::Refresh)
+            .theme(self.theme)
+            .render()
+            .debug_selector(|| "sync-branch-from-picker".into())
+            .on_click(cx.listener(|this, _, _, cx| {
+                if let Some(root) = this.current_git_project() {
+                    this.git_ui.picker_open = false;
+                    this.git_commit.update(cx, |state, cx| {
+                        state.sync_branch(root, cx);
+                    });
                     cx.notify();
                 }
             }));
@@ -373,7 +414,28 @@ impl AgentWorkspace {
             .flex()
             .flex_col()
             .gap_1();
-        let trees: Vec<_> = repo.worktrees.iter().filter(|tree| !tree.bare).collect();
+        let trees: Vec<_> = repo
+            .worktrees
+            .iter()
+            .filter(|tree| {
+                if tree.bare {
+                    return false;
+                }
+                if filter_lower.is_empty() {
+                    return true;
+                }
+                let branch_match = tree
+                    .branch
+                    .as_deref()
+                    .is_some_and(|b| b.to_lowercase().contains(&filter_lower));
+                let path_match = tree
+                    .path
+                    .to_string_lossy()
+                    .to_lowercase()
+                    .contains(&filter_lower);
+                branch_match || path_match
+            })
+            .collect();
         list = list.child(
             div()
                 .px_2()
@@ -568,6 +630,9 @@ impl AgentWorkspace {
             .branches
             .iter()
             .filter(|branch| {
+                if !filter_lower.is_empty() && !branch.to_lowercase().contains(&filter_lower) {
+                    return false;
+                }
                 let reference = format!("refs/heads/{branch}");
                 !repo
                     .worktrees
@@ -609,6 +674,8 @@ impl AgentWorkspace {
             .flex_col()
             .min_w_0()
             .child(header)
+            .child(filter_box)
+            .child(sync_action)
             .child(create)
             .child(list)
             .child(
@@ -655,6 +722,9 @@ impl AgentWorkspace {
                         }
                         this.git_ui.picker_open = open;
                         this.git_ui.worktree_actions = None;
+                        this.git_ui
+                            .branch_filter
+                            .update(cx, |input, cx| input.set_value("", cx));
                         if open {
                             this.workspace_picker = None;
                             this.refresh_git_repository(true, cx);
@@ -1125,6 +1195,9 @@ impl AgentWorkspace {
     pub(crate) fn set_git_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
         self.git_ui
             .branch_name
+            .update(cx, |input, cx| input.set_theme(theme, cx));
+        self.git_ui
+            .branch_filter
             .update(cx, |input, cx| input.set_theme(theme, cx));
         self.git_ui.graph.update(cx, |g, cx| g.set_theme(theme, cx));
         self.git_ui

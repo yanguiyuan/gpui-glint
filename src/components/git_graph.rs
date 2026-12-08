@@ -217,13 +217,85 @@ enum GraphTab {
     Files,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum DateRangeFilter {
+    #[default]
+    All,
+    Today,
+    Days7,
+    Days30,
+    Days90,
+}
+
+impl DateRangeFilter {
+    fn from_value(value: &str) -> Self {
+        match value {
+            "today" => Self::Today,
+            "7d" => Self::Days7,
+            "30d" => Self::Days30,
+            "90d" => Self::Days90,
+            _ => Self::All,
+        }
+    }
+
+    fn matches(self, date_str: &str) -> bool {
+        let max_days = match self {
+            Self::All => return true,
+            Self::Today => 0,
+            Self::Days7 => 7,
+            Self::Days30 => 30,
+            Self::Days90 => 90,
+        };
+        let Some(commit_day) = parse_ymd_days(date_str) else {
+            return true;
+        };
+        let today = current_utc_days();
+        today.saturating_sub(commit_day) <= max_days
+    }
+}
+
+fn parse_ymd_days(date_str: &str) -> Option<i64> {
+    let prefix = date_str.trim().get(..10)?;
+    let mut parts = prefix.split('-');
+    let y: i64 = parts.next()?.parse().ok()?;
+    let m: i64 = parts.next()?.parse().ok()?;
+    let d: i64 = parts.next()?.parse().ok()?;
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    Some(days_from_civil(y, m, d))
+}
+
+/// Howard Hinnant's civil-to-days algorithm (days since 1970-01-01).
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = y - i64::from(m <= 2);
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+fn current_utc_days() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| (d.as_secs() / 86_400) as i64)
+}
+
 pub struct GitGraph {
     data: GitGraphData,
     lanes: Vec<LaneRow>,
     theme: ThemePreset,
     compare: Entity<Select>,
     search: Entity<TextEntry>,
+    branch_search: Entity<TextEntry>,
+    author_select: Entity<Select>,
+    date_select: Entity<Select>,
     query: String,
+    branch_query: String,
+    author_filter: Option<String>,
+    date_filter: DateRangeFilter,
+    branch_sidebar_open: bool,
     merge_only: bool,
     labeled_only: bool,
     selected: Option<String>,
@@ -238,9 +310,13 @@ pub struct GitGraph {
     branch_files: Entity<ChangeNavigation>,
     header_visible: bool,
     background_visible: bool,
+    horizontal: bool,
     focus: FocusHandle,
     scroll: ScrollHandle,
     _search_subscription: gpui::Subscription,
+    _branch_search_subscription: gpui::Subscription,
+    _author_subscription: gpui::Subscription,
+    _date_subscription: gpui::Subscription,
     _subscription: gpui::Subscription,
     _files_subscription: gpui::Subscription,
 }
@@ -252,11 +328,62 @@ impl GitGraph {
             let SelectEvent::Changed(branch) = event;
             cx.emit(GitGraphEvent::CompareBranch(branch.to_string()));
         });
-        let search = cx.new(|cx| TextEntry::new(cx, "搜索提交、Hash、作者", "").font_size(11.));
+        let search = cx.new(|cx| TextEntry::new(cx, "按说明或提交号筛选", "").font_size(11.));
         let search_subscription = cx.observe(&search, |this: &mut Self, search, cx| {
             let query = search.read(cx).value().to_owned();
             if this.query != query {
                 this.query = query;
+                cx.notify();
+            }
+        });
+        let branch_search = cx.new(|cx| TextEntry::new(cx, "分支或标签", "").font_size(11.));
+        let branch_search_subscription = cx.observe(&branch_search, |this: &mut Self, input, cx| {
+            let query = input.read(cx).value().to_owned();
+            if this.branch_query != query {
+                this.branch_query = query;
+                cx.notify();
+            }
+        });
+        let author_select = cx.new(|cx| {
+            let mut s = Select::new([SelectOption::new("all", "作者：全部")], cx)
+                .searchable(true)
+                .width(126.);
+            s.set_selected(Some("all".into()), cx);
+            s
+        });
+        let author_subscription =
+            cx.subscribe(&author_select, |this, _, event: &SelectEvent, cx| {
+                let SelectEvent::Changed(value) = event;
+                let next = if value.as_ref() == "all" {
+                    None
+                } else {
+                    Some(value.to_string())
+                };
+                if this.author_filter != next {
+                    this.author_filter = next;
+                    cx.notify();
+                }
+            });
+        let date_select = cx.new(|cx| {
+            let mut s = Select::new(
+                [
+                    SelectOption::new("all", "日期：全部"),
+                    SelectOption::new("today", "今天"),
+                    SelectOption::new("7d", "最近 7 天"),
+                    SelectOption::new("30d", "最近 30 天"),
+                    SelectOption::new("90d", "最近 90 天"),
+                ],
+                cx,
+            )
+            .width(106.);
+            s.set_selected(Some("all".into()), cx);
+            s
+        });
+        let date_subscription = cx.subscribe(&date_select, |this, _, event: &SelectEvent, cx| {
+            let SelectEvent::Changed(value) = event;
+            let next = DateRangeFilter::from_value(value.as_ref());
+            if this.date_filter != next {
+                this.date_filter = next;
                 cx.notify();
             }
         });
@@ -288,7 +415,14 @@ impl GitGraph {
             theme: ThemePreset::default(),
             compare,
             search,
+            branch_search,
+            author_select,
+            date_select,
             query: String::new(),
+            branch_query: String::new(),
+            author_filter: None,
+            date_filter: DateRangeFilter::All,
+            branch_sidebar_open: true,
             merge_only: false,
             labeled_only: false,
             selected: None,
@@ -303,9 +437,13 @@ impl GitGraph {
             branch_files,
             header_visible: true,
             background_visible: true,
+            horizontal: false,
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             _search_subscription: search_subscription,
+            _branch_search_subscription: branch_search_subscription,
+            _author_subscription: author_subscription,
+            _date_subscription: date_subscription,
             _subscription: subscription,
             _files_subscription: files_subscription,
         }
@@ -320,11 +458,23 @@ impl GitGraph {
         self
     }
 
+    pub fn set_horizontal(&mut self, horizontal: bool, cx: &mut Context<Self>) {
+        if self.horizontal != horizontal {
+            self.horizontal = horizontal;
+            cx.notify();
+        }
+    }
+
     pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
         if self.theme != theme {
             self.theme = theme;
             self.compare.update(cx, |s, cx| s.set_theme(theme, cx));
             self.search.update(cx, |s, cx| s.set_theme(theme, cx));
+            self.branch_search
+                .update(cx, |s, cx| s.set_theme(theme, cx));
+            self.author_select
+                .update(cx, |s, cx| s.set_theme(theme, cx));
+            self.date_select.update(cx, |s, cx| s.set_theme(theme, cx));
             self.branch_files
                 .update(cx, |files, cx| files.set_theme(theme, cx));
             cx.notify();
@@ -339,6 +489,31 @@ impl GitGraph {
                 cx,
             );
             s.set_selected(Some(data.compare_branch.clone().into()), cx);
+        });
+        let authors: std::collections::BTreeSet<&str> = data
+            .commits
+            .iter()
+            .map(|c| c.author.as_str())
+            .filter(|a| !a.is_empty())
+            .collect();
+        if self
+            .author_filter
+            .as_deref()
+            .is_some_and(|selected| !authors.contains(selected))
+        {
+            self.author_filter = None;
+        }
+        let selected_author = self
+            .author_filter
+            .clone()
+            .unwrap_or_else(|| "all".to_owned());
+        self.author_select.update(cx, |s, cx| {
+            let mut options = vec![SelectOption::new("all", "作者：全部")];
+            for author in &authors {
+                options.push(SelectOption::new((*author).to_owned(), (*author).to_owned()));
+            }
+            s.set_options(options, cx);
+            s.set_selected(Some(selected_author.into()), cx);
         });
         self.lanes = lanes(&data.commits);
         if data.compare_branch.is_empty() || data.file_filter.is_some() {
@@ -436,7 +611,28 @@ impl GitGraph {
         !self.data.compare_branch.is_empty()
     }
     fn filter_active(&self) -> bool {
-        self.merge_only || self.labeled_only || !self.query.trim().is_empty()
+        self.merge_only
+            || self.labeled_only
+            || !self.query.trim().is_empty()
+            || self.author_filter.is_some()
+            || self.date_filter != DateRangeFilter::All
+            || self.data.file_filter.is_some()
+    }
+    fn clear_all_filters(&mut self, cx: &mut Context<Self>) {
+        self.query.clear();
+        self.merge_only = false;
+        self.labeled_only = false;
+        self.author_filter = None;
+        self.date_filter = DateRangeFilter::All;
+        self.search.update(cx, |s, cx| s.set_value("", cx));
+        self.author_select
+            .update(cx, |s, cx| s.set_selected(Some("all".into()), cx));
+        self.date_select
+            .update(cx, |s, cx| s.set_selected(Some("all".into()), cx));
+        if self.data.file_filter.is_some() {
+            cx.emit(GitGraphEvent::ClearFileFilter);
+        }
+        cx.notify();
     }
     /// Client-side filtering keeps the host payload untouched.
     fn visible_commits(&self) -> Vec<&GitCommit> {
@@ -447,6 +643,11 @@ impl GitGraph {
             .filter(|commit| {
                 (!self.merge_only || commit.parents.len() > 1)
                     && (!self.labeled_only || !commit.references.is_empty())
+                    && self
+                        .author_filter
+                        .as_deref()
+                        .is_none_or(|author| commit.author == author)
+                    && self.date_filter.matches(&commit.date)
                     && (query.is_empty()
                         || commit.summary.to_lowercase().contains(&query)
                         || commit.id.to_lowercase().contains(&query)
@@ -605,12 +806,16 @@ impl GitGraph {
         let mut panel = div()
             .id("git-commit-details")
             .debug_selector(|| "git-commit-details".into())
-            .max_h(px(320.))
-            .flex_shrink_0()
+            .when(!self.horizontal, |panel| {
+                panel
+                    .max_h(px(320.))
+                    .flex_shrink_0()
+                    .border_t_1()
+                    .border_color(rgb(p.border))
+            })
+            .when(self.horizontal, |panel| panel.size_full().min_h_0())
             .overflow_y_scroll()
             .p_3()
-            .border_t_1()
-            .border_color(rgb(p.border))
             .text_size(px(12.));
         let Some(details) = &self.commit_details else {
             return panel.child(
@@ -834,6 +1039,9 @@ impl GitGraph {
         lane: Option<LaneRow>,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
+        if self.horizontal {
+            return self.horizontal_commit_row(commit, lane, cx);
+        }
         let p = self.theme.palette();
         let id = commit.id.clone();
         let selected = self.selected.as_ref() == Some(&id);
@@ -978,7 +1186,7 @@ impl GitGraph {
     }
 }
 impl Render for GitGraph {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.theme.palette();
         let tab = if self.comparison_available() {
             self.tab
@@ -1188,6 +1396,92 @@ impl Render for GitGraph {
                 );
             }
         }
+        if self.horizontal {
+            use gpui::AnimationExt as _;
+            let visible_count = if comparison_tab {
+                self.data
+                    .comparison
+                    .as_ref()
+                    .map_or(0, |c| c.current_count + c.target_count)
+            } else {
+                self.visible_commits().len()
+            };
+            let center = if file_list_ready {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .child(self.branch_files.clone())
+                    .into_any_element()
+            } else {
+                body.p_1().gap_0().into_any_element()
+            };
+            let right = div()
+                .w(px(340.))
+                .h_full()
+                .min_h_0()
+                .flex_shrink_0()
+                .border_l_1()
+                .border_color(rgb(p.border))
+                .child(if self.selected.is_some() {
+                    self.details_panel(cx)
+                        .with_animation(
+                            "git-horizontal-details-enter",
+                            gpui::Animation::new(std::time::Duration::from_millis(160))
+                                .with_easing(gpui::ease_out_quint()),
+                            |view, t| view.opacity(0.65 + 0.35 * t),
+                        )
+                        .into_any_element()
+                } else {
+                    div()
+                        .size_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .p_4()
+                        .text_size(px(11.5))
+                        .text_color(rgb(p.text_muted))
+                        .child("选择一条提交查看详情与变更文件")
+                        .into_any_element()
+                });
+            return div()
+                .id("git-graph")
+                .debug_selector(|| "git-graph".into())
+                .size_full()
+                .min_w_0()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .text_size(px(12.))
+                .text_color(rgb(p.text))
+                .when(self.background_visible, |graph| graph.bg(rgb(p.surface)))
+                .child(self.horizontal_filter_bar(tab, visible_count, window, cx))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .min_w_0()
+                        .flex()
+                        .flex_row()
+                        .when(self.branch_sidebar_open, |row| {
+                            row.child(
+                                div()
+                                    .h_full()
+                                    .overflow_hidden()
+                                    .flex_shrink_0()
+                                    .child(self.horizontal_branch_sidebar(cx))
+                                    .with_animation(
+                                        "git-horizontal-branches-enter",
+                                        gpui::Animation::new(std::time::Duration::from_millis(160))
+                                            .with_easing(gpui::ease_out_quint()),
+                                        |view, t| view.w(px(184. * t)),
+                                    ),
+                            )
+                        })
+                        .child(center)
+                        .when(!show_files, |row| row.child(right)),
+                );
+        }
         div()
             .id("git-graph")
             .debug_selector(|| "git-graph".into())
@@ -1237,6 +1531,422 @@ impl Render for GitGraph {
     }
 }
 impl GitGraph {
+    fn horizontal_commit_row(
+        &self,
+        commit: &GitCommit,
+        lane: Option<LaneRow>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let p = self.theme.palette();
+        let id = commit.id.clone();
+        let selector_id = id.clone();
+        let selected = self.selected.as_ref() == Some(&id);
+        let chips = reference_chips(&commit.references);
+        div()
+            .id(SharedString::from(format!("git-commit:{id}")))
+            .debug_selector(move || format!("git-commit:{selector_id}"))
+            .h(px(28.))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_2()
+            .rounded(px(4.))
+            .cursor_pointer()
+            .when(selected, |d| d.bg(rgb(p.accent_tint)))
+            .hover(|d| d.bg(rgb(p.surface_subtle)))
+            .when_some(lane, |d, lane| {
+                let width = (lane.width as f32 * 12. + 12.).max(24.);
+                d.child(
+                    gpui::canvas(
+                        |_, _, _| (),
+                        move |bounds, _, window, _| {
+                            let x = |lane: usize| bounds.left() + px(10. + lane as f32 * 12.);
+                            let middle = bounds.center().y;
+                            let colors = [p.accent, 0x9b6ed3, 0x38a080, 0xd09a38];
+                            for &(from, to, from_node) in &lane.edges {
+                                let mut path = gpui::PathBuilder::stroke(px(1.5));
+                                path.move_to(point(
+                                    x(from),
+                                    if from_node { middle } else { bounds.top() },
+                                ));
+                                path.line_to(point(x(from), middle));
+                                path.line_to(point(x(to), bounds.bottom()));
+                                if let Ok(path) = path.build() {
+                                    window.paint_path(path, rgb(colors[from % colors.len()]));
+                                }
+                            }
+                            if lane.incoming {
+                                let mut path = gpui::PathBuilder::stroke(px(1.5));
+                                path.move_to(point(x(lane.node), bounds.top()));
+                                path.line_to(point(x(lane.node), middle));
+                                if let Ok(path) = path.build() {
+                                    window.paint_path(path, rgb(colors[lane.node % colors.len()]));
+                                }
+                            }
+                            let mut circle = gpui::PathBuilder::fill();
+                            for i in 0..=16 {
+                                let angle = i as f32 * std::f32::consts::TAU / 16.;
+                                let pt = point(
+                                    x(lane.node) + px(3.0 * angle.cos()),
+                                    middle + px(3.0 * angle.sin()),
+                                );
+                                if i == 0 {
+                                    circle.move_to(pt);
+                                } else {
+                                    circle.line_to(pt);
+                                }
+                            }
+                            circle.close();
+                            if let Ok(path) = circle.build() {
+                                window.paint_path(path, rgb(colors[lane.node % colors.len()]));
+                            }
+                        },
+                    )
+                    .w(px(width))
+                    .h_full()
+                    .flex_shrink_0(),
+                )
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(12.))
+                    .child(highlighted(&commit.summary, &self.query, self.theme)),
+            )
+            .when(!chips.is_empty(), |row| {
+                row.child(div().flex_shrink_0().child(self.reference_row(&chips)))
+            })
+            .child(
+                div()
+                    .w(px(104.))
+                    .flex_shrink_0()
+                    .truncate()
+                    .text_size(px(11.))
+                    .text_color(rgb(p.text_muted))
+                    .child(commit.author.clone()),
+            )
+            .child(
+                div()
+                    .w(px(76.))
+                    .flex_shrink_0()
+                    .text_right()
+                    .font_family("monospace")
+                    .text_size(px(10.5))
+                    .text_color(rgb(p.text_muted))
+                    .child(commit.date.clone()),
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                window.focus(&this.focus, cx);
+                this.select_commit(&id, cx);
+            }))
+    }
+
+    fn horizontal_filter_bar(
+        &self,
+        tab: GraphTab,
+        visible_count: usize,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let p = self.theme.palette();
+        let history = tab == GraphTab::History;
+        let weak = cx.entity().downgrade();
+        let has_filters = self.filter_active();
+        let branch_focused = self.branch_search.focus_handle(cx).is_focused(window);
+        let search_focused = self.search.focus_handle(cx).is_focused(window);
+        div()
+            .h(px(38.))
+            .flex_shrink_0()
+            .px_2()
+            .flex()
+            .items_center()
+            .gap_2()
+            .border_b_1()
+            .border_color(rgb(p.border))
+            .child(
+                IconButton::new(Icon::Sidebar, "展开或收起分支栏")
+                    .plain()
+                    .theme(self.theme)
+                    .render()
+                    .debug_selector(|| "git-horizontal-sidebar-toggle".into())
+                    .when(self.branch_sidebar_open, |btn| btn.text_color(rgb(p.text)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.branch_sidebar_open = !this.branch_sidebar_open;
+                        cx.notify();
+                    })),
+            )
+            .when(self.branch_sidebar_open, |bar| {
+                bar.child(
+                    div()
+                        .w(px(156.))
+                        .flex_shrink_0()
+                        .debug_selector(|| "git-branch-search".into())
+                        .child(
+                            SearchInput::new("")
+                                .control(self.branch_search.clone())
+                                .pill()
+                                .theme(self.theme)
+                                .focused(branch_focused)
+                                .full_width()
+                                .render(),
+                        ),
+                )
+            })
+            .when(self.comparison_available(), |bar| {
+                bar.child(
+                    div().flex_shrink_0().child(
+                        SegmentedControl::new([
+                            SegmentOption::new("提交历史").debug_selector("git-tab-history"),
+                            SegmentOption::new("分支差异").debug_selector("git-tab-comparison"),
+                            SegmentOption::new("文件差异").debug_selector("git-tab-files"),
+                        ])
+                        .id("git-graph-mode")
+                        .selected(match tab {
+                            GraphTab::History => 0,
+                            GraphTab::Comparison => 1,
+                            GraphTab::Files => 2,
+                        })
+                        .theme(self.theme)
+                        .on_change(move |index, _, cx| {
+                            let _ = weak.update(cx, |this, cx| {
+                                this.tab = match index {
+                                    1 => GraphTab::Comparison,
+                                    2 => GraphTab::Files,
+                                    _ => GraphTab::History,
+                                };
+                                cx.notify();
+                            });
+                        })
+                        .render(),
+                    ),
+                )
+            })
+            .when(!self.data.branches.is_empty(), |bar| {
+                bar.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .flex_shrink_0()
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(rgb(p.text_muted))
+                                .child("分支"),
+                        )
+                        .child(self.compare.clone()),
+                )
+            })
+            .when(history, |bar| {
+                bar.child(
+                    div()
+                        .w(px(196.))
+                        .flex_shrink_0()
+                        .debug_selector(|| "git-history-search".into())
+                        .child(
+                            SearchInput::new("")
+                                .control(self.search.clone())
+                                .pill()
+                                .theme(self.theme)
+                                .focused(search_focused)
+                                .full_width()
+                                .render(),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .debug_selector(|| "git-filter-author".into())
+                        .child(self.author_select.clone()),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .debug_selector(|| "git-filter-date".into())
+                        .child(self.date_select.clone()),
+                )
+                .when_some(self.data.file_filter.clone(), |bar, path| {
+                    let name = path.rsplit('/').next().unwrap_or(&path).to_owned();
+                    bar.child(
+                        div()
+                            .id("git-filter-path-chip")
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded(px(5.))
+                            .bg(rgb(p.accent_tint))
+                            .text_size(px(11.))
+                            .text_color(rgb(p.accent))
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .cursor_pointer()
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                cx.emit(GitGraphEvent::ClearFileFilter);
+                            }))
+                            .child(format!("路径：{name}"))
+                            .child(Icon::Close.render(10.)),
+                    )
+                })
+                .child(self.filter_chip(
+                    "合并",
+                    self.merge_only,
+                    "git-filter-merges",
+                    |this| this.merge_only = !this.merge_only,
+                    cx,
+                ))
+                .child(self.filter_chip(
+                    "有标记",
+                    self.labeled_only,
+                    "git-filter-labeled",
+                    |this| this.labeled_only = !this.labeled_only,
+                    cx,
+                ))
+                .when(has_filters, |bar| {
+                    bar.child(
+                        div()
+                            .id("git-clear-filters")
+                            .debug_selector(|| "git-clear-filters".into())
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded(px(4.))
+                            .cursor_pointer()
+                            .text_size(px(11.))
+                            .text_color(rgb(p.accent))
+                            .hover(|s| s.bg(rgb(p.accent_tint)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.clear_all_filters(cx);
+                            }))
+                            .child("清除筛选"),
+                    )
+                })
+            })
+            .child(div().flex_1())
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(11.))
+                    .text_color(rgb(p.text_muted))
+                    .child(format!("{visible_count} 个提交")),
+            )
+    }
+
+    fn horizontal_branch_sidebar(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let p = self.theme.palette();
+        let current = self.data.current_branch.clone();
+        let compare = self.data.compare_branch.clone();
+        let filter = self.branch_query.trim().to_lowercase();
+        let filtered_branches: Vec<&String> = self
+            .data
+            .branches
+            .iter()
+            .filter(|b| filter.is_empty() || b.to_lowercase().contains(&filter))
+            .collect();
+        let mut sidebar = div()
+            .id("git-horizontal-branches")
+            .w(px(184.))
+            .h_full()
+            .min_h_0()
+            .flex_shrink_0()
+            .overflow_y_scroll()
+            .border_r_1()
+            .border_color(rgb(p.border))
+            .p_2()
+            .flex()
+            .flex_col()
+            .gap_0p5();
+        if !current.is_empty() && (filter.is_empty() || current.to_lowercase().contains(&filter)) {
+            sidebar = sidebar
+                .child(
+                    div()
+                        .px_1p5()
+                        .py_1()
+                        .text_size(px(10.))
+                        .text_color(rgb(p.text_muted))
+                        .child("当前分支"),
+                )
+                .child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .rounded(px(5.))
+                        .bg(rgb(p.accent_tint))
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .child(Icon::GitBranch.render(12.).text_color(rgb(p.accent)))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(11.5))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(rgb(p.text))
+                                .child(current.clone()),
+                        ),
+                );
+        }
+        if !filtered_branches.is_empty() {
+            sidebar = sidebar.child(
+                div()
+                    .px_1p5()
+                    .pt_2()
+                    .pb_1()
+                    .text_size(px(10.))
+                    .text_color(rgb(p.text_muted))
+                    .child(format!("本地分支 · {}", filtered_branches.len())),
+            );
+            for branch in filtered_branches {
+                let name = branch.clone();
+                let is_current = *branch == current;
+                let is_compare = *branch == compare && !is_current;
+                sidebar = sidebar.child(
+                    div()
+                        .id(SharedString::from(format!("git-branch-item:{name}")))
+                        .px_2()
+                        .py_1()
+                        .rounded(px(5.))
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .when(is_compare, |d| d.bg(rgb(p.surface_subtle)))
+                        .hover(|d| d.bg(rgb(p.surface_subtle)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if name == this.data.current_branch {
+                                this.tab = GraphTab::History;
+                                cx.notify();
+                            } else {
+                                cx.emit(GitGraphEvent::CompareBranch(name.clone()));
+                            }
+                        }))
+                        .child(Icon::GitBranch.render(11.).text_color(rgb(if is_current {
+                            p.accent
+                        } else {
+                            p.text_muted
+                        })))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(11.5))
+                                .text_color(rgb(if is_current || is_compare {
+                                    p.text
+                                } else {
+                                    p.text_muted
+                                }))
+                                .child(branch.clone()),
+                        ),
+                );
+            }
+        }
+        sidebar
+    }
+
     fn filter_bar(&self, tab: GraphTab, cx: &mut Context<Self>) -> gpui::Div {
         let p = self.theme.palette();
         let history = tab == GraphTab::History;

@@ -616,6 +616,13 @@ impl ChangeNavigation {
                 );
             }
         }
+        if !binary && !conflict && (additions.is_some() || deletions.is_some()) {
+            row = row.child(diffstat_dots(
+                additions.unwrap_or(0),
+                deletions.unwrap_or(0),
+                self.theme,
+            ));
+        }
         if self.stage_controls && status.is_some() {
             let checked = self.stage_intents.get(&path).copied().unwrap_or(staged);
             row = row.child(self.stage_checkbox(
@@ -713,6 +720,53 @@ impl ChangeNavigation {
                 .into_any_element(),
         }
     }
+}
+
+fn diffstat_dots(additions: usize, deletions: usize, theme: ThemePreset) -> gpui::Div {
+    const SLOTS: usize = 5;
+    let t = theme.tokens();
+    let total = additions + deletions;
+    let (added_dots, deleted_dots) = if total == 0 {
+        (0, 0)
+    } else if total <= SLOTS {
+        (additions, deletions)
+    } else {
+        let mut added = (additions * SLOTS + total / 2) / total;
+        let mut deleted = (deletions * SLOTS + total / 2) / total;
+        if additions > 0 && added == 0 {
+            added = 1;
+        }
+        if deletions > 0 && deleted == 0 {
+            deleted = 1;
+        }
+        while added + deleted > SLOTS {
+            if added >= deleted && added > 1 {
+                added -= 1;
+            } else if deleted > 1 {
+                deleted -= 1;
+            } else {
+                break;
+            }
+        }
+        (added, deleted)
+    };
+    let mut bar = div()
+        .debug_selector(|| "change-file-diffstat-dots".into())
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .gap(px(2.));
+    for index in 0..SLOTS {
+        let color = if index < added_dots {
+            t.success
+        } else if index < added_dots + deleted_dots {
+            t.danger
+        } else {
+            t.border
+        };
+        bar = bar.child(div().size(px(4.)).rounded_full().bg(rgb(color)));
+    }
+    bar
 }
 
 fn row_key(row: &ChangeRow) -> Option<(String, bool)> {

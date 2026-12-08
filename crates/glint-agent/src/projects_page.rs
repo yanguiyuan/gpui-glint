@@ -238,6 +238,19 @@ impl AgentWorkspace {
                 "project-topbar-search",
                 cx,
             ))
+            .child({
+                let git_log_open = self.project_files.read(cx).is_git_log_bottom_open();
+                IconButton::new(Icon::Workflow, "底部 Git 日志")
+                    .plain()
+                    .theme(self.theme)
+                    .render()
+                    .debug_selector(|| "project-topbar-git-log".into())
+                    .when(git_log_open, |button| button.text_color(rgb(p.accent)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.project_files
+                            .update(cx, |files, cx| files.toggle_git_log_bottom(cx));
+                    }))
+            })
             .child(
                 IconButton::new(Icon::Refresh, "刷新项目")
                     .plain()

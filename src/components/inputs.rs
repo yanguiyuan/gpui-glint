@@ -177,6 +177,7 @@ pub struct SearchInput {
     width: f32,
     full_width: bool,
     focused: bool,
+    pill: bool,
 }
 
 impl SearchInput {
@@ -194,7 +195,14 @@ impl SearchInput {
             width: 250.,
             full_width: false,
             focused: false,
+            pill: false,
         }
+    }
+
+    /// Compact, filled pill-shaped search field for toolbars and filter bars.
+    pub fn pill(mut self) -> Self {
+        self.pill = true;
+        self
     }
 
     pub fn shortcut(mut self, shortcut: impl Into<SharedString>) -> Self {
@@ -226,7 +234,7 @@ impl SearchInput {
     }
 
     pub fn render(self) -> gpui::Div {
-        let theme = self.theme;
+        let t = self.theme.tokens();
         let field = div();
         let mut field = (if self.full_width {
             field.w_full()
@@ -234,23 +242,38 @@ impl SearchInput {
             field.w(px(self.width))
         })
         .min_w_0()
-        .h(px(30.))
+        .h(px(if self.pill { 26. } else { 30. }))
         .px(px(10.))
         .flex()
         .items_center()
-        .gap_2()
-        .rounded(px(7.))
-        .border_1()
-        .border_color(rgb(if self.focused {
-            theme.tokens().accent
+        .gap_2();
+        field = if self.pill {
+            field
+                .rounded_full()
+                .border_1()
+                .border_color(rgb(if self.focused {
+                    t.accent
+                } else {
+                    t.surface_subtle
+                }))
+                .bg(rgb(t.surface_subtle))
+                .text_size(px(12.))
         } else {
-            theme.tokens().border_subtle
-        }))
-        .bg(rgb(theme.tokens().surface))
-        .shadow_sm()
-        .text_size(px(13.))
-        .text_color(rgb(theme.tokens().text_muted))
-        .child(Icon::Search.render(13.).flex_shrink_0());
+            field
+                .rounded(px(7.))
+                .border_1()
+                .border_color(rgb(if self.focused {
+                    t.accent
+                } else {
+                    t.border_subtle
+                }))
+                .bg(rgb(t.surface))
+                .shadow_sm()
+                .text_size(px(13.))
+        };
+        let mut field = field
+            .text_color(rgb(t.text_muted))
+            .child(Icon::Search.render(if self.pill { 12. } else { 13. }).flex_shrink_0());
 
         field = field.child(if let Some(control) = self.control {
             div().flex_1().min_w_0().child(control)
@@ -264,7 +287,7 @@ impl SearchInput {
                     .px(px(4.))
                     .rounded(px(4.))
                     .border_1()
-                    .border_color(rgb(theme.tokens().border_subtle))
+                    .border_color(rgb(t.border_subtle))
                     .text_size(px(10.))
                     .child(shortcut),
             );

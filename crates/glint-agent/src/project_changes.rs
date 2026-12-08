@@ -60,6 +60,22 @@ impl ChangeSnapshot {
         self.sources.get(path)
     }
 
+    pub fn layer_file_paths(&self, staged: bool) -> Vec<String> {
+        let mut entries: Vec<_> = self
+            .sources
+            .values()
+            .filter(|source| if staged { source.staged } else { source.unstaged })
+            .map(|source| {
+                (
+                    source.label.clone(),
+                    source.path.to_string_lossy().into_owned(),
+                )
+            })
+            .collect();
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        entries.into_iter().map(|(_, path)| path).collect()
+    }
+
     pub fn directory_sources(&self, directory: &str) -> Vec<Source> {
         self.sources
             .values()

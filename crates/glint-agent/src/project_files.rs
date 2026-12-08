@@ -23,6 +23,10 @@ const EXPLORER_MIN_WIDTH: f32 = 240.;
 const EXPLORER_MAX_WIDTH: f32 = 720.;
 const DOCUMENT_MIN_WIDTH: f32 = 320.;
 const EXPLORER_DIVIDER_WIDTH: f32 = 5.;
+const GIT_LOG_DEFAULT_HEIGHT: f32 = 300.;
+const GIT_LOG_MIN_HEIGHT: f32 = 160.;
+const GIT_LOG_MAX_HEIGHT: f32 = 640.;
+const GIT_LOG_DIVIDER_HEIGHT: f32 = 5.;
 
 pub(super) struct ProjectExcerpt {
     pub project: PathBuf,
@@ -150,6 +154,7 @@ pub(super) struct ProjectFiles {
     change_action_task: Option<Task<()>>,
     explorer_width: f32,
     pub(super) explorer_visible: bool,
+    explorer_closing_until: Option<std::time::Instant>,
     explorer_maximum: std::cell::Cell<f32>,
     explorer_resize: Option<(gpui::Pixels, f32)>,
     task: Option<Task<()>>,
@@ -160,6 +165,10 @@ pub(super) struct ProjectFiles {
     pub(super) theme: ThemePreset,
     diff_style: gpui_glint::components::DiffStyle,
     visible: bool,
+    git_log_bottom: bool,
+    git_log_closing_until: Option<std::time::Instant>,
+    git_log_height: f32,
+    git_log_resize: Option<(gpui::Pixels, f32)>,
     bottom_panel: Option<gpui::AnyElement>,
     next_document_id: u64,
 }
@@ -182,8 +191,29 @@ impl ProjectFiles {
     }
 
     pub(super) fn toggle_explorer(&mut self, cx: &mut Context<Self>) {
+        const CLOSE: std::time::Duration = std::time::Duration::from_millis(180);
         self.explorer_visible = !self.explorer_visible;
+        if self.explorer_visible {
+            self.explorer_closing_until = None;
+        } else {
+            self.explorer_closing_until = Some(std::time::Instant::now() + CLOSE);
+            cx.spawn(async move |weak, cx| {
+                cx.background_executor().timer(CLOSE).await;
+                let _ = weak.update(cx, |this, cx| {
+                    this.explorer_closing_until = None;
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
         cx.notify();
+    }
+
+    fn show_explorer_panel(&self) -> bool {
+        self.explorer_visible
+            || self
+                .explorer_closing_until
+                .is_some_and(|until| until > std::time::Instant::now())
     }
 
     pub(super) fn is_explorer_visible(&self) -> bool {
@@ -255,6 +285,7 @@ impl ProjectFiles {
             change_action_task: None,
             explorer_width: 260.,
             explorer_visible: true,
+            explorer_closing_until: None,
             explorer_maximum: std::cell::Cell::new(EXPLORER_MAX_WIDTH),
             explorer_resize: None,
             task: None,
@@ -265,6 +296,10 @@ impl ProjectFiles {
             theme: ThemePreset::Moonstone,
             diff_style: gpui_glint::components::DiffStyle::default(),
             visible: true,
+            git_log_bottom: false,
+            git_log_closing_until: None,
+            git_log_height: GIT_LOG_DEFAULT_HEIGHT,
+            git_log_resize: None,
             bottom_panel: None,
             next_document_id: 0,
         };
@@ -320,6 +355,50 @@ impl ProjectFiles {
     /// whenever that state changes.
     pub fn set_bottom_panel(&mut self, panel: Option<gpui::AnyElement>) {
         self.bottom_panel = panel;
+    }
+
+    pub fn is_git_log_bottom_open(&self) -> bool {
+        self.git_log_bottom
+    }
+
+    pub fn toggle_git_log_bottom(&mut self, cx: &mut Context<Self>) {
+        const CLOSE: std::time::Duration = std::time::Duration::from_millis(200);
+        self.git_log_bottom = !self.git_log_bottom;
+        if self.git_log_bottom {
+            self.git_log_closing_until = None;
+            self.ensure_git_graph(cx);
+            if let Some(graph) = &self.graph {
+                graph.update(cx, |g, cx| g.set_horizontal(true, cx));
+            }
+            if self.mode == ExplorerMode::Graph {
+                self.mode = ExplorerMode::Tree;
+            }
+            self.refresh_graph(cx);
+        } else {
+            self.git_log_resize = None;
+            self.git_log_closing_until = Some(std::time::Instant::now() + CLOSE);
+            cx.spawn(async move |weak, cx| {
+                cx.background_executor().timer(CLOSE).await;
+                let _ = weak.update(cx, |this, cx| {
+                    this.git_log_closing_until = None;
+                    if !this.git_log_bottom
+                        && let Some(graph) = &this.graph
+                    {
+                        graph.update(cx, |g, cx| g.set_horizontal(false, cx));
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
+    fn show_bottom_git_log(&self) -> bool {
+        self.git_log_bottom
+            || self
+                .git_log_closing_until
+                .is_some_and(|until| until > std::time::Instant::now())
     }
 
     pub fn set_owner(&mut self, owner: gpui::WeakEntity<AgentWorkspace>, cx: &mut Context<Self>) {
@@ -430,7 +509,11 @@ impl ProjectFiles {
 
     pub(super) fn show_git_graph(&mut self, cx: &mut Context<Self>) {
         self.mode = ExplorerMode::Graph;
+        self.git_log_bottom = false;
         self.ensure_git_graph(cx);
+        if let Some(graph) = &self.graph {
+            graph.update(cx, |g, cx| g.set_horizontal(false, cx));
+        }
         self.refresh_graph(cx);
         cx.notify();
     }
@@ -2208,11 +2291,13 @@ impl Render for ProjectFiles {
                     tabs.content(document.id, content).render()
                 }
                 DocumentView::Diff(diff) => {
+                    let context_bar = self.diff_context_bar(diff, cx);
                     let content = div()
                         .size_full()
                         .min_h_0()
                         .flex()
                         .flex_col()
+                        .child(context_bar)
                         .when_some(diff.card.clone(), |body, card| body.child(card))
                         .when_some(diff.error.clone(), |body, error| {
                             body.child(div().p_3().child(error))
@@ -2322,95 +2407,133 @@ impl Render for ProjectFiles {
                     }
                     cx.stop_propagation();
                     cx.notify();
+                } else if let Some((start_y, height)) = this.git_log_resize {
+                    if event.dragging() {
+                        this.git_log_height = (height - f32::from(event.position.y - start_y))
+                            .clamp(GIT_LOG_MIN_HEIGHT, GIT_LOG_MAX_HEIGHT);
+                    } else {
+                        this.git_log_resize = None;
+                    }
+                    cx.stop_propagation();
+                    cx.notify();
                 }
             }))
             .on_mouse_up(
                 gpui::MouseButton::Left,
                 cx.listener(|this, _, _, _| {
                     this.explorer_resize = None;
+                    this.git_log_resize = None;
                 }),
             )
-            .when(self.explorer_visible, |root| {
+            .when(self.show_explorer_panel(), |root| {
+                use gpui::AnimationExt as _;
                 let dragging = self.explorer_resize.is_some();
+                let explorer_open = self.explorer_visible;
+                let total_w = explorer_width + EXPLORER_DIVIDER_WIDTH;
+                let sidebar = div()
+                    .h_full()
+                    .min_h_0()
+                    .flex_shrink_0()
+                    .flex()
+                    .child(
+                        div()
+                            .debug_selector(|| "project-explorer-sidebar".into())
+                            .w(px(explorer_width))
+                            .h_full()
+                            .min_h_0()
+                            .flex_shrink_0()
+                            .flex()
+                            .flex_col()
+                            .bg(rgb(p.panel))
+                            .child(
+                                div()
+                                    .h(px(44.))
+                                    .flex()
+                                    .flex_shrink_0()
+                                    .items_center()
+                                    .gap_1()
+                                    .px_3()
+                                    .border_b_1()
+                                    .border_color(rgb(p.border))
+                                    .child(div().flex_1().min_w_0().child(segments))
+                                    .when(
+                                        matches!(
+                                            self.mode,
+                                            ExplorerMode::Graph | ExplorerMode::Changes
+                                        ),
+                                        |header| {
+                                            header.child(
+                                                IconButton::new(Icon::Refresh, "刷新 Git")
+                                                    .plain()
+                                                    .theme(self.theme)
+                                                    .render()
+                                                    .debug_selector(|| {
+                                                        "project-explorer-refresh".into()
+                                                    })
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        match this.mode {
+                                                            ExplorerMode::Changes => {
+                                                                this.refresh_changes(cx)
+                                                            }
+                                                            _ => this.refresh_graph(cx),
+                                                        }
+                                                    })),
+                                            )
+                                        },
+                                    ),
+                            )
+                            .child(div().flex_1().min_h_0().children(navigation))
+                            .when(self.mode == ExplorerMode::Changes, |column| {
+                                column.children(self.commit_footer(cx))
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id("project-explorer-resize")
+                            .debug_selector(|| "project-explorer-resize".into())
+                            .group("project-explorer-resize-group")
+                            .w(px(EXPLORER_DIVIDER_WIDTH))
+                            .h_full()
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor(gpui::CursorStyle::ResizeLeftRight)
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(px(if dragging { 2. } else { 1. }))
+                                    .bg(rgb(if dragging { p.accent } else { p.border }))
+                                    .group_hover("project-explorer-resize-group", move |style| {
+                                        style.w(px(2.)).bg(rgb(p.accent))
+                                    }),
+                            )
+                            .on_mouse_down(
+                                gpui::MouseButton::Left,
+                                cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                                    this.explorer_resize = Some((event.position.x, explorer_width));
+                                    cx.stop_propagation();
+                                }),
+                            ),
+                    );
                 root.child(
                     div()
-                        .debug_selector(|| "project-explorer-sidebar".into())
-                        .w(px(explorer_width))
-                        .h_full()
-                        .min_h_0()
-                        .flex_shrink_0()
-                        .flex()
-                        .flex_col()
-                        .bg(rgb(p.panel))
-                        .child(
-                            div()
-                                .h(px(44.))
-                                .flex()
-                                .flex_shrink_0()
-                                .items_center()
-                                .gap_1()
-                                .px_3()
-                                .border_b_1()
-                                .border_color(rgb(p.border))
-                                .child(div().flex_1().min_w_0().child(segments))
-                                .when(
-                                    matches!(
-                                        self.mode,
-                                        ExplorerMode::Graph | ExplorerMode::Changes
-                                    ),
-                                    |header| {
-                                        header.child(
-                                            IconButton::new(Icon::Refresh, "刷新 Git")
-                                                .plain()
-                                                .theme(self.theme)
-                                                .render()
-                                                .debug_selector(|| {
-                                                    "project-explorer-refresh".into()
-                                                })
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    match this.mode {
-                                                        ExplorerMode::Changes => {
-                                                            this.refresh_changes(cx)
-                                                        }
-                                                        _ => this.refresh_graph(cx),
-                                                    }
-                                                })),
-                                        )
-                                    },
-                                ),
-                        )
-                        .child(div().flex_1().min_h_0().children(navigation))
-                        .when(self.mode == ExplorerMode::Changes, |column| {
-                            column.children(self.commit_footer(cx))
-                        }),
-                )
-                .child(
-                    div()
-                        .id("project-explorer-resize")
-                        .debug_selector(|| "project-explorer-resize".into())
-                        .group("project-explorer-resize-group")
-                        .w(px(EXPLORER_DIVIDER_WIDTH))
+                        .overflow_hidden()
                         .h_full()
                         .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor(gpui::CursorStyle::ResizeLeftRight)
-                        .child(
-                            div()
-                                .h_full()
-                                .w(px(if dragging { 2. } else { 1. }))
-                                .bg(rgb(if dragging { p.accent } else { p.border }))
-                                .group_hover("project-explorer-resize-group", move |style| {
-                                    style.w(px(2.)).bg(rgb(p.accent))
-                                }),
-                        )
-                        .on_mouse_down(
-                            gpui::MouseButton::Left,
-                            cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
-                                this.explorer_resize = Some((event.position.x, explorer_width));
-                                cx.stop_propagation();
-                            }),
+                        .child(sidebar)
+                        .with_animation(
+                            if explorer_open {
+                                "project-explorer-enter"
+                            } else {
+                                "project-explorer-exit"
+                            },
+                            gpui::Animation::new(Duration::from_millis(180))
+                                .with_easing(gpui::ease_out_quint()),
+                            move |view, t| {
+                                let factor = if explorer_open { t } else { 1. - t };
+                                view.w(px(total_w * factor))
+                            },
                         ),
                 )
             })
@@ -2422,11 +2545,243 @@ impl Render for ProjectFiles {
                     .flex()
                     .flex_col()
                     .child(div().flex_1().min_h_0().w_full().child(document_pane))
+                    .when(self.show_bottom_git_log(), |col| {
+                        col.children(self.bottom_git_log_panel(cx))
+                    })
                     .children(self.bottom_panel.take()),
             )
             .children(self.tab_context_menu(window, cx))
             .children(self.change_context_menu(window, cx))
             .children(self.change_action_dialog(cx))
+    }
+}
+
+impl ProjectFiles {
+    fn diff_context_bar(&self, diff: &CommitDiff, cx: &mut Context<Self>) -> gpui::Div {
+        let t = self.theme.tokens();
+        let is_staged = diff.commit == "已暂存";
+        let is_worktree = diff.commit == "工作区" || is_staged;
+        let badge = if is_staged {
+            "已暂存".to_owned()
+        } else if diff.commit == "工作区" {
+            "工作区".to_owned()
+        } else {
+            diff.commit.chars().take(7).collect()
+        };
+        let display_path = self
+            .root
+            .as_ref()
+            .and_then(|root| Path::new(&diff.path).strip_prefix(root).ok())
+            .map(|rel| rel.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|| diff.path.clone());
+        let peers = if is_worktree {
+            self.root
+                .as_ref()
+                .and_then(|root| self.changes_by_root.get(root))
+                .and_then(|state| state.snapshot.as_ref())
+                .map(|snapshot| snapshot.layer_file_paths(is_staged))
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let current_index = peers.iter().position(|p| p == &diff.path);
+        let nav = current_index.filter(|_| peers.len() > 1).map(|idx| {
+            let total = peers.len();
+            let prev_path = peers[(idx + total - 1) % total].clone();
+            let next_path = peers[(idx + 1) % total].clone();
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .flex_shrink_0()
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(rgb(t.text_muted))
+                        .child(format!("{} / {}", idx + 1, total)),
+                )
+                .child(
+                    IconButton::new(Icon::ChevronUp, "上一个变更文件")
+                        .plain()
+                        .theme(self.theme)
+                        .render()
+                        .debug_selector(|| "project-diff-prev-file".into())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_worktree_diff(prev_path.clone(), is_staged, cx);
+                        })),
+                )
+                .child(
+                    IconButton::new(Icon::ChevronDown, "下一个变更文件")
+                        .plain()
+                        .theme(self.theme)
+                        .render()
+                        .debug_selector(|| "project-diff-next-file".into())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_worktree_diff(next_path.clone(), is_staged, cx);
+                        })),
+                )
+        });
+        div()
+            .debug_selector(|| "project-diff-context-bar".into())
+            .h(px(30.))
+            .flex_shrink_0()
+            .px_3()
+            .flex()
+            .items_center()
+            .gap_2()
+            .bg(rgb(t.panel))
+            .border_b_1()
+            .border_color(rgb(t.border))
+            .child(
+                div()
+                    .px_1p5()
+                    .py_0p5()
+                    .rounded(px(4.))
+                    .bg(rgb(t.accent_tint))
+                    .text_color(rgb(t.accent))
+                    .font_family("monospace")
+                    .text_size(px(10.))
+                    .flex_shrink_0()
+                    .child(badge),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(11.))
+                    .text_color(rgb(t.text_muted))
+                    .child(display_path),
+            )
+            .children(nav)
+    }
+
+    fn bottom_git_log_panel(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        use gpui::AnimationExt as _;
+        let graph = self.graph.clone()?;
+        let t = self.theme.tokens();
+        let open = self.git_log_bottom;
+        let dragging = self.git_log_resize.is_some();
+        let panel_height = self
+            .git_log_height
+            .clamp(GIT_LOG_MIN_HEIGHT, GIT_LOG_MAX_HEIGHT);
+        let kbd = |key: &'static str, label: &'static str| {
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(
+                    div()
+                        .px_1()
+                        .rounded(px(3.))
+                        .bg(rgb(t.surface_subtle))
+                        .text_size(px(10.))
+                        .text_color(rgb(t.text_muted))
+                        .child(key),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.))
+                        .text_color(rgb(t.text_muted))
+                        .child(label),
+                )
+        };
+        let resize_handle = div()
+            .id("project-bottom-git-log-resize")
+            .debug_selector(|| "project-bottom-git-log-resize".into())
+            .group("project-bottom-git-log-resize-group")
+            .w_full()
+            .h(px(GIT_LOG_DIVIDER_HEIGHT))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor(gpui::CursorStyle::ResizeUpDown)
+            .child(
+                div()
+                    .w_full()
+                    .h(px(if dragging { 2. } else { 1. }))
+                    .bg(rgb(if dragging { t.accent } else { t.border }))
+                    .group_hover("project-bottom-git-log-resize-group", move |style| {
+                        style.h(px(2.)).bg(rgb(t.accent))
+                    }),
+            )
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                    this.git_log_resize = Some((event.position.y, panel_height));
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            );
+        let panel = div()
+            .debug_selector(|| "project-bottom-git-log".into())
+            .w_full()
+            .h(px(panel_height))
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .bg(rgb(t.panel))
+            .child(resize_handle)
+            .child(
+                div()
+                    .h(px(30.))
+                    .flex_shrink_0()
+                    .px_3()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .border_b_1()
+                    .border_color(rgb(t.border))
+                    .child(Icon::Workflow.render(13.).text_color(rgb(t.accent)))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(t.text))
+                            .child("Git 日志"),
+                    )
+                    .child(div().flex_1())
+                    .child(kbd("单击", "查看提交"))
+                    .child(kbd("点击文件", "打开差异"))
+                    .child(
+                        IconButton::new(Icon::Refresh, "刷新 Git 日志")
+                            .plain()
+                            .theme(self.theme)
+                            .render()
+                            .on_click(cx.listener(|this, _, _, cx| this.refresh_graph(cx))),
+                    )
+                    .child(
+                        IconButton::new(Icon::Close, "关闭底部 Git 日志")
+                            .plain()
+                            .theme(self.theme)
+                            .render()
+                            .debug_selector(|| "project-bottom-git-log-close".into())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_git_log_bottom(cx);
+                            })),
+                    ),
+            )
+            .child(div().flex_1().min_h_0().w_full().child(graph));
+        let animated = div()
+            .w_full()
+            .overflow_hidden()
+            .flex_shrink_0()
+            .child(panel)
+            .with_animation(
+                if open {
+                    "project-bottom-git-log-enter"
+                } else {
+                    "project-bottom-git-log-exit"
+                },
+                gpui::Animation::new(Duration::from_millis(200))
+                    .with_easing(gpui::ease_out_quint()),
+                move |view, t| {
+                    let factor = if open { t } else { 1. - t };
+                    view.h(px(panel_height * factor))
+                },
+            );
+        Some(div().w_full().flex_shrink_0().child(animated))
     }
 }
 
