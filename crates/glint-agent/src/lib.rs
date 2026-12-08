@@ -915,6 +915,15 @@ impl AgentWorkspace {
                     }
                     cx.notify();
                 }
+                git_changes_ui::GitCommitEvent::WorkspaceChanged { root, origin } => {
+                    if *origin != git_changes_ui::ChangeOrigin::DiffSidebar
+                        && this.edits_ui.open
+                        && this.edits_ui.workspace_mode
+                        && this.diff_repository_root().as_ref() == Some(root)
+                    {
+                        this.load_workspace_edits(true, cx);
+                    }
+                }
             },
         ));
         workspace._subscriptions.push(cx.subscribe(

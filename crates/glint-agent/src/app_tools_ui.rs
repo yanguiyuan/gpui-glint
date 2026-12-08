@@ -1460,11 +1460,7 @@ impl AgentWorkspace {
                     });
                     let record_change = record.change.clone();
 
-                    let diff_colors = if theme.is_dark() {
-                        gpui_glint::components::DiffColors::DARK
-                    } else {
-                        gpui_glint::components::DiffColors::LIGHT
-                    };
+                    let diff_colors = gpui_glint::components::DiffColors::for_theme(theme);
 
                     panel.set_summary_content(
                         move |_, _| {

@@ -3,8 +3,8 @@ use super::*;
 use crate::edits_ui::{ConflictResolved, ConflictView};
 use crate::file_preview::{Loaded, Target};
 use crate::git_changes_ui::{
-    ChangeMenuIds, CommitFooterIds, CommitFooterProps, GitChangeFileAction, GitCommitEvent,
-    GitCommitState, build_change_menu_entries, render_change_action_dialog,
+    ChangeMenuIds, ChangeOrigin, CommitFooterIds, CommitFooterProps, GitChangeFileAction,
+    GitCommitEvent, GitCommitState, build_change_menu_entries, render_change_action_dialog,
     render_change_context_menu, render_commit_footer,
 };
 use crate::git_ui::CommitDiff;
@@ -288,6 +288,12 @@ impl ProjectFiles {
                         this.refresh_changes(cx);
                     }
                     cx.notify();
+                }
+                GitCommitEvent::WorkspaceChanged { root, origin } => {
+                    if *origin != ChangeOrigin::Project && this.root.as_ref() == Some(root) {
+                        this.refresh_changes(cx);
+                        cx.notify();
+                    }
                 }
             },
         ));
@@ -666,10 +672,10 @@ impl ProjectFiles {
         }
         let state = self.changes_by_root.entry(root.clone()).or_default();
         if state.busy() {
-            state.refresh_pending = true;
+            state.staging.refresh_pending = true;
             return;
         }
-        state.refresh_pending = false;
+        state.staging.refresh_pending = false;
         changes.update(cx, |changes, cx| changes.set_loading(cx));
         let work_root = root.clone();
         let work = cx
@@ -759,17 +765,17 @@ impl ProjectFiles {
         state.enqueue(selection, staged);
         if state.busy() {
             state.error = None;
-            state.refresh_pending |= self.changes_task.take().is_some();
-            if state.debounce.is_none() && state.task.is_none() {
+            state.staging.refresh_pending |= self.changes_task.take().is_some();
+            if state.staging.debounce.is_none() && state.staging.task.is_none() {
                 let timer = cx.background_executor().timer(Duration::from_millis(80));
                 let queued_root = root.clone();
-                state.debounce = Some(cx.spawn(async move |weak, cx| {
+                state.staging.debounce = Some(cx.spawn(async move |weak, cx| {
                     timer.await;
                     let _ = weak.update(cx, |this, cx| {
                         if let Some(task) = this
                             .changes_by_root
                             .get_mut(&queued_root)
-                            .and_then(|state| state.debounce.take())
+                            .and_then(|state| state.staging.debounce.take())
                         {
                             task.detach();
                         }
@@ -777,7 +783,7 @@ impl ProjectFiles {
                     });
                 }));
             }
-        } else if state.refresh_pending {
+        } else if state.staging.refresh_pending {
             self.refresh_changes(cx);
         }
         self.publish_changes(&root, false, cx);
@@ -790,7 +796,7 @@ impl ProjectFiles {
         };
         let Some((staged, sources)) = state.take_batch() else {
             if self.root.as_ref() == Some(&root) {
-                if state.refresh_pending {
+                if state.staging.refresh_pending {
                     self.refresh_changes(cx);
                 } else {
                     self.refresh_tree_git_status(cx);
@@ -803,17 +809,23 @@ impl ProjectFiles {
         let work = cx
             .background_executor()
             .spawn(async move { workspace_diff::stage_and_refresh(&sources, staged) });
-        state.task = Some(cx.spawn(async move |weak, cx| {
+        state.staging.task = Some(cx.spawn(async move |weak, cx| {
             let result = work.await;
             let _ = weak.update(cx, |this, cx| {
+                let succeeded = result.is_ok();
                 let state = this
                     .changes_by_root
                     .get_mut(&root)
                     .expect("staging project state");
-                if let Some(task) = state.task.take() {
+                if let Some(task) = state.staging.task.take() {
                     task.detach();
                 }
                 state.complete(result);
+                if succeeded {
+                    this.commit_state.update(cx, |commit, cx| {
+                        commit.notify_workspace_changed(root.clone(), ChangeOrigin::Project, cx);
+                    });
+                }
                 this.publish_changes(&root, true, cx);
                 this.start_stage_batch(root, cx);
                 cx.notify();
@@ -1919,7 +1931,16 @@ impl ProjectFiles {
                 this.change_action_task = None;
                 if this.root.as_ref() == Some(&root) {
                     match result {
-                        Ok(()) => this.refresh_changes(cx),
+                        Ok(()) => {
+                            this.commit_state.update(cx, |state, cx| {
+                                state.notify_workspace_changed(
+                                    root.clone(),
+                                    ChangeOrigin::Project,
+                                    cx,
+                                );
+                            });
+                            this.refresh_changes(cx);
+                        }
                         Err(error) => {
                             this.commit_state.update(cx, |state, cx| {
                                 state.set_notice(root.clone(), format!("{label}失败：{error}"), cx);
@@ -2450,7 +2471,7 @@ mod tests {
         files.read_with(window, |files, cx| {
             let changes = &files.changes_by_root[&root];
             assert_eq!(changes.intents().get(&path), Some(&true));
-            assert!(changes.task.is_none());
+            assert!(changes.staging.task.is_none());
             assert_eq!(files.changes.as_ref().unwrap().read(cx).staged_count(), 0);
         });
         click(window, checkbox);

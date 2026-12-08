@@ -1,10 +1,11 @@
 use super::*;
 use crate::edits::Change;
 use crate::git_changes_ui::{
-    ChangeMenuIds, CommitFooterIds, CommitFooterProps, GitChangeFileAction,
+    ChangeMenuIds, ChangeOrigin, CommitFooterIds, CommitFooterProps, GitChangeFileAction,
     build_change_menu_entries, render_change_action_dialog, render_change_context_menu,
     render_commit_footer,
 };
+use crate::project_changes::StagingQueue;
 use gpui::Priority;
 use gpui_glint::components::ChangeNavigationEvent;
 use gpui_glint::components::{
@@ -215,12 +216,6 @@ enum StageTarget {
     Directory(String, bool),
 }
 
-struct StageRequest {
-    sources: Vec<crate::workspace_diff::Source>,
-    staged: bool,
-    project: Option<PathBuf>,
-}
-
 impl GitRow {
     fn key(&self, files: &[Change]) -> String {
         match self {
@@ -272,14 +267,11 @@ pub struct State {
     pub(super) single_mode: bool,
     pub(super) single_change: Option<crate::edits::Change>,
     selected_staged: bool,
-    stage_task: Option<Task<()>>,
+    staging: StagingQueue,
     /// One in-flight commit-message request per repository.
     pub(super) commit_generation: HashMap<PathBuf, Task<()>>,
     /// Whether the footer's model menu is open.
     pub(super) commit_model_open: bool,
-    stage_queue: std::collections::VecDeque<StageRequest>,
-    stage_pending: std::collections::HashSet<PathBuf>,
-    stage_refresh_pending: bool,
     grouped_rows: RefCell<Option<(Rc<Vec<Change>>, bool, Rc<Vec<GitRow>>)>>,
     grouped_list: RefCell<
         Option<(
@@ -517,7 +509,18 @@ impl AgentWorkspace {
                 this.edits_ui.file_action_task = None;
                 if this.diff_repository_root() == root {
                     match result {
-                        Ok(()) => this.refresh_workspace_edits(cx),
+                        Ok(()) => {
+                            if let Some(root) = root.clone() {
+                                this.git_commit.update(cx, |state, cx| {
+                                    state.notify_workspace_changed(
+                                        root,
+                                        ChangeOrigin::DiffSidebar,
+                                        cx,
+                                    );
+                                });
+                            }
+                            this.refresh_workspace_edits(cx);
+                        }
                         Err(error) => {
                             this.edits_ui.workspace_error = Some(format!("{label}失败：{error}"))
                         }
@@ -1460,7 +1463,7 @@ impl AgentWorkspace {
             None
         } else if !root_matches {
             Some("项目已切换，请刷新工作区变更。".to_owned())
-        } else if self.edits_ui.stage_task.is_some() {
+        } else if self.edits_ui.staging.busy() {
             Some("正在更新暂存区…".to_owned())
         } else if self.edits_ui.workspace_task.is_some() {
             Some("正在读取 Git 工作区文件清单…".to_owned())
@@ -2173,7 +2176,7 @@ impl AgentWorkspace {
             let busy = self.workspace_stage_busy(cx);
             let tree = self.history.workspace_display == crate::workspace_tree::DisplayMode::Tree;
             for source in self.edits_ui.workspace_sources.values() {
-                if busy || source.overlaps(&self.edits_ui.stage_pending) {
+                if busy {
                     blocked.insert(source.path.to_string_lossy().into_owned());
                 } else {
                     available[0] |= source.unstaged;
@@ -2193,12 +2196,18 @@ impl AgentWorkspace {
                 }
             }
         }
+        let intents = if grouped {
+            self.edits_ui.staging.intents()
+        } else {
+            HashMap::new()
+        };
         navigation.update(cx, |navigation, cx| {
             navigation.set_theme(self.theme, cx);
             navigation.set_rows(rows, cx);
             navigation.set_selected(selected, cx);
             navigation.set_stage_availability(blocked, available, cx);
             navigation.set_stage_directory_availability(directories, cx);
+            navigation.set_stage_intents(intents, cx);
         });
         navigation
     }
@@ -2488,65 +2497,72 @@ impl AgentWorkspace {
             self.edits_ui.workspace_background_refresh = false;
             self.edits_ui.workspace_resync_pending = true;
         }
-        let sources: Vec<_> = sources
-            .into_iter()
-            .filter(|source| !source.overlaps(&self.edits_ui.stage_pending))
-            .collect();
-        if sources.is_empty() {
-            return;
+        self.edits_ui
+            .staging
+            .enqueue_sources(&self.edits_ui.workspace_sources, &sources, staged);
+        if self.edits_ui.staging.busy() {
+            self.edits_ui.workspace_error = None;
+            if self.edits_ui.staging.task.is_none() {
+                self.start_next_stage(cx);
+            }
+        } else if std::mem::take(&mut self.edits_ui.staging.refresh_pending) {
+            self.refresh_workspace_edits(cx);
+        } else if std::mem::take(&mut self.edits_ui.workspace_resync_pending) {
+            self.load_workspace_edits(true, cx);
         }
-        for source in &sources {
-            self.edits_ui.stage_pending.extend(source.affected_paths());
-        }
-        self.edits_ui.stage_queue.push_back(StageRequest {
-            sources,
-            staged,
-            project: self.diff_repository_root(),
-        });
-        self.edits_ui.workspace_error = None;
-        self.start_next_stage(cx);
         cx.notify();
     }
 
     fn start_next_stage(&mut self, cx: &mut Context<Self>) {
-        if self.edits_ui.stage_task.is_some() {
+        if self.edits_ui.staging.task.is_some() {
             return;
         }
-        let Some(request) = self.edits_ui.stage_queue.pop_front() else {
-            if std::mem::take(&mut self.edits_ui.stage_refresh_pending) {
+        let Some((staged, sources)) = self
+            .edits_ui
+            .staging
+            .take_batch(&self.edits_ui.workspace_sources)
+        else {
+            if std::mem::take(&mut self.edits_ui.staging.refresh_pending) {
                 self.refresh_workspace_edits(cx);
             } else if std::mem::take(&mut self.edits_ui.workspace_resync_pending) {
                 self.load_workspace_edits(true, cx);
             }
             return;
         };
-        let paths: Vec<_> = request
-            .sources
-            .iter()
-            .flat_map(|source| source.affected_paths())
-            .collect();
-        let work = cx.background_executor().spawn(async move {
-            crate::workspace_diff::stage_and_refresh(&request.sources, request.staged)
-        });
-        self.edits_ui.stage_task = Some(cx.spawn(async move |weak, cx| {
+        let project = self.diff_repository_root();
+        let work = cx
+            .background_executor()
+            .spawn(async move { crate::workspace_diff::stage_and_refresh(&sources, staged) });
+        self.edits_ui.staging.task = Some(cx.spawn(async move |weak, cx| {
             let result = work.await;
             let _ = weak.update(cx, |this, cx| {
-                if let Some(task) = this.edits_ui.stage_task.take() {
+                if let Some(task) = this.edits_ui.staging.task.take() {
                     task.detach();
                 }
-                for path in &paths {
-                    this.edits_ui.stage_pending.remove(path);
-                }
-                if this.diff_repository_root() == request.project
-                    && this.edits_ui.workspace_root == request.project
+                if this.diff_repository_root() == project && this.edits_ui.workspace_root == project
                 {
                     match result {
-                        Ok(update) => this.apply_stage_update(update, cx),
+                        Ok(update) => {
+                            let needs_refresh = this.apply_stage_update(update, cx);
+                            this.edits_ui.staging.finish_ok(needs_refresh);
+                            if let Some(root) = project.clone() {
+                                this.git_commit.update(cx, |state, cx| {
+                                    state.notify_workspace_changed(
+                                        root,
+                                        ChangeOrigin::DiffSidebar,
+                                        cx,
+                                    );
+                                });
+                            }
+                        }
                         Err(error) => {
+                            this.edits_ui.staging.finish_err();
                             this.edits_ui.workspace_error =
-                                Some(format!("暂存操作失败：{error}；可刷新后重试"))
+                                Some(format!("暂存操作失败：{error}；可刷新后重试"));
                         }
                     }
+                } else {
+                    this.edits_ui.staging.clear();
                 }
                 this.start_next_stage(cx);
                 cx.notify();
@@ -2558,9 +2574,11 @@ impl AgentWorkspace {
         &mut self,
         update: crate::workspace_diff::StageUpdate,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         // Acknowledge our own index write, but never swallow an external change
         // that happened before this request's initial snapshot.
+        let external_change = self.edits_ui.workspace_stamp.is_some()
+            && self.edits_ui.workspace_stamp != update.before_stamp;
         if self.edits_ui.workspace_stamp == update.before_stamp {
             self.edits_ui.workspace_stamp = update.inventory.stamp.clone();
         }
@@ -2594,6 +2612,7 @@ impl AgentWorkspace {
             let path = &view.read(cx).file.path;
             !update.affected.contains(path) || sources.contains_key(path)
         });
+        external_change
     }
 
     fn stage_checkbox(
@@ -2651,24 +2670,17 @@ impl AgentWorkspace {
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let weak = cx.entity().downgrade();
-        let available =
-            |source: &crate::workspace_diff::Source| !source.overlaps(&self.edits_ui.stage_pending);
-        let any_available = match &target {
-            StageTarget::Files(sources) => sources.iter().any(available),
-            StageTarget::Directory(path, layer) => self
-                .workspace_directory_sources(path, *layer)
-                .any(available),
-            StageTarget::Group(staged) => self.edits_ui.workspace_sources.values().any(|source| {
-                (if *staged {
-                    source.staged
-                } else {
-                    source.unstaged
-                }) && available(source)
-            }),
+        let intents = self.edits_ui.staging.intents();
+        let display_checked = match &target {
+            StageTarget::Files(sources) if sources.len() == 1 => intents
+                .get(sources[0].path.to_string_lossy().as_ref())
+                .copied()
+                .unwrap_or(checked),
+            _ => checked,
         };
-        let busy = self.workspace_stage_busy(cx) || !any_available;
+        let busy = self.workspace_stage_busy(cx);
         let mut checkbox = gpui_glint::components::Checkbox::new("")
-            .checked(checked)
+            .checked(display_checked)
             .theme(self.theme);
         if !busy {
             checkbox = checkbox.on_change(move |staged, _, cx| {
@@ -3059,7 +3071,7 @@ impl AgentWorkspace {
                         return None;
                     }
                     if this.edits_ui.workspace_task.is_some()
-                        || this.edits_ui.stage_task.is_some()
+                        || this.edits_ui.staging.busy()
                         || this.edits_ui.workspace_stats_task.is_some()
                         || this
                             .edits_ui
@@ -3139,7 +3151,7 @@ impl AgentWorkspace {
         if !self.workspace_watch_active()
             || self.edits_ui.workspace_probe_task.is_some()
             || self.edits_ui.workspace_task.is_some()
-            || self.edits_ui.stage_task.is_some()
+            || self.edits_ui.staging.busy()
             || self.git_commit.read(cx).is_committing()
         {
             return;
@@ -3158,7 +3170,7 @@ impl AgentWorkspace {
                 }
                 if !this.workspace_watch_active()
                     || this.diff_repository_root() != project
-                    || this.edits_ui.stage_task.is_some()
+                    || this.edits_ui.staging.busy()
                     || this.git_commit.read(cx).is_committing()
                     || this.edits_ui.workspace_stamp != observed
                 {
@@ -3213,10 +3225,9 @@ impl AgentWorkspace {
     }
 
     pub(super) fn repository_change_busy(&self, cx: &App) -> bool {
-        self.edits_ui.stage_task.is_some()
+        self.edits_ui.staging.busy()
             || self.git_commit.read(cx).is_committing()
             || self.edits_ui.file_action_task.is_some()
-            || !self.edits_ui.stage_queue.is_empty()
             || self.edits_ui.undo_task.is_some()
             || self
                 .edits_ui
@@ -3229,21 +3240,21 @@ impl AgentWorkspace {
         self.load_workspace_edits(false, cx);
     }
 
-    fn load_workspace_edits(&mut self, background: bool, cx: &mut Context<Self>) {
+    pub(super) fn load_workspace_edits(&mut self, background: bool, cx: &mut Context<Self>) {
         if self.git_commit.read(cx).is_committing() {
             return;
         }
         let root = self.diff_repository_root();
-        if self.edits_ui.stage_task.is_some() && self.edits_ui.workspace_root == root {
+        if self.edits_ui.staging.busy() && self.edits_ui.workspace_root == root {
             if background {
                 self.edits_ui.workspace_resync_pending = true;
             } else {
-                self.edits_ui.stage_refresh_pending = true;
+                self.edits_ui.staging.refresh_pending = true;
             }
             return;
         }
         if self.edits_ui.workspace_root != root {
-            self.edits_ui.stage_refresh_pending = false;
+            self.edits_ui.staging.clear();
             self.edits_ui.workspace_resync_pending = false;
         }
         if self.edits_ui.workspace_task.is_some() && self.edits_ui.workspace_root == root {
@@ -4092,11 +4103,7 @@ impl ConflictView {
 impl Render for ConflictView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.theme.palette();
-        let colors = if self.theme.is_dark() {
-            DiffColors::DARK
-        } else {
-            DiffColors::LIGHT
-        };
+        let colors = DiffColors::for_theme(self.theme);
         let (status_label, status_color) = conflict_status_style(self.file.kind(), self.theme);
         let busy = self.task.is_some();
         let remaining = crate::merge_conflicts::hunks(self.editor.read(cx).content())
@@ -6482,15 +6489,15 @@ mod tests {
             host.stage_workspace_files(vec![first], true, cx);
             host.stage_workspace_files(vec![second], true, cx);
             assert!(host.edits_ui.workspace_task.is_none());
-            assert!(host.edits_ui.stage_task.is_some());
-            assert_eq!(host.edits_ui.stage_queue.len(), 1);
-            assert_eq!(host.edits_ui.stage_pending.len(), 2);
-            assert!(!host.edits_ui.stage_pending.contains(&untouched));
+            assert!(host.edits_ui.staging.busy());
+            let intents = host.edits_ui.staging.intents();
+            assert_eq!(intents.len(), 2);
+            assert!(!intents.contains_key(untouched.to_string_lossy().as_ref()));
         });
         window.run_until_parked();
         assert_eq!(window.debug_bounds("diff-source-toolbar").unwrap(), toolbar);
         host.read_with(window, |host, cx| {
-            assert!(host.edits_ui.stage_pending.is_empty());
+            assert!(!host.edits_ui.staging.busy());
             assert!(
                 host.edits_ui.workspace_error.is_none(),
                 "{:?}",

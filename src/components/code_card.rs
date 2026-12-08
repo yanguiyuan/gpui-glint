@@ -146,6 +146,7 @@ struct LineCacheKey {
     font_size: Pixels,
     wrap_width: Pixels,
     dark: bool,
+    theme: ThemePreset,
     prose: bool,
     rich: bool,
     marked: Option<Range<usize>>,
@@ -283,6 +284,7 @@ pub struct CodeCard {
     block_editing: bool,
     conflict_highlights: bool,
     dark: bool,
+    theme: ThemePreset,
     history: Vec<Snapshot>,
     future: Vec<Snapshot>,
     scroll: ScrollHandle,
@@ -387,12 +389,22 @@ impl CodeCard {
         references
     }
 
-    fn reference_theme(&self) -> ThemePreset {
+    fn effective_theme(&self) -> ThemePreset {
         if self.dark {
-            ThemePreset::DarkObsidian
+            if self.theme.is_dark() {
+                self.theme
+            } else {
+                ThemePreset::DarkObsidian
+            }
+        } else if !self.theme.is_dark() {
+            self.theme
         } else {
             ThemePreset::Moonstone
         }
+    }
+
+    fn reference_theme(&self) -> ThemePreset {
+        self.effective_theme()
     }
 
     fn reference_tooltips(
@@ -450,11 +462,7 @@ impl CodeCard {
     ) -> Vec<gpui::AnyElement> {
         let (start, line) = source_line;
         let end = start + line.len();
-        let label_color = if self.dark {
-            ThemePreset::DarkObsidian
-        } else {
-            ThemePreset::Moonstone
-        };
+        let label_color = self.effective_theme();
         let root = self.link_root.clone();
         rich.links()
             .filter_map(|(range, url)| {
@@ -690,6 +698,7 @@ impl CodeCard {
             block_editing: false,
             conflict_highlights: false,
             dark: false,
+            theme: ThemePreset::default(),
             history: Vec::new(),
             future: Vec::new(),
             scroll: ScrollHandle::new(),
@@ -1266,27 +1275,47 @@ impl CodeCard {
     }
 
     pub fn theme(mut self, theme: ThemePreset) -> Self {
+        self.theme = theme;
         self.dark = theme.is_dark();
         self
     }
 
     pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        self.set_dark(theme.is_dark(), cx);
+        let changed = self.theme != theme || self.dark != theme.is_dark();
+        self.theme = theme;
+        self.dark = theme.is_dark();
         #[cfg(feature = "markdown")]
         if let Some(editor) = &self.link_editor {
             editor.update(cx, |editor, cx| editor.set_theme(theme, cx));
+        }
+        if changed {
+            cx.notify();
         }
     }
 
     /// Overrides the code editor appearance independently of a surface preset.
     pub fn dark(mut self, value: bool) -> Self {
         self.dark = value;
+        if self.theme.is_dark() != value {
+            self.theme = if value {
+                ThemePreset::DarkObsidian
+            } else {
+                ThemePreset::Moonstone
+            };
+        }
         self
     }
 
     pub fn set_dark(&mut self, value: bool, cx: &mut Context<Self>) {
         if self.dark != value {
             self.dark = value;
+            if self.theme.is_dark() != value {
+                self.theme = if value {
+                    ThemePreset::DarkObsidian
+                } else {
+                    ThemePreset::Moonstone
+                };
+            }
             cx.notify();
         }
     }
@@ -2231,6 +2260,26 @@ impl CodeColors {
         comment: 0x9898a3,
         selection: 0x2c5d94,
     };
+    pub const DARK_AMBER: Self = Self {
+        surface: 0x14100e,
+        head: 0x1e1915,
+        border: 0x362e27,
+        text: 0xebe5dc,
+        key: 0xd49b54,
+        string: 0xa5c998,
+        number: 0xd99b72,
+        type_name: 0xe0b575,
+        comment: 0x8c8276,
+        selection: 0x4a3822,
+    };
+
+    pub const fn for_theme(theme: ThemePreset) -> Self {
+        match theme {
+            ThemePreset::DarkAmber => Self::DARK_AMBER,
+            _ if theme.is_dark() => Self::DARK,
+            _ => Self::LIGHT,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3222,11 +3271,7 @@ impl Element for CodeLine {
             .unwrap_or(&input.selected_range);
         let selection_start = selected.start.max(self.start);
         let selection_end = selected.end.min(end);
-        let colors = if input.dark {
-            CodeColors::DARK
-        } else {
-            CodeColors::LIGHT
-        };
+        let colors = CodeColors::for_theme(input.effective_theme());
         #[cfg(feature = "markdown")]
         let inline_code_backgrounds = input
             .rich
@@ -4108,6 +4153,7 @@ impl CodeCard {
             font_size,
             wrap_width: px(0.),
             dark: self.dark,
+            theme: self.effective_theme(),
             prose: false,
             rich: false,
             marked: None,
@@ -4826,11 +4872,7 @@ impl CodeCard {
 impl Render for CodeCard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.activate_window(window, cx);
-        let colors = if self.dark {
-            CodeColors::DARK
-        } else {
-            CodeColors::LIGHT
-        };
+        let colors = CodeColors::for_theme(self.effective_theme());
         let context_menu = self.context_menu_view(window, cx);
         if self.viewport && !self.prose {
             return self
@@ -4898,11 +4940,7 @@ impl Render for CodeCard {
                                 active,
                                 self.completions.selected,
                                 position,
-                                if self.dark {
-                                    ThemePreset::DarkObsidian
-                                } else {
-                                    ThemePreset::Moonstone
-                                },
+                                self.effective_theme(),
                                 move |index, window, cx| {
                                     let _ = owner.update(cx, |this, cx| {
                                         this.choose_completion(index, window, cx)
@@ -4935,6 +4973,7 @@ impl Render for CodeCard {
             font_size,
             wrap_width: self.wrap_width,
             dark: self.dark,
+            theme: self.effective_theme(),
             prose: self.prose,
             rich: rich_mode,
             marked: self.marked_range.clone(),
@@ -5166,7 +5205,7 @@ impl Render for CodeCard {
                 color
             } else if self.prose {
                 if self.dark {
-                    CodeColors::DARK.surface
+                    colors.surface
                 } else {
                     0xffffff
                 }
@@ -5287,11 +5326,7 @@ impl Render for CodeCard {
                 "markdown",
                 "mermaid",
             ];
-            let theme = if self.dark {
-                ThemePreset::DarkObsidian
-            } else {
-                ThemePreset::Moonstone
-            };
+            let theme = self.effective_theme();
             let p = theme.palette();
             let trigger = div()
                 .id("code-card-language-trigger")

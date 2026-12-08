@@ -353,81 +353,76 @@ pub(super) enum StageSelection<'a> {
     Directory { path: &'a str, layer: bool },
 }
 
+/// Shared optimistic batch staging queue used by both the project Changes sidebar
+/// and the Agent diff sidebar's Git workspace view.
 #[derive(Default)]
-pub(super) struct ProjectChanges {
-    pub snapshot: Option<ChangeSnapshot>,
-    pub collapsed_directories: HashMap<String, HashSet<String>>,
+pub(super) struct StagingQueue {
     pending: BTreeMap<PathBuf, bool>,
     running: BTreeMap<PathBuf, bool>,
     pub debounce: Option<Task<()>>,
     pub task: Option<Task<()>>,
     pub refresh_pending: bool,
-    pub error: Option<String>,
 }
 
-impl ProjectChanges {
-    pub fn toggle_directory(&mut self, path: &str, staged: Option<bool>) {
-        let scope = match staged {
-            Some(true) => "staged",
-            Some(false) => "unstaged",
-            None if self
-                .snapshot
-                .as_ref()
-                .is_some_and(|s| !s.conflicts.is_empty()) =>
-            {
-                "conflicts"
-            }
-            None => "untracked",
-        };
-        let entry = self
-            .collapsed_directories
-            .entry(scope.to_owned())
-            .or_default();
-        if !entry.remove(path) {
-            entry.insert(path.to_owned());
-        }
-    }
-
+impl StagingQueue {
     pub fn busy(&self) -> bool {
         !self.pending.is_empty() || !self.running.is_empty()
     }
 
-    pub fn enqueue(&mut self, selection: StageSelection<'_>, staged: bool) {
-        let Some(snapshot) = self.snapshot.as_ref() else {
-            return;
-        };
+    pub fn clear(&mut self) {
+        self.pending.clear();
+        self.running.clear();
+        self.debounce = None;
+        self.task = None;
+        self.refresh_pending = false;
+    }
+
+    pub fn enqueue(
+        &mut self,
+        sources: &HashMap<PathBuf, Source>,
+        selection: StageSelection<'_>,
+        staged: bool,
+    ) {
         let paths: Vec<_> = match selection {
             StageSelection::Files(paths) => paths.iter().map(PathBuf::from).collect(),
-            StageSelection::Group(layer) => snapshot
-                .sources
+            StageSelection::Group(layer) => sources
                 .values()
-                .filter(|source| {
-                    if layer {
-                        source.staged
-                    } else {
-                        source.unstaged
-                    }
-                })
+                .filter(|source| if layer { source.staged } else { source.unstaged })
                 .map(|source| source.path.clone())
                 .collect(),
-            StageSelection::Directory { path, layer } => snapshot
-                .sources
+            StageSelection::Directory { path, layer } => sources
                 .values()
                 .filter(|source| {
-                    (if layer {
-                        source.staged
-                    } else {
-                        source.unstaged
-                    }) && source
-                        .label
-                        .strip_prefix(path)
-                        .is_some_and(|suffix| suffix.starts_with('/'))
+                    (if layer { source.staged } else { source.unstaged })
+                        && source
+                            .label
+                            .strip_prefix(path)
+                            .is_some_and(|suffix| suffix.starts_with('/'))
                 })
                 .map(|source| source.path.clone())
                 .collect(),
         };
+        self.enqueue_paths(sources, paths, staged);
+    }
+
+    pub fn enqueue_sources(
+        &mut self,
+        all_sources: &HashMap<PathBuf, Source>,
+        selected: &[Source],
+        staged: bool,
+    ) {
+        let paths: Vec<_> = selected.iter().map(|source| source.path.clone()).collect();
+        self.enqueue_paths(all_sources, paths, staged);
+    }
+
+    fn enqueue_paths(
+        &mut self,
+        sources: &HashMap<PathBuf, Source>,
+        paths: Vec<PathBuf>,
+        staged: bool,
+    ) {
         for path in paths {
-            let Some(source) = snapshot.sources.get(&path) else {
+            let Some(source) = sources.get(&path) else {
                 continue;
             };
             if let Some(in_flight) = self.running.get(&path) {
@@ -461,35 +456,97 @@ impl ProjectChanges {
             .collect()
     }
 
-    pub fn take_batch(&mut self) -> Option<(bool, Vec<Source>)> {
-        let snapshot = self.snapshot.as_ref()?;
-        self.pending
-            .retain(|path, _| snapshot.sources.contains_key(path));
+    pub fn take_batch(&mut self, sources: &HashMap<PathBuf, Source>) -> Option<(bool, Vec<Source>)> {
+        self.pending.retain(|path, _| sources.contains_key(path));
         let staged = *self.pending.first_key_value()?.1;
-        let sources: Vec<_> = self
+        let batch: Vec<_> = self
             .pending
             .iter()
             .filter(|(_, target)| **target == staged)
-            .map(|(path, _)| snapshot.sources[path].clone())
+            .map(|(path, _)| sources[path].clone())
             .collect();
-        for source in &sources {
+        for source in &batch {
             self.pending.remove(&source.path);
             self.running.insert(source.path.clone(), staged);
         }
-        Some((staged, sources))
+        Some((staged, batch))
+    }
+
+    pub fn finish_ok(&mut self, needs_refresh: bool) {
+        self.running.clear();
+        self.refresh_pending |= needs_refresh;
+    }
+
+    pub fn finish_err(&mut self) {
+        self.running.clear();
+        self.pending.clear();
+        self.debounce = None;
+        self.refresh_pending = true;
+    }
+}
+
+#[derive(Default)]
+pub(super) struct ProjectChanges {
+    pub snapshot: Option<ChangeSnapshot>,
+    pub collapsed_directories: HashMap<String, HashSet<String>>,
+    pub staging: StagingQueue,
+    pub error: Option<String>,
+}
+
+impl ProjectChanges {
+    pub fn toggle_directory(&mut self, path: &str, staged: Option<bool>) {
+        let scope = match staged {
+            Some(true) => "staged",
+            Some(false) => "unstaged",
+            None if self
+                .snapshot
+                .as_ref()
+                .is_some_and(|s| !s.conflicts.is_empty()) =>
+            {
+                "conflicts"
+            }
+            None => "untracked",
+        };
+        let entry = self
+            .collapsed_directories
+            .entry(scope.to_owned())
+            .or_default();
+        if !entry.remove(path) {
+            entry.insert(path.to_owned());
+        }
+    }
+
+    pub fn busy(&self) -> bool {
+        self.staging.busy()
+    }
+
+    pub fn enqueue(&mut self, selection: StageSelection<'_>, staged: bool) {
+        let Some(snapshot) = self.snapshot.as_ref() else {
+            return;
+        };
+        self.staging.enqueue(&snapshot.sources, selection, staged);
+    }
+
+    pub fn intents(&self) -> HashMap<String, bool> {
+        self.staging.intents()
+    }
+
+    pub fn take_batch(&mut self) -> Option<(bool, Vec<Source>)> {
+        let snapshot = self.snapshot.as_ref()?;
+        self.staging.take_batch(&snapshot.sources)
     }
 
     pub fn complete(&mut self, result: Result<StageUpdate, String>) {
-        self.running.clear();
         match result {
             Ok(update) => {
-                if let Some(snapshot) = self.snapshot.as_mut() {
-                    self.refresh_pending |= snapshot.apply(update);
-                }
+                let needs_refresh = self
+                    .snapshot
+                    .as_mut()
+                    .is_some_and(|snapshot| snapshot.apply(update));
+                self.staging.finish_ok(needs_refresh);
             }
             Err(error) => {
-                self.pending.clear();
-                self.refresh_pending = true;
+                self.staging.finish_err();
                 self.error = Some(format!("暂存区同步失败：{error}"));
             }
         }

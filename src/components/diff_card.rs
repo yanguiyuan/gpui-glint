@@ -94,6 +94,29 @@ impl DiffColors {
         whitespace_marker: 0x5a5a63,
         whitespace_text: 0x8b8b94,
     };
+
+    pub const DARK_AMBER: Self = Self {
+        deleted_row: 0x362022,
+        added_row: 0x243122,
+        deleted_word: 0x59292c,
+        added_word: 0x355031,
+        deleted_marker: 0xd97378,
+        added_marker: 0x8ac284,
+        number: 0x7d746a,
+        expander_bg: 0x1e1915,
+        expander_border: 0x362e27,
+        whitespace_row: 0x221c18,
+        whitespace_marker: 0x6b6258,
+        whitespace_text: 0x968c80,
+    };
+
+    pub const fn for_theme(theme: ThemePreset) -> Self {
+        match theme {
+            ThemePreset::DarkAmber => Self::DARK_AMBER,
+            _ if theme.is_dark() => Self::DARK,
+            _ => Self::LIGHT,
+        }
+    }
 }
 
 /// Line-level diff with bounded computation time and original line numbers.
@@ -1116,17 +1139,8 @@ impl Render for DiffCard {
         let selection_focus = self.focus.get_or_insert_with(|| cx.focus_handle()).clone();
         let theme = self.theme;
         let p = theme.palette();
-        let dark = theme.is_dark();
-        let colors = if dark {
-            CodeColors::DARK
-        } else {
-            CodeColors::LIGHT
-        };
-        let diff_colors = if dark {
-            DiffColors::DARK
-        } else {
-            DiffColors::LIGHT
-        };
+        let colors = CodeColors::for_theme(theme);
+        let diff_colors = DiffColors::for_theme(theme);
         let (adds, dels) = self.stats();
 
         let header = div()

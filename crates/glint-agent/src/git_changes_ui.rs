@@ -21,10 +21,19 @@ use std::{
     time::Duration,
 };
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ChangeOrigin {
+    Project,
+    DiffSidebar,
+}
+
 #[derive(Clone, Debug)]
 pub(super) enum GitCommitEvent {
     /// Emitted after a commit, commit+push, branch sync, or undo-last-commit finishes.
     Mutated { root: PathBuf },
+    /// Emitted after staging, conflict staging, or discarding changes in one sidebar
+    /// so the other sidebar can stay in sync when viewing the same repository.
+    WorkspaceChanged { root: PathBuf, origin: ChangeOrigin },
 }
 
 #[derive(Default)]
@@ -122,6 +131,15 @@ impl GitCommitState {
         if self.notice.take().is_some() {
             cx.notify();
         }
+    }
+
+    pub fn notify_workspace_changed(
+        &mut self,
+        root: PathBuf,
+        origin: ChangeOrigin,
+        cx: &mut Context<Self>,
+    ) {
+        cx.emit(GitCommitEvent::WorkspaceChanged { root, origin });
     }
 
     pub fn reset_for_root(&mut self, root: Option<&Path>, cx: &mut Context<Self>) {
