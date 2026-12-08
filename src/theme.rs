@@ -62,15 +62,17 @@ impl ThemeTokens {
         }
         match value {
             0x007aff | 0x087bfa => self.accent,
-            0x0874e8 | 0x1688ff | 0x2b3c4c | 0x345d8c | 0x69b0ff | 0x6aa9f4 => 0x3d9bff,
-            0x16833a | 0x24864c | 0x305343 | 0x34c759 => 0x5be07e,
+            0x0874e8 | 0x1688ff | 0x2b3c4c | 0x345d8c | 0x69b0ff | 0x6aa9f4 => self.accent_hover,
+            0x16833a | 0x24864c | 0x305343 | 0x34c759 => self.success,
             0x20242c | 0x262a32 | 0x282b31 | 0x292a35 | 0x292d32 | 0x303036 | 0x30303d
             | 0x303532 | 0x33343c | 0x41454e | 0x48484a | 0x494a55 | 0x4d4e57 | 0x4e5451
             | 0x505451 | 0x505651 | 0x505661 | 0x555b58 | 0x555b59 => self.text,
-            0x604832 | 0x92683c | 0xb37716 | 0xff9500 => 0xffb340,
+            0x604832 | 0x92683c | 0xb37716 | 0xff9500 => self.warning,
             0x666e6b | 0x6e6e73 | 0x6e7470 | 0x777f7b | 0x787882 | 0x7e8582 | 0x858c89
             | 0x8b928e | 0x8e8e93 | 0x92979a | 0x929895 | 0xaeaeb2 | 0xaeb2b6 => self.text_muted,
-            0xa24e32 | 0xd9342b | 0xd95245 | 0xf0443a | 0xff3b30 | 0xff3d36 | 0xff5a50 => 0xff6961,
+            0xa24e32 | 0xd9342b | 0xd95245 | 0xf0443a | 0xff3b30 | 0xff3d36 | 0xff5a50 => {
+                self.danger
+            }
             0xcfe5ff | 0xd4e8ff | 0xd9e9fc | 0xdcecff | 0xe1efff | 0xe3f0ff | 0xe6f1ff => {
                 self.accent_tint
             }
@@ -82,13 +84,13 @@ impl ThemeTokens {
             | 0xf1f4f6 | 0xf2f3f2 | 0xf3f5f8 | 0xf4f4f5 => self.surface_subtle,
             0xe0f2e2 => self.success_tint,
             0xf5f5f7 | 0xf7f8f6 | 0xfafafc | 0xfafcff | 0xfbfbfd | 0xfcfdfc => self.surface,
-            0xffc6c1 | 0xffdeda | 0xffe0dc | 0xffe9e7 => 0x492b2d,
+            0xffc6c1 | 0xffdeda | 0xffe0dc | 0xffe9e7 => self.danger_tint,
             _ => value,
         }
     }
 }
 
-/// Six light surface palettes and five dark appearances.
+/// Six light surface palettes and six dark appearances.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ThemePreset {
     FogWhite,
@@ -103,10 +105,11 @@ pub enum ThemePreset {
     DarkLinen,
     DarkSilverGray,
     DarkObsidian,
+    DarkAmber,
 }
 
 impl ThemePreset {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::FogWhite,
         Self::ShallowBay,
         Self::Sage,
@@ -118,6 +121,7 @@ impl ThemePreset {
         Self::DarkLinen,
         Self::DarkSilverGray,
         Self::DarkObsidian,
+        Self::DarkAmber,
     ];
 
     pub fn name(self) -> &'static str {
@@ -138,6 +142,7 @@ impl ThemePreset {
                 Self::DarkLinen => "深色亚麻",
                 Self::DarkSilverGray => "深色银灰",
                 Self::DarkObsidian => "曜石黑",
+                Self::DarkAmber => "琥珀黑",
             },
             crate::locale::GlintLocale::EnUs => match self {
                 Self::FogWhite => "Fog White",
@@ -151,6 +156,7 @@ impl ThemePreset {
                 Self::DarkLinen => "Dark Linen",
                 Self::DarkSilverGray => "Dark Silver",
                 Self::DarkObsidian => "Obsidian",
+                Self::DarkAmber => "Amber",
             },
         }
     }
@@ -173,6 +179,7 @@ impl ThemePreset {
                 Self::DarkLinen => "温暖的深米灰，低亮度工作空间。",
                 Self::DarkSilverGray => "深银灰表面，克制的中性层次。",
                 Self::DarkObsidian => "接近纯黑的中性玻璃，经典暗黑层次。",
+                Self::DarkAmber => "深焙棕黑底色配暖琥珀强调，柔和低眩光的暗色工作区。",
             },
             crate::locale::GlintLocale::EnUs => match self {
                 Self::FogWhite => "Ultra-light neutral backdrop suited for long sessions.",
@@ -186,11 +193,29 @@ impl ThemePreset {
                 Self::DarkLinen => "Warm dark taupe tuned for low-glare workspaces.",
                 Self::DarkSilverGray => "Restrained dark silver surfaces with neutral layering.",
                 Self::DarkObsidian => "Near-black neutral glass for classic dark mode.",
+                Self::DarkAmber => "Deep espresso-black surfaces paired with warm amber accents.",
             },
         }
     }
 
     pub const fn palette(self) -> ThemePalette {
+        if matches!(self, Self::DarkAmber) {
+            return ThemePalette {
+                canvas: 0x14100e,
+                workspace: 0x181411,
+                panel: 0x1e1915,
+                surface: 0x221c18,
+                surface_subtle: 0x2d2620,
+                preview_start: 0x261f1a,
+                preview_end: 0x201b16,
+                border: 0x362e27,
+                text: 0xebe5dc,
+                text_muted: 0xa59b8f,
+                accent: 0xd49b54,
+                accent_tint: 0x3a2c1c,
+                green_tint: 0x2c3828,
+            };
+        }
         if self.is_dark() {
             let (canvas, preview_start, preview_end) = match self {
                 Self::DarkFogWhite => (0x151819, 0x22292c, 0x242d29),
@@ -334,6 +359,7 @@ impl ThemePreset {
                 | Self::DarkLinen
                 | Self::DarkSilverGray
                 | Self::DarkObsidian
+                | Self::DarkAmber
         )
     }
 
@@ -355,6 +381,7 @@ impl ThemePreset {
             Self::DarkLinen => [0x363027, 0x38332c, 0x352e29, 0x2c322b],
             Self::DarkSilverGray => [0x2b2e34, 0x303237, 0x333231, 0x292f31],
             Self::DarkObsidian => [0x242429, 0x2b2b30, 0x222226, 0x1e1e23],
+            Self::DarkAmber => [0x261f1a, 0x2c241d, 0x231d18, 0x1e1915],
             _ => [
                 self.palette().preview_start,
                 self.palette().canvas,
@@ -369,6 +396,7 @@ impl ThemePreset {
         if self.is_dark() {
             match self {
                 Self::DarkObsidian => 0x26262b70,
+                Self::DarkAmber => 0x1e191570,
                 _ => 0x1e202670,
             }
         } else {
@@ -387,6 +415,7 @@ impl ThemePreset {
                 Self::DarkLinen => 0x28221bf2,
                 Self::DarkSilverGray => 0x1f2227f2,
                 Self::DarkObsidian => 0x262629f2,
+                Self::DarkAmber => 0x221c18f2,
                 _ => unreachable!(),
             }
         } else {
@@ -415,6 +444,7 @@ impl ThemePreset {
             Self::DarkLinen => "dark-linen",
             Self::DarkSilverGray => "dark-silver-gray",
             Self::DarkObsidian => "dark-obsidian",
+            Self::DarkAmber => "dark-amber",
         }
     }
 
@@ -426,6 +456,7 @@ impl ThemePreset {
     pub const fn tokens(self) -> ThemeTokens {
         let p = self.palette();
         let dark = self.is_dark();
+        let amber = matches!(self, Self::DarkAmber);
         ThemeTokens {
             canvas: p.canvas,
             workspace: p.workspace,
@@ -442,21 +473,81 @@ impl ThemePreset {
             text: p.text,
             text_secondary: if dark { p.text } else { 0x48484a },
             text_muted: p.text_muted,
-            text_on_accent: 0xffffff,
+            text_on_accent: if amber { 0x14100e } else { 0xffffff },
             accent: p.accent,
-            accent_hover: if dark { 0x3d9bff } else { 0x0874e8 },
-            accent_border: if dark { 0x3d9bff } else { 0x6aa9f4 },
+            accent_hover: if amber {
+                0xe2ae69
+            } else if dark {
+                0x3d9bff
+            } else {
+                0x0874e8
+            },
+            accent_border: if amber {
+                0xc8904a
+            } else if dark {
+                0x3d9bff
+            } else {
+                0x6aa9f4
+            },
             accent_tint: p.accent_tint,
             accent_tint_hover: if dark { p.accent_tint } else { 0xd4e8ff },
-            success: if dark { 0x5be07e } else { 0x24864c },
+            success: if amber {
+                0x8ac284
+            } else if dark {
+                0x5be07e
+            } else {
+                0x24864c
+            },
             success_tint: p.green_tint,
-            warning: if dark { 0xffb340 } else { 0xb37716 },
-            warning_bright: if dark { 0xffb340 } else { 0xff9500 },
-            warning_tint: if dark { 0x3f3320 } else { 0xfff4e0 },
-            danger: if dark { 0xff6961 } else { 0xd9342b },
-            danger_hover: if dark { 0xff6961 } else { 0xf0443a },
-            danger_tint: if dark { 0x492b2d } else { 0xffe9e7 },
-            danger_tint_hover: if dark { 0x492b2d } else { 0xffdeda },
+            warning: if amber {
+                0xe0a458
+            } else if dark {
+                0xffb340
+            } else {
+                0xb37716
+            },
+            warning_bright: if amber {
+                0xebb36b
+            } else if dark {
+                0xffb340
+            } else {
+                0xff9500
+            },
+            warning_tint: if amber {
+                0x3d2f1d
+            } else if dark {
+                0x3f3320
+            } else {
+                0xfff4e0
+            },
+            danger: if amber {
+                0xd97378
+            } else if dark {
+                0xff6961
+            } else {
+                0xd9342b
+            },
+            danger_hover: if amber {
+                0xe38489
+            } else if dark {
+                0xff6961
+            } else {
+                0xf0443a
+            },
+            danger_tint: if amber {
+                0x422528
+            } else if dark {
+                0x492b2d
+            } else {
+                0xffe9e7
+            },
+            danger_tint_hover: if amber {
+                0x422528
+            } else if dark {
+                0x492b2d
+            } else {
+                0xffdeda
+            },
             panel_material: self.panel_material(),
             menu_material: self.menu_material(),
             glass_line: self.glass_line(),
@@ -487,7 +578,7 @@ mod tests {
             assert!(ids.insert(theme.id()));
             assert_eq!(ThemePreset::from_id(theme.id()), Some(theme));
         }
-        assert_eq!(ids.len(), 11);
+        assert_eq!(ids.len(), 12);
         assert_eq!(ThemePreset::from_id("dark-sage"), None);
         assert_eq!(ThemePreset::from_id("dark-unknown"), None);
         assert_eq!(ThemePreset::default(), ThemePreset::Sage);
@@ -520,7 +611,7 @@ mod tests {
             assert_eq!(material & 0xff, 0xf2, "{} alpha", theme.id());
             dark_hues.insert(material >> 8);
         }
-        assert_eq!(dark_hues.len(), 5, "every dark preset needs its own hue");
+        assert_eq!(dark_hues.len(), 6, "every dark preset needs its own hue");
         for theme in ThemePreset::ALL
             .into_iter()
             .filter(|theme| !theme.is_dark())

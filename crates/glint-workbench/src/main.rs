@@ -341,7 +341,7 @@ impl Workbench {
                 let next = if self.theme.is_dark() {
                     ThemePreset::Moonstone
                 } else {
-                    ThemePreset::DarkObsidian
+                    ThemePreset::DarkAmber
                 };
                 self.sync_theme(next, cx);
             }

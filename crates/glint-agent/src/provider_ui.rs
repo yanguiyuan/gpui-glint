@@ -2491,7 +2491,7 @@ impl AgentWorkspace {
                             .theme(self.theme)
                             .on_change(move |index, _, cx| {
                                 let theme = if index == 1 {
-                                    ThemePreset::DarkObsidian
+                                    ThemePreset::DarkAmber
                                 } else {
                                     ThemePreset::Moonstone
                                 };
@@ -3177,6 +3177,7 @@ mod context_tests {
         assert_eq!(appearance_segment(ThemePreset::Moonstone), 0);
         assert_eq!(appearance_segment(ThemePreset::DarkLinen), 1);
         assert_eq!(appearance_segment(ThemePreset::DarkObsidian), 1);
+        assert_eq!(appearance_segment(ThemePreset::DarkAmber), 1);
     }
 
     #[gpui::test]
@@ -3200,7 +3201,7 @@ mod context_tests {
         window.simulate_click(dark.center(), gpui::Modifiers::default());
         window.run_until_parked();
         host.read_with(window, |h, _| {
-            assert!(h.theme == ThemePreset::DarkObsidian);
+            assert!(h.theme == ThemePreset::DarkAmber);
             assert!(h.theme.is_dark());
         });
         let light = window.debug_bounds("theme-appearance-light").unwrap();
