@@ -1803,11 +1803,7 @@ fn inline(
             Node::Task(done) => text.push_str(if *done { "☑ " } else { "☐ " }),
             Node::Code(value) | Node::Math(value) => {
                 text.push_str(value);
-                current.background_color = Some(gpui::rgb_to_hsla(rgba(if theme.is_dark() {
-                    0xffffff12
-                } else {
-                    0x78788022
-                })));
+                current.background_color = Some(gpui::rgb_to_hsla(rgb(theme.palette().surface_subtle)));
                 current.color = Some(gpui::rgb_to_hsla(rgb(theme.tokens().text)));
             }
             Node::Footnote(label) => text.push_str(&format!("[{label}]")),
@@ -2360,16 +2356,12 @@ impl DocumentEditor {
                         .py_3()
                         .pr_3()
                         .border_l_2()
-                        .border_color(if theme.is_dark() {
-                            rgba(0xffffff25)
-                        } else {
-                            rgb(theme.tokens().border_strong)
-                        })
+                        .border_color(rgb(theme.tokens().border_strong))
                         .rounded_r(px(8.))
-                        .bg(rgba(if theme.is_dark() {
-                            0xffffff06
+                        .bg(rgb(if theme.is_dark() {
+                            theme.palette().panel
                         } else {
-                            0x7878800f
+                            theme.palette().surface_subtle
                         }))
                         .child(self.render_nodes(children, cx)),
                     Tag::List(start) => {
@@ -3641,8 +3633,8 @@ impl DocumentEditor {
     ) -> gpui::Stateful<gpui::Div> {
         let theme = self.theme;
         let p = theme.palette();
-        let muted_bar = if theme.is_dark() { 0x636369 } else { 0xb5b7bc };
-        let secondary_text = if theme.is_dark() { 0xd1d1d6 } else { 0x48484c };
+        let muted_bar = theme.tokens().border_strong;
+        let secondary_text = theme.tokens().text_secondary;
         let mut list = div()
             .id("document-floating-toc-list")
             .flex_1()
@@ -3789,7 +3781,7 @@ impl DocumentEditor {
         let theme = self.theme;
         let p = theme.palette();
         let animate = self.toc_anim_version > 0 && !cx.reduce_motion();
-        let muted_bar = if theme.is_dark() { 0x636369 } else { 0xb5b7bc };
+        let muted_bar = theme.tokens().border_strong;
         let body = if self.toc_hovered {
             let popover = div()
                 .id("document-floating-toc-popover")

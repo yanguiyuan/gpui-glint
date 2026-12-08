@@ -343,6 +343,7 @@ pub struct FilePreview {
     html: Option<String>,
     #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
     browser: Option<Result<Entity<super::WebView>, String>>,
+    active: bool,
     expanded: bool,
     standalone: bool,
     content_only: bool,
@@ -406,6 +407,7 @@ impl FilePreview {
             html: None,
             #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
             browser: None,
+            active: false,
             header_accessory: None,
             quote_label: None,
             expanded: false,
@@ -503,14 +505,22 @@ impl FilePreview {
         }
     }
     /// Hide native child views when the host removes the preview from its layout.
+    pub fn is_active(&self) -> bool {
+        self.active
+    }
+
     pub fn set_active(&mut self, active: bool, cx: &mut Context<Self>) {
+        if self.active == active {
+            return;
+        }
+        self.active = active;
         #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
         if let Some(Ok(browser)) = &self.browser {
             browser.update(cx, |view, cx| {
                 let _ = view.set_visible(active && self.markdown_preview, cx);
             });
         }
-        let _ = (active, cx);
+        let _ = cx;
     }
     fn has_rendered_preview(&self) -> bool {
         #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]

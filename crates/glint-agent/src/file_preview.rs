@@ -407,10 +407,44 @@ pub(super) async fn load(target: Target) -> Result<(String, Option<String>, Load
             kind.load(bytes)?,
         ));
     }
-    let content = std::fs::read_to_string(&path).map_err(|_| "该文件不是可预览的 UTF-8 文本")?;
-    if content.as_bytes().contains(&0) {
-        return Err("二进制文件不支持文本预览".into());
-    }
+    const MAX_TEXT_PREVIEW_BYTES: u64 = 2 * 1024 * 1024;
+    let file_len = metadata.len();
+    let content = if file_len > MAX_TEXT_PREVIEW_BYTES {
+        use std::io::Read;
+        let mut bytes = Vec::with_capacity(MAX_TEXT_PREVIEW_BYTES as usize);
+        std::fs::File::open(&path)
+            .map_err(|_| "无法读取文件")?
+            .take(MAX_TEXT_PREVIEW_BYTES)
+            .read_to_end(&mut bytes)
+            .map_err(|_| "无法读取文件")?;
+        if bytes.contains(&0) {
+            return Err("二进制文件不支持文本预览".into());
+        }
+        let valid_end = match std::str::from_utf8(&bytes) {
+            Ok(_) => bytes.len(),
+            Err(err) => err.valid_up_to(),
+        };
+        if valid_end == 0 {
+            return Err("该文件不是可预览的 UTF-8 文本".into());
+        }
+        let prefix = &bytes[..valid_end];
+        let cut = prefix
+            .iter()
+            .rposition(|&b| b == b'\n')
+            .unwrap_or(prefix.len());
+        let mut text = String::from_utf8_lossy(&prefix[..cut]).into_owned();
+        let size_mb = file_len as f64 / (1024.0 * 1024.0);
+        text.push_str(&format!(
+            "\n\n... [文件过大（{size_mb:.1} MB），仅预览前 2 MB 内容]"
+        ));
+        text
+    } else {
+        let text = std::fs::read_to_string(&path).map_err(|_| "该文件不是可预览的 UTF-8 文本")?;
+        if text.as_bytes().contains(&0) {
+            return Err("二进制文件不支持文本预览".into());
+        }
+        text
+    };
     Ok((
         path.to_string_lossy().into_owned(),
         parent,

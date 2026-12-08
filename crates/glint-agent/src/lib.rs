@@ -21,6 +21,7 @@ mod command_runner;
 mod commit_message;
 mod db_tool_ui;
 mod schedule_memory_tool_ui;
+mod session_tool_ui;
 mod skill_tool_ui;
 mod executable;
 mod external_agent;
@@ -3590,21 +3591,21 @@ impl Render for AgentWorkspace {
         self.sync_workspace_watch(cx);
         self.sync_workspace_diff_prefetch(cx);
         self.sync_project_actions(cx);
-        self.file_preview.view.update(cx, |view, cx| {
-            view.set_active(
-                self.file_preview.open
-                    && (self.file_preview.expanded
-                        || !matches!(
-                            self.page,
-                            crate::Page::Channels
-                                | crate::Page::Partners
-                                | crate::Page::Vault
-                                | crate::Page::Settings
-                                | crate::Page::Calendar
-                        )),
-                cx,
-            );
-        });
+        let preview_active = self.file_preview.open
+            && (self.file_preview.expanded
+                || !matches!(
+                    self.page,
+                    crate::Page::Channels
+                        | crate::Page::Partners
+                        | crate::Page::Vault
+                        | crate::Page::Settings
+                        | crate::Page::Calendar
+                ));
+        if self.file_preview.view.read(cx).is_active() != preview_active {
+            self.file_preview.view.update(cx, |view, cx| {
+                view.set_active(preview_active, cx);
+            });
+        }
         self.execute_pending_command(window, cx);
         self.refresh_git_repository(false, cx);
         if self.file_preview.open || self.edits_ui.open || self.terminal_ui.open {

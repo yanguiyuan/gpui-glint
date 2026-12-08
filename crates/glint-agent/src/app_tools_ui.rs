@@ -693,17 +693,38 @@ fn tool_presentation_with_body(record: &tools::ToolRecord, include_body: bool) -
             },
             args["path"].as_str().unwrap_or("当前会话").into(),
         ),
-        "session_read" => (
-            Icon::Text,
-            if running {
-                "正在读取会话"
-            } else if success {
-                "已读取会话"
-            } else {
-                "读取会话失败"
-            },
-            args["session_id"].as_str().unwrap_or("").into(),
-        ),
+        "session_read" => {
+            let target = (success)
+                .then(|| {
+                    serde_json::from_str::<serde_json::Value>(&record.result)
+                        .ok()
+                        .and_then(|v| {
+                            v["title"]
+                                .as_str()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_owned)
+                        })
+                })
+                .flatten()
+                .unwrap_or_else(|| {
+                    args["session_id"]
+                        .as_str()
+                        .map(|id| id.chars().take(8).collect())
+                        .unwrap_or_default()
+                });
+            (
+                Icon::Text,
+                if running {
+                    "正在读取会话"
+                } else if success {
+                    "已读取会话"
+                } else {
+                    "读取会话失败"
+                },
+                target,
+            )
+        }
         name if name.starts_with("memory_") => (
             Icon::Text,
             if running {
@@ -1281,6 +1302,11 @@ impl AgentWorkspace {
             .then(|| record.clone());
             let skill_record = (matches!(record.call.name.as_str(), "skill_list" | "skill_read")
                 && tool_succeeded(record))
+            .then(|| record.clone());
+            let session_record = (matches!(
+                record.call.name.as_str(),
+                "session_read" | "session_changes"
+            ) && tool_succeeded(record))
             .then(|| record.clone());
             // A running call with nothing to show yet renders a skeleton where
             // the "waiting for the tool" placeholder sentence used to sit.
@@ -1994,6 +2020,19 @@ impl AgentWorkspace {
                                 })
                             {
                                 return skill_preview;
+                            }
+                            if !pending_body
+                                && let Some(session_preview) =
+                                    session_record.as_ref().and_then(|rec| {
+                                        crate::session_tool_ui::render_session_tool_preview(
+                                            rec,
+                                            &result_scroll,
+                                            &output_scrollbar,
+                                            theme,
+                                        )
+                                    })
+                            {
+                                return session_preview;
                             }
                             div()
                                 .relative()
@@ -2763,11 +2802,11 @@ fn approval_arguments_view(approval: &Approval, theme: ThemePreset) -> gpui::Sta
             RefCell::new(std::collections::HashMap::new());
     }
     let scroll = HANDLES.with(|handles| {
-        handles
-            .borrow_mut()
-            .entry(approval.call.id.clone())
-            .or_default()
-            .clone()
+        let mut handles = handles.borrow_mut();
+        if handles.len() >= 32 && !handles.contains_key(&approval.call.id) {
+            handles.clear();
+        }
+        handles.entry(approval.call.id.clone()).or_default().clone()
     });
     div()
         .id("approval-arguments")

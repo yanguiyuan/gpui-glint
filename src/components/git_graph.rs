@@ -282,9 +282,27 @@ fn current_utc_days() -> i64 {
         .map_or(0, |d| (d.as_secs() / 86_400) as i64)
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct FilteredHistoryKey {
+    data_version: u64,
+    query: String,
+    merge_only: bool,
+    labeled_only: bool,
+    author_filter: Option<String>,
+    date_filter: DateRangeFilter,
+}
+
+struct FilteredHistoryCache {
+    key: FilteredHistoryKey,
+    indices: std::rc::Rc<Vec<usize>>,
+    lanes: std::rc::Rc<Vec<LaneRow>>,
+}
+
 pub struct GitGraph {
     data: GitGraphData,
+    data_version: u64,
     lanes: Vec<LaneRow>,
+    filtered_cache: std::cell::RefCell<Option<FilteredHistoryCache>>,
     theme: ThemePreset,
     compare: Entity<Select>,
     search: Entity<TextEntry>,
@@ -313,6 +331,7 @@ pub struct GitGraph {
     horizontal: bool,
     focus: FocusHandle,
     scroll: ScrollHandle,
+    uniform_scroll: gpui::UniformListScrollHandle,
     _search_subscription: gpui::Subscription,
     _branch_search_subscription: gpui::Subscription,
     _author_subscription: gpui::Subscription,
@@ -411,7 +430,9 @@ impl GitGraph {
         );
         Self {
             data: GitGraphData::default(),
+            data_version: 0,
             lanes: Vec::new(),
+            filtered_cache: std::cell::RefCell::new(None),
             theme: ThemePreset::default(),
             compare,
             search,
@@ -440,6 +461,7 @@ impl GitGraph {
             horizontal: false,
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
+            uniform_scroll: gpui::UniformListScrollHandle::new(),
             _search_subscription: search_subscription,
             _branch_search_subscription: branch_search_subscription,
             _author_subscription: author_subscription,
@@ -516,6 +538,8 @@ impl GitGraph {
             s.set_selected(Some(selected_author.into()), cx);
         });
         self.lanes = lanes(&data.commits);
+        self.data_version = self.data_version.wrapping_add(1);
+        self.filtered_cache.borrow_mut().take();
         if data.compare_branch.is_empty() || data.file_filter.is_some() {
             self.tab = GraphTab::History;
         }
@@ -556,7 +580,9 @@ impl GitGraph {
     /// Clear previous-project state before an asynchronous reload.
     pub fn reset(&mut self, cx: &mut Context<Self>) {
         self.data = GitGraphData::default();
+        self.data_version = self.data_version.wrapping_add(1);
         self.lanes.clear();
+        self.filtered_cache.borrow_mut().take();
         self.selected = None;
         self.details = None;
         self.commit_details = None;
@@ -634,25 +660,76 @@ impl GitGraph {
         }
         cx.notify();
     }
-    /// Client-side filtering keeps the host payload untouched.
-    fn visible_commits(&self) -> Vec<&GitCommit> {
+    /// Cached filtered commit indices and computed DAG lanes for the active filter set.
+    fn cached_visible_history(
+        &self,
+    ) -> (std::rc::Rc<Vec<usize>>, std::rc::Rc<Vec<LaneRow>>) {
+        let key = FilteredHistoryKey {
+            data_version: self.data_version,
+            query: self.query.clone(),
+            merge_only: self.merge_only,
+            labeled_only: self.labeled_only,
+            author_filter: self.author_filter.clone(),
+            date_filter: self.date_filter,
+        };
+        if let Some(cache) = self.filtered_cache.borrow().as_ref()
+            && cache.key == key
+        {
+            return (cache.indices.clone(), cache.lanes.clone());
+        }
         let query = self.query.trim().to_lowercase();
-        self.data
-            .commits
+        let unfiltered = query.is_empty()
+            && !self.merge_only
+            && !self.labeled_only
+            && self.author_filter.is_none()
+            && self.date_filter == DateRangeFilter::All;
+        let indices: Vec<usize> = if unfiltered {
+            (0..self.data.commits.len()).collect()
+        } else {
+            self.data
+                .commits
+                .iter()
+                .enumerate()
+                .filter(|(_, commit)| {
+                    (!self.merge_only || commit.parents.len() > 1)
+                        && (!self.labeled_only || !commit.references.is_empty())
+                        && self
+                            .author_filter
+                            .as_deref()
+                            .is_none_or(|author| commit.author == author)
+                        && self.date_filter.matches(&commit.date)
+                        && (query.is_empty()
+                            || commit.summary.to_lowercase().contains(&query)
+                            || commit.id.to_lowercase().contains(&query)
+                            || commit.author.to_lowercase().contains(&query))
+                })
+                .map(|(index, _)| index)
+                .collect()
+        };
+        let computed_lanes = if unfiltered && self.lanes.len() == self.data.commits.len() {
+            self.lanes.clone()
+        } else {
+            let commits: Vec<&GitCommit> =
+                indices.iter().map(|&idx| &self.data.commits[idx]).collect();
+            lanes_for(&commits)
+        };
+        let indices = std::rc::Rc::new(indices);
+        let lanes = std::rc::Rc::new(computed_lanes);
+        *self.filtered_cache.borrow_mut() = Some(FilteredHistoryCache {
+            key,
+            indices: indices.clone(),
+            lanes: lanes.clone(),
+        });
+        (indices, lanes)
+    }
+
+    /// Client-side filtering keeps the host payload untouched.
+    #[cfg(test)]
+    fn visible_commits(&self) -> Vec<&GitCommit> {
+        let (indices, _) = self.cached_visible_history();
+        indices
             .iter()
-            .filter(|commit| {
-                (!self.merge_only || commit.parents.len() > 1)
-                    && (!self.labeled_only || !commit.references.is_empty())
-                    && self
-                        .author_filter
-                        .as_deref()
-                        .is_none_or(|author| commit.author == author)
-                    && self.date_filter.matches(&commit.date)
-                    && (query.is_empty()
-                        || commit.summary.to_lowercase().contains(&query)
-                        || commit.id.to_lowercase().contains(&query)
-                        || commit.author.to_lowercase().contains(&query))
-            })
+            .map(|&idx| &self.data.commits[idx])
             .collect()
     }
     fn select_commit(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -674,21 +751,26 @@ impl GitGraph {
     }
     /// Move the selection through the filtered rows and reveal it.
     fn step_selection(&mut self, forward: bool, cx: &mut Context<Self>) {
-        let rows = self.visible_commits();
-        if rows.is_empty() {
+        let (indices, _) = self.cached_visible_history();
+        if indices.is_empty() {
             return;
         }
         let index = self
             .selected
             .as_ref()
-            .and_then(|id| rows.iter().position(|commit| &commit.id == id));
+            .and_then(|id| indices.iter().position(|&idx| &self.data.commits[idx].id == id));
         let next = match (index, forward) {
-            (Some(current), true) => (current + 1).min(rows.len() - 1),
+            (Some(current), true) => (current + 1).min(indices.len() - 1),
             (Some(current), false) => current.saturating_sub(1),
             (None, _) => 0,
         };
-        let id = rows[next].id.clone();
-        self.scroll.scroll_to_item(next);
+        let id = self.data.commits[indices[next]].id.clone();
+        if self.horizontal {
+            self.uniform_scroll
+                .scroll_to_item(next, gpui::ScrollStrategy::Nearest);
+        } else {
+            self.scroll.scroll_to_item(next);
+        }
         self.select_commit(&id, cx);
     }
     fn ref_chip(&self, label: &str, kind: RefKind) -> gpui::Div {
@@ -1204,13 +1286,19 @@ impl Render for GitGraph {
             && !self.loading
             && self.error.is_none()
             && file_changes.is_some_and(Result::is_ok);
+        let use_uniform_list = self.horizontal
+            && !comparison_tab
+            && !show_files
+            && !self.cached_visible_history().0.is_empty();
         let mut body = div()
             .id("git-graph-scroll")
             .debug_selector(|| "git-graph-scroll".into())
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
+            .when(use_uniform_list, |d| d.h_full().overflow_hidden())
+            .when(!use_uniform_list, |d| {
+                d.overflow_y_scroll().track_scroll(&self.scroll)
+            })
             .track_focus(&self.focus)
             .tab_index(0)
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
@@ -1366,34 +1454,70 @@ impl Render for GitGraph {
         } else {
             // Each canvas ends at its row boundary. Keep graph rows contiguous;
             // the outer body's gap is only for notices and the history footer.
-            let visible = self.visible_commits();
-            let lanes = lanes_for(&visible);
-            let mut history = div().flex().flex_col().flex_shrink_0();
-            for (commit, lane) in visible.iter().copied().zip(lanes) {
-                history = history.child(self.commit_row(commit, Some(lane), cx));
-            }
-            body = body.child(history);
-            if visible.is_empty() && !self.loading && self.error.is_none() {
-                body = body.child(div().text_color(rgb(p.text_muted)).child(
-                    if self.data.commits.is_empty() {
-                        if self.data.file_filter.is_some() {
-                            "该文件尚无提交记录"
+            let (visible_indices, visible_lanes) = self.cached_visible_history();
+            let visible_count = visible_indices.len();
+            if self.horizontal && visible_count > 0 {
+                let has_more = self.data.has_more;
+                let item_count = visible_count + usize::from(has_more);
+                let indices = visible_indices.clone();
+                let lanes = visible_lanes.clone();
+                let list = gpui::uniform_list(
+                    "git-graph-uniform-list",
+                    item_count,
+                    cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                        range
+                            .map(|row_idx| {
+                                if row_idx < indices.len() {
+                                    let commit = &this.data.commits[indices[row_idx]];
+                                    let lane = lanes[row_idx].clone();
+                                    this.commit_row(commit, Some(lane), cx).into_any_element()
+                                } else {
+                                    div()
+                                        .h(px(28.))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(this.load_more_button(cx))
+                                        .into_any_element()
+                                }
+                            })
+                            .collect::<Vec<_>>()
+                    }),
+                )
+                .flex_1()
+                .w_full()
+                .h_full()
+                .track_scroll(&self.uniform_scroll);
+                body = body.child(list);
+            } else {
+                let mut history = div().flex().flex_col().flex_shrink_0();
+                for (&commit_idx, lane) in visible_indices.iter().zip(visible_lanes.iter()) {
+                    let commit = &self.data.commits[commit_idx];
+                    history = history.child(self.commit_row(commit, Some(lane.clone()), cx));
+                }
+                body = body.child(history);
+                if visible_count == 0 && !self.loading && self.error.is_none() {
+                    body = body.child(div().text_color(rgb(p.text_muted)).child(
+                        if self.data.commits.is_empty() {
+                            if self.data.file_filter.is_some() {
+                                "该文件尚无提交记录"
+                            } else {
+                                "尚无提交"
+                            }
                         } else {
-                            "尚无提交"
-                        }
-                    } else {
-                        "没有匹配的提交"
-                    },
-                ));
-            }
-            if self.data.has_more {
-                body = body.child(
-                    div()
-                        .flex()
-                        .justify_center()
-                        .pt_1()
-                        .child(self.load_more_button(cx)),
-                );
+                            "没有匹配的提交"
+                        },
+                    ));
+                }
+                if self.data.has_more {
+                    body = body.child(
+                        div()
+                            .flex()
+                            .justify_center()
+                            .pt_1()
+                            .child(self.load_more_button(cx)),
+                    );
+                }
             }
         }
         if self.horizontal {
@@ -1404,7 +1528,7 @@ impl Render for GitGraph {
                     .as_ref()
                     .map_or(0, |c| c.current_count + c.target_count)
             } else {
-                self.visible_commits().len()
+                self.cached_visible_history().0.len()
             };
             let center = if file_list_ready {
                 div()
@@ -1977,7 +2101,7 @@ impl GitGraph {
                             div()
                                 .text_size(px(10.))
                                 .text_color(rgb(p.text_muted))
-                                .child(format!("{} 条", self.visible_commits().len())),
+                                .child(format!("{} 条", self.cached_visible_history().0.len())),
                         )
                     })
                     .when(history, |row| {

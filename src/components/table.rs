@@ -897,16 +897,19 @@ impl DataTable {
             .min_h(px(if self.compact { 34. } else { 53. }))
             .flex_shrink_0()
             .bg(if selected {
-                rgba(0x007aff21)
+                rgb(self.theme.palette().accent_tint)
             } else {
                 rgba(0xffffff00)
             })
             .cursor_pointer()
-            .hover(move |style| {
-                if selected {
-                    style
-                } else {
-                    style.bg(rgba(0x7878800b))
+            .hover({
+                let hover_bg = self.theme.tokens().surface_hover;
+                move |style| {
+                    if selected {
+                        style
+                    } else {
+                        style.bg(rgb(hover_bg))
+                    }
                 }
             })
             .on_hover(cx.listener(move |this, hovered, _, cx| {
@@ -939,7 +942,9 @@ impl DataTable {
                 }),
             );
         if has_next {
-            element = element.border_b_1().border_color(rgba(0x78788014));
+            element = element
+                .border_b_1()
+                .border_color(rgb(self.theme.tokens().border_subtle));
         }
         for (cell_index, column) in self.columns.iter().enumerate() {
             let mut cell = column
@@ -1207,7 +1212,7 @@ impl DataTable {
                         .justify_center()
                         .opacity(if visible { 1. } else { 0. })
                         .cursor_pointer()
-                        .hover(move |style| style.bg(rgba(0x78788016)))
+                        .hover(move |style| style.bg(rgb(theme.palette().surface_subtle)))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|_, _, _, cx| cx.stop_propagation()),
@@ -1233,7 +1238,7 @@ impl DataTable {
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
-                .hover(move |style| style.bg(rgba(0x78788016)))
+                .hover(move |style| style.bg(rgb(theme.palette().surface_subtle)))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|_, _, _, cx| cx.stop_propagation()),
@@ -1302,7 +1307,7 @@ impl Render for DataTable {
             .h(px(if self.compact { 28. } else { 35. }))
             .flex()
             .flex_shrink_0()
-            .bg(rgba(0x7878800b))
+            .bg(rgb(palette.surface_subtle))
             .border_b_1()
             .border_color(rgb(palette.border))
             .text_size(px(11.5))
@@ -1457,7 +1462,7 @@ impl Render for DataTable {
             .rounded(px(7.))
             .border_1()
             .border_color(rgb(palette.border))
-            .bg(rgba(0x7878800f));
+            .bg(rgb(palette.surface_subtle));
         for link in page_links(self.page, self.page_count()) {
             if let Some(page) = link {
                 let active = page == self.page;
@@ -1508,7 +1513,7 @@ impl Render for DataTable {
             .px(px(14.))
             .py(px(10.))
             .border_t_1()
-            .border_color(rgba(0x78788014))
+            .border_color(rgb(theme.tokens().border_subtle))
             .text_size(px(12.))
             .text_color(rgb(theme.tokens().text_muted))
             .child(format!(
@@ -1538,16 +1543,12 @@ impl Render for DataTable {
             }))
             .rounded(px(16.))
             .border_1()
-            .border_color(if self.document && self.theme.is_dark() {
-                rgba(0xffffff14)
+            .border_color(rgb(palette.border))
+            .bg(rgb(if self.document {
+                palette.panel
             } else {
-                rgb(palette.surface)
-            })
-            .bg(if self.document && self.theme.is_dark() {
-                rgba(0xffffff04)
-            } else {
-                rgb(palette.surface)
-            })
+                palette.surface
+            }))
             .shadow_sm()
             .child(
                 div()
