@@ -61,6 +61,8 @@ pub struct ComposerChip {
     pub label: Option<SharedString>,
     /// Icon and label color override, e.g. a warning tint for permission chips.
     pub tint: Option<u32>,
+    /// Highlighted toggle state for binary mode chips (e.g. side-question mode).
+    pub active: bool,
     pub chevron: bool,
     pub options: Vec<ComposerOption>,
     pub option_avatars: HashMap<SharedString, Avatar>,
@@ -74,11 +76,17 @@ impl ComposerChip {
             icon: None,
             label: None,
             tint: None,
+            active: false,
             chevron: false,
             options: Vec::new(),
             option_avatars: HashMap::new(),
             default_selected: None,
         }
+    }
+
+    pub fn active(mut self, active: bool) -> Self {
+        self.active = active;
+        self
     }
 
     pub fn icon(mut self, icon: Icon) -> Self {
@@ -409,6 +417,8 @@ pub enum ComposerEvent {
     },
     /// The prompt was submitted via the send button or the Enter shortcut.
     Submitted(ComposerSubmission),
+    /// A non-blocking side question (`/btw ...` or side mode) that bypasses the queue.
+    SideQuestion(ComposerSubmission),
     /// The prompt was queued because a submission is already in flight.
     Queued(ComposerSubmission),
     /// The context panel opened; hosts can refresh its entries asynchronously.
@@ -511,6 +521,8 @@ pub struct Composer {
     references: Vec<super::ComposerReference>,
     busy: bool,
     stop_on_busy: bool,
+    side_question_enabled: bool,
+    side_mode: bool,
     disabled: bool,
     clear_on_submit: bool,
     send_enabled_override: Option<bool>,
@@ -630,6 +642,8 @@ impl Composer {
             references: Vec::new(),
             busy: false,
             stop_on_busy: false,
+            side_question_enabled: false,
+            side_mode: false,
             disabled: false,
             clear_on_submit: true,
             send_enabled_override: None,
@@ -658,6 +672,43 @@ impl Composer {
     pub fn chip(mut self, chip: ComposerChip) -> Self {
         self.chips.push(chip);
         self
+    }
+
+    /// Updates or appends a left-bar chip without resetting the prompt or queue.
+    pub fn set_chip(&mut self, chip: ComposerChip, cx: &mut Context<Self>) {
+        if let Some(index) = self.chips.iter().position(|current| current.id == chip.id) {
+            self.chips[index] = chip;
+        } else {
+            self.chips.push(chip);
+        }
+        cx.notify();
+    }
+
+    pub fn set_placeholder(
+        &mut self,
+        placeholder: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        self.editor
+            .update(cx, |editor, cx| editor.set_placeholder(placeholder, cx));
+        cx.notify();
+    }
+
+    /// Enables `/btw` prefix and `side_mode` non-blocking side questions.
+    pub fn side_question(mut self, enabled: bool) -> Self {
+        self.side_question_enabled = enabled;
+        self
+    }
+
+    pub fn set_side_mode(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.side_mode != enabled {
+            self.side_mode = enabled;
+            cx.notify();
+        }
+    }
+
+    pub fn side_mode(&self) -> bool {
+        self.side_mode
     }
 
     /// Accessory chips rendered on the right of the bottom bar, before the send button.
@@ -1162,12 +1213,22 @@ impl Composer {
     }
 
     fn submission(&mut self, text: SharedString, cx: &mut Context<Self>) -> ComposerSubmission {
-        let images = if self.clear_on_submit || self.busy {
+        self.submission_with_clear(text, false, cx)
+    }
+
+    fn submission_with_clear(
+        &mut self,
+        text: SharedString,
+        force_clear: bool,
+        cx: &mut Context<Self>,
+    ) -> ComposerSubmission {
+        let clear = force_clear || self.clear_on_submit || self.busy;
+        let images = if clear {
             std::mem::take(&mut self.attachments)
         } else {
             self.attachments.clone()
         };
-        if self.clear_on_submit || self.busy {
+        if clear {
             for image in &images {
                 image.remove_thumbnail(cx);
             }
@@ -1178,7 +1239,7 @@ impl Composer {
             .filter(|r| r.is_present(&text))
             .cloned()
             .collect();
-        if self.clear_on_submit || self.busy {
+        if clear {
             self.set_references(Vec::new(), cx);
         }
         ComposerSubmission {
@@ -1193,6 +1254,21 @@ impl Composer {
             return;
         }
         let text: SharedString = self.editor.read(cx).value().to_owned().into();
+        let side_question_text = if self.side_question_enabled {
+            parse_btw_prefix(text.as_ref())
+                .map(|rest| SharedString::from(rest.to_owned()))
+                .or_else(|| self.side_mode.then(|| text.clone()))
+        } else {
+            None
+        };
+        if let Some(question_text) = side_question_text {
+            self.editor
+                .update(cx, |editor, cx| editor.set_value("", cx));
+            let submission = self.submission_with_clear(question_text, true, cx);
+            cx.emit(ComposerEvent::SideQuestion(submission));
+            cx.notify();
+            return;
+        }
         if self.clear_on_submit || self.busy {
             self.editor
                 .update(cx, |editor, cx| editor.set_value("", cx));
@@ -1468,7 +1544,11 @@ impl Render for Composer {
                 }
             });
             let is_menu_open = self.open_chip.as_ref() == Some(&chip.id);
-            let tint = chip.tint.map(|c| theme.tokens().resolve(c));
+            let tint = chip
+                .tint
+                .map(|c| theme.tokens().resolve(c))
+                .or_else(|| chip.active.then_some(p.accent));
+            let active = chip.active;
             let mut chip_element = div()
                 .id(SharedString::from(format!(
                     "glass-composer-chip-{}",
@@ -1490,9 +1570,22 @@ impl Render for Composer {
                 .rounded(px(7.))
                 .text_size(px(12.))
                 .text_color(rgb(tint.unwrap_or(p.text_muted)))
+                .when(active, |el| {
+                    el.bg(if dark {
+                        rgba(0x2d7df62e)
+                    } else {
+                        rgba(0x3b82f61c)
+                    })
+                })
                 .cursor_pointer()
                 .hover(move |style| {
-                    style.bg(if dark {
+                    style.bg(if active {
+                        if dark {
+                            rgba(0x2d7df642)
+                        } else {
+                            rgba(0x3b82f62b)
+                        }
+                    } else if dark {
                         rgba(0xffffff14)
                     } else {
                         rgb(p.surface_subtle)
@@ -2800,6 +2893,20 @@ fn icon_action(
         .child(icon.render(14.))
 }
 
+fn parse_btw_prefix(text: &str) -> Option<&str> {
+    let trimmed = text.trim_start();
+    let rest = trimmed
+        .strip_prefix("/btw")
+        .or_else(|| trimmed.strip_prefix("/BTW"))?;
+    let mut chars = rest.chars();
+    let first = chars.next()?;
+    if !first.is_whitespace() {
+        return None;
+    }
+    let question = rest.trim();
+    (!question.is_empty()).then_some(question)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3778,6 +3885,63 @@ mod tests {
             assert_eq!(queued.text.as_ref(), "");
             assert_eq!(queued.images.len(), 1);
             assert_eq!(queued.images[0].bytes(), &[1, 2, 3]);
+        });
+    }
+
+    #[gpui::test]
+    fn btw_prefix_and_side_mode_bypass_queue_while_busy(cx: &mut gpui::TestAppContext) {
+        let composer = cx.new(|cx| {
+            Composer::new("Message", cx)
+                .managed_queue(true)
+                .side_question(true)
+        });
+        let side_questions = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let captured = side_questions.clone();
+        let _sub = cx.update(|cx| {
+            cx.subscribe(&composer, move |_, event: &ComposerEvent, _| {
+                if let ComposerEvent::SideQuestion(submission) = event {
+                    captured.borrow_mut().push(submission.text.to_string());
+                }
+            })
+        });
+
+        composer.update(cx, |composer, cx| {
+            composer.set_busy(true, cx);
+            composer.set_value("/btw 当前进展如何了", cx);
+            composer.submit(cx);
+        });
+        cx.run_until_parked();
+        composer.read_with(cx, |composer, cx| {
+            assert_eq!(composer.queue_len(), 0);
+            assert_eq!(composer.value(cx), "");
+        });
+        assert_eq!(side_questions.borrow().as_slice(), &["当前进展如何了"]);
+
+        composer.update(cx, |composer, cx| {
+            composer.set_side_mode(true, cx);
+            composer.set_value("卡在哪一步了", cx);
+            composer.submit(cx);
+        });
+        cx.run_until_parked();
+        composer.read_with(cx, |composer, cx| {
+            assert_eq!(composer.queue_len(), 0);
+            assert_eq!(composer.value(cx), "");
+        });
+        assert_eq!(
+            side_questions.borrow().as_slice(),
+            &["当前进展如何了", "卡在哪一步了"]
+        );
+
+        // Disabling side mode restores normal queueing while busy.
+        composer.update(cx, |composer, cx| {
+            composer.set_side_mode(false, cx);
+            composer.set_value("后续任务", cx);
+            composer.submit(cx);
+        });
+        cx.run_until_parked();
+        composer.read_with(cx, |composer, _| {
+            assert_eq!(composer.queue_len(), 1);
+            assert_eq!(composer.queue[0].text.as_ref(), "后续任务");
         });
     }
 }

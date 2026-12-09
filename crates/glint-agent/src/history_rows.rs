@@ -65,7 +65,13 @@ impl Render for HistoryRows {
         let can_clip =
             self.measured.len() == self.rows.len() && self.scroll.bounds().size.height > px(0.);
         let mut mounted = Vec::with_capacity(self.rows.len());
-        let mut body = div().w_full().min_w_0().flex().flex_col().gap_2();
+        let mut body = div()
+            .w_full()
+            .min_w_0()
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .gap_2();
         self.mounted = 0;
         for (index, row) in self.rows.iter().enumerate() {
             let visible = !can_clip || Self::visible(self.measured[index], &self.scroll);

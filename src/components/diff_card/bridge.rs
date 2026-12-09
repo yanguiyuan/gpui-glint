@@ -18,6 +18,18 @@ pub(super) const BRIDGE_NUMBER_WIDTH: f32 = 46.;
 pub(super) const BRIDGE_FOLD_HEIGHT: f32 = 26.;
 const BRIDGE_BAR_HEIGHT: f32 = 36.;
 
+/// Snaps a logical Y coordinate to the device-pixel grid so that absolutely
+/// positioned pane rows, indicator hairlines, and center-gutter bezier ribbons
+/// share the exact same vertical coordinates without per-row rounding drift
+/// under fractional DPI scaling (e.g. 125% / 150% / 175% on Windows).
+pub(super) fn snap_y(y: f32, scale: f32) -> f32 {
+    if scale > 0. && scale.is_finite() {
+        (y * scale).round() / scale
+    } else {
+        y
+    }
+}
+
 pub(super) type BridgeColors = crate::theme::DiffBridgeColors;
 
 fn bridge_block_colors(colors: BridgeColors, kind: BridgeBlockKind) -> (u32, u32, u32) {
@@ -675,92 +687,83 @@ impl DiffCard {
             });
         }
 
-        let left_top_offset =
-            layout.left_offsets.get(left_start).copied().unwrap_or(0.) - left_scroll;
-        let mut left_column = div()
-            .w_full()
-            .flex_shrink_0()
-            .mt(px(left_top_offset))
-            .flex()
-            .flex_col();
-        for row_idx in left_start..left_end {
-            let row = layout.left_rows[row_idx];
-            left_column = left_column.child(self.bridge_pane_row(
-                row,
-                row_idx,
-                true,
-                active_change,
-                &hits,
-                colors,
-                diff_colors,
-                bridge_colors,
-                cx,
-            ));
-        }
-
-        let right_top_offset =
-            layout.right_offsets.get(right_start).copied().unwrap_or(0.) - right_scroll;
-        let mut right_column = div()
-            .w_full()
-            .flex_shrink_0()
-            .mt(px(right_top_offset))
-            .flex()
-            .flex_col();
-        for row_idx in right_start..right_end {
-            let row = layout.right_rows[row_idx];
-            right_column = right_column.child(self.bridge_pane_row(
-                row,
-                row_idx,
-                false,
-                active_change,
-                &hits,
-                colors,
-                diff_colors,
-                bridge_colors,
-                cx,
-            ));
-        }
+        let scale = window.scale_factor();
 
         let mut left_pane = div()
             .flex_1()
             .min_w_0()
             .h_full()
             .relative()
-            .overflow_hidden()
-            .child(left_column);
+            .overflow_hidden();
+        for row_idx in left_start..left_end {
+            let row = layout.left_rows[row_idx];
+            let y0 = snap_y(layout.left_offsets[row_idx] - left_scroll, scale);
+            let y1 = snap_y(layout.left_offsets[row_idx + 1] - left_scroll, scale);
+            left_pane = left_pane.child(self.bridge_pane_row(
+                row,
+                row_idx,
+                true,
+                y0,
+                (y1 - y0).max(0.),
+                active_change,
+                &hits,
+                colors,
+                diff_colors,
+                bridge_colors,
+                cx,
+            ));
+        }
+
         let mut right_pane = div()
             .flex_1()
             .min_w_0()
             .h_full()
             .relative()
-            .overflow_hidden()
-            .child(right_column);
+            .overflow_hidden();
+        for row_idx in right_start..right_end {
+            let row = layout.right_rows[row_idx];
+            let y0 = snap_y(layout.right_offsets[row_idx] - right_scroll, scale);
+            let y1 = snap_y(layout.right_offsets[row_idx + 1] - right_scroll, scale);
+            right_pane = right_pane.child(self.bridge_pane_row(
+                row,
+                row_idx,
+                false,
+                y0,
+                (y1 - y0).max(0.),
+                active_change,
+                &hits,
+                colors,
+                diff_colors,
+                bridge_colors,
+                cx,
+            ));
+        }
 
         for block in &layout.blocks {
             match block.kind {
                 BridgeBlockKind::Added => {
-                    let y = block.left_y.start - left_scroll;
+                    let y = snap_y(block.left_y.start - left_scroll, scale);
                     if (-2.0..=viewport_height + 2.0).contains(&y) {
                         left_pane = left_pane.child(
                             div()
                                 .absolute()
                                 .left_0()
                                 .right_0()
-                                .top(px(y - 0.5))
+                                .top(px(y - 0.75))
                                 .h(px(1.5))
                                 .bg(rgb(bridge_colors.added_accent)),
                         );
                     }
                 }
                 BridgeBlockKind::Deleted => {
-                    let y = block.right_y.start - right_scroll;
+                    let y = snap_y(block.right_y.start - right_scroll, scale);
                     if (-2.0..=viewport_height + 2.0).contains(&y) {
                         right_pane = right_pane.child(
                             div()
                                 .absolute()
                                 .left_0()
                                 .right_0()
-                                .top(px(y - 0.5))
+                                .top(px(y - 0.75))
                                 .h(px(1.5))
                                 .bg(rgb(bridge_colors.deleted_accent)),
                         );
@@ -797,10 +800,10 @@ impl DiffCard {
                             ) {
                                 continue;
                             }
-                            let ly0 = block.left_y.start - left_scroll;
-                            let ly1 = block.left_y.end - left_scroll;
-                            let ry0 = block.right_y.start - right_scroll;
-                            let ry1 = block.right_y.end - right_scroll;
+                            let ly0 = snap_y(block.left_y.start - left_scroll, scale);
+                            let ly1 = snap_y(block.left_y.end - left_scroll, scale);
+                            let ry0 = snap_y(block.right_y.start - right_scroll, scale);
+                            let ry1 = snap_y(block.right_y.end - right_scroll, scale);
                             if ly1.max(ry1) < -2. || ly0.min(ry0) > viewport_height + 2. {
                                 continue;
                             }
@@ -1041,6 +1044,8 @@ impl DiffCard {
         row: BridgeRow,
         row_idx: usize,
         old: bool,
+        top_y: f32,
+        row_height: f32,
         active_change: usize,
         hits: &DiffTextHits,
         colors: CodeColors,
@@ -1071,9 +1076,11 @@ impl DiffCard {
                             if old { "left" } else { "right" }
                         )
                     })
-                    .w_full()
-                    .h(px(BRIDGE_FOLD_HEIGHT))
-                    .flex_shrink_0()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .top(px(top_y))
+                    .h(px(row_height))
                     .bg(rgb(bridge_colors.fold_bg))
                     .border_t_1()
                     .border_b_1()
@@ -1164,9 +1171,11 @@ impl DiffCard {
                         measurement: Some((self.measured_width.clone(), cx.entity_id())),
                     });
                 let mut row_div = div()
-                    .w_full()
-                    .h(px(LINE_HEIGHT))
-                    .flex_shrink_0()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .top(px(top_y))
+                    .h(px(row_height))
                     .flex()
                     .when(!hidden, |d| d.bg(rgb(diff_colors.whitespace_row)));
                 if old {
@@ -1251,9 +1260,11 @@ impl DiffCard {
                     });
 
                 let mut row_div = div()
-                    .w_full()
-                    .h(px(LINE_HEIGHT))
-                    .flex_shrink_0()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .top(px(top_y))
+                    .h(px(row_height))
                     .flex()
                     .when_some(bg_color, |d, color| d.bg(rgb(color)));
                 if old {

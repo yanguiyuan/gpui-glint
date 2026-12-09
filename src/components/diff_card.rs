@@ -2630,4 +2630,32 @@ mod tests {
         });
         assert!(window.debug_bounds("diff-bridge-fold-right-0").is_none());
     }
+
+    #[test]
+    fn bridge_snap_y_eliminates_fractional_dpi_row_drift() {
+        for scale in [1.0_f32, 1.25, 1.5, 1.75, 2.0] {
+            let scroll = 37.3_f32;
+            let mut prev_bottom = bridge::snap_y(-scroll, scale);
+            for row in 0..120 {
+                let raw_y0 = row as f32 * LINE_HEIGHT - scroll;
+                let raw_y1 = (row + 1) as f32 * LINE_HEIGHT - scroll;
+                let y0 = bridge::snap_y(raw_y0, scale);
+                let y1 = bridge::snap_y(raw_y1, scale);
+                assert!(
+                    (y0 - prev_bottom).abs() < 1e-5,
+                    "adjacent rows must share exact snapped boundary at scale {scale}"
+                );
+                assert!(
+                    ((y1 - y0) * scale - ((y1 - y0) * scale).round()).abs() < 1e-3,
+                    "row height must be an integer number of device pixels at scale {scale}"
+                );
+                prev_bottom = y1;
+            }
+            let expected_end = bridge::snap_y(120. * LINE_HEIGHT - scroll, scale);
+            assert!(
+                (prev_bottom - expected_end).abs() < 1e-5,
+                "row 120 bottom must match block endpoint with zero drift at scale {scale}"
+            );
+        }
+    }
 }

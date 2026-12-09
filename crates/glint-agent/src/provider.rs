@@ -357,14 +357,14 @@ pub async fn list_model_catalog(config: Config, key: String) -> Result<ModelCata
                 .header("x-api-key", value)
                 .header("anthropic-version", "2023-06-01")
         } else {
-            request.bearer_auth(key)
+            request.bearer_auth(&key)
         };
     }
     let response = request
         .send()
         .await
         .map_err(|_| "无法获取模型列表，请检查服务地址、认证与网络")?;
-    let data = response_json(response).await?;
+    let data = response_json(response, &key).await?;
     let context_windows = data["data"]
         .as_array()
         .into_iter()
@@ -399,8 +399,12 @@ pub async fn list_model_catalog(config: Config, key: String) -> Result<ModelCata
 pub fn messages(messages: &[Message], protocol: Protocol) -> Vec<Value> {
     messages
         .iter()
-        .filter(|message| message.role != Role::Notice)
         .flat_map(|message| {
+            if message.role == Role::Notice {
+                return interrupted_notice_summary(message)
+                    .map(|summary| vec![json!({"role": "assistant", "content": summary})])
+                    .unwrap_or_default();
+            }
             let content = if message.role == Role::User {
                 user_content(&message.text, &message.images, protocol)
             } else {
@@ -420,6 +424,98 @@ pub fn messages(messages: &[Message], protocol: Protocol) -> Vec<Value> {
             result
         })
         .collect()
+}
+
+/// Preserves completed tool results and partial text from an interrupted turn
+/// (e.g. HTTP 400 or manual stop) so subsequent turns do not lose memory and
+/// restart from scratch. Plain notices with no recorded work remain excluded.
+fn interrupted_notice_summary(message: &Message) -> Option<String> {
+    if message.blocks.is_empty() && message.tools.is_empty() {
+        return None;
+    }
+    const MAX_TOOLS: usize = 24;
+    const MAX_ARGS_CHARS: usize = 200;
+    const MAX_RESULT_CHARS: usize = 400;
+    const MAX_TEXT_CHARS: usize = 2400;
+
+    let mut sections = Vec::new();
+    let texts: Vec<&str> = message
+        .blocks
+        .iter()
+        .filter_map(|block| match block {
+            crate::generation::ContentBlock::Text(text) if !text.trim().is_empty() => {
+                Some(text.trim())
+            }
+            _ => None,
+        })
+        .collect();
+    if !texts.is_empty() {
+        sections.push(truncate_single_or_tail(&texts.join("\n\n"), MAX_TEXT_CHARS));
+    }
+
+    let mut seen_ids = std::collections::HashSet::new();
+    let mut records: Vec<&crate::tools::ToolRecord> = Vec::new();
+    for block in &message.blocks {
+        if let crate::generation::ContentBlock::ToolResult(record) = block
+            && seen_ids.insert(record.call.id.as_str())
+        {
+            records.push(record);
+        }
+    }
+    for record in &message.tools {
+        if seen_ids.insert(record.call.id.as_str()) {
+            records.push(record);
+        }
+    }
+
+    if !records.is_empty() {
+        let total = records.len();
+        let start = total.saturating_sub(MAX_TOOLS);
+        let mut lines = vec![if start > 0 {
+            format!("上一轮中断前已执行的工具记录（共 {total} 条，保留最近 {} 条）：", total - start)
+        } else {
+            format!("上一轮中断前已执行的工具记录（共 {total} 条）：")
+        }];
+        for record in &records[start..] {
+            let status = if record.success { "成功" } else { "失败/中断" };
+            let args = compact_chars(
+                &serde_json::to_string(&record.call.arguments).unwrap_or_default(),
+                MAX_ARGS_CHARS,
+            );
+            let result = compact_chars(record.result.trim(), MAX_RESULT_CHARS);
+            lines.push(format!("- [{status}] {} {} => {}", record.call.name, args, result));
+        }
+        sections.push(lines.join("\n"));
+    }
+
+    if sections.is_empty() {
+        return None;
+    }
+    let notice = message.text.trim();
+    if !notice.is_empty() {
+        sections.push(format!("[上一轮在此处中断：{notice}；请基于以上已完成进展继续，不要重复已完成的查询]"));
+    }
+    Some(sections.join("\n\n"))
+}
+
+fn compact_chars(text: &str, max_chars: usize) -> String {
+    let single_line = text.replace(['\r', '\n'], " ");
+    let mut chars = single_line.chars();
+    let out: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{out}…")
+    } else {
+        out
+    }
+}
+
+fn truncate_single_or_tail(text: &str, max_chars: usize) -> String {
+    let total = text.chars().count();
+    if total <= max_chars {
+        return text.to_owned();
+    }
+    let tail: String = text.chars().skip(total - max_chars).collect();
+    format!("…{tail}")
 }
 
 /// Builds a user turn's `content` value: a plain string when there are no
@@ -562,12 +658,64 @@ impl Request {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+struct ToolLoopBudget {
+    soft_round_1: usize,
+    soft_calls_1: usize,
+    soft_round_2: usize,
+    soft_calls_2: usize,
+    hard_round: usize,
+    hard_calls: usize,
+    fold_context_percent: u64,
+    fold_payload_chars: usize,
+    keep_recent_results: usize,
+    fold_min_chars: usize,
+    fold_head_chars: usize,
+}
+
+impl Default for ToolLoopBudget {
+    fn default() -> Self {
+        Self {
+            soft_round_1: 20,
+            soft_calls_1: 30,
+            soft_round_2: 40,
+            soft_calls_2: 60,
+            hard_round: 60,
+            hard_calls: 80,
+            fold_context_percent: 75,
+            fold_payload_chars: 120_000,
+            keep_recent_results: 6,
+            fold_min_chars: 600,
+            fold_head_chars: 200,
+        }
+    }
+}
+
 async fn complete(
+    config: Config,
+    key: String,
+    messages: Vec<Value>,
+    thinking: Thinking,
+    context: Option<crate::tools::ToolContext>,
+) -> Result<crate::generation::Completion, String> {
+    complete_with_budget(
+        config,
+        key,
+        messages,
+        thinking,
+        context,
+        ToolLoopBudget::default(),
+    )
+    .await
+}
+
+async fn complete_with_budget(
     mut config: Config,
     key: String,
     mut messages: Vec<Value>,
     thinking: Thinking,
     context: Option<crate::tools::ToolContext>,
+    budget: ToolLoopBudget,
 ) -> Result<crate::generation::Completion, String> {
     if config.kind == Kind::ChatGpt {
         config.protocol = Protocol::OpenAi;
@@ -578,6 +726,12 @@ async fn complete(
     let mut total: Option<crate::generation::GenerationStats> = None;
     let mut argument_repairs = 0;
     let mut steering_boundary = None;
+    let mut tool_rounds: usize = 0;
+    let mut tool_calls_total: usize = 0;
+    let mut soft_warning_level: u8 = 0;
+    let mut forced_final_reply = false;
+    let mut last_context_tokens: Option<u64> = None;
+    let mut last_context_window: Option<u64> = None;
     loop {
         // Never wait for recall. Consume it once at the next request boundary,
         // after all preceding tool calls have their matching results.
@@ -585,6 +739,10 @@ async fn complete(
             let steering = context.take_steering();
             if !steering.is_empty() {
                 steering_boundary = Some(blocks.len());
+                tool_rounds = 0;
+                tool_calls_total = 0;
+                soft_warning_level = 0;
+                forced_final_reply = false;
                 let _ = context
                     .events
                     .send(crate::tools::ToolEvent::SteeringApplied(blocks.clone()))
@@ -600,7 +758,24 @@ async fn complete(
             .as_ref()
             .and_then(|context| context.take_recalled_context())
         {
-            messages.push(json!({"role":"system","content":recalled}));
+            insert_leading_system(&mut messages, recalled);
+        }
+        let folded = maybe_fold_old_tool_results(
+            &mut messages,
+            config.protocol,
+            last_context_tokens,
+            last_context_window,
+            budget,
+        );
+        if folded > 0 {
+            tracing::warn!(
+                folded,
+                tool_rounds,
+                tool_calls_total,
+                used_tokens = last_context_tokens,
+                capacity_tokens = last_context_window,
+                "folded old tool results inside tool loop to protect context window"
+            );
         }
         let mut reply = single_request(
             config.clone(),
@@ -608,9 +783,12 @@ async fn complete(
             messages.clone(),
             thinking,
             context.as_ref(),
+            !forced_final_reply,
             &blocks,
         )
         .await?;
+        last_context_tokens = reply.stats.context_tokens.or(last_context_tokens);
+        last_context_window = reply.stats.context_window.or(last_context_window);
         if let Some(context) = &context {
             let _ = context
                 .events
@@ -645,13 +823,17 @@ async fn complete(
         } else {
             total = Some(reply.stats.clone());
         }
-        if reply.tool_calls.is_empty() {
+        if reply.tool_calls.is_empty() || forced_final_reply {
             let steering = context
                 .as_ref()
                 .map(|context| context.take_steering())
                 .unwrap_or_default();
             if !steering.is_empty() {
                 steering_boundary = Some(blocks.len());
+                tool_rounds = 0;
+                tool_calls_total = 0;
+                soft_warning_level = 0;
+                forced_final_reply = false;
                 if let Some(context) = &context {
                     let _ = context
                         .events
@@ -747,6 +929,7 @@ async fn complete(
             }
             out
         };
+        let executed_count = executed_records.len();
         for record in executed_records {
             if config.protocol == Protocol::Anthropic {
                 anthropic_results.push(json!({"type":"tool_result","tool_use_id":record.call.id,"content":record.result,"is_error":!record.success}));
@@ -767,6 +950,42 @@ async fn complete(
         if repair_limit {
             return Err("模型连续返回无效工具参数，自动修正两次后仍未成功；已停止，不会重放此前完成的操作。".into());
         }
+        tool_rounds += 1;
+        tool_calls_total += executed_count;
+        if tool_rounds >= budget.hard_round || tool_calls_total >= budget.hard_calls {
+            forced_final_reply = true;
+            tracing::warn!(
+                tool_rounds,
+                tool_calls_total,
+                "reached tool loop hard budget; disabling tools for forced final summary"
+            );
+            insert_leading_system(
+                &mut messages,
+                format!(
+                    "已达到单轮工具调用上限（{tool_rounds} 轮 / {tool_calls_total} 次调用）。工具调用已暂时关闭，请立即基于现有证据直接输出最终阶段性总结：1）直接回答用户最核心的问题；2）列出已确认的事实与关键数据；3）说明尚未闭环的受阻点及建议下一步操作。"
+                ),
+            );
+        } else if soft_warning_level < 2
+            && (tool_rounds >= budget.soft_round_2 || tool_calls_total >= budget.soft_calls_2)
+        {
+            soft_warning_level = 2;
+            insert_leading_system(
+                &mut messages,
+                format!(
+                    "收敛提醒：本轮已执行 {tool_rounds} 轮 / {tool_calls_total} 次工具调用，接近单轮上限。请立即停止发散排查，基于已有证据汇总已确认结论、受阻原因与下一步建议。"
+                ),
+            );
+        } else if soft_warning_level < 1
+            && (tool_rounds >= budget.soft_round_1 || tool_calls_total >= budget.soft_calls_1)
+        {
+            soft_warning_level = 1;
+            insert_leading_system(
+                &mut messages,
+                format!(
+                    "预算提醒：本轮已执行 {tool_rounds} 轮 / {tool_calls_total} 次工具调用。请停止零散试探，优先用一次聚合脚本完成剩余查询，并尽快按优先级输出阶段性结论回答用户主问题。"
+                ),
+            );
+        }
     }
 }
 
@@ -776,10 +995,19 @@ async fn single_request(
     messages: Vec<Value>,
     thinking: Thinking,
     context: Option<&crate::tools::ToolContext>,
+    include_tools: bool,
     prefix: &[crate::generation::ContentBlock],
 ) -> Result<crate::generation::Completion, String> {
     if config.kind == Kind::ChatGpt {
-        return crate::chatgpt::single_request(&config, messages, thinking, context, prefix).await;
+        return crate::chatgpt::single_request(
+            &config,
+            messages,
+            thinking,
+            context,
+            include_tools,
+            prefix,
+        )
+        .await;
     }
     let started = std::time::Instant::now();
     let endpoint = config.endpoint()?;
@@ -797,11 +1025,7 @@ async fn single_request(
             .filter(|message| message["role"] == "system")
             .filter_map(|message| message["content"].as_str())
             .collect();
-        let dialogue: Vec<_> = messages
-            .iter()
-            .filter(|message| message["role"] != "system")
-            .cloned()
-            .collect();
+        let dialogue = merge_anthropic_dialogue(&messages);
         let mut body =
             json!({"model":config.model,"messages":dialogue,"max_tokens":8192,"stream":true});
         // DeepSeek's default reasoning can consume the entire old 8K budget
@@ -814,9 +1038,10 @@ async fn single_request(
         }
         body
     } else {
-        json!({"model":config.model,"messages":messages,"stream":true,"stream_options":{"include_usage":true}})
+        let normalized = normalize_openai_messages(&messages);
+        json!({"model":config.model,"messages":normalized,"stream":true,"stream_options":{"include_usage":true}})
     };
-    if let Some(context) = context {
+    if include_tools && let Some(context) = context {
         body["tools"] = context.definitions(config.protocol == Protocol::Anthropic);
     }
     thinking.apply(&mut body, config.protocol);
@@ -895,7 +1120,7 @@ async fn single_request(
         }
         return stream.finish(started.elapsed().as_millis() as u64);
     }
-    let parsed = response_json(response).await?;
+    let parsed = response_json(response, &key).await?;
     if let Some(context) = context {
         let mut received = prefix.to_vec();
         if config.protocol == Protocol::Anthropic {
@@ -1028,7 +1253,212 @@ fn response_read_error(error: reqwest::Error) -> &'static str {
     }
 }
 
-async fn response_json(mut response: reqwest::Response) -> Result<Value, String> {
+const FOLDED_TOOL_RESULT_PREFIX: &str = "[早期工具结果已折叠";
+
+fn tool_result_payload_chars(messages: &[Value], protocol: Protocol) -> usize {
+    match protocol {
+        Protocol::OpenAi => messages
+            .iter()
+            .filter(|m| m["role"] == "tool")
+            .filter_map(|m| m["content"].as_str())
+            .map(|s| s.chars().count())
+            .sum(),
+        Protocol::Anthropic => messages
+            .iter()
+            .filter(|m| m["role"] == "user")
+            .filter_map(|m| m["content"].as_array())
+            .flatten()
+            .filter(|block| block["type"] == "tool_result")
+            .filter_map(|block| block["content"].as_str())
+            .map(|s| s.chars().count())
+            .sum(),
+    }
+}
+
+fn format_folded_tool_result(text: &str, head_chars: usize) -> String {
+    let char_len = text.chars().count();
+    let preview = compact_chars(text.trim(), head_chars);
+    format!("{FOLDED_TOOL_RESULT_PREFIX}，原长 {char_len} 字符；关键摘要：{preview}]")
+}
+
+fn maybe_fold_old_tool_results(
+    messages: &mut [Value],
+    protocol: Protocol,
+    used_tokens: Option<u64>,
+    capacity_tokens: Option<u64>,
+    budget: ToolLoopBudget,
+) -> usize {
+    let near_window_limit = used_tokens
+        .zip(capacity_tokens)
+        .is_some_and(|(used, cap)| {
+            cap > 0 && (used as u128) * 100 >= (cap as u128) * (budget.fold_context_percent as u128)
+        });
+    let payload_exceeded = tool_result_payload_chars(messages, protocol) >= budget.fold_payload_chars;
+    if !near_window_limit && !payload_exceeded {
+        return 0;
+    }
+
+    let mut folded = 0;
+    match protocol {
+        Protocol::OpenAi => {
+            let indices: Vec<usize> = messages
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, m)| (m["role"] == "tool").then_some(idx))
+                .collect();
+            let fold_count = indices.len().saturating_sub(budget.keep_recent_results);
+            for &idx in &indices[..fold_count] {
+                if let Some(text) = messages[idx]["content"].as_str()
+                    && !text.starts_with(FOLDED_TOOL_RESULT_PREFIX)
+                    && text.chars().count() > budget.fold_min_chars
+                {
+                    let summary = format_folded_tool_result(text, budget.fold_head_chars);
+                    messages[idx]["content"] = Value::String(summary);
+                    folded += 1;
+                }
+            }
+        }
+        Protocol::Anthropic => {
+            let slots: Vec<(usize, usize)> = messages
+                .iter()
+                .enumerate()
+                .filter(|(_, m)| m["role"] == "user")
+                .flat_map(|(msg_idx, m)| {
+                    m["content"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .enumerate()
+                        .filter_map(move |(block_idx, block)| {
+                            (block["type"] == "tool_result").then_some((msg_idx, block_idx))
+                        })
+                })
+                .collect();
+            let fold_count = slots.len().saturating_sub(budget.keep_recent_results);
+            for &(msg_idx, block_idx) in &slots[..fold_count] {
+                if let Some(block) = messages[msg_idx]["content"]
+                    .as_array_mut()
+                    .and_then(|arr| arr.get_mut(block_idx))
+                    && let Some(text) = block["content"].as_str()
+                    && !text.starts_with(FOLDED_TOOL_RESULT_PREFIX)
+                    && text.chars().count() > budget.fold_min_chars
+                {
+                    let summary = format_folded_tool_result(text, budget.fold_head_chars);
+                    block["content"] = Value::String(summary);
+                    folded += 1;
+                }
+            }
+        }
+    }
+    folded
+}
+
+fn insert_leading_system(messages: &mut Vec<Value>, content: String) {
+    let index = messages
+        .iter()
+        .take_while(|message| message["role"] == "system")
+        .count();
+    messages.insert(index, json!({"role": "system", "content": content}));
+}
+
+fn normalize_openai_messages(messages: &[Value]) -> Vec<Value> {
+    let mut system = Vec::new();
+    let mut rest = Vec::new();
+    for message in messages {
+        if message["role"] == "system" {
+            system.push(message.clone());
+        } else {
+            rest.push(message.clone());
+        }
+    }
+    system.extend(rest);
+    system
+}
+
+fn anthropic_content_blocks(content: &Value) -> Vec<Value> {
+    match content {
+        Value::Array(items) => items.clone(),
+        Value::String(text) if !text.is_empty() => vec![json!({"type": "text", "text": text})],
+        _ => Vec::new(),
+    }
+}
+
+fn merge_anthropic_dialogue(messages: &[Value]) -> Vec<Value> {
+    let mut dialogue: Vec<Value> = Vec::new();
+    for message in messages {
+        if message["role"] == "system" {
+            continue;
+        }
+        if message["role"] == "user"
+            && dialogue
+                .last()
+                .is_some_and(|prev| prev["role"] == "user")
+        {
+            let prev = dialogue.last_mut().unwrap();
+            let mut merged = anthropic_content_blocks(&prev["content"]);
+            merged.extend(anthropic_content_blocks(&message["content"]));
+            prev["content"] = Value::Array(merged);
+        } else {
+            dialogue.push(message.clone());
+        }
+    }
+    dialogue
+}
+
+fn sanitize_error_detail(raw: &str, api_key: &str) -> String {
+    let mut text = raw.to_owned();
+    if !api_key.is_empty() {
+        text = text.replace(api_key, "[REDACTED]");
+    }
+    let mut redacted = String::with_capacity(text.len());
+    for (idx, token) in text.split_whitespace().enumerate() {
+        if idx > 0 {
+            redacted.push(' ');
+        }
+        let cleaned = token.trim_matches(|c: char| matches!(c, '"' | '\'' | ',' | ';' | ')' | '('));
+        let looks_like_secret = cleaned.starts_with("sk-") && cleaned.len() >= 16;
+        if looks_like_secret {
+            redacted.push_str("[REDACTED]");
+        } else {
+            redacted.push_str(token);
+        }
+    }
+    compact_chars(redacted.trim(), 320)
+}
+
+fn extract_http_error_detail(parsed: &Value, bytes: &[u8], api_key: &str) -> Option<String> {
+    let code = parsed["error"]["code"]
+        .as_str()
+        .or_else(|| parsed["error"]["type"].as_str())
+        .or_else(|| parsed["code"].as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let message = parsed["error"]["message"]
+        .as_str()
+        .or_else(|| parsed["error"].as_str())
+        .or_else(|| parsed["message"].as_str())
+        .or_else(|| parsed["detail"].as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let raw = match (code, message) {
+        (Some(code), Some(message)) if !message.contains(code) => format!("{code}: {message}"),
+        (_, Some(message)) => message.to_owned(),
+        (Some(code), None) => code.to_owned(),
+        (None, None) => {
+            let fallback = String::from_utf8_lossy(bytes);
+            let trimmed = fallback.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            trimmed.to_owned()
+        }
+    };
+    let sanitized = sanitize_error_detail(&raw, api_key);
+    (!sanitized.is_empty()).then_some(sanitized)
+}
+
+async fn response_json(mut response: reqwest::Response, api_key: &str) -> Result<Value, String> {
     let status = response.status();
     // Bound the response body, including chunked responses without Content-Length.
     let mut bytes = Vec::new();
@@ -1040,13 +1470,29 @@ async fn response_json(mut response: reqwest::Response) -> Result<Value, String>
     }
     let parsed: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
     if !status.is_success() {
-        let explanation = match status.as_u16() {
-            401 | 403 => "认证失败，请检查 API Key 与访问权限",
+        let code = status.as_u16();
+        if matches!(code, 401 | 403) {
+            tracing::warn!(status = code, "provider request rejected due to auth error");
+            return Err(format!("HTTP {code}：认证失败，请检查 API Key 与访问权限"));
+        }
+        let detail = extract_http_error_detail(&parsed, &bytes, api_key);
+        tracing::warn!(
+            status = code,
+            detail = detail.as_deref().unwrap_or(""),
+            "provider request returned HTTP error"
+        );
+        if code == 400 {
+            if let Some(detail) = detail {
+                return Err(format!("HTTP 400：{detail}"));
+            }
+            return Err("HTTP 400：请求参数错误，请检查模型与上下文".into());
+        }
+        let explanation = match code {
             404 => "接口或模型不存在，请检查 Base URL 和模型 ID",
             429 => "请求受限，请检查额度或稍后重试",
             _ => "服务返回错误，请检查 Provider 状态",
         };
-        return Err(format!("HTTP {}：{explanation}", status.as_u16()));
+        return Err(format!("HTTP {code}：{explanation}"));
     }
     Ok(parsed)
 }
@@ -1102,6 +1548,7 @@ mod tests {
             vec![json!({"role":"user","content":"think"})],
             Thinking::High,
             None,
+            true,
             &[],
         ));
         release.send(()).unwrap();
@@ -1155,6 +1602,7 @@ mod tests {
                 vec![json!({"role":"user","content":"think"})],
                 Thinking::High,
                 None,
+                true,
                 &[],
             ))
             .unwrap();
@@ -1932,6 +2380,272 @@ mod tests {
     }
 
     #[test]
+    fn http_400_exposes_sanitized_provider_error_without_leaking_key() {
+        let (url, server) = server(
+            "400 Bad Request",
+            r#"{"error":{"code":"context_length_exceeded","message":"maximum context length is 128000 tokens; rejected key test-only-key and sk-1234567890abcdef"}}"#,
+        );
+        let config = Config {
+            base_url: url,
+            model: "test-model".into(),
+            ..Config::default()
+        };
+        let request =
+            Request::start(config, "test-only-key".into(), vec![], Thinking::Default).unwrap();
+        let error = runtime().unwrap().block_on(request.response()).unwrap_err();
+        assert!(error.contains("HTTP 400："));
+        assert!(error.contains("context_length_exceeded"));
+        assert!(error.contains("maximum context length is 128000 tokens"));
+        assert!(!error.contains("test-only-key"));
+        assert!(!error.contains("sk-1234567890abcdef"));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn anthropic_merges_adjacent_user_messages_including_tool_result_and_steering() {
+        let messages = vec![
+            json!({"role": "system", "content": "sys"}),
+            json!({"role": "user", "content": "first"}),
+            json!({"role": "assistant", "content": [{"type": "tool_use", "id": "c1", "name": "run", "input": {}}]}),
+            json!({"role": "user", "content": [{"type": "tool_result", "tool_use_id": "c1", "content": "ok", "is_error": false}]}),
+            json!({"role": "user", "content": "steering follow-up"}),
+        ];
+        let merged = merge_anthropic_dialogue(&messages);
+        assert_eq!(merged.len(), 3);
+        assert_eq!(merged[0]["role"], "user");
+        assert_eq!(merged[1]["role"], "assistant");
+        assert_eq!(merged[2]["role"], "user");
+        let blocks = merged[2]["content"].as_array().unwrap();
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0]["type"], "tool_result");
+        assert_eq!(blocks[0]["tool_use_id"], "c1");
+        assert_eq!(blocks[1]["type"], "text");
+        assert_eq!(blocks[1]["text"], "steering follow-up");
+    }
+
+    #[test]
+    fn openai_hoists_mid_conversation_system_messages_to_front() {
+        let mut messages = vec![
+            json!({"role": "system", "content": "base"}),
+            json!({"role": "user", "content": "u1"}),
+            json!({"role": "system", "content": "mid-recall"}),
+            json!({"role": "assistant", "content": "a1"}),
+            json!({"role": "user", "content": "u2"}),
+        ];
+        insert_leading_system(&mut messages, "live-recall".into());
+        let normalized = normalize_openai_messages(&messages);
+        assert_eq!(normalized.len(), 6);
+        assert_eq!(normalized[0]["role"], "system");
+        assert_eq!(normalized[0]["content"], "base");
+        assert_eq!(normalized[1]["role"], "system");
+        assert_eq!(normalized[1]["content"], "live-recall");
+        assert_eq!(normalized[2]["role"], "system");
+        assert_eq!(normalized[2]["content"], "mid-recall");
+        assert_eq!(normalized[3]["role"], "user");
+        assert_eq!(normalized[4]["role"], "assistant");
+        assert_eq!(normalized[5]["role"], "user");
+    }
+
+    #[test]
+    fn in_loop_folding_compacts_old_tool_results_for_both_protocols_while_keeping_recent() {
+        let big = "x".repeat(1200);
+        let budget = ToolLoopBudget {
+            keep_recent_results: 2,
+            fold_min_chars: 200,
+            fold_head_chars: 40,
+            ..ToolLoopBudget::default()
+        };
+
+        // OpenAI format: 4 tool results, triggered by 80% context usage.
+        let mut openai_msgs = vec![json!({"role": "user", "content": "check logs"})];
+        for i in 0..4 {
+            openai_msgs.push(json!({
+                "role": "tool",
+                "tool_call_id": format!("call-{i}"),
+                "content": format!("payload-{i}-{big}")
+            }));
+        }
+        let folded = maybe_fold_old_tool_results(
+            &mut openai_msgs,
+            Protocol::OpenAi,
+            Some(80_000),
+            Some(100_000),
+            budget,
+        );
+        assert_eq!(folded, 2);
+        assert!(
+            openai_msgs[1]["content"]
+                .as_str()
+                .unwrap()
+                .starts_with(FOLDED_TOOL_RESULT_PREFIX)
+        );
+        assert_eq!(openai_msgs[1]["tool_call_id"], "call-0");
+        assert!(
+            openai_msgs[2]["content"]
+                .as_str()
+                .unwrap()
+                .starts_with(FOLDED_TOOL_RESULT_PREFIX)
+        );
+        assert!(openai_msgs[3]["content"].as_str().unwrap().starts_with("payload-2-"));
+        assert!(openai_msgs[4]["content"].as_str().unwrap().starts_with("payload-3-"));
+
+        // Anthropic format: 3 tool_result blocks, triggered by payload threshold.
+        let mut anthropic_msgs = vec![
+            json!({"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "a0", "content": format!("anth-0-{big}"), "is_error": false},
+                {"type": "tool_result", "tool_use_id": "a1", "content": format!("anth-1-{big}"), "is_error": false}
+            ]}),
+            json!({"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "a2", "content": format!("anth-2-{big}"), "is_error": false}
+            ]}),
+        ];
+        let payload_budget = ToolLoopBudget {
+            fold_payload_chars: 2000,
+            keep_recent_results: 1,
+            fold_min_chars: 200,
+            fold_head_chars: 40,
+            ..ToolLoopBudget::default()
+        };
+        let folded = maybe_fold_old_tool_results(
+            &mut anthropic_msgs,
+            Protocol::Anthropic,
+            None,
+            None,
+            payload_budget,
+        );
+        assert_eq!(folded, 2);
+        assert!(
+            anthropic_msgs[0]["content"][0]["content"]
+                .as_str()
+                .unwrap()
+                .starts_with(FOLDED_TOOL_RESULT_PREFIX)
+        );
+        assert_eq!(anthropic_msgs[0]["content"][0]["tool_use_id"], "a0");
+        assert!(
+            anthropic_msgs[0]["content"][1]["content"]
+                .as_str()
+                .unwrap()
+                .starts_with(FOLDED_TOOL_RESULT_PREFIX)
+        );
+        assert!(
+            anthropic_msgs[1]["content"][0]["content"]
+                .as_str()
+                .unwrap()
+                .starts_with("anth-2-")
+        );
+    }
+
+    #[test]
+    fn tool_loop_injects_soft_warnings_and_forces_final_summary_at_hard_limit() {
+        let directory = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let mut seen_requests = Vec::new();
+            for round in 0..4 {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut bytes = Vec::new();
+                let offset = loop {
+                    let mut byte = [0];
+                    stream.read_exact(&mut byte).unwrap();
+                    bytes.push(byte[0]);
+                    if bytes.ends_with(b"\r\n\r\n") {
+                        break bytes.len();
+                    }
+                };
+                let headers = String::from_utf8_lossy(&bytes).to_lowercase();
+                let length: usize = headers
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length: "))
+                    .unwrap()
+                    .trim()
+                    .parse()
+                    .unwrap();
+                bytes.resize(offset + length, 0);
+                stream.read_exact(&mut bytes[offset..]).unwrap();
+                let request: Value = serde_json::from_slice(&bytes[offset..]).unwrap();
+                seen_requests.push(request);
+                let body = if round < 3 {
+                    json!({"choices":[{"message":{"content":"","tool_calls":[{"id":format!("c-{round}"),"type":"function","function":{"name":"schedule_list","arguments":"{}"}}]}}]})
+                } else {
+                    json!({"choices":[{"message":{"content":"阶段性最终总结：已完成核查"}}]})
+                }
+                .to_string();
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+            seen_requests
+        });
+
+        let (events, _) = async_channel::unbounded();
+        let context = crate::tools::ToolContext {
+            agentspace: None,
+            steering: None,
+            todos: Default::default(),
+            subagents: Default::default(),
+            delegation: Default::default(),
+            registry: Default::default(),
+            skills: std::sync::Arc::new(crate::skills::Catalog::empty(
+                directory.path().join("sessions.json"),
+            )),
+            memory: crate::memory::Repository::new(directory.path().join("sessions.json")),
+            access: std::sync::Arc::new(std::sync::Mutex::new(crate::tools::AccessMode::Ask)),
+            root: Some(directory.path().to_path_buf()),
+            schedules: std::sync::Arc::new(std::sync::Mutex::new(
+                crate::schedules::ScheduleStore::open(directory.path().join("schedules.json"))
+                    .unwrap(),
+            )),
+            provider_id: Uuid::new_v4(),
+            model: "test-model".into(),
+            events,
+            recall: None,
+            session_id: None,
+            changes: Default::default(),
+        };
+        let budget = ToolLoopBudget {
+            soft_round_1: 1,
+            soft_calls_1: 99,
+            soft_round_2: 2,
+            soft_calls_2: 99,
+            hard_round: 3,
+            hard_calls: 99,
+            ..ToolLoopBudget::default()
+        };
+        let completion = runtime()
+            .unwrap()
+            .block_on(complete_with_budget(
+                Config {
+                    base_url,
+                    model: "test-model".into(),
+                    ..Config::default()
+                },
+                "test-only-key".into(),
+                vec![json!({"role":"user","content":"查慢日志"})],
+                Thinking::Off,
+                Some(context),
+                budget,
+            ))
+            .unwrap();
+
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 4);
+        assert!(requests[0]["tools"].as_array().is_some_and(|a| !a.is_empty()));
+        assert!(requests[1].to_string().contains("预算提醒"));
+        assert!(requests[2].to_string().contains("收敛提醒"));
+        assert!(requests[3].to_string().contains("已达到单轮工具调用上限"));
+        assert!(requests[3].get("tools").is_none());
+        assert_eq!(completion.text, "阶段性最终总结：已完成核查");
+        assert_eq!(completion.tool_records.len(), 3);
+    }
+
+    #[test]
     fn notices_are_excluded_and_real_assistant_replies_are_preserved() {
         let mut session = crate::model::Session::new();
         session.push(Role::User, "你好".into());
@@ -1944,6 +2658,45 @@ mod tests {
                 json!({"role":"assistant","content":"你好，有什么需要帮助？"})
             ]
         );
+    }
+
+    #[test]
+    fn interrupted_notice_with_tool_work_preserves_progress_for_next_turn() {
+        let mut session = crate::model::Session::new();
+        session.push(Role::User, "排查接口超时".into());
+        session.push(Role::Notice, "请求失败：HTTP 400：服务返回错误".into());
+        let record = crate::tools::ToolRecord {
+            nested_tools: Default::default(),
+            change: None,
+            subagent: None,
+            call: crate::tools::ToolCall {
+                id: "call-1".into(),
+                name: "run_command".into(),
+                arguments: json!({"command": "check slow log"}),
+            },
+            result: "11:39:11 blocked for 219s".into(),
+            success: true,
+            elapsed_ms: 800,
+            live_output: None,
+        };
+        let notice = session.messages.last_mut().unwrap();
+        notice.blocks = vec![
+            crate::generation::ContentBlock::Text("已确认 11:39:11 存在阻塞".into()),
+            crate::generation::ContentBlock::ToolResult(record.clone()),
+        ];
+        notice.tools = vec![record];
+        session.push(Role::User, "先说下目前进展吧".into());
+
+        let converted = messages(&session.messages, Protocol::OpenAi);
+        assert_eq!(converted.len(), 3);
+        assert_eq!(converted[1]["role"], "assistant");
+        let summary = converted[1]["content"].as_str().unwrap();
+        assert!(summary.contains("已确认 11:39:11 存在阻塞"));
+        assert!(summary.contains("run_command"));
+        assert!(summary.contains("11:39:11 blocked for 219s"));
+        assert!(summary.contains("HTTP 400"));
+        assert_eq!(converted[2]["role"], "user");
+        assert_eq!(converted[2]["content"], "先说下目前进展吧");
     }
 
     #[test]

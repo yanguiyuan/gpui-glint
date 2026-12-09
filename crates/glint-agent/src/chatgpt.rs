@@ -389,6 +389,7 @@ pub async fn single_request(
     mut messages: Vec<Value>,
     thinking: Thinking,
     context: Option<&crate::tools::ToolContext>,
+    include_tools: bool,
     prefix: &[ContentBlock],
 ) -> Result<Completion, String> {
     let started = std::time::Instant::now();
@@ -411,7 +412,10 @@ pub async fn single_request(
         &model,
         messages,
         thinking,
-        context.map(|c| c.definitions(true)),
+        include_tools
+            .then_some(context)
+            .flatten()
+            .map(|c| c.definitions(true)),
     )?;
     let mut response = tokio::time::timeout(
         Duration::from_secs(30),

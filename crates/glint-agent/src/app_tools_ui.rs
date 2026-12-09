@@ -18,6 +18,7 @@ pub struct ToolPanel {
     active: bool,
     task_panel: Option<Entity<gpui_glint::components::CollapsePanel>>,
     output_panel: Option<Entity<gpui_glint::components::CollapsePanel>>,
+    cmd_scroll: ScrollHandle,
     output_scroll: ScrollHandle,
     output_scrollbar: gpui_glint::components::ScrollbarState,
     diff_scroll: ScrollHandle,
@@ -1329,6 +1330,7 @@ impl AgentWorkspace {
                     active: false,
                     task_panel: None,
                     output_panel: None,
+                    cmd_scroll: ScrollHandle::new(),
                     output_scroll: ScrollHandle::new(),
                     output_scrollbar: Default::default(),
                     diff_scroll: ScrollHandle::new(),
@@ -1345,6 +1347,7 @@ impl AgentWorkspace {
                 "run_command" | "command_poll" | "command_stop"
             )
             .then(|| crate::command_output::Output::parse(&result, theme));
+            let cmd_scroll = entry.cmd_scroll.clone();
             let result_scroll = entry.output_scroll.clone();
             let output_scrollbar = entry.output_scrollbar.clone();
             let diff_scroll = entry.diff_scroll.clone();
@@ -1892,10 +1895,13 @@ impl AgentWorkspace {
                                         .child(
                                             div()
                                                 .id("command-card-cmd-scroll")
+                                                .relative()
                                                 .flex_1()
                                                 .min_w_0()
                                                 .max_h(px(140.))
                                                 .overflow_y_scroll()
+                                                .track_scroll(&cmd_scroll)
+                                                .chain_scroll_y(&cmd_scroll)
                                                 .font_family("monospace")
                                                 .text_size(px(12.))
                                                 .line_height(px(19.))
@@ -2390,6 +2396,7 @@ impl AgentWorkspace {
                             active: false,
                             task_panel: None,
                             output_panel: None,
+                            cmd_scroll: ScrollHandle::new(),
                             output_scroll: ScrollHandle::new(),
                             output_scrollbar: Default::default(),
                             diff_scroll: ScrollHandle::new(),
@@ -2641,6 +2648,7 @@ impl AgentWorkspace {
                         div()
                             .w_full()
                             .min_w_0()
+                            .flex_shrink_0()
                             .child(rows.clone())
                             .into_any_element()
                     },
@@ -2651,14 +2659,22 @@ impl AgentWorkspace {
             entry.theme = theme;
             entry.complete = complete;
         }
-        let mut body = div().w_full().min_w_0().flex().flex_col().gap_3().child(
-            div()
-                .w_full()
-                .pb_2()
-                .border_b_1()
-                .border_color(rgb(theme.palette().border))
-                .child(entry.panel.clone()),
-        );
+        let mut body = div()
+            .w_full()
+            .min_w_0()
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .w_full()
+                    .flex_shrink_0()
+                    .pb_2()
+                    .border_b_1()
+                    .border_color(rgb(theme.palette().border))
+                    .child(entry.panel.clone()),
+            );
         // Keep original indices stable as the final reply streams and the process collapses.
         for (index, block) in blocks[split..]
             .iter()
@@ -5237,6 +5253,135 @@ mod tests {
         assert_eq!(
             clipboard.as_deref(),
             Some("cargo test --features webview grouped_options")
+        );
+    }
+
+    #[gpui::test]
+    fn many_expanded_tool_panels_still_scroll_to_bottom_and_reveal_last_row(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(
+            directory.path().join("providers.json"),
+            r#"{"providers":[],"active":null,"active_model":""}"#,
+        )
+        .unwrap();
+        let (workspace, window) = cx.add_window_view(|_, cx| {
+            let mut workspace =
+                AgentWorkspace::with_path(directory.path().join("sessions.json"), cx);
+            workspace.history.active_mut().push(Role::User, "排查慢日志".into());
+            let mut blocks = Vec::new();
+            let mut records = Vec::new();
+            for i in 0..30 {
+                let record = tools::ToolRecord {
+                    nested_tools: Default::default(),
+                    change: None,
+                    subagent: None,
+                    call: tools::ToolCall {
+                        id: format!("cmd-{i}"),
+                        name: "run_command".into(),
+                        arguments: serde_json::json!({
+                            "description": format!("核查慢日志步骤 {i}"),
+                            "command": format!("curl -k -s -H 'Authorization: Bearer token' --data-urlencode 'query=step-{i}' https://10.13.54.251:8081/grafana/api/datasources/proxy/uid/dg59xwz08tgcgb/select/logsql/query --extra-flag-for-wrapping-lines-{i}")
+                        }),
+                    },
+                    result: (0..18)
+                        .map(|line| format!("{{\"time\":\"2026-12-09T11:42:{line:02}.000+0800\",\"step\":{i}}}"))
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                    success: true,
+                    elapsed_ms: 400,
+                    live_output: None,
+                };
+                blocks.push(generation::ContentBlock::ToolResult(record.clone()));
+                records.push(record);
+            }
+            let session_id = workspace.history.active;
+            workspace.run_mut(session_id).pending = Some((
+                session_id,
+                cx.spawn(async move |_, _| std::future::pending::<()>().await),
+            ));
+            workspace.run_mut(session_id).transcript = blocks;
+            workspace.run_mut(session_id).tool_activity = records;
+            workspace
+        });
+        window.simulate_resize(size(px(1200.), px(800.)));
+        window.run_until_parked();
+
+        // Expand 10 tool panels spread across the 30 rows, then let animations finish.
+        workspace.update(window, |workspace, cx| {
+            let session_id = workspace.history.active;
+            let key = format!("{session_id}:1");
+            for i in [2, 5, 8, 11, 14, 17, 20, 23, 25, 27] {
+                let panel_key = format!("{key}:tool:cmd-{i}");
+                if let Some(entry) = workspace.tool_panels.borrow().get(&panel_key) {
+                    entry.panel.update(cx, |panel, cx| panel.set_expanded(true, cx));
+                }
+            }
+            cx.notify();
+        });
+        std::thread::sleep(std::time::Duration::from_millis(260));
+        workspace.update(window, |_, cx| cx.notify());
+        window.run_until_parked();
+
+        let scroll = workspace.read_with(window, |w, _| w.layout.scroll.clone());
+        let viewport = scroll.bounds();
+
+        // Scroll to top, then wheel down OVER the first visible expanded command card header (row 2).
+        workspace.update(window, |w, cx| {
+            w.layout.message_layout.pin = None;
+            w.layout.scroll.set_offset(gpui::point(px(0.), px(0.)));
+            cx.notify();
+        });
+        window.run_until_parked();
+
+        let row2 = window
+            .debug_bounds("history-row-2")
+            .expect("expanded row 2 should be visible near top");
+        assert!(
+            row2.top() >= viewport.top() && row2.top() + px(48.) <= viewport.bottom(),
+            "row 2 header should be inside viewport: row2={row2:?}, viewport={viewport:?}"
+        );
+        let before_offset = scroll.offset().y;
+        // Target inside the command-card-cmd-scroll header area of row 2 (below the 30px collapse trigger).
+        let cmd_header_pos = gpui::point(row2.center().x, row2.top() + px(54.));
+        window.simulate_event(gpui::ScrollWheelEvent {
+            position: cmd_header_pos,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-240.))),
+            ..Default::default()
+        });
+        window.run_until_parked();
+        let after_header_wheel = scroll.offset().y;
+
+        let wheel_pos = gpui::point(viewport.center().x, viewport.center().y);
+        for _ in 0..80 {
+            window.simulate_event(gpui::ScrollWheelEvent {
+                position: wheel_pos,
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-240.))),
+                ..Default::default()
+            });
+            window.run_until_parked();
+        }
+
+        let live_bounds = window
+            .debug_bounds("live-response")
+            .expect("live-response should have bounds");
+        let last_row = window
+            .debug_bounds("history-row-29")
+            .expect("last history row should be mounted at bottom");
+        let offset_y = scroll.offset().y;
+        let max_y = scroll.max_offset().y;
+        assert!(
+            after_header_wheel < before_offset,
+            "wheeling over command-card-header should scroll the conversation: before={before_offset:?}, after={after_header_wheel:?}"
+        );
+        assert!(
+            max_y + offset_y <= px(2.),
+            "should reach scroll bottom: offset_y={offset_y:?}, max_y={max_y:?}"
+        );
+        assert!(
+            last_row.bottom() <= viewport.bottom() + px(2.),
+            "last row should not be occluded below viewport: last_row={last_row:?}, viewport={viewport:?}, live_bounds={live_bounds:?}, offset_y={offset_y:?}, max_y={max_y:?}"
         );
     }
 }

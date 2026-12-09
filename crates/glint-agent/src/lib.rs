@@ -78,6 +78,7 @@ mod schedules;
 mod scroll_follow;
 mod session_changes;
 mod session_history;
+mod side_chat;
 mod skills;
 mod skills_ui;
 mod ssh_project;
@@ -150,6 +151,8 @@ impl SessionRun {
 pub struct AgentWorkspace {
     runs: std::collections::HashMap<Uuid, SessionRun>,
     idle_run: SessionRun,
+    side_chats: std::collections::HashMap<Uuid, side_chat::State>,
+    side_mode: bool,
     trajectory: trajectory::State,
     git_ui: git_ui::State,
     commands: commands::State,
@@ -412,6 +415,7 @@ impl AgentWorkspace {
                 .clear_on_submit(false)
                 .stop_on_busy(true)
                 .managed_queue(true)
+                .side_question(true)
                 .chip(ComposerChip::new("attach").icon(Icon::Plus))
                 .context_panel(
                     "attach",
@@ -438,6 +442,7 @@ impl AgentWorkspace {
                         .default_selected(history.access_mode.value())
                         .chevron(),
                 )
+                .chip(side_chat::side_mode_chip(false))
                 .menu_chip(model_chip(
                     &catalog,
                     &external_agents,
@@ -609,6 +614,9 @@ impl AgentWorkspace {
                         cx.notify();
                     }
                     ComposerEvent::Submitted(submission) => this.send(submission.clone(), cx),
+                    ComposerEvent::SideQuestion(submission) => {
+                        this.ask_side_question(submission.clone(), cx)
+                    }
                     ComposerEvent::QueueAdded { id, .. } => {
                         this.queued_requests
                             .insert(*id, (this.history.active, this.provider.clone()));
@@ -751,6 +759,9 @@ impl AgentWorkspace {
                         this.thinking = provider::Thinking::from_value(value);
                         cx.notify();
                     }
+                    ComposerEvent::ChipClicked(chip) if chip.as_ref() == "side_mode" => {
+                        this.toggle_side_mode(cx);
+                    }
                     ComposerEvent::ChipClicked(chip) if chip.as_ref() == "model" => {
                         this.page = crate::Page::Settings;
                         this.provider_settings.section = provider_ui::Section::Provider;
@@ -818,6 +829,8 @@ impl AgentWorkspace {
             },
             runs: Default::default(),
             idle_run: Default::default(),
+            side_chats: Default::default(),
+            side_mode: false,
             queued_requests: Default::default(),
             edits_ui: Default::default(),
             code_fonts: code_fonts_ui::State::new(&path, cx),
@@ -1277,6 +1290,7 @@ impl AgentWorkspace {
         self.capture_draft(cx);
         self.titles.update(cx, |titles, _| titles.cancel(id));
         self.quick_reply_jobs.remove(&id);
+        self.side_chats.remove(&id);
         self.memory_runtime
             .recall_runner
             .update(cx, |runner, _| runner.cancel(id));
@@ -3461,6 +3475,7 @@ impl AgentWorkspace {
             .flex()
             .flex_col()
             .gap_2()
+            .children(self.side_chat_panel(cx))
             .when(self.active_run().approval.is_some(), |panel| {
                 panel.child(self.approval_panel(cx))
             })
