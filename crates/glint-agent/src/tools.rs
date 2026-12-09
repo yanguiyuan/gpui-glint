@@ -51,6 +51,7 @@ pub enum ToolEvent {
         used_tokens: Option<u64>,
         capacity_tokens: Option<u64>,
     },
+    RetryStatus(Option<String>),
     Transcript(Vec<crate::generation::ContentBlock>),
     Started(ToolCall),
     Output {

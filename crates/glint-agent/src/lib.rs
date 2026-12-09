@@ -139,6 +139,7 @@ struct SessionRun {
     pending: Option<(Uuid, Task<()>)>,
     preparing: Option<(Uuid, Task<()>)>,
     compacting: bool,
+    retry_status: Option<String>,
     subagents: subagent::Registry,
 }
 
@@ -3313,6 +3314,8 @@ impl AgentWorkspace {
             let live_item_index = session.messages.len();
             let sticky_working_label = if !running {
                 None
+            } else if let Some(status) = self.active_run().retry_status.clone() {
+                Some(status)
             } else if self.active_run().compacting {
                 Some("正在压缩上下文…".to_owned())
             } else if self.active_run().visible_transcript().is_empty() {

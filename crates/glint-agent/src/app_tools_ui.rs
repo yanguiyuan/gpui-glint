@@ -1008,6 +1008,7 @@ fn tool_presentation_with_body(record: &tools::ToolRecord, include_body: bool) -
 /// Keep lifecycle/approval events; superseded full snapshots need no UI work.
 fn coalesce_tool_snapshots(events: Vec<tools::ToolEvent>) -> Vec<tools::ToolEvent> {
     let mut seen_transcript = false;
+    let mut seen_retry_status = false;
     let mut seen_outputs = std::collections::HashSet::new();
     let mut seen_batches = std::collections::HashSet::new();
     let mut latest: Vec<_> = events
@@ -1015,6 +1016,7 @@ fn coalesce_tool_snapshots(events: Vec<tools::ToolEvent>) -> Vec<tools::ToolEven
         .rev()
         .filter(|event| match event {
             tools::ToolEvent::Transcript(_) => !std::mem::replace(&mut seen_transcript, true),
+            tools::ToolEvent::RetryStatus(_) => !std::mem::replace(&mut seen_retry_status, true),
             tools::ToolEvent::BatchProgress { call_id, .. } => seen_batches.insert(call_id.clone()),
             tools::ToolEvent::Output { call_id, .. } => seen_outputs.insert(call_id.clone()),
             _ => true,
@@ -1214,8 +1216,12 @@ impl AgentWorkspace {
                                     }
                                     this.sync_context_usage(cx);
                                 }
+                                tools::ToolEvent::RetryStatus(status) => {
+                                    this.run_mut(id).retry_status = status;
+                                }
                                 tools::ToolEvent::Transcript(blocks) => {
                                     let run = this.run_mut(id);
+                                    run.retry_status = None;
                                     run.thinking_timings.observe(&blocks);
                                     run.transcript = blocks;
                                     this.refresh_steering_turn(id);
@@ -2366,17 +2372,256 @@ impl AgentWorkspace {
         cx: &mut Context<Self>,
     ) -> Vec<gpui::AnyView> {
         use generation::ContentBlock;
-        use gpui_glint::components::CollapsePanel;
-        let theme = self.theme;
-        let mut rows = Vec::with_capacity(blocks.len());
-        let completed: std::collections::HashSet<_> = blocks
+        let completed: std::collections::HashSet<&str> = blocks
             .iter()
             .filter_map(|block| match block {
                 ContentBlock::ToolResult(record) => Some(record.call.id.as_str()),
                 _ => None,
             })
             .collect();
-        for (index, block) in blocks.iter().enumerate() {
+
+        let Some(segments) = group_process_by_todo(blocks, complete) else {
+            let all_indices: Vec<usize> = (0..blocks.len()).collect();
+            return self.transcript_rows_for_indices(
+                key,
+                blocks,
+                &all_indices,
+                &completed,
+                thinking_ms,
+                complete,
+                activity,
+                cx,
+            );
+        };
+
+        let mut rows = Vec::with_capacity(segments.len());
+        let mut group_idx = 0usize;
+        for segment in segments {
+            match segment {
+                TodoProcessSegment::Ungrouped(indices) => {
+                    rows.extend(self.transcript_rows_for_indices(
+                        key,
+                        blocks,
+                        &indices,
+                        &completed,
+                        thinking_ms,
+                        complete,
+                        activity,
+                        cx,
+                    ));
+                }
+                TodoProcessSegment::Group(group) => {
+                    let panel = self.todo_group_panel(
+                        key,
+                        group_idx,
+                        &group,
+                        blocks,
+                        thinking_ms,
+                        complete,
+                        activity,
+                        cx,
+                    );
+                    rows.push(panel.into());
+                    group_idx += 1;
+                }
+            }
+        }
+        rows
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn todo_group_panel(
+        &self,
+        key: &str,
+        group_idx: usize,
+        group: &TodoProcessGroup,
+        blocks: &[generation::ContentBlock],
+        thinking_ms: &std::collections::BTreeMap<usize, u64>,
+        complete: bool,
+        activity: &[tools::ToolRecord],
+        cx: &mut Context<Self>,
+    ) -> Entity<gpui_glint::components::CollapsePanel> {
+        use gpui_glint::components::CollapsePanel;
+        let theme = self.theme;
+        let p = theme.palette();
+        let panel_key = format!("{key}:todo_group:{group_idx}");
+        let meta = format_todo_group_meta(group, complete);
+        let signature = format!(
+            "{}:{:?}:{}:{}:{}:{:?}",
+            group.title,
+            group.status,
+            group.active,
+            group.tool_count,
+            group.elapsed_ms,
+            group.indices,
+        );
+
+        let mut cache = self.tool_panels.borrow_mut();
+        let entry = cache.entry(panel_key).or_insert_with(|| ToolPanel {
+            active: group.active,
+            task_panel: None,
+            output_panel: None,
+            cmd_scroll: ScrollHandle::new(),
+            output_scroll: ScrollHandle::new(),
+            output_scrollbar: Default::default(),
+            diff_scroll: ScrollHandle::new(),
+            signature: String::new(),
+            theme,
+            panel: cx.new(|_| {
+                CollapsePanel::new("")
+                    .compact()
+                    .expanded(group.active)
+                    .theme(theme)
+            }),
+        });
+        let panel = entry.panel.clone();
+        let active_changed = entry.active != group.active;
+        let needs_update = entry.signature != signature || entry.theme != theme || active_changed;
+        if needs_update {
+            entry.signature = signature;
+            entry.theme = theme;
+            entry.active = group.active;
+        }
+        drop(cache);
+
+        if needs_update {
+            let status = group.status;
+            let title: SharedString = group.title.clone().into();
+            let meta_text: SharedString = meta.into();
+            let is_active = group.active;
+            let weak = cx.entity().downgrade();
+            let content_key = key.to_owned();
+            let indices = group.indices.clone();
+            let all_blocks = blocks.to_vec();
+            let thinking_ms = thinking_ms.clone();
+            let activity = activity.to_vec();
+            let border_color = p.border;
+            let text_color = p.text;
+            let muted_color = p.text_muted;
+            let icon_color = match status {
+                crate::todo::Status::Completed => theme.diff_colors().added_marker,
+                crate::todo::Status::InProgress => p.accent,
+                crate::todo::Status::Pending => p.text_muted,
+            };
+            let icon = match status {
+                crate::todo::Status::Completed => Icon::CheckCircle,
+                crate::todo::Status::InProgress => Icon::Pulse,
+                crate::todo::Status::Pending => Icon::Clock,
+            };
+
+            panel.update(cx, |panel, cx| {
+                panel.set_theme(theme, cx);
+                if active_changed {
+                    panel.set_expanded(is_active, cx);
+                }
+                panel.set_summary_content(
+                    move |_, _| {
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .child(
+                                        icon.render(13.)
+                                            .flex_shrink_0()
+                                            .text_color(rgb(icon_color)),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_size(px(12.5))
+                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                            .text_color(rgb(text_color))
+                                            .child(title.clone()),
+                                    ),
+                            )
+                            .when(!meta_text.is_empty(), |row| {
+                                row.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_size(px(11.5))
+                                        .text_color(rgb(muted_color))
+                                        .child(meta_text.clone()),
+                                )
+                            })
+                            .into_any_element()
+                    },
+                    cx,
+                );
+                panel.set_content(
+                    move |_, cx| {
+                        let children = weak
+                            .update(cx, |this, cx| {
+                                let completed: std::collections::HashSet<&str> = all_blocks
+                                    .iter()
+                                    .filter_map(|block| match block {
+                                        generation::ContentBlock::ToolResult(record) => {
+                                            Some(record.call.id.as_str())
+                                        }
+                                        _ => None,
+                                    })
+                                    .collect();
+                                this.transcript_rows_for_indices(
+                                    &content_key,
+                                    &all_blocks,
+                                    &indices,
+                                    &completed,
+                                    &thinking_ms,
+                                    complete,
+                                    &activity,
+                                    cx,
+                                )
+                            })
+                            .unwrap_or_default();
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .pl_3()
+                            .py_1()
+                            .border_l_1()
+                            .border_color(rgb(border_color))
+                            .flex()
+                            .flex_col()
+                            .gap_1p5()
+                            .children(children)
+                            .into_any_element()
+                    },
+                    cx,
+                );
+            });
+        }
+        panel
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn transcript_rows_for_indices(
+        &self,
+        key: &str,
+        blocks: &[generation::ContentBlock],
+        indices: &[usize],
+        completed: &std::collections::HashSet<&str>,
+        thinking_ms: &std::collections::BTreeMap<usize, u64>,
+        complete: bool,
+        activity: &[tools::ToolRecord],
+        cx: &mut Context<Self>,
+    ) -> Vec<gpui::AnyView> {
+        use generation::ContentBlock;
+        use gpui_glint::components::CollapsePanel;
+        let theme = self.theme;
+        let mut rows = Vec::with_capacity(indices.len());
+        for &index in indices {
+            let block = &blocks[index];
             match block {
                 ContentBlock::Text(text) => {
                     rows.push(
@@ -2531,7 +2776,9 @@ impl AgentWorkspace {
         let theme = self.theme;
         let mut cache = self.process_panels.borrow_mut();
         let summary = if !complete {
-            latest_working_action_label(blocks, self.active_run().visible_tools())
+            self.active_run().retry_status.clone().unwrap_or_else(|| {
+                latest_working_action_label(blocks, self.active_run().visible_tools())
+            })
         } else if let Some(stats) = stats {
             let seconds = stats.elapsed_ms / 1000;
             if seconds >= 60 {
@@ -3158,10 +3405,272 @@ fn process_prefix_len(blocks: &[generation::ContentBlock], complete: bool) -> us
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum TodoProcessSegment {
+    Ungrouped(Vec<usize>),
+    Group(TodoProcessGroup),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct TodoProcessGroup {
+    title: String,
+    status: crate::todo::Status,
+    indices: Vec<usize>,
+    tool_count: usize,
+    elapsed_ms: u64,
+    active: bool,
+}
+
+fn is_todo_write_block(block: &generation::ContentBlock) -> bool {
+    match block {
+        generation::ContentBlock::ToolCall(call) => call.name == "todo_write",
+        generation::ContentBlock::ToolResult(record) => record.call.name == "todo_write",
+        _ => false,
+    }
+}
+
+fn extract_todo_items(block: &generation::ContentBlock) -> Option<Vec<crate::todo::Item>> {
+    let args = match block {
+        generation::ContentBlock::ToolCall(call) if call.name == "todo_write" => &call.arguments,
+        generation::ContentBlock::ToolResult(record) if record.call.name == "todo_write" => {
+            &record.call.arguments
+        }
+        _ => return None,
+    };
+    let todos = args.get("todos")?;
+    serde_json::from_value::<Vec<crate::todo::Item>>(todos.clone()).ok()
+}
+
+fn format_todo_group_meta(group: &TodoProcessGroup, complete: bool) -> String {
+    let mut parts = Vec::new();
+    if !complete && group.active {
+        parts.push("进行中".to_owned());
+    }
+    if group.tool_count > 0 {
+        parts.push(format!("{} 步", group.tool_count));
+    } else if !group.indices.is_empty() {
+        parts.push(format!("{} 项", group.indices.len()));
+    }
+    if group.elapsed_ms >= 100 {
+        parts.push(format!("{:.1}s", group.elapsed_ms as f64 / 1000.));
+    }
+    parts.join(" · ")
+}
+
+/// Groups a process transcript by active `todo_write` stages to reduce visual
+/// noise in long multi-step runs. Returns `None` when the turn does not have
+/// any work attributed to a todo stage, preserving flat rendering.
+fn group_process_by_todo(
+    blocks: &[generation::ContentBlock],
+    complete: bool,
+) -> Option<Vec<TodoProcessSegment>> {
+    use generation::ContentBlock;
+    let completed: std::collections::HashSet<&str> = blocks
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::ToolResult(record) => Some(record.call.id.as_str()),
+            _ => None,
+        })
+        .collect();
+
+    let mut final_statuses = std::collections::HashMap::<String, crate::todo::Status>::new();
+    let mut has_todo_write = false;
+    for block in blocks {
+        if let Some(items) = extract_todo_items(block) {
+            has_todo_write = true;
+            for item in items {
+                let content = item.content.trim().to_owned();
+                if !content.is_empty() {
+                    final_statuses.insert(content, item.status);
+                }
+            }
+        }
+    }
+    if !has_todo_write {
+        return None;
+    }
+
+    let mut segments = Vec::<TodoProcessSegment>::new();
+    let mut active_title: Option<String> = None;
+
+    for (index, block) in blocks.iter().enumerate() {
+        if is_todo_write_block(block) {
+            if let Some(items) = extract_todo_items(block) {
+                active_title = items
+                    .into_iter()
+                    .find(|item| item.status == crate::todo::Status::InProgress)
+                    .map(|item| item.content.trim().to_owned())
+                    .filter(|s| !s.is_empty());
+            }
+            continue;
+        }
+        if let ContentBlock::ToolCall(call) = block
+            && completed.contains(call.id.as_str())
+        {
+            continue;
+        }
+        if let ContentBlock::Thinking(text) = block
+            && text.trim().is_empty()
+        {
+            continue;
+        }
+
+        let is_tool = matches!(
+            block,
+            ContentBlock::ToolCall(_) | ContentBlock::ToolResult(_)
+        );
+        let elapsed_ms = match block {
+            ContentBlock::ToolResult(record) => record.elapsed_ms,
+            _ => 0,
+        };
+
+        if let Some(title) = active_title.as_ref() {
+            if let Some(TodoProcessSegment::Group(last)) = segments.last_mut()
+                && last.title == *title
+            {
+                last.indices.push(index);
+                if is_tool {
+                    last.tool_count += 1;
+                }
+                last.elapsed_ms += elapsed_ms;
+            } else {
+                segments.push(TodoProcessSegment::Group(TodoProcessGroup {
+                    title: title.clone(),
+                    status: crate::todo::Status::InProgress,
+                    indices: vec![index],
+                    tool_count: usize::from(is_tool),
+                    elapsed_ms,
+                    active: false,
+                }));
+            }
+        } else if let Some(TodoProcessSegment::Ungrouped(indices)) = segments.last_mut() {
+            indices.push(index);
+        } else {
+            segments.push(TodoProcessSegment::Ungrouped(vec![index]));
+        }
+    }
+
+    let group_positions: Vec<usize> = segments
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, seg)| matches!(seg, TodoProcessSegment::Group(_)).then_some(idx))
+        .collect();
+    if group_positions.is_empty() {
+        return None;
+    }
+
+    let last_group_pos = *group_positions.last().unwrap();
+    for &pos in &group_positions {
+        let TodoProcessSegment::Group(group) = &mut segments[pos] else {
+            continue;
+        };
+        let is_last_and_current =
+            !complete && pos == last_group_pos && active_title.as_deref() == Some(&group.title);
+        group.status = final_statuses.get(&group.title).copied().unwrap_or({
+            if is_last_and_current {
+                crate::todo::Status::InProgress
+            } else {
+                crate::todo::Status::Completed
+            }
+        });
+        group.active = is_last_and_current && group.status == crate::todo::Status::InProgress;
+    }
+
+    Some(segments)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use generation::ContentBlock::{Text, Thinking};
+
+    #[test]
+    fn group_process_by_todo_groups_steps_and_auto_collapses_completed_stages() {
+        let todo_record = |id: &str, todos: serde_json::Value| {
+            generation::ContentBlock::ToolResult(tools::ToolRecord {
+                call: tools::ToolCall {
+                    id: id.into(),
+                    name: "todo_write".into(),
+                    arguments: serde_json::json!({ "todos": todos }),
+                },
+                result: "ok".into(),
+                success: true,
+                elapsed_ms: 10,
+                live_output: None,
+                nested_tools: Default::default(),
+                subagent: None,
+                change: None,
+            })
+        };
+        let cmd_record = |id: &str, elapsed_ms: u64| {
+            generation::ContentBlock::ToolResult(tools::ToolRecord {
+                call: tools::ToolCall {
+                    id: id.into(),
+                    name: "run_command".into(),
+                    arguments: serde_json::json!({ "program": "echo" }),
+                },
+                result: "ok".into(),
+                success: true,
+                elapsed_ms,
+                live_output: None,
+                nested_tools: Default::default(),
+                subagent: None,
+                change: None,
+            })
+        };
+
+        // Without todo_write -> returns None (flat rendering preserved).
+        assert!(group_process_by_todo(&[cmd_record("c0", 100)], false).is_none());
+
+        let blocks = vec![
+            Thinking("初始探索".into()),
+            todo_record(
+                "t1",
+                serde_json::json!([
+                    {"content": "抓取建群接口", "status": "in_progress"},
+                    {"content": "排查加人接口", "status": "pending"}
+                ]),
+            ),
+            cmd_record("c1", 1200),
+            cmd_record("c2", 800),
+            todo_record(
+                "t2",
+                serde_json::json!([
+                    {"content": "抓取建群接口", "status": "completed"},
+                    {"content": "排查加人接口", "status": "in_progress"}
+                ]),
+            ),
+            cmd_record("c3", 500),
+        ];
+
+        // While running: stage 1 is Completed (collapsed), stage 2 is InProgress (expanded).
+        let live = group_process_by_todo(&blocks, false).expect("should group by todo");
+        assert_eq!(live.len(), 3);
+        assert_eq!(live[0], TodoProcessSegment::Ungrouped(vec![0]));
+        let TodoProcessSegment::Group(g1) = &live[1] else {
+            panic!("expected stage 1 group");
+        };
+        assert_eq!(g1.title, "抓取建群接口");
+        assert_eq!(g1.status, crate::todo::Status::Completed);
+        assert_eq!(g1.tool_count, 2);
+        assert_eq!(g1.elapsed_ms, 2000);
+        assert!(!g1.active);
+
+        let TodoProcessSegment::Group(g2) = &live[2] else {
+            panic!("expected stage 2 group");
+        };
+        assert_eq!(g2.title, "排查加人接口");
+        assert_eq!(g2.status, crate::todo::Status::InProgress);
+        assert_eq!(g2.tool_count, 1);
+        assert!(g2.active);
+
+        // Once turn completes: all stages collapse by default.
+        let done = group_process_by_todo(&blocks, true).expect("should group completed turn");
+        let TodoProcessSegment::Group(g2_done) = &done[2] else {
+            panic!("expected stage 2 group");
+        };
+        assert!(!g2_done.active);
+    }
 
     #[gpui::test]
     fn thinking_toggle_survives_a_stream_update_during_click(cx: &mut gpui::TestAppContext) {

@@ -777,7 +777,7 @@ async fn complete_with_budget(
                 "folded old tool results inside tool loop to protect context window"
             );
         }
-        let mut reply = single_request(
+        let mut reply = single_request_with_retry(
             config.clone(),
             key.clone(),
             messages.clone(),
@@ -798,6 +798,50 @@ async fn complete_with_budget(
                     used_tokens: reply.stats.context_tokens,
                     capacity_tokens: reply.stats.context_window,
                 });
+        }
+        if forced_final_reply && !reply.tool_calls.is_empty() && reply.text.trim().is_empty() {
+            tracing::warn!(
+                tool_rounds,
+                tool_calls_total,
+                ignored_calls = reply.tool_calls.len(),
+                "model emitted tool calls without text on forced_final_reply; requesting plain-text summary once"
+            );
+            let mut summary_messages = messages.clone();
+            summary_messages.push(json!({
+                "role": "user",
+                "content": "工具调用已达到本轮上限并已关闭。请不要再输出任何工具调用，直接用中文总结目前已经确认的事实、已完成的操作以及下一步建议。"
+            }));
+            if let Ok(summary_reply) = single_request_with_retry(
+                config.clone(),
+                key.clone(),
+                summary_messages,
+                thinking,
+                context.as_ref(),
+                false,
+                &blocks,
+            )
+            .await
+            {
+                reply = summary_reply;
+            }
+        }
+        if forced_final_reply {
+            // Tools are disabled on the forced final turn; never leak unexecuted
+            // ToolCall blocks into the transcript (which would render as fake
+            // interrupted/failed tool rows).
+            reply
+                .blocks
+                .retain(|block| !matches!(block, crate::generation::ContentBlock::ToolCall(_)));
+            reply.tool_calls.clear();
+            if reply.text.trim().is_empty() {
+                let notice = format!(
+                    "已达到单轮工具调用上限（{tool_rounds} 轮 / {tool_calls_total} 次调用），本轮已暂停。已完成的工具结果均已保留，你可以直接回复「继续」接着处理。"
+                );
+                reply
+                    .blocks
+                    .push(crate::generation::ContentBlock::Text(notice.clone()));
+                reply.text = notice;
+            }
         }
         blocks.extend(reply.blocks.clone());
         if let Some(context) = &context {
@@ -985,6 +1029,150 @@ async fn complete_with_budget(
                     "预算提醒：本轮已执行 {tool_rounds} 轮 / {tool_calls_total} 次工具调用。请停止零散试探，优先用一次聚合脚本完成剩余查询，并尽快按优先级输出阶段性结论回答用户主问题。"
                 ),
             );
+        }
+    }
+}
+
+const PROVIDER_RETRY_BACKOFFS_MS: [u64; 3] = [1_000, 2_000, 4_000];
+
+pub(crate) fn is_retryable_provider_error(error: &str) -> bool {
+    if error.starts_with("HTTP 408：")
+        || error.starts_with("HTTP 429：")
+        || error.starts_with("HTTP 5")
+    {
+        return true;
+    }
+    [
+        "Provider 请求超时",
+        "无法连接 Provider",
+        "Provider 网络请求失败",
+        "读取 Provider 响应超时",
+        "读取 Provider 响应失败",
+        "ChatGPT 连接超时",
+        "无法连接 ChatGPT",
+        "ChatGPT 响应流中断",
+        "读取 ChatGPT 响应超时",
+        "读取 ChatGPT 响应失败",
+        "订阅额度不足或请求受限，请稍后重试",
+    ]
+    .iter()
+    .any(|pattern| error.contains(pattern))
+}
+
+fn retry_reason_label(error: &str) -> &'static str {
+    if error.contains("超时") || error.starts_with("HTTP 408：") {
+        "Provider 请求超时"
+    } else if error.contains("无法连接") {
+        "无法连接 Provider"
+    } else if error.contains("429") || error.contains("请求受限") {
+        "Provider 请求受限"
+    } else if error.starts_with("HTTP 5") {
+        "Provider 服务暂时不可用"
+    } else if error.contains("中断") || error.contains("响应失败") {
+        "Provider 响应中断"
+    } else {
+        "Provider 网络异常"
+    }
+}
+
+async fn single_request_with_retry(
+    config: Config,
+    key: String,
+    messages: Vec<Value>,
+    thinking: Thinking,
+    context: Option<&crate::tools::ToolContext>,
+    include_tools: bool,
+    prefix: &[crate::generation::ContentBlock],
+) -> Result<crate::generation::Completion, String> {
+    single_request_with_retry_backoffs(
+        config,
+        key,
+        messages,
+        thinking,
+        context,
+        include_tools,
+        prefix,
+        &PROVIDER_RETRY_BACKOFFS_MS,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn single_request_with_retry_backoffs(
+    config: Config,
+    key: String,
+    messages: Vec<Value>,
+    thinking: Thinking,
+    context: Option<&crate::tools::ToolContext>,
+    include_tools: bool,
+    prefix: &[crate::generation::ContentBlock],
+    backoffs_ms: &[u64],
+) -> Result<crate::generation::Completion, String> {
+    let max_retries = backoffs_ms.len();
+    let mut attempt = 0usize;
+    loop {
+        match single_request(
+            config.clone(),
+            key.clone(),
+            messages.clone(),
+            thinking,
+            context,
+            include_tools,
+            prefix,
+        )
+        .await
+        {
+            Ok(reply) => {
+                if attempt > 0
+                    && let Some(context) = context
+                {
+                    let _ = context
+                        .events
+                        .try_send(crate::tools::ToolEvent::RetryStatus(None));
+                }
+                return Ok(reply);
+            }
+            Err(error) => {
+                let retryable = is_retryable_provider_error(&error);
+                if !retryable || attempt >= max_retries {
+                    if attempt > 0
+                        && let Some(context) = context
+                    {
+                        let _ = context
+                            .events
+                            .try_send(crate::tools::ToolEvent::RetryStatus(None));
+                    }
+                    if retryable && attempt > 0 {
+                        return Err(format!("已自动重试 {attempt} 次仍失败：{error}"));
+                    }
+                    return Err(error);
+                }
+                if context.is_some_and(|ctx| ctx.events.is_closed()) {
+                    return Err(error);
+                }
+                let backoff_ms = backoffs_ms[attempt];
+                attempt += 1;
+                tracing::warn!(
+                    attempt,
+                    max_retries,
+                    backoff_ms,
+                    error = %error,
+                    "retrying transient provider request failure"
+                );
+                if let Some(context) = context {
+                    // Roll back any partial stream output from the failed attempt.
+                    let _ = context
+                        .events
+                        .try_send(crate::tools::ToolEvent::Transcript(prefix.to_vec()));
+                    let reason = retry_reason_label(&error);
+                    let _ = context
+                        .events
+                        .try_send(crate::tools::ToolEvent::RetryStatus(Some(format!(
+                            "{reason}，正在自动重试 ({attempt}/{max_retries})…"
+                        ))));
+                }
+                tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+            }
         }
     }
 }
@@ -2816,5 +3004,140 @@ mod tests {
             text.text.chars().count()
         );
         println!("{}", text.stats.caption());
+    }
+
+    #[test]
+    fn retryable_provider_error_classification_covers_transient_and_permanent_failures() {
+        for retryable in [
+            "Provider 请求超时，请稍后重试",
+            "无法连接 Provider，请检查地址与网络",
+            "Provider 网络请求失败",
+            "读取 Provider 响应超时：等待后续数据超时，请检查网络或 Provider 状态",
+            "读取 Provider 响应失败：连接中断或响应不完整，请检查网络或 Provider 状态",
+            "ChatGPT 连接超时",
+            "ChatGPT 响应流中断，未收到完成事件；请重试",
+            "HTTP 408：服务返回错误，请检查 Provider 状态",
+            "HTTP 429：请求受限，请检查额度或稍后重试",
+            "HTTP 502：服务返回错误，请检查 Provider 状态",
+            "HTTP 503：服务返回错误，请检查 Provider 状态",
+            "HTTP 504：服务返回错误，请检查 Provider 状态",
+        ] {
+            assert!(
+                is_retryable_provider_error(retryable),
+                "expected retryable: {retryable}"
+            );
+        }
+        for permanent in [
+            "HTTP 400：请求参数错误，请检查模型与上下文",
+            "HTTP 401：认证失败，请检查 API Key 与访问权限",
+            "HTTP 403：认证失败，请检查 API Key 与访问权限",
+            "HTTP 404：接口或模型不存在，请检查 Base URL 和模型 ID",
+            "API Key 格式无效",
+            "Provider 响应超过 4MB 限制",
+            "模型达到本次输出 token 上限，回复被截断",
+        ] {
+            assert!(
+                !is_retryable_provider_error(permanent),
+                "expected non-retryable: {permanent}"
+            );
+        }
+    }
+
+    #[test]
+    fn auto_retry_recovers_after_transient_failures_and_stops_after_exhausting_limit() {
+        fn spawn_sequence_server(
+            responses: Vec<&'static str>,
+        ) -> (String, std::thread::JoinHandle<usize>) {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+            let handle = std::thread::spawn(move || {
+                let mut served = 0usize;
+                for resp in responses {
+                    let (mut socket, _) = listener.accept().unwrap();
+                    socket
+                        .set_read_timeout(Some(Duration::from_secs(5)))
+                        .unwrap();
+                    let mut buf = [0u8; 4096];
+                    let _ = socket.read(&mut buf);
+                    socket.write_all(resp.as_bytes()).unwrap();
+                    socket.flush().unwrap();
+                    served += 1;
+                }
+                served
+            });
+            (base_url, handle)
+        }
+
+        let err_503 = "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"error\":{\"message\":\"upstream busy\"}}";
+        let err_400 = "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"error\":{\"message\":\"bad param\"}}";
+        let ok_200 = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"choices\":[{\"message\":{\"content\":\"recovered\"},\"finish_reason\":\"stop\"}]}";
+
+        // 1. Two 503s followed by 200 -> recovers on retry #2.
+        let (base_url, server) = spawn_sequence_server(vec![err_503, err_503, ok_200]);
+        let mut config = Config::default();
+        config.base_url = base_url;
+        config.protocol = Protocol::OpenAi;
+        config.model = "test-model".into();
+        let reply = runtime()
+            .unwrap()
+            .block_on(single_request_with_retry_backoffs(
+                config,
+                String::new(),
+                vec![json!({"role":"user","content":"hi"})],
+                Thinking::Off,
+                None,
+                false,
+                &[],
+                &[1, 1, 1],
+            ))
+            .expect("should recover on 3rd attempt");
+        assert_eq!(reply.text, "recovered");
+        assert_eq!(server.join().unwrap(), 3);
+
+        // 2. Persistent 503s -> exhausts 3 retries (4 total attempts) and terminates with retry count.
+        let (base_url, server) = spawn_sequence_server(vec![err_503, err_503, err_503, err_503]);
+        let mut config = Config::default();
+        config.base_url = base_url;
+        config.protocol = Protocol::OpenAi;
+        config.model = "test-model".into();
+        let err = runtime()
+            .unwrap()
+            .block_on(single_request_with_retry_backoffs(
+                config,
+                String::new(),
+                vec![json!({"role":"user","content":"hi"})],
+                Thinking::Off,
+                None,
+                false,
+                &[],
+                &[1, 1, 1],
+            ))
+            .unwrap_err();
+        assert!(err.contains("已自动重试 3 次仍失败"), "unexpected error: {err}");
+        assert!(err.contains("HTTP 503"), "unexpected error: {err}");
+        assert_eq!(server.join().unwrap(), 4);
+
+        // 3. Non-retryable 400 -> fails immediately without retrying.
+        let (base_url, server) = spawn_sequence_server(vec![err_400]);
+        let mut config = Config::default();
+        config.base_url = base_url;
+        config.protocol = Protocol::OpenAi;
+        config.model = "test-model".into();
+        let err = runtime()
+            .unwrap()
+            .block_on(single_request_with_retry_backoffs(
+                config,
+                String::new(),
+                vec![json!({"role":"user","content":"hi"})],
+                Thinking::Off,
+                None,
+                false,
+                &[],
+                &[1, 1, 1],
+            ))
+            .unwrap_err();
+        assert!(!err.contains("已自动重试"), "unexpected retry on 400: {err}");
+        assert!(err.contains("HTTP 400"), "unexpected error: {err}");
+        assert_eq!(server.join().unwrap(), 1);
     }
 }
