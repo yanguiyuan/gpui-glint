@@ -4187,6 +4187,9 @@ impl DocumentEditor {
                 .debug_selector(|| "glass-document-preview".into())
                 .w_full()
                 .min_w_0()
+                .flex()
+                .flex_col()
+                .flex_shrink_0()
                 .child(paper);
         }
         div()

@@ -3166,6 +3166,9 @@ impl AgentWorkspace {
                                             div()
                                                 .w_full()
                                                 .min_w_0()
+                                                .flex()
+                                                .flex_col()
+                                                .flex_shrink_0()
                                                 .child(self.markdown_text(
                                                     format!(
                                                         "{}:{index}:legacy",
@@ -3188,6 +3191,9 @@ impl AgentWorkspace {
                                             div()
                                                 .w_full()
                                                 .min_w_0()
+                                                .flex()
+                                                .flex_col()
+                                                .flex_shrink_0()
                                                 .child(self.response_view(
                                                     &format!("{}:{index}", self.history.active),
                                                     &message.blocks,
@@ -3234,6 +3240,7 @@ impl AgentWorkspace {
                                     })
                                     .child(
                                         div()
+                                            .flex_shrink_0()
                                             .flex()
                                             .items_center()
                                             .gap_3()
@@ -3291,6 +3298,8 @@ impl AgentWorkspace {
                         .flex_shrink_0()
                         .w_full()
                         .max_w(px(800.))
+                        .flex()
+                        .flex_col()
                         .child(self.response_view(
                             &key,
                             self.active_run().visible_transcript(),
