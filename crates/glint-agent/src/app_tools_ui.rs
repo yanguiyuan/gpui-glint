@@ -2380,7 +2380,10 @@ impl AgentWorkspace {
             })
             .collect();
 
-        let Some(segments) = group_process_by_todo(blocks, complete) else {
+        let initial_todo = self.initial_active_todo_for_key(key, complete);
+        let Some(segments) =
+            group_process_by_todo(blocks, complete, initial_todo.as_deref())
+        else {
             let all_indices: Vec<usize> = (0..blocks.len()).collect();
             return self.transcript_rows_for_indices(
                 key,
@@ -2427,6 +2430,50 @@ impl AgentWorkspace {
             }
         }
         rows
+    }
+
+    fn initial_active_todo_for_key(&self, key: &str, complete: bool) -> Option<String> {
+        let session = self.history.active();
+        if !complete {
+            if let Some(item) = session
+                .todos
+                .iter()
+                .find(|item| item.status == crate::todo::Status::InProgress)
+            {
+                let content = item.content.trim();
+                if !content.is_empty() {
+                    return Some(content.to_owned());
+                }
+            }
+            if let Ok(live) = self.active_run().todo_live.lock()
+                && let Some(item) = live
+                    .iter()
+                    .find(|item| item.status == crate::todo::Status::InProgress)
+            {
+                let content = item.content.trim();
+                if !content.is_empty() {
+                    return Some(content.to_owned());
+                }
+            }
+        }
+        let msg_index = key
+            .rsplit(':')
+            .next()
+            .and_then(|part| part.parse::<usize>().ok())
+            .unwrap_or(session.messages.len())
+            .min(session.messages.len());
+        for message in session.messages[..msg_index].iter().rev() {
+            for block in message.blocks.iter().rev() {
+                if let Some(items) = extract_todo_items(block) {
+                    return items
+                        .into_iter()
+                        .find(|item| item.status == crate::todo::Status::InProgress)
+                        .map(|item| item.content.trim().to_owned())
+                        .filter(|s| !s.is_empty());
+                }
+            }
+        }
+        None
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3463,6 +3510,7 @@ fn format_todo_group_meta(group: &TodoProcessGroup, complete: bool) -> String {
 fn group_process_by_todo(
     blocks: &[generation::ContentBlock],
     complete: bool,
+    initial_active_todo: Option<&str>,
 ) -> Option<Vec<TodoProcessSegment>> {
     use generation::ContentBlock;
     let completed: std::collections::HashSet<&str> = blocks
@@ -3486,12 +3534,15 @@ fn group_process_by_todo(
             }
         }
     }
-    if !has_todo_write {
+    let mut active_title: Option<String> = initial_active_todo
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    if !has_todo_write && active_title.is_none() {
         return None;
     }
 
     let mut segments = Vec::<TodoProcessSegment>::new();
-    let mut active_title: Option<String> = None;
 
     for (index, block) in blocks.iter().enumerate() {
         if is_todo_write_block(block) {
@@ -3619,8 +3670,25 @@ mod tests {
             })
         };
 
-        // Without todo_write -> returns None (flat rendering preserved).
-        assert!(group_process_by_todo(&[cmd_record("c0", 100)], false).is_none());
+        // Without todo_write or inherited active todo -> returns None (flat rendering preserved).
+        assert!(group_process_by_todo(&[cmd_record("c0", 100)], false, None).is_none());
+
+        // Cross-turn continuation: no todo_write in this turn, but session already has an in_progress todo.
+        let continued = group_process_by_todo(
+            &[cmd_record("c0", 500), cmd_record("c1", 700)],
+            false,
+            Some("分段抓包 IM 核心接口"),
+        )
+        .expect("should inherit session in_progress todo");
+        assert_eq!(continued.len(), 1);
+        let TodoProcessSegment::Group(cg) = &continued[0] else {
+            panic!("expected inherited todo group");
+        };
+        assert_eq!(cg.title, "分段抓包 IM 核心接口");
+        assert_eq!(cg.status, crate::todo::Status::InProgress);
+        assert_eq!(cg.tool_count, 2);
+        assert_eq!(cg.elapsed_ms, 1200);
+        assert!(cg.active);
 
         let blocks = vec![
             Thinking("初始探索".into()),
@@ -3644,7 +3712,7 @@ mod tests {
         ];
 
         // While running: stage 1 is Completed (collapsed), stage 2 is InProgress (expanded).
-        let live = group_process_by_todo(&blocks, false).expect("should group by todo");
+        let live = group_process_by_todo(&blocks, false, None).expect("should group by todo");
         assert_eq!(live.len(), 3);
         assert_eq!(live[0], TodoProcessSegment::Ungrouped(vec![0]));
         let TodoProcessSegment::Group(g1) = &live[1] else {
@@ -3665,7 +3733,7 @@ mod tests {
         assert!(g2.active);
 
         // Once turn completes: all stages collapse by default.
-        let done = group_process_by_todo(&blocks, true).expect("should group completed turn");
+        let done = group_process_by_todo(&blocks, true, None).expect("should group completed turn");
         let TodoProcessSegment::Group(g2_done) = &done[2] else {
             panic!("expected stage 2 group");
         };

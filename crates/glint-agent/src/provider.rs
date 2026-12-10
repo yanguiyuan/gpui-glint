@@ -401,9 +401,7 @@ pub fn messages(messages: &[Message], protocol: Protocol) -> Vec<Value> {
         .iter()
         .flat_map(|message| {
             if message.role == Role::Notice {
-                return interrupted_notice_summary(message)
-                    .map(|summary| vec![json!({"role": "assistant", "content": summary})])
-                    .unwrap_or_default();
+                return interrupted_notice_messages(message, protocol);
             }
             let content = if message.role == Role::User {
                 user_content(&message.text, &message.images, protocol)
@@ -426,76 +424,188 @@ pub fn messages(messages: &[Message], protocol: Protocol) -> Vec<Value> {
         .collect()
 }
 
-/// Preserves completed tool results and partial text from an interrupted turn
-/// (e.g. HTTP 400 or manual stop) so subsequent turns do not lose memory and
-/// restart from scratch. Plain notices with no recorded work remain excluded.
-fn interrupted_notice_summary(message: &Message) -> Option<String> {
+/// Replays completed tool calls, full tool results, and partial text from an
+/// interrupted turn (e.g. HTTP error, leaked-tool-call abort, or manual stop)
+/// as structured protocol messages without summarizing or truncating context.
+fn interrupted_notice_messages(message: &Message, protocol: Protocol) -> Vec<Value> {
     if message.blocks.is_empty() && message.tools.is_empty() {
-        return None;
+        return Vec::new();
     }
-    const MAX_TOOLS: usize = 24;
-    const MAX_ARGS_CHARS: usize = 200;
-    const MAX_RESULT_CHARS: usize = 400;
-    const MAX_TEXT_CHARS: usize = 2400;
+    let mut out = Vec::new();
+    let mut pending_text: Vec<String> = Vec::new();
+    let mut pending_calls: Vec<crate::tools::ToolCall> = Vec::new();
+    let mut pending_results: Vec<crate::tools::ToolRecord> = Vec::new();
+    let mut emitted_call_ids = std::collections::HashSet::new();
+    let mut emitted_result_ids = std::collections::HashSet::new();
 
-    let mut sections = Vec::new();
-    let texts: Vec<&str> = message
-        .blocks
-        .iter()
-        .filter_map(|block| match block {
-            crate::generation::ContentBlock::Text(text) if !text.trim().is_empty() => {
-                Some(text.trim())
-            }
-            _ => None,
-        })
-        .collect();
-    if !texts.is_empty() {
-        sections.push(truncate_single_or_tail(&texts.join("\n\n"), MAX_TEXT_CHARS));
-    }
-
-    let mut seen_ids = std::collections::HashSet::new();
-    let mut records: Vec<&crate::tools::ToolRecord> = Vec::new();
     for block in &message.blocks {
-        if let crate::generation::ContentBlock::ToolResult(record) = block
-            && seen_ids.insert(record.call.id.as_str())
-        {
-            records.push(record);
+        match block {
+            crate::generation::ContentBlock::Thinking(_) => {}
+            crate::generation::ContentBlock::Text(text) => {
+                if text.trim().is_empty() {
+                    continue;
+                }
+                if !pending_results.is_empty() {
+                    flush_interrupted_turn(
+                        &mut out,
+                        &mut pending_text,
+                        &mut pending_calls,
+                        &mut pending_results,
+                        &mut emitted_result_ids,
+                        protocol,
+                    );
+                }
+                pending_text.push(text.clone());
+            }
+            crate::generation::ContentBlock::ToolCall(call) => {
+                if !pending_results.is_empty() {
+                    flush_interrupted_turn(
+                        &mut out,
+                        &mut pending_text,
+                        &mut pending_calls,
+                        &mut pending_results,
+                        &mut emitted_result_ids,
+                        protocol,
+                    );
+                }
+                if emitted_call_ids.insert(call.id.clone()) {
+                    pending_calls.push(call.clone());
+                }
+            }
+            crate::generation::ContentBlock::ToolResult(record) => {
+                if !emitted_result_ids.insert(record.call.id.clone()) {
+                    continue;
+                }
+                if !pending_calls.iter().any(|c| c.id == record.call.id)
+                    && emitted_call_ids.insert(record.call.id.clone())
+                {
+                    pending_calls.push(record.call.clone());
+                }
+                pending_results.push(record.clone());
+            }
         }
     }
+
     for record in &message.tools {
-        if seen_ids.insert(record.call.id.as_str()) {
-            records.push(record);
+        if !emitted_result_ids.insert(record.call.id.clone()) {
+            continue;
+        }
+        if !pending_calls.iter().any(|c| c.id == record.call.id)
+            && emitted_call_ids.insert(record.call.id.clone())
+        {
+            pending_calls.push(record.call.clone());
+        }
+        pending_results.push(record.clone());
+    }
+
+    flush_interrupted_turn(
+        &mut out,
+        &mut pending_text,
+        &mut pending_calls,
+        &mut pending_results,
+        &mut emitted_result_ids,
+        protocol,
+    );
+    out
+}
+
+fn flush_interrupted_turn(
+    out: &mut Vec<Value>,
+    pending_text: &mut Vec<String>,
+    pending_calls: &mut Vec<crate::tools::ToolCall>,
+    pending_results: &mut Vec<crate::tools::ToolRecord>,
+    emitted_result_ids: &mut std::collections::HashSet<String>,
+    protocol: Protocol,
+) {
+    let text = pending_text.join("\n\n");
+    pending_text.clear();
+    let calls = std::mem::take(pending_calls);
+    let mut results = std::mem::take(pending_results);
+
+    if calls.is_empty() {
+        if !text.trim().is_empty() {
+            out.push(json!({"role": "assistant", "content": text}));
+        }
+        return;
+    }
+
+    for call in &calls {
+        if !results.iter().any(|r| r.call.id == call.id)
+            && emitted_result_ids.insert(call.id.clone())
+        {
+            results.push(crate::tools::rejected(
+                call.clone(),
+                "调用已中断：执行结果未记录。".into(),
+            ));
         }
     }
 
-    if !records.is_empty() {
-        let total = records.len();
-        let start = total.saturating_sub(MAX_TOOLS);
-        let mut lines = vec![if start > 0 {
-            format!("上一轮中断前已执行的工具记录（共 {total} 条，保留最近 {} 条）：", total - start)
-        } else {
-            format!("上一轮中断前已执行的工具记录（共 {total} 条）：")
-        }];
-        for record in &records[start..] {
-            let status = if record.success { "成功" } else { "失败/中断" };
-            let args = compact_chars(
-                &serde_json::to_string(&record.call.arguments).unwrap_or_default(),
-                MAX_ARGS_CHARS,
-            );
-            let result = compact_chars(record.result.trim(), MAX_RESULT_CHARS);
-            lines.push(format!("- [{status}] {} {} => {}", record.call.name, args, result));
+    match protocol {
+        Protocol::Anthropic => {
+            let mut content = Vec::new();
+            if !text.trim().is_empty() {
+                content.push(json!({"type": "text", "text": text}));
+            }
+            for call in &calls {
+                let input = if call.arguments.is_object() {
+                    call.arguments.clone()
+                } else {
+                    json!({})
+                };
+                content.push(json!({
+                    "type": "tool_use",
+                    "id": call.id,
+                    "name": call.name,
+                    "input": input,
+                }));
+            }
+            out.push(json!({"role": "assistant", "content": content}));
+            let tool_results: Vec<Value> = results
+                .iter()
+                .map(|record| {
+                    json!({
+                        "type": "tool_result",
+                        "tool_use_id": record.call.id,
+                        "content": record.result,
+                        "is_error": !record.success,
+                    })
+                })
+                .collect();
+            out.push(json!({"role": "user", "content": tool_results}));
         }
-        sections.push(lines.join("\n"));
+        Protocol::OpenAi => {
+            let content = if text.trim().is_empty() {
+                Value::Null
+            } else {
+                Value::String(text)
+            };
+            let tool_calls: Vec<Value> = calls
+                .iter()
+                .map(|call| {
+                    json!({
+                        "id": call.id,
+                        "type": "function",
+                        "function": {
+                            "name": call.name,
+                            "arguments": call.arguments.to_string(),
+                        }
+                    })
+                })
+                .collect();
+            out.push(json!({
+                "role": "assistant",
+                "content": content,
+                "tool_calls": tool_calls,
+            }));
+            for record in &results {
+                out.push(json!({
+                    "role": "tool",
+                    "tool_call_id": record.call.id,
+                    "content": record.result,
+                }));
+            }
+        }
     }
-
-    if sections.is_empty() {
-        return None;
-    }
-    let notice = message.text.trim();
-    if !notice.is_empty() {
-        sections.push(format!("[上一轮在此处中断：{notice}；请基于以上已完成进展继续，不要重复已完成的查询]"));
-    }
-    Some(sections.join("\n\n"))
 }
 
 fn compact_chars(text: &str, max_chars: usize) -> String {
@@ -507,15 +617,6 @@ fn compact_chars(text: &str, max_chars: usize) -> String {
     } else {
         out
     }
-}
-
-fn truncate_single_or_tail(text: &str, max_chars: usize) -> String {
-    let total = text.chars().count();
-    if total <= max_chars {
-        return text.to_owned();
-    }
-    let tail: String = text.chars().skip(total - max_chars).collect();
-    format!("…{tail}")
 }
 
 /// Builds a user turn's `content` value: a plain string when there are no
@@ -725,6 +826,7 @@ async fn complete_with_budget(
     let mut blocks = Vec::new();
     let mut total: Option<crate::generation::GenerationStats> = None;
     let mut argument_repairs = 0;
+    let mut leaked_tool_call_repairs = 0usize;
     let mut steering_boundary = None;
     let mut tool_rounds: usize = 0;
     let mut tool_calls_total: usize = 0;
@@ -799,17 +901,67 @@ async fn complete_with_budget(
                     capacity_tokens: reply.stats.context_window,
                 });
         }
-        if forced_final_reply && !reply.tool_calls.is_empty() && reply.text.trim().is_empty() {
+        if !forced_final_reply
+            && reply.tool_calls.is_empty()
+            && looks_like_leaked_tool_call_text(&reply.text)
+        {
+            if leaked_tool_call_repairs < 2 {
+                leaked_tool_call_repairs += 1;
+                tracing::warn!(
+                    attempt = leaked_tool_call_repairs,
+                    tool_rounds,
+                    tool_calls_total,
+                    "detected leaked raw tool-call syntax in assistant text; requesting structured retry"
+                );
+                if let Some(context) = &context {
+                    let _ = context
+                        .events
+                        .try_send(crate::tools::ToolEvent::Transcript(blocks.clone()));
+                    let _ = context
+                        .events
+                        .try_send(crate::tools::ToolEvent::RetryStatus(Some(format!(
+                            "检测到工具调用格式泄漏，正在自动修正重试 ({leaked_tool_call_repairs}/2)…"
+                        ))));
+                }
+                messages.push(json!({
+                    "role": "user",
+                    "content": "你刚才把工具调用以纯文本（例如 call:default_api:...）输出到了正文中，系统无法执行纯文本工具调用。请严格使用标准结构化 tool_calls 发起调用；如果脚本较长或包含多行引号，请先拆短或先用 write_file 写入临时文件再运行。如果任务已经完成，请直接输出最终中文结论。"
+                }));
+                continue;
+            }
+            if let Some(context) = &context {
+                let _ = context
+                    .events
+                    .try_send(crate::tools::ToolEvent::Transcript(blocks.clone()));
+                let _ = context
+                    .events
+                    .try_send(crate::tools::ToolEvent::RetryStatus(None));
+            }
+            return Err("模型连续将工具调用输出为纯文本（协议格式异常），自动修正重试 2 次后仍未恢复；已完成步骤已保留，可直接回复「继续」或切换模型重试。".into());
+        }
+        if leaked_tool_call_repairs > 0 {
+            leaked_tool_call_repairs = 0;
+            if let Some(context) = &context {
+                let _ = context
+                    .events
+                    .try_send(crate::tools::ToolEvent::RetryStatus(None));
+            }
+        }
+        let forced_needs_summary = forced_final_reply
+            && ((!reply.tool_calls.is_empty() && reply.text.trim().is_empty())
+                || looks_like_leaked_tool_call_text(&reply.text));
+        if forced_needs_summary {
             tracing::warn!(
                 tool_rounds,
                 tool_calls_total,
                 ignored_calls = reply.tool_calls.len(),
-                "model emitted tool calls without text on forced_final_reply; requesting plain-text summary once"
+                leaked_text = looks_like_leaked_tool_call_text(&reply.text),
+                "model emitted tool calls or leaked tool syntax on forced_final_reply; requesting plain-text summary once"
             );
             let mut summary_messages = messages.clone();
             summary_messages.push(json!({
                 "role": "user",
-                "content": "工具调用已达到本轮上限并已关闭。请不要再输出任何工具调用，直接用中文总结目前已经确认的事实、已完成的操作以及下一步建议。"
+                "content": "工具调用已达到本轮上限并已关闭。请不要再输出任何工具调用或 call:default_api:... 语法，直接用中文总结目前已经确认的事实、已完成的操作以及下一步建议。"
             }));
             if let Ok(summary_reply) = single_request_with_retry(
                 config.clone(),
@@ -827,12 +979,17 @@ async fn complete_with_budget(
         }
         if forced_final_reply {
             // Tools are disabled on the forced final turn; never leak unexecuted
-            // ToolCall blocks into the transcript (which would render as fake
-            // interrupted/failed tool rows).
+            // ToolCall blocks or raw call:default_api:... text into the transcript.
             reply
                 .blocks
                 .retain(|block| !matches!(block, crate::generation::ContentBlock::ToolCall(_)));
             reply.tool_calls.clear();
+            if looks_like_leaked_tool_call_text(&reply.text) {
+                reply
+                    .blocks
+                    .retain(|block| !matches!(block, crate::generation::ContentBlock::Text(_)));
+                reply.text.clear();
+            }
             if reply.text.trim().is_empty() {
                 let notice = format!(
                     "已达到单轮工具调用上限（{tool_rounds} 轮 / {tool_calls_total} 次调用），本轮已暂停。已完成的工具结果均已保留，你可以直接回复「继续」接着处理。"
@@ -1034,6 +1191,48 @@ async fn complete_with_budget(
 }
 
 const PROVIDER_RETRY_BACKOFFS_MS: [u64; 3] = [1_000, 2_000, 4_000];
+
+/// Detects raw model/proxy tool-call syntax (such as Gemini's
+/// `call:default_api:run_command{...}` or `<|call:...|>` tags) that leaked
+/// into plain assistant text instead of structured `tool_calls`.
+pub(crate) fn looks_like_leaked_tool_call_text(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let mut in_fence = false;
+    for line in trimmed.lines() {
+        let line = line.trim();
+        if line.starts_with("```") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence || line.is_empty() {
+            continue;
+        }
+        if line.starts_with("<|call:")
+            || line.starts_with("<|tool_call|>")
+            || line.starts_with("<function_call>")
+            || line.starts_with("<tool_call>")
+        {
+            return true;
+        }
+        if let Some(rest) = line.strip_prefix("call:default_api:") {
+            let valid_name_end = rest
+                .find('{')
+                .filter(|&brace| {
+                    brace > 0
+                        && rest[..brace]
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                });
+            if valid_name_end.is_some() {
+                return true;
+            }
+        }
+    }
+    false
+}
 
 pub(crate) fn is_retryable_provider_error(error: &str) -> bool {
     if error.starts_with("HTTP 408：")
@@ -2849,11 +3048,12 @@ mod tests {
     }
 
     #[test]
-    fn interrupted_notice_with_tool_work_preserves_progress_for_next_turn() {
+    fn interrupted_notice_with_tool_work_preserves_full_structured_context_for_next_turn() {
         let mut session = crate::model::Session::new();
         session.push(Role::User, "排查接口超时".into());
         session.push(Role::Notice, "请求失败：HTTP 400：服务返回错误".into());
-        let record = crate::tools::ToolRecord {
+        let long_result = "A".repeat(1200) + "\n11:39:11 blocked for 219s";
+        let record_1 = crate::tools::ToolRecord {
             nested_tools: Default::default(),
             change: None,
             subagent: None,
@@ -2862,29 +3062,58 @@ mod tests {
                 name: "run_command".into(),
                 arguments: json!({"command": "check slow log"}),
             },
-            result: "11:39:11 blocked for 219s".into(),
+            result: long_result.clone(),
             success: true,
             elapsed_ms: 800,
             live_output: None,
         };
+        let call_2 = crate::tools::ToolCall {
+            id: "call-2".into(),
+            name: "read_file".into(),
+            arguments: json!({"path": "src/main.rs"}),
+        };
         let notice = session.messages.last_mut().unwrap();
         notice.blocks = vec![
             crate::generation::ContentBlock::Text("已确认 11:39:11 存在阻塞".into()),
-            crate::generation::ContentBlock::ToolResult(record.clone()),
+            crate::generation::ContentBlock::ToolResult(record_1.clone()),
+            crate::generation::ContentBlock::ToolCall(call_2.clone()),
         ];
-        notice.tools = vec![record];
-        session.push(Role::User, "先说下目前进展吧".into());
+        notice.tools = vec![record_1];
+        session.push(Role::User, "继续".into());
 
-        let converted = messages(&session.messages, Protocol::OpenAi);
-        assert_eq!(converted.len(), 3);
-        assert_eq!(converted[1]["role"], "assistant");
-        let summary = converted[1]["content"].as_str().unwrap();
-        assert!(summary.contains("已确认 11:39:11 存在阻塞"));
-        assert!(summary.contains("run_command"));
-        assert!(summary.contains("11:39:11 blocked for 219s"));
-        assert!(summary.contains("HTTP 400"));
-        assert_eq!(converted[2]["role"], "user");
-        assert_eq!(converted[2]["content"], "先说下目前进展吧");
+        // OpenAI protocol: replays assistant tool_calls + full tool results + unpaired fallback.
+        let openai = messages(&session.messages, Protocol::OpenAi);
+        assert_eq!(openai.len(), 6);
+        assert_eq!(openai[1]["role"], "assistant");
+        assert_eq!(openai[1]["content"], "已确认 11:39:11 存在阻塞");
+        assert_eq!(openai[1]["tool_calls"][0]["id"], "call-1");
+        assert_eq!(openai[2]["role"], "tool");
+        assert_eq!(openai[2]["tool_call_id"], "call-1");
+        assert_eq!(openai[2]["content"], long_result);
+        assert_eq!(openai[3]["role"], "assistant");
+        assert_eq!(openai[3]["tool_calls"][0]["id"], "call-2");
+        assert_eq!(openai[4]["role"], "tool");
+        assert_eq!(openai[4]["tool_call_id"], "call-2");
+        assert!(openai[4]["content"].as_str().unwrap().contains("调用已中断"));
+        assert_eq!(openai[5]["role"], "user");
+        assert_eq!(openai[5]["content"], "继续");
+
+        // Anthropic protocol: replays assistant tool_use + user tool_result blocks verbatim.
+        let anthropic = messages(&session.messages, Protocol::Anthropic);
+        assert_eq!(anthropic.len(), 6);
+        assert_eq!(anthropic[1]["role"], "assistant");
+        assert_eq!(anthropic[1]["content"][0]["type"], "text");
+        assert_eq!(anthropic[1]["content"][1]["type"], "tool_use");
+        assert_eq!(anthropic[1]["content"][1]["id"], "call-1");
+        assert_eq!(anthropic[2]["role"], "user");
+        assert_eq!(anthropic[2]["content"][0]["type"], "tool_result");
+        assert_eq!(anthropic[2]["content"][0]["tool_use_id"], "call-1");
+        assert_eq!(anthropic[2]["content"][0]["content"], long_result);
+        assert_eq!(anthropic[3]["role"], "assistant");
+        assert_eq!(anthropic[3]["content"][0]["id"], "call-2");
+        assert_eq!(anthropic[4]["role"], "user");
+        assert_eq!(anthropic[4]["content"][0]["tool_use_id"], "call-2");
+        assert_eq!(anthropic[4]["content"][0]["is_error"], true);
     }
 
     #[test]
@@ -3139,5 +3368,25 @@ mod tests {
         assert!(!err.contains("已自动重试"), "unexpected retry on 400: {err}");
         assert!(err.contains("HTTP 400"), "unexpected error: {err}");
         assert_eq!(server.join().unwrap(), 1);
+    }
+
+    #[test]
+    fn leaked_tool_call_text_detector_catches_raw_calls_and_ignores_code_examples() {
+        assert!(looks_like_leaked_tool_call_text(
+            "call:default_api:run_command{args:[-NoProfile,-Command,echo hi]}"
+        ));
+        assert!(looks_like_leaked_tool_call_text(
+            "先检查一下\n<|call:default_api:read_file{path:src/main.rs}|>"
+        ));
+        assert!(looks_like_leaked_tool_call_text(
+            "<tool_call>{\"name\":\"run_command\"}</tool_call>"
+        ));
+        // Normal prose or fenced code blocks mentioning the syntax must not false-trigger.
+        assert!(!looks_like_leaked_tool_call_text(
+            "排查完成：模型有时会把 `call:default_api:run_command{...}` 输出成纯文本。"
+        ));
+        assert!(!looks_like_leaked_tool_call_text(
+            "示例：\n```text\ncall:default_api:run_command{args:[]}\n```"
+        ));
     }
 }
