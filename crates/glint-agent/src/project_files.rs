@@ -696,6 +696,16 @@ impl ProjectFiles {
                             cx.notify();
                         }
                     }
+                    ChangeNavigationEvent::Open { path } => {
+                        let full = match this.root.as_ref() {
+                            Some(root) if !ssh_project::is_remote(root) => root
+                                .join(path)
+                                .to_string_lossy()
+                                .into_owned(),
+                            _ => path.clone(),
+                        };
+                        this.open(full, cx);
+                    }
                     ChangeNavigationEvent::Menu { path, position } => {
                         this.open_change_file_menu(PathBuf::from(path), *position, cx);
                     }

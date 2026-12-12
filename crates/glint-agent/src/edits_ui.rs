@@ -2291,6 +2291,9 @@ impl AgentWorkspace {
                 self.edits_ui.reveal_revision += 1;
                 cx.notify();
             }
+            ChangeNavigationEvent::Open { path } => {
+                self.reveal_preview_in_project(path.clone(), cx);
+            }
             ChangeNavigationEvent::ToggleDirectory { path, staged } => {
                 let group_scope = match staged {
                     Some(true) => format!("{scope}:staged"),

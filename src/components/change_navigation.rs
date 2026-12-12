@@ -86,6 +86,10 @@ pub enum ChangeNavigationEvent {
         path: String,
         staged: bool,
     },
+    /// Double-click on a file row: open the file itself (preview page).
+    Open {
+        path: String,
+    },
     ToggleDirectory {
         path: String,
         staged: Option<bool>,
@@ -647,13 +651,17 @@ impl ChangeNavigation {
                 });
             }),
         )
-        .on_click(cx.listener(move |this, _, window, cx| {
+        .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
             window.focus(&this.focus, cx);
             this.selected = Some((path.clone(), staged));
-            cx.emit(ChangeNavigationEvent::Select {
-                path: path.clone(),
-                staged,
-            });
+            if event.click_count() >= 2 {
+                cx.emit(ChangeNavigationEvent::Open { path: path.clone() });
+            } else {
+                cx.emit(ChangeNavigationEvent::Select {
+                    path: path.clone(),
+                    staged,
+                });
+            }
             cx.notify();
         }))
     }

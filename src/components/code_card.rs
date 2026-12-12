@@ -4332,7 +4332,7 @@ impl CodeCard {
             }
             self.viewport_scroll.scroll_to_item(
                 cache.visible.binary_search(&index).unwrap_or(0),
-                gpui::ScrollStrategy::Top,
+                gpui::ScrollStrategy::Center,
             );
         }
         let sticky_overlay = {
