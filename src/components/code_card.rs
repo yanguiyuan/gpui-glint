@@ -2226,6 +2226,7 @@ pub use crate::theme::CodeColors;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TokenKind {
     Plain,
+    Field,
     Key,
     String,
     Number,
@@ -2236,7 +2237,8 @@ pub(crate) enum TokenKind {
 impl TokenKind {
     fn color(self, colors: CodeColors) -> u32 {
         match self {
-            Self::Plain => colors.text,
+            Self::Field if colors == CodeColors::DARK_MIDNIGHT => crate::theme::midnight::FIELD,
+            Self::Plain | Self::Field => colors.text,
             Self::Key => colors.key,
             Self::String => colors.string,
             Self::Number => colors.number,
@@ -2847,6 +2849,10 @@ fn rust_tokens(source: &str) -> Vec<(Range<usize>, TokenKind)> {
                     == Some("fn")
             {
                 TokenKind::Key
+            } else if source[..start].trim_end().ends_with('.')
+                && !source[..start].trim_end().ends_with("..")
+            {
+                TokenKind::Field
             } else {
                 TokenKind::Plain
             };
@@ -6939,6 +6945,29 @@ mod tests {
                 editor.wrap_width
             );
         });
+    }
+
+    #[test]
+    fn midnight_separates_rust_fields_from_calls_and_ranges() {
+        let source = "session.images.push(item); start..end";
+        let colors = CodeColors::DARK_MIDNIGHT;
+        let spans = rust_tokens(source);
+        let color_at = |word: &str| {
+            let offset = source.find(word).unwrap();
+            spans
+                .iter()
+                .find(|(r, _)| r.contains(&offset))
+                .unwrap()
+                .1
+                .color(colors)
+        };
+        assert_eq!(color_at("images"), 0xffbdc8);
+        assert_eq!(color_at("push"), colors.key);
+        assert_eq!(color_at("end"), colors.text);
+        assert_eq!(
+            TokenKind::Field.color(CodeColors::LIGHT),
+            CodeColors::LIGHT.text
+        );
     }
 
     #[test]

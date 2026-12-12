@@ -73,6 +73,9 @@ async fn write_requests(
             } else if !next.dirty_sessions.is_empty() {
                 request.session_order = next.session_order;
                 for (ordinal, session) in next.dirty_sessions {
+                    // A newer session snapshot supersedes pending draft patches.
+                    request.drafts.retain(|(id, _)| *id != session.id);
+                    request.draft_attachments.remove(&session.id);
                     request
                         .dirty_sessions
                         .retain(|(_, existing)| existing.id != session.id);
@@ -90,6 +93,26 @@ async fn write_requests(
             request.revision = next.revision;
         }
         let result = if let Some(mut history) = request.history {
+            // A dispatch can move a queued prompt into history while a full
+            // snapshot is waiting. Commit both sides from the newest session.
+            if !request.dirty_sessions.is_empty() {
+                for (_, session) in request.dirty_sessions {
+                    if let Some(slot) = history.sessions.iter_mut().find(|s| s.id == session.id) {
+                        *slot = session;
+                    } else {
+                        history.sessions.push(session);
+                    }
+                }
+                let order: std::collections::HashMap<_, _> = request
+                    .session_order
+                    .iter()
+                    .enumerate()
+                    .map(|(index, id)| (*id, index))
+                    .collect();
+                history
+                    .sessions
+                    .sort_by_key(|s| order.get(&s.id).copied().unwrap_or(usize::MAX));
+            }
             for (id, draft) in request.drafts {
                 if let Some(session) = history.sessions.iter_mut().find(|s| s.id == id) {
                     session.draft = draft;
@@ -254,6 +277,10 @@ impl AgentWorkspace {
                 self.save.draft_attachments_pending.clear();
                 (Some(self.history.clone()), Vec::new(), Vec::new())
             } else if !self.save.dirty_sessions.is_empty() {
+                // The dirty snapshot already contains the latest attachments.
+                self.save
+                    .draft_attachments_pending
+                    .retain(|id, _| !self.save.dirty_sessions.contains(id));
                 let dirty: Vec<_> = self
                     .history
                     .sessions
@@ -408,6 +435,47 @@ mod tests {
             assert_eq!(previous.messages[0].text, "large history".repeat(10000));
             assert_eq!(saved.active().messages[0].text, "second message");
         }
+    }
+
+    #[tokio::test]
+    async fn newer_dispatch_supersedes_full_queue_snapshot_in_one_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sessions.json");
+        let mut history = History::default();
+        let id = history.active;
+        let queued = crate::model::QueuedPrompt::new(
+            7,
+            &Default::default(),
+            &ComposerSubmission::text("只发送一次"),
+        );
+        history.active_mut().queued.push(queued);
+        let mut sent = history.active().clone();
+        sent.queued.clear();
+        sent.push(Role::User, "只发送一次".into());
+        let (sender, receiver) = async_channel::unbounded();
+        let (results, completed) = async_channel::unbounded();
+        sender
+            .try_send(SaveRequest {
+                history: Some(history),
+                revision: 1,
+                ..Default::default()
+            })
+            .unwrap();
+        sender
+            .try_send(SaveRequest {
+                dirty_sessions: vec![(0, sent)],
+                session_order: vec![id],
+                revision: 2,
+                ..Default::default()
+            })
+            .unwrap();
+        drop(sender);
+        write_requests(receiver, path.clone(), results).await;
+        completed.recv().await.unwrap().1.unwrap();
+        let saved = History::load(&path).unwrap();
+        assert!(saved.active().queued.is_empty());
+        assert_eq!(saved.active().messages.len(), 1);
+        assert_eq!(saved.active().messages[0].text, "只发送一次");
     }
 
     #[tokio::test]

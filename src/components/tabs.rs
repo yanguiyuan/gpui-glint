@@ -213,7 +213,13 @@ impl Tabs {
                 .items_center()
                 .justify_center()
                 .rounded(px(16.))
-                .when(active, |tab| tab.bg(rgb(palette.surface_subtle)))
+                .when(active, |tab| {
+                    tab.bg(rgb(if self.theme == ThemePreset::DarkMidnight {
+                        palette.accent_tint
+                    } else {
+                        palette.surface_subtle
+                    }))
+                })
                 .text_color(rgb(if disabled {
                     palette.text_muted
                 } else {

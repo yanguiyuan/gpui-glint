@@ -8,7 +8,7 @@ impl Workbench {
             if self.theme.is_dark() {
                 ThemePreset::Moonstone
             } else {
-                ThemePreset::DarkObsidian
+                ThemePreset::DEFAULT_DARK
             },
             cx,
         );

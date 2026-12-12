@@ -15,6 +15,14 @@ static CACHE: LazyLock<Mutex<HashMap<&'static str, Arc<RenderImage>>>> =
 /// Exposed so screens outside [`crate::components::AppLayout`] — a sign-in page,
 /// for instance — can sit on the same backdrop as the workspace.
 pub fn wallpaper(theme: ThemePreset) -> Div {
+    if theme == ThemePreset::DarkMidnight {
+        return div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .bg(gpui::rgb(theme.palette().canvas));
+    }
     let mut cache = CACHE.lock().unwrap_or_else(|error| error.into_inner());
     let image = cache.entry(theme.id()).or_insert_with(|| render(theme));
     div()

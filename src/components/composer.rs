@@ -397,6 +397,14 @@ pub enum ComposerEvent {
         id: u64,
         submission: ComposerSubmission,
     },
+    QueueEdited {
+        id: u64,
+        submission: ComposerSubmission,
+    },
+    QueueMoved {
+        source: u64,
+        target: u64,
+    },
     QueueSubmitted {
         id: u64,
         submission: ComposerSubmission,
@@ -501,6 +509,7 @@ pub struct Composer {
     queue_editor_subscription: Option<Subscription>,
     managed_queue: bool,
     queue_scope: Option<String>,
+    paused_queues: HashMap<String, SharedString>,
     next_queue_id: u64,
     /// Images pasted with ⌘/Ctrl-V, submitted with the next send.
     attachments: Vec<PastedImage>,
@@ -623,6 +632,7 @@ impl Composer {
             queue_editor_subscription: None,
             managed_queue: false,
             queue_scope: None,
+            paused_queues: HashMap::new(),
             next_queue_id: 0,
             attachments: Vec::new(),
             context_trigger: None,
@@ -1313,7 +1323,126 @@ impl Composer {
         self.submit_next_in_scope(Some(scope), cx);
     }
 
+    /// Hold only this conversation. Updates to busy state and background
+    /// completions must not silently restart a paused queue.
+    pub fn pause_scoped_queue(
+        &mut self,
+        scope: &str,
+        reason: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .queue
+            .iter()
+            .any(|entry| entry.scope.as_deref() == Some(scope))
+        {
+            self.paused_queues
+                .entry(scope.to_owned())
+                .or_insert_with(|| reason.into());
+            cx.notify();
+        }
+    }
+
+    /// Import in saved order, allocating fresh IDs without emitting QueueAdded.
+    /// A restored queue must never dispatch just because its scope became idle.
+    pub fn load_paused_submission(
+        &mut self,
+        scope: &str,
+        submission: ComposerSubmission,
+        label: Option<SharedString>,
+        cx: &mut Context<Self>,
+    ) -> u64 {
+        self.next_queue_id += 1;
+        let id = self.next_queue_id;
+        self.queue.push(QueueEntry {
+            id,
+            scope: Some(scope.to_owned()),
+            submission,
+            label,
+        });
+        self.paused_queues
+            .insert(scope.to_owned(), "重启后恢复，请核对再发送".into());
+        cx.notify();
+        id
+    }
+
+    /// Return a managed submission whose host failed before starting a turn.
+    /// Keep its original ID, references and images without touching the draft.
+    pub fn restore_scoped_submission(
+        &mut self,
+        scope: &str,
+        id: u64,
+        submission: ComposerSubmission,
+        reason: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.managed_queue || self.queue.iter().any(|entry| entry.id == id) {
+            return;
+        }
+        let index = self
+            .queue
+            .iter()
+            .position(|e| e.scope.as_deref() == Some(scope))
+            .unwrap_or(self.queue.len());
+        self.queue.insert(
+            index,
+            QueueEntry {
+                scope: Some(scope.to_owned()),
+                id,
+                submission,
+                label: None,
+            },
+        );
+        self.paused_queues.insert(scope.to_owned(), reason.into());
+        cx.notify();
+    }
+
+    fn take_queue_head(&mut self, scope: &str, cx: &mut Context<Self>) {
+        if self.busy
+            || self.queue_editor.is_some()
+            || self.queue_scope.as_deref() != Some(scope)
+            || !self.paused_queues.contains_key(scope)
+        {
+            return;
+        }
+        if !self.value(cx).is_empty()
+            || !self.attachments.is_empty()
+            || self.editor.read(cx).is_composing()
+        {
+            cx.emit(ComposerEvent::AttachmentError(
+                "输入框中已有草稿，请先处理草稿再取回消息。".into(),
+            ));
+            return;
+        }
+        let Some(index) = self
+            .queue
+            .iter()
+            .position(|e| e.scope.as_deref() == Some(scope))
+        else {
+            return;
+        };
+        let submission = self.queue[index].submission.clone();
+        self.queue_remove(index, cx);
+        self.set_draft(submission.text, submission.images, cx);
+        self.set_references(submission.references, cx);
+        cx.emit(ComposerEvent::AttachmentsChanged);
+    }
+
+    fn resume_queue(&mut self, scope: &str, cx: &mut Context<Self>) {
+        if self.queue_scope.as_deref() != Some(scope)
+            || self.queue_editor.is_some()
+            || self.paused_queues.remove(scope).is_none()
+        {
+            return;
+        }
+        if !self.busy {
+            self.submit_next_queued(cx);
+        }
+        cx.notify();
+    }
+
     pub fn discard_scoped_queue(&mut self, scope: &str, cx: &mut Context<Self>) {
+        self.paused_queues.remove(scope);
         self.queue
             .retain(|entry| entry.scope.as_deref() != Some(scope));
         if self.queue_scope.as_deref() == Some(scope) {
@@ -1330,6 +1459,9 @@ impl Composer {
     }
 
     fn submit_next_in_scope(&mut self, scope: Option<&str>, cx: &mut Context<Self>) {
+        if scope.is_some_and(|scope| self.paused_queues.contains_key(scope)) {
+            return;
+        }
         let Some(index) = self
             .queue
             .iter()
@@ -1444,6 +1576,12 @@ impl Composer {
             .cloned()
             .collect();
         entry.submission.text = text;
+        if self.managed_queue {
+            cx.emit(ComposerEvent::QueueEdited {
+                id: entry.id,
+                submission: entry.submission.clone(),
+            });
+        }
         self.queue_editor = None;
         self.queue_editor_references.clear();
         self.queue_editor_subscription = None;
@@ -1466,6 +1604,15 @@ impl Composer {
     fn queue_remove(&mut self, index: usize, cx: &mut Context<Self>) {
         if index < self.queue.len() {
             let removed = self.queue.remove(index);
+            if let Some(scope) = &removed.scope {
+                if !self
+                    .queue
+                    .iter()
+                    .any(|entry| entry.scope.as_ref() == Some(scope))
+                {
+                    self.paused_queues.remove(scope);
+                }
+            }
             let editing = self
                 .queue_editor
                 .as_ref()
@@ -1497,10 +1644,16 @@ impl Composer {
         let Some(to) = self.queue.iter().position(|entry| entry.id == target) else {
             return;
         };
+        if self.queue[from].scope != self.queue[to].scope {
+            return;
+        }
         let entry = self.queue.remove(from);
         // Removing shifts everything after `from` down, so clamp into the new length.
         let to = to.min(self.queue.len());
         self.queue.insert(to, entry);
+        if self.managed_queue {
+            cx.emit(ComposerEvent::QueueMoved { source, target });
+        }
         cx.notify();
     }
 }
@@ -1678,7 +1831,11 @@ impl Render for Composer {
             } else {
                 p.surface_subtle
             }))
-            .text_color(rgb(if sendable { 0xffffff } else { p.text_muted }))
+            .text_color(rgb(if sendable {
+                theme.tokens().text_on_accent
+            } else {
+                p.text_muted
+            }))
             .when(sendable, |button| {
                 button.hover(move |style| style.opacity(0.88))
             })
@@ -1956,11 +2113,87 @@ impl Render for Composer {
             .flex_col()
             .gap(px(6.));
         let mut has_queue = false;
+        if let Some(scope) = self.queue_scope.clone().filter(|_| self.managed_queue) {
+            let count = self
+                .queue
+                .iter()
+                .filter(|item| item.scope.as_ref() == Some(&scope))
+                .count();
+            let reason = self.paused_queues.get(&scope);
+            let paused = reason.is_some();
+            if count > 0 && (paused || self.busy) {
+                let summary = match reason {
+                    Some(reason) => format!("已暂停 · {count} 条待发送 · {reason}"),
+                    None => format!("{count} 条待发送"),
+                };
+                queue_rows = queue_rows.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px_2()
+                        .text_size(px(12.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(rgb(p.text_muted))
+                                .child(summary),
+                        )
+                        .when(paused && !self.busy && self.queue_editor.is_none(), |row| {
+                            let scope = scope.clone();
+                            row.child(
+                                div()
+                                    .id("composer-queue-take")
+                                    .debug_selector(|| "composer-queue-take".into())
+                                    .cursor_pointer()
+                                    .px_2()
+                                    .py_1()
+                                    .rounded(px(6.))
+                                    .text_color(rgb(p.text))
+                                    .hover(|style| style.bg(rgb(p.surface_subtle)))
+                                    .child("取回首条")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.take_queue_head(&scope, cx)
+                                    })),
+                            )
+                        })
+                        .when(!paused || self.queue_editor.is_none(), |row| {
+                            row.child(
+                                div()
+                                    .id("composer-queue-toggle")
+                                    .debug_selector(|| "composer-queue-toggle".into())
+                                    .cursor_pointer()
+                                    .px_2()
+                                    .py_1()
+                                    .rounded(px(6.))
+                                    .text_color(rgb(p.accent))
+                                    .hover(|style| style.bg(rgb(p.surface_subtle)))
+                                    .child(if paused {
+                                        "继续队列"
+                                    } else {
+                                        "暂停队列"
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if paused {
+                                            this.resume_queue(&scope, cx);
+                                        } else {
+                                            this.pause_scoped_queue(&scope, "手动暂停", cx);
+                                        }
+                                    })),
+                            )
+                        }),
+                );
+            }
+        }
+        let mut position = 0;
         for (index, submission) in self.queue.iter().enumerate() {
             if submission.scope != self.queue_scope {
                 continue;
             }
             has_queue = true;
+            position += 1;
             let entry_id = submission.id;
             let owner = cx.entity_id();
             let row = div()
@@ -2056,8 +2289,11 @@ impl Render for Composer {
                             .truncate()
                             .text_size(px(13.))
                             .text_color(rgb(p.text))
+                            .when(!submission.images.is_empty(), |row| {
+                                row.child(format!("[{} 张图片] ", submission.images.len()))
+                            })
                             .child(if let Some(label) = &submission.label {
-                                format!("排队 {} · {label} · {}", index + 1, submission.text)
+                                format!("排队 {position} · {label} · {}", submission.text)
                             } else {
                                 submission.text.to_string()
                             })
@@ -3023,6 +3259,145 @@ mod tests {
         composer.read_with(window, |composer, cx| {
             assert_eq!(composer.value(cx), "keep my unsent draft");
             assert!(composer.queue_editor.is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn restored_queues_allocate_ids_and_wait_across_scope_changes(cx: &mut gpui::TestAppContext) {
+        let (composer, window) =
+            cx.add_window_view(|_, cx| Composer::new("Message", cx).managed_queue(true));
+        let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let logged = events.clone();
+        let _subscription = window.update(|_, cx| {
+            cx.subscribe(&composer, move |_, event, _| match event {
+                ComposerEvent::QueueEdited { id, .. } => logged.borrow_mut().push((*id, 0)),
+                ComposerEvent::QueueMoved { source, target } => {
+                    logged.borrow_mut().push((*source, *target))
+                }
+                ComposerEvent::QueueAdded { id, .. } => logged.borrow_mut().push((0, *id)),
+                ComposerEvent::QueueSubmitted { .. } => panic!("unexpected dispatch"),
+                _ => {}
+            })
+        });
+        composer.update(window, |c, cx| {
+            let first = c.load_paused_submission("a", ComposerSubmission::text("first"), None, cx);
+            let second =
+                c.load_paused_submission("a", ComposerSubmission::text("second"), None, cx);
+            let other = c.load_paused_submission("b", ComposerSubmission::text("other"), None, cx);
+            c.set_queue_scope("b".into(), cx);
+            c.set_busy(false, cx);
+            c.set_queue_scope("a".into(), cx);
+            c.set_busy(false, cx);
+            c.submit_scoped_queue("b", cx);
+            c.queue_move(second, other, cx);
+            c.queue_move(second, first, cx);
+            c.queue_edit(0, cx);
+            c.save_queue_edit(cx);
+            c.set_busy(true, cx);
+            c.set_value("new", cx);
+            c.submit(cx);
+            assert_eq!(c.queue_len(), 4);
+            assert_eq!(c.queue[0].text.as_ref(), "second");
+            assert_eq!(c.queue[1].id, first);
+        });
+        window.run_until_parked();
+        assert_eq!(*events.borrow(), vec![(2, 1), (2, 0), (0, 4)]);
+    }
+
+    #[gpui::test]
+    fn paused_queue_can_return_images_and_references_to_an_empty_draft(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (composer, window) =
+            cx.add_window_view(|_, cx| Composer::new("Message", cx).managed_queue(true));
+        let image = PastedImage::new(gpui::ImageFormat::Png, vec![1, 2, 3]);
+        let mut reference = super::super::ComposerReference::file("/project/main.rs", false);
+        reference.token = "@main.rs".into();
+        composer.update(window, |c, cx| {
+            c.set_queue_scope("a".into(), cx);
+            c.set_busy(true, cx);
+            c.set_draft("fix @main.rs", vec![image.clone()], cx);
+            c.set_references(vec![reference.clone()], cx);
+            c.submit(cx);
+            c.set_value("second", cx);
+            c.submit(cx);
+            c.pause_scoped_queue("a", "failed", cx);
+            c.set_busy(false, cx);
+            c.set_value("draft", cx);
+            c.take_queue_head("a", cx);
+            assert_eq!(c.value(cx), "draft");
+            assert_eq!(c.queue_len(), 2);
+            c.set_value("", cx);
+        });
+        window.run_until_parked();
+        let take = window.debug_bounds("composer-queue-take").unwrap();
+        window.simulate_click(take.center(), Default::default());
+        window.run_until_parked();
+        composer.read_with(window, |c, cx| {
+            assert_eq!(c.value(cx), "fix @main.rs");
+            assert_eq!(c.attachments(), &[image]);
+            assert_eq!(c.references(cx)[0].path, reference.path);
+            assert!(c.paused_queues.contains_key("a"));
+            assert_eq!(c.queue_len(), 1);
+        });
+    }
+
+    #[gpui::test]
+    fn paused_queue_restores_attachments_and_resumes_only_the_selected_scope(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use std::{cell::RefCell, rc::Rc};
+        let (composer, window) =
+            cx.add_window_view(|_, cx| Composer::new("Message", cx).managed_queue(true));
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let sent = events.clone();
+        let _subscription = window.update(|_, cx| {
+            cx.subscribe(&composer, move |_, event, _| {
+                if let ComposerEvent::QueueSubmitted { id, submission } = event {
+                    sent.borrow_mut().push((*id, submission.clone()));
+                }
+            })
+        });
+        let image = PastedImage::new(gpui::ImageFormat::Png, vec![1, 2, 3]);
+        composer.update(window, |c, cx| {
+            c.set_queue_scope("a".into(), cx);
+            c.set_busy(true, cx);
+            c.set_draft("first", vec![image.clone()], cx);
+            c.submit(cx);
+            c.set_value("next", cx);
+            c.submit(cx);
+            c.set_queue_scope("b".into(), cx);
+            c.set_value("other", cx);
+            c.submit(cx);
+            c.set_queue_scope("a".into(), cx);
+            c.set_busy(false, cx);
+        });
+        let first = events.borrow()[0].1.clone();
+        composer.update(window, |c, cx| {
+            c.set_value("draft", cx);
+            c.restore_scoped_submission("a", 1, first.clone(), "failed", cx);
+            c.restore_scoped_submission("a", 1, first, "failed", cx);
+            c.set_busy(false, cx);
+            c.submit_scoped_queue("a", cx);
+            c.submit_scoped_queue("b", cx);
+            assert_eq!(c.queue_len(), 2);
+            assert_eq!(c.value(cx), "draft");
+        });
+        assert_eq!(events.borrow()[1].0, 3);
+        window.run_until_parked();
+        let resume = window.debug_bounds("composer-queue-toggle").unwrap();
+        window.simulate_click(resume.center(), Default::default());
+        window.run_until_parked();
+        assert_eq!(events.borrow().len(), 3);
+        assert_eq!(events.borrow()[2].0, 1);
+        assert_eq!(events.borrow()[2].1.images, vec![image]);
+        composer.update(window, |c, cx| {
+            c.set_busy(true, cx);
+            c.pause_scoped_queue("a", "stopped", cx);
+            c.set_busy(false, cx);
+            assert_eq!(c.queue[0].id, 2);
+            c.remove_queued(2, cx);
+            assert!(c.paused_queues.is_empty());
         });
     }
 

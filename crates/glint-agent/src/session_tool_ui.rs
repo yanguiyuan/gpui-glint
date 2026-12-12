@@ -16,7 +16,7 @@ const MAX_ITEMS_SHOWN: usize = 60;
 const MAX_MESSAGE_PREVIEW_CHARS: usize = 1600;
 const MAX_SNAPSHOT_PREVIEW_CHARS: usize = 1800;
 
-/// Renders a structured preview for `session_read` and `session_changes` tool outputs,
+/// Renders a structured preview for session tool outputs,
 /// returning `None` when the output should fall back to the standard text viewer.
 pub(super) fn render_session_tool_preview(
     record: &ToolRecord,
@@ -26,6 +26,7 @@ pub(super) fn render_session_tool_preview(
 ) -> Option<AnyElement> {
     let value: Value = serde_json::from_str(record.result.trim()).ok()?;
     let content = match record.call.name.as_str() {
+        "session_search" => render_session_search(&value, scroll, scrollbar, theme)?,
         "session_read" => render_session_read(&value, scroll, scrollbar, theme)?,
         "session_changes" => render_session_changes(&value, scroll, scrollbar, theme)?,
         _ => return None,
@@ -166,6 +167,81 @@ fn scrollable_container(
                 .child(Scrollbar::vertical(scroll, scrollbar).theme(theme).render()),
         )
         .into_any_element()
+}
+
+fn render_session_search(
+    value: &Value,
+    scroll: &ScrollHandle,
+    scrollbar: &ScrollbarState,
+    theme: ThemePreset,
+) -> Option<AnyElement> {
+    let hits = value["sessions"].as_array()?;
+    let p = theme.palette();
+    let mut badges = vec![accent_badge(format!("{} 个会话", hits.len()), theme)];
+    if value["next"].is_object() {
+        badges.push(subtle_badge("还有更多", theme));
+    }
+    let mut list = div()
+        .w_full()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(meta_header(Icon::Search, "项目历史会话", badges, theme));
+    if hits.is_empty() {
+        list = list.child(
+            div()
+                .text_color(rgb(p.text_muted))
+                .child("未找到匹配的历史会话"),
+        );
+    }
+    for hit in hits.iter().take(15) {
+        let time = format_local_time(hit["updated"].as_str().unwrap_or_default());
+        let role = if hit["role"] == "User" {
+            "用户"
+        } else {
+            "助手"
+        };
+        let title = hit["title"]
+            .as_str()
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or("未命名会话");
+        list = list.child(
+            div()
+                .w_full()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .truncate()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(p.text))
+                        .child(title.to_owned()),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(rgb(p.text_muted))
+                        .child(format!("{time} · {role} #{}", hit["ordinal"])),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(rgb(p.text))
+                        .child(hit["preview"].as_str().unwrap_or_default().to_owned()),
+                ),
+        );
+    }
+    Some(scrollable_container(
+        "session-search-results",
+        320.,
+        scroll,
+        scrollbar,
+        theme,
+        list,
+    ))
 }
 
 fn render_session_read(
@@ -862,6 +938,20 @@ mod tests {
         let scroll = ScrollHandle::new();
         let scrollbar = ScrollbarState::default();
 
+        for sessions in [
+            serde_json::json!([]),
+            serde_json::json!([{"title":"测试","role":"User","ordinal":3,"preview":"核对报错"}]),
+        ] {
+            let found = sample_record(
+                "session_search",
+                serde_json::json!({}),
+                serde_json::json!({"sessions":sessions}),
+            );
+            assert!(
+                render_session_tool_preview(&found, &scroll, &scrollbar, ThemePreset::DarkAmber)
+                    .is_some()
+            );
+        }
         let read_rec = sample_record(
             "session_read",
             serde_json::json!({"session_id": "b776857b-105c-4495-9e8c-e68b7d64756e"}),

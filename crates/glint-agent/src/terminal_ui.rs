@@ -97,7 +97,15 @@ struct TerminalColors {
 impl TerminalColors {
     fn for_theme(theme: ThemePreset) -> Self {
         let p = theme.palette();
-        let ansi = if theme.is_dark() {
+        let ansi = if theme == ThemePreset::DarkMidnight {
+            let t = theme.tokens();
+            let code = theme.code_colors();
+            [
+                t.surface, t.danger, t.success, t.warning_bright, t.accent, 0xffbdc8,
+                code.type_name, t.text_secondary, 0x828995, t.danger_hover, code.string,
+                0xffe8a6, code.key, 0xe0c5ff, 0x9af3ef, t.text,
+            ]
+        } else if theme.is_dark() {
             [
                 0x1d2028, 0xe06c75, 0x98c379, 0xe5c07b, 0x61afef, 0xc678dd, 0x56b6c2, 0xd0d6df,
                 0x747d8c, 0xf08088, 0xb0df8e, 0xf5d88b, 0x80c5ff, 0xd898ee, 0x75d5df, 0xffffff,

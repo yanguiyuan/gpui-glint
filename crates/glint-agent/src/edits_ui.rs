@@ -176,6 +176,16 @@ fn file_status_style(
     theme: ThemePreset,
 ) -> (&'static str, u32) {
     use crate::workspace_diff::FileStatus;
+    if theme == ThemePreset::DarkMidnight {
+        let t = theme.tokens();
+        return match status {
+            FileStatus::Added => ("新增", t.success),
+            FileStatus::Modified => ("修改", t.accent),
+            FileStatus::Deleted => ("删除", t.danger),
+            FileStatus::Renamed => ("重命名", t.accent_hover),
+            FileStatus::Untracked => ("未跟踪", t.success),
+        };
+    }
     let dark = theme.is_dark();
     match status {
         FileStatus::Added => ("新增", if dark { 0x4bc26b } else { 0x257235 }),

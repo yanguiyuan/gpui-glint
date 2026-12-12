@@ -611,12 +611,18 @@ fn session_row(session: &model::Session, running: bool) -> GroupListItem {
     if running {
         return item.icon(Icon::Spinner);
     }
-    match session.messages.last().filter(|m| m.role == Role::Notice) {
+    let status = match session.messages.last().filter(|m| m.role == Role::Notice) {
         Some(m) if m.text.starts_with("请求失败：") || m.text.starts_with("请求未启动：") => {
-            item.meta("失败")
+            Some("失败")
         }
-        Some(m) if m.text == "已停止回复。" => item.meta("已停止"),
-        _ => item,
+        Some(m) if m.text == "已停止回复。" => Some("已停止"),
+        _ => None,
+    };
+    match (status, session.queued.len()) {
+        (None, 0) => item,
+        (Some(status), 0) => item.meta(status),
+        (None, count) => item.meta(format!("待发送 {count}")),
+        (Some(status), count) => item.meta(format!("{status} · 待发送 {count}")),
     }
 }
 
@@ -1488,6 +1494,15 @@ mod tests {
             assert_eq!(
                 session_row(host.history.active(), false).meta.as_deref(),
                 Some("失败")
+            );
+            host.history.active_mut().queued.push(model::QueuedPrompt::new(
+                1,
+                &Default::default(),
+                &ComposerSubmission::text("保留排队任务"),
+            ));
+            assert_eq!(
+                session_row(host.history.active(), false).meta.as_deref(),
+                Some("失败 · 待发送 1")
             );
             let mut parent = GroupListGroup::new(GroupListHeader::new("group", "工作区"));
             parent.children.push(

@@ -1179,7 +1179,7 @@ impl Workbench {
                 if let Some(theme) = args["theme"].as_str() {
                     self.set_theme(
                         if theme == "dark" {
-                            ThemePreset::DarkObsidian
+                            ThemePreset::DEFAULT_DARK
                         } else {
                             ThemePreset::Moonstone
                         },

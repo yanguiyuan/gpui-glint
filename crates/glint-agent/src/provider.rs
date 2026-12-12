@@ -396,10 +396,48 @@ pub async fn list_model_catalog(config: Config, key: String) -> Result<ModelCata
     })
 }
 
+const MAX_HISTORY_CARDS: usize = 12;
+
+// Keep the most recent occurrence at its original turn, without rewriting
+// stored recalls or displacing higher-ranked cards within that turn.
+fn historical_recalls(messages: &[Message]) -> std::collections::HashMap<usize, String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut contexts = std::collections::HashMap::new();
+    for (index, message) in messages.iter().enumerate().rev() {
+        if seen.len() == MAX_HISTORY_CARDS {
+            break;
+        }
+        if message.role == Role::Notice {
+            continue;
+        }
+        let Some(recall) = &message.memory_recall else {
+            continue;
+        };
+        let remaining = MAX_HISTORY_CARDS - seen.len();
+        let selected = crate::memory::Recall {
+            intent: recall.intent.clone(),
+            matches: recall
+                .matches
+                .iter()
+                .filter(|card| seen.insert(card.id))
+                .take(remaining)
+                .cloned()
+                .collect(),
+            ..Default::default()
+        };
+        if let Some(context) = selected.context() {
+            contexts.insert(index, context);
+        }
+    }
+    contexts
+}
+
 pub fn messages(messages: &[Message], protocol: Protocol) -> Vec<Value> {
+    let mut recalls = historical_recalls(messages);
     messages
         .iter()
-        .flat_map(|message| {
+        .enumerate()
+        .flat_map(|(index, message)| {
             if message.role == Role::Notice {
                 return interrupted_notice_messages(message, protocol);
             }
@@ -412,11 +450,7 @@ pub fn messages(messages: &[Message], protocol: Protocol) -> Vec<Value> {
                 "role": if message.role == Role::User { "user" } else { "assistant" },
                 "content": content
             })];
-            if let Some(context) = message
-                .memory_recall
-                .as_ref()
-                .and_then(|recall| recall.context())
-            {
+            if let Some(context) = recalls.remove(&index) {
                 result.push(json!({"role":"system","content":context}));
             }
             result
@@ -798,6 +832,27 @@ struct TurnProgress {
     identical_failures: usize,
 }
 
+// Re-running an identical failed command creates new IDs and log files.
+// Keep all diagnostics, including stdout, stderr and exit status, significant.
+fn same_failure(prev: &crate::tools::ToolRecord, next: &crate::tools::ToolRecord) -> bool {
+    if prev.result == next.result {
+        return true;
+    }
+    if prev.call.name != "run_command" {
+        return false;
+    }
+    let normalize = |result: &str| {
+        let mut data = serde_json::from_str::<Value>(result).ok()?;
+        let fields = data.as_object_mut()?;
+        fields.get("status")?.as_str()?;
+        for key in ["run_id", "elapsed_ms", "stdout_log", "stderr_log"] {
+            fields.remove(key);
+        }
+        Some(data)
+    };
+    matches!((normalize(&prev.result), normalize(&next.result)), (Some(a), Some(b)) if a == b)
+}
+
 impl TurnProgress {
     fn observe_arguments(&mut self, valid: bool) -> bool {
         self.argument_repairs = if valid { 0 } else { self.argument_repairs + 1 };
@@ -871,7 +926,7 @@ impl TurnProgress {
                     .iter()
                     .rev()
                     .zip(batch.iter().rev())
-                    .all(|(prev, next)| prev.result == next.result);
+                    .all(|(prev, next)| same_failure(prev, next));
             self.identical_failures = if skipped || unchanged {
                 self.identical_failures + 1
             } else {
@@ -2748,6 +2803,42 @@ mod tests {
     }
 
     #[test]
+    fn history_prefers_recent_unique_memory_without_mutating_snapshots() {
+        let mut session = crate::model::Session::new();
+        let mut recall = crate::memory_recall::tests::sample();
+        for i in 0..=MAX_HISTORY_CARDS {
+            session.push(Role::User, format!("问题 {i}"));
+            let mut other = crate::memory_recall::tests::sample();
+            other.matches[0].title = format!("独立记录-{i}!");
+            recall.matches[0].summary = format!("版本-{i}!");
+            other.matches.extend(recall.matches.clone());
+            session.messages[i].memory_recall = Some(other);
+        }
+        for protocol in [Protocol::OpenAi, Protocol::Anthropic] {
+            let history = messages(&session.messages, protocol);
+            let text = serde_json::to_string(&history).unwrap();
+            assert_eq!(text.matches("recall-sentinel").count(), 1);
+            assert_eq!(text.matches("独立记录-").count(), MAX_HISTORY_CARDS - 1);
+            assert!(!text.contains("独立记录-0!"));
+            assert!(
+                history.last().unwrap()["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&format!("版本-{MAX_HISTORY_CARDS}!"))
+            );
+        }
+        assert_eq!(
+            session.messages[0]
+                .memory_recall
+                .as_ref()
+                .unwrap()
+                .matches
+                .len(),
+            2
+        );
+    }
+
+    #[test]
     fn late_recall_is_included_as_historical_context_in_followup_turns() {
         let mut session = crate::model::Session::new();
         session.push(Role::User, "明天吃什么".into());
@@ -3105,6 +3196,35 @@ mod tests {
                 .unwrap()
                 .contains("额度已用完")
         );
+    }
+
+    #[test]
+    fn repeated_command_errors_ignore_only_per_run_metadata() {
+        let failed = |id: &str, elapsed: u64, error: &str| {
+            crate::tools::rejected(
+                crate::tools::ToolCall {
+                    id: id.into(),
+                    name: "run_command".into(),
+                    arguments: json!({"program":"cargo","args":["test"]}),
+                },
+                json!({"status":"failed","exit_code":1,"run_id":id,"elapsed_ms":elapsed,
+                "stdout_log":format!("{id}.out"),"stderr_log":format!("{id}.err"),"stderr":error})
+                .to_string(),
+            )
+        };
+        let mut progress = TurnProgress::default();
+        let first = [failed("a", 1, "test failed")];
+        let second = [failed("b", 3, "test failed")];
+        progress.record_batch(&[], &first, false, false);
+        assert!(progress.same_batch(&first, &[second[0].call.clone()]));
+        progress.record_batch(&first, &second, true, false);
+        assert_eq!(progress.identical_failures, 2);
+        let third = [failed("c", 5, "compile failed")];
+        progress.record_batch(&second, &third, true, false);
+        assert_eq!(progress.identical_failures, 1);
+        let mut changed = third[0].call.clone();
+        changed.arguments = json!({"program":"cargo","args":["check"]});
+        assert!(!progress.same_batch(&third, &[changed]));
     }
 
     #[test]

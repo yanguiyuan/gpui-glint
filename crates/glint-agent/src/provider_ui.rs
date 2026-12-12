@@ -3201,7 +3201,7 @@ mod context_tests {
         window.simulate_click(dark.center(), gpui::Modifiers::default());
         window.run_until_parked();
         host.read_with(window, |h, _| {
-            assert!(h.theme == ThemePreset::DarkAmber);
+            assert_eq!(h.theme, ThemePreset::DarkMidnight);
             assert!(h.theme.is_dark());
         });
         let light = window.debug_bounds("theme-appearance-light").unwrap();

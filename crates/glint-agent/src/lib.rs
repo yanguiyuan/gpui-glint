@@ -72,6 +72,7 @@ mod provider;
 mod provider_catalog;
 mod provider_file;
 mod provider_ui;
+mod queue_ui;
 mod quick_replies;
 mod schedule_ui;
 mod schedules;
@@ -122,6 +123,7 @@ gpui::actions!(agent_workspace, [NewSession, SearchSessions, OpenSettings]);
 
 #[derive(Default)]
 struct SessionRun {
+    preparing_queue: Option<(u64, ComposerSubmission)>,
     steering_sender: Option<(Uuid, async_channel::Sender<provider::Steering>)>,
     todo_live: todo::Store,
     running_schedule: Option<Uuid>,
@@ -667,12 +669,22 @@ impl AgentWorkspace {
                     ComposerEvent::SideQuestion(submission) => {
                         this.ask_side_question(submission.clone(), cx)
                     }
-                    ComposerEvent::QueueAdded { id, .. } => {
-                        this.queued_requests
-                            .insert(*id, (this.history.active, this.provider.clone()));
+                    ComposerEvent::QueueAdded { id, submission } => {
+                        this.remember_queued(*id, submission, cx);
+                    }
+                    ComposerEvent::QueueEdited { id, submission } => {
+                        this.edit_queued(*id, submission, cx);
+                    }
+                    ComposerEvent::QueueMoved { source, target } => {
+                        this.move_queued(*source, *target, cx);
                     }
                     ComposerEvent::QueueSteerRequested { id, submission } => {
                         let target = this.queued_requests.get(id).map(|(session, _)| *session);
+                        if target.is_some_and(|session| this.missing_queue_images(session, *id)) {
+                            this.provider_error = Some(queue_ui::MISSING_IMAGES.into());
+                            cx.notify();
+                            return;
+                        }
                         let text = submission.prompt_text();
                         // 引导与普通发送共用图片校验/编码；失败时保留队列项并提示原因。
                         let images = match images::prepare(&submission.images) {
@@ -695,7 +707,7 @@ impl AgentWorkspace {
                                         .is_ok()
                             });
                         if sent {
-                            if let Some((session, _)) = this.queued_requests.remove(id) {
+                            if let Some(session) = this.forget_queued(*id) {
                                 this.begin_steering_turn(session);
                                 if let Some(session) = this
                                     .history
@@ -720,31 +732,13 @@ impl AgentWorkspace {
                         }
                     }
                     ComposerEvent::QueueRemoved(id) => {
-                        this.queued_requests.remove(id);
+                        if let Some(session) = this.forget_queued(*id) {
+                            this.save_session(session, cx);
+                            cx.notify();
+                        }
                     }
                     ComposerEvent::QueueSubmitted { id, submission } => {
-                        if let Some((session, config)) = this.queued_requests.remove(id) {
-                            if let Err(error) =
-                                this.try_send_to(session, submission.clone(), config, false, cx)
-                            {
-                                if let Some(target) = this
-                                    .history
-                                    .sessions
-                                    .iter_mut()
-                                    .find(|item| item.id == session)
-                                {
-                                    target.push(
-                                        Role::Notice,
-                                        format!("排队任务未启动：{}\n{error}", submission.text),
-                                    );
-                                    this.save(cx);
-                                }
-                                this.composer.update(cx, |composer, cx| {
-                                    composer.submit_scoped_queue(&session.to_string(), cx);
-                                });
-                                cx.notify();
-                            }
-                        }
+                        this.dispatch_queued(*id, submission.clone(), cx);
                     }
                     ComposerEvent::StopRequested => this.stop(cx),
                     ComposerEvent::ContextOpened => {
@@ -1011,6 +1005,7 @@ impl AgentWorkspace {
         workspace.start_background_tasks_refresh(cx);
         workspace.refresh_project_metadata(workspace.history.projects.clone(), cx);
         workspace.restore_code_font(cx);
+        workspace.load_paused_queues(cx);
         workspace.restore_draft(cx);
         workspace.refresh_calendar(cx);
         workspace.start_scheduler(cx);
@@ -1258,6 +1253,9 @@ impl AgentWorkspace {
     }
 
     fn finish_run_ui(&mut self, id: Uuid, error: Option<String>, cx: &mut Context<Self>) {
+        if let Some(reason) = error.as_deref() {
+            self.hold_failed_queue(id, reason, cx);
+        }
         if let Some(schedule) = self.runs.remove(&id).and_then(|run| run.running_schedule) {
             let _ = self
                 .schedule
@@ -1886,9 +1884,13 @@ impl AgentWorkspace {
             self.memory_ui.notice = None;
         }
         let run = self.run_mut(id);
+        let queued = run.preparing_queue.take();
         run.steering_sender = Some((id, steering_sender));
         run.todo_live = todos;
         run.subagents = subagents;
+        if let Some((queue_id, _)) = queued {
+            self.forget_queued(queue_id);
+        }
         self.watch_tools(id, receiver.clone(), cx);
         let message_index = self.history.sessions[index].messages.len();
         self.history.sessions[index].push_message(Role::User, text.clone(), images);
@@ -2099,7 +2101,7 @@ impl AgentWorkspace {
         self.stop_session(self.history.active, true, cx);
     }
 
-    fn stop_session(&mut self, id: Uuid, dispatch_queue: bool, cx: &mut Context<Self>) {
+    fn stop_session(&mut self, id: Uuid, update_ui: bool, cx: &mut Context<Self>) {
         if !self.session_busy(id) {
             return;
         }
@@ -2137,7 +2139,7 @@ impl AgentWorkspace {
                 message.thinking_ms = thinking_ms;
             }
         }
-        if dispatch_queue {
+        if update_ui {
             self.finish_run_ui(id, Some("用户已停止任务".into()), cx);
         } else if let Some(schedule) = self.runs.remove(&id).and_then(|run| run.running_schedule) {
             let _ = self
@@ -2436,7 +2438,7 @@ impl AgentWorkspace {
                         this.theme = if this.theme.is_dark() {
                             ThemePreset::Moonstone
                         } else {
-                            ThemePreset::DarkObsidian
+                            ThemePreset::DEFAULT_DARK
                         };
                         this.composer
                             .update(cx, |editor, cx| editor.set_theme(this.theme, cx));

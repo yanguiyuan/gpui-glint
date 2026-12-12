@@ -323,7 +323,7 @@ impl AppLayout {
             .rounded_tl(px(16.))
             .border_1()
             .border_color(rgba(self.theme.glass_line()))
-            .bg(if self.theme.is_dark() {
+            .bg(if self.theme.is_dark() && self.theme != ThemePreset::DarkMidnight {
                 rgba(0x00000000)
             } else {
                 rgb(palette.workspace)

@@ -754,6 +754,21 @@ fn tool_presentation_with_body(record: &tools::ToolRecord, include_body: bool) -
             },
             args["path"].as_str().unwrap_or("当前会话").into(),
         ),
+        "session_search" => (
+            Icon::Search,
+            if running {
+                "正在搜索历史会话"
+            } else if success {
+                "已搜索历史会话"
+            } else {
+                "搜索会话失败"
+            },
+            args["query"]
+                .as_str()
+                .filter(|q| !q.trim().is_empty())
+                .unwrap_or("最近会话")
+                .into(),
+        ),
         "session_read" => {
             let target = (success)
                 .then(|| {
@@ -1374,7 +1389,7 @@ impl AgentWorkspace {
             .then(|| record.clone());
             let session_record = (matches!(
                 record.call.name.as_str(),
-                "session_read" | "session_changes"
+                "session_search" | "session_read" | "session_changes"
             ) && tool_succeeded(record))
             .then(|| record.clone());
             let api_record = (record.call.name.starts_with("glint_")

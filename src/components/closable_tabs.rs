@@ -199,7 +199,10 @@ impl ClosableTabs {
         let is_pill = self.variant == ClosableTabsVariant::Pill;
         let is_doc_pill = self.variant == ClosableTabsVariant::DocumentPill;
         let is_folder = self.variant == ClosableTabsVariant::Folder;
-        let header_bg = if is_pill {
+        let midnight = self.theme == ThemePreset::DarkMidnight;
+        let header_bg = if midnight {
+            rgb(p.panel)
+        } else if is_pill {
             if dark {
                 rgba(0xffffff0b)
             } else {
@@ -327,7 +330,9 @@ impl ClosableTabs {
                 .when(is_pill || is_doc_pill, |item| item.rounded(px(7.)))
                 .when(is_folder, |item| item.rounded_t(px(9.)))
                 .when(active, |item| {
-                    item.bg(if is_pill {
+                    item.bg(if midnight {
+                        rgb(crate::theme::midnight::ACTIVE_TAB)
+                    } else if is_pill {
                         if dark {
                             rgba(0xffffff18)
                         } else {
@@ -511,7 +516,9 @@ impl ClosableTabs {
             .w_full()
             .min_h(px(96.))
             .rounded_b(px(12.))
-            .bg(if dark {
+            .bg(if midnight {
+                rgb(p.panel)
+            } else if dark {
                 rgba(0xffffff0b)
             } else {
                 rgb(p.surface)

@@ -982,7 +982,16 @@ impl DiffCard {
             .flex()
             .overflow_hidden();
         let Some(index) = index else {
-            return cell.bg(rgb(palette.expander_bg));
+            let fill = if self.theme == ThemePreset::DarkMidnight {
+                if old {
+                    crate::theme::midnight::OPPOSITE_ADDITION
+                } else {
+                    crate::theme::midnight::OPPOSITE_DELETION
+                }
+            } else {
+                palette.expander_bg
+            };
+            return cell.bg(rgb(fill));
         };
         let line = &self.lines[index];
         let whitespace_only = self.whitespace_pairs.contains(&index);

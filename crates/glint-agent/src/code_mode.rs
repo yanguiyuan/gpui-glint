@@ -28,6 +28,7 @@ fn readonly(call: &ToolCall) -> bool {
             | "read_file"
             | "search"
             | "search_files"
+            | "session_search"
             | "session_read"
             | "session_changes"
             | "memory_read"

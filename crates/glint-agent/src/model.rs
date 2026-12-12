@@ -155,6 +155,47 @@ pub(super) struct DraftImageFile {
     file: String,
 }
 
+/// Store only the model selection. Credentials and endpoint settings live
+/// in the provider catalog. IDs used by the composer are process-local.
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct QueuedPrompt {
+    #[serde(skip)]
+    pub id: u64,
+    #[serde(skip)]
+    pub restored: bool,
+    pub provider: Uuid,
+    pub model: String,
+    pub text: String,
+    pub references: Vec<gpui_glint::components::ComposerReference>,
+    #[serde(skip)]
+    pub images: Vec<PastedImage>,
+    #[serde(default)]
+    image_files: Vec<DraftImageFile>,
+}
+
+impl QueuedPrompt {
+    pub fn new(
+        id: u64,
+        config: &crate::provider::Config,
+        submission: &gpui_glint::components::ComposerSubmission,
+    ) -> Self {
+        Self {
+            id,
+            restored: false,
+            provider: config.id,
+            model: config.model.clone(),
+            text: submission.text.to_string(),
+            references: submission.references.clone(),
+            images: submission.images.clone(),
+            image_files: Vec::new(),
+        }
+    }
+
+    pub fn missing_images(&self) -> bool {
+        self.images.len() < self.image_files.len()
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Session {
     #[serde(default)]
@@ -188,6 +229,8 @@ pub struct Session {
     pub draft_references: Vec<gpui_glint::components::ComposerReference>,
     #[serde(skip)]
     pub draft_images: Vec<PastedImage>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) queued: Vec<QueuedPrompt>,
     #[serde(default)]
     pub context: Option<crate::context_usage::ContextSnapshot>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -215,6 +258,7 @@ impl Session {
             reverted_changes: Default::default(),
             draft_references: Vec::new(),
             draft_images: Vec::new(),
+            queued: Vec::new(),
             context: None,
             draft_image_files: Vec::new(),
         }
@@ -427,6 +471,7 @@ impl History {
                 if session.project.is_none()
                     && (!session.messages.is_empty()
                         || !session.draft.is_empty()
+                        || !session.queued.is_empty()
                         || !session.draft_image_files.is_empty())
                 {
                     session.project = Some(project.clone());
@@ -448,6 +493,19 @@ impl History {
                             .into();
                     }
                 }
+            }
+            for item in &mut session.queued {
+                // One missing queued attachment must not hide the entire history.
+                // Retain its descriptor and block dispatch until the user reviews it.
+                item.images = item
+                    .image_files
+                    .iter()
+                    .filter_map(|image| {
+                        let format = gpui::ImageFormat::from_mime_type(&image.media_type)?;
+                        let bytes = read_image_file(&directory, &image.file).ok()?;
+                        Some(PastedImage::new(format, bytes))
+                    })
+                    .collect();
             }
             for image in &session.draft_image_files {
                 let format = gpui::ImageFormat::from_mime_type(&image.media_type)
@@ -549,6 +607,7 @@ impl History {
             s.messages.is_empty()
                 && s.draft.is_empty()
                 && s.draft_images.is_empty()
+                && s.queued.is_empty()
                 && s.project == project
                 && s.partner_id == self.preferred_partner
                 && s.external_agent == target_external
@@ -599,6 +658,11 @@ pub(super) fn prepare_session_for_save(session: &mut Session, path: &Path) -> io
         }
     }
     session.draft_image_files = persist_draft_images(path, &session.draft_images)?;
+    for item in &mut session.queued {
+        if !item.missing_images() {
+            item.image_files = persist_draft_images(path, &item.images)?;
+        }
+    }
     Ok(())
 }
 

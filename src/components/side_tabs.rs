@@ -123,7 +123,7 @@ impl SideTabs {
                 .h(px(40.))
                 .flex()
                 .when(active, |item| {
-                    item.bg(if dark {
+                    item.bg(if dark && self.theme != ThemePreset::DarkMidnight {
                         rgba(0x0a84ff14)
                     } else {
                         rgb(p.accent_tint)

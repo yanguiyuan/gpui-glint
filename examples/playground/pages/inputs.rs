@@ -221,6 +221,16 @@ impl InputsPage {
                     })
                     .detach();
                 }
+                ComposerEvent::SideQuestion(submission) => {
+                    this.toasts.update(cx, |host, cx| {
+                        host.push(
+                            Toast::new("旁路提问")
+                                .kind(ToastKind::Info)
+                                .description(submission.text.to_string()),
+                            cx,
+                        );
+                    });
+                }
                 ComposerEvent::Queued(submission) => {
                     this.toasts.update(cx, |host, cx| {
                         host.push(
@@ -277,6 +287,8 @@ impl InputsPage {
                 | ComposerEvent::ContextQueryChanged(_)
                 | ComposerEvent::QueueSteerRequested { .. }
                 | ComposerEvent::QueueAdded { .. }
+                | ComposerEvent::QueueEdited { .. }
+                | ComposerEvent::QueueMoved { .. }
                 | ComposerEvent::QueueSubmitted { .. }
                 | ComposerEvent::QueueRemoved(_)
                 | ComposerEvent::ReferenceHovered(_) => {}
