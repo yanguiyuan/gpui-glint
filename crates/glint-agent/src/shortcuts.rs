@@ -72,6 +72,14 @@ pub fn default_diff_shortcut() -> String {
     .into()
 }
 
+pub fn default_back_shortcut() -> String {
+    "ctrl-alt-left".into()
+}
+
+pub fn default_forward_shortcut() -> String {
+    "ctrl-alt-right".into()
+}
+
 pub fn default_preview_shortcut() -> String {
     if cfg!(target_os = "macos") {
         "cmd-shift-e"
@@ -86,15 +94,25 @@ pub enum ProjectAction {
     Terminal,
     Diff,
     Preview,
+    Back,
+    Forward,
 }
 
 impl ProjectAction {
-    pub const ALL: [Self; 3] = [Self::Terminal, Self::Diff, Self::Preview];
+    pub const ALL: [Self; 5] = [
+        Self::Terminal,
+        Self::Diff,
+        Self::Preview,
+        Self::Back,
+        Self::Forward,
+    ];
     pub fn id(self) -> &'static str {
         match self {
             Self::Terminal => "terminal",
             Self::Diff => "diff",
             Self::Preview => "preview",
+            Self::Back => "back",
+            Self::Forward => "forward",
         }
     }
     pub fn title(self) -> &'static str {
@@ -102,6 +120,8 @@ impl ProjectAction {
             Self::Terminal => "打开项目终端",
             Self::Diff => "打开 Diff 面板",
             Self::Preview => "打开项目预览面板",
+            Self::Back => "跳转到上一处",
+            Self::Forward => "跳转到下一处",
         }
     }
     pub fn description(self) -> &'static str {
@@ -109,6 +129,8 @@ impl ProjectAction {
             Self::Terminal => "在当前项目目录打开并聚焦终端",
             Self::Diff => "查看当前项目的 Git 工作区变更",
             Self::Preview => "浏览当前项目的目录和文件内容",
+            Self::Back => "返回项目编辑器中上一个浏览位置",
+            Self::Forward => "回到后退前的浏览位置",
         }
     }
     pub fn default_binding(self) -> String {
@@ -116,6 +138,8 @@ impl ProjectAction {
             Self::Terminal => default_terminal_shortcut(),
             Self::Diff => default_diff_shortcut(),
             Self::Preview => default_preview_shortcut(),
+            Self::Back => default_back_shortcut(),
+            Self::Forward => default_forward_shortcut(),
         }
     }
     fn stored(self, history: &History) -> &str {
@@ -123,6 +147,8 @@ impl ProjectAction {
             Self::Terminal => &history.terminal_shortcut,
             Self::Diff => &history.diff_shortcut,
             Self::Preview => &history.preview_shortcut,
+            Self::Back => &history.back_shortcut,
+            Self::Forward => &history.forward_shortcut,
         }
     }
     fn binding(self, history: &History) -> gpui::Keystroke {
@@ -136,6 +162,8 @@ impl ProjectAction {
             Self::Terminal => history.terminal_shortcut = value,
             Self::Diff => history.diff_shortcut = value,
             Self::Preview => history.preview_shortcut = value,
+            Self::Back => history.back_shortcut = value,
+            Self::Forward => history.forward_shortcut = value,
         }
     }
     pub fn label(self, history: &History) -> String {
@@ -154,13 +182,19 @@ pub(super) fn repair_project_shortcut_conflicts(history: &mut History) {
             ProjectAction::Terminal => "t",
             ProjectAction::Diff => "d",
             ProjectAction::Preview => "e",
+            ProjectAction::Back => "left",
+            ProjectAction::Forward => "right",
         };
         let fallback = [
             action.default_binding(),
             format!("ctrl-alt-shift-{letter}"),
             format!("alt-shift-{letter}"),
+            format!("ctrl-shift-{letter}"),
+            format!("ctrl-alt-{letter}"),
+            format!("alt-{letter}"),
         ]
         .into_iter()
+        .map(|candidate| gpui::Keystroke::parse(&candidate).unwrap().unparse())
         .find(|candidate| !used.contains(candidate))
         .unwrap();
         used.insert(fallback.clone());
@@ -204,7 +238,11 @@ fn keystroke_label(key: &gpui::Keystroke) -> String {
     if key.modifiers.function {
         parts.push("Fn".to_owned());
     }
-    parts.push(key.key.to_uppercase());
+    parts.push(match key.key.as_str() {
+        "left" => "←".into(),
+        "right" => "→".into(),
+        other => other.to_uppercase(),
+    });
     parts.join(" + ")
 }
 
@@ -307,6 +345,11 @@ impl AgentWorkspace {
         }) else {
             return;
         };
+        if matches!(action, ProjectAction::Back | ProjectAction::Forward)
+            && (self.page != crate::Page::Projects || self.browser_project.is_none())
+        {
+            return;
+        }
         window.prevent_default();
         cx.stop_propagation();
         self.commands
@@ -316,6 +359,11 @@ impl AgentWorkspace {
             ProjectAction::Terminal => self.open_project_terminal(window, cx),
             ProjectAction::Diff => self.open_workspace_diff(cx),
             ProjectAction::Preview => self.open_project_directory(cx),
+            ProjectAction::Back | ProjectAction::Forward => {
+                self.project_files.update(cx, |files, cx| {
+                    files.navigate_history(action == ProjectAction::Forward, cx);
+                });
+            }
         }
     }
 }
@@ -330,11 +378,15 @@ mod tests {
         value.as_object_mut().unwrap().remove("terminal_shortcut");
         value.as_object_mut().unwrap().remove("diff_shortcut");
         value.as_object_mut().unwrap().remove("preview_shortcut");
+        value.as_object_mut().unwrap().remove("back_shortcut");
+        value.as_object_mut().unwrap().remove("forward_shortcut");
         value.as_object_mut().unwrap().remove("definition_modifier");
         let history: model::History = serde_json::from_value(value).unwrap();
         assert_eq!(history.terminal_shortcut, default_terminal_shortcut());
         assert_eq!(history.diff_shortcut, default_diff_shortcut());
         assert_eq!(history.preview_shortcut, default_preview_shortcut());
+        assert_eq!(ProjectAction::Back.label(&history), "Ctrl + Alt + ←");
+        assert_eq!(ProjectAction::Forward.label(&history), "Ctrl + Alt + →");
         assert_eq!(history.definition_modifier, DefinitionModifier::default());
         let mut conflicting = history.clone();
         conflicting.terminal_shortcut = default_diff_shortcut();

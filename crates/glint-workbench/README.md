@@ -72,6 +72,35 @@ Agent 页面自动注册 Glint API 已有的全部 `glint_*` MCP 工具，可直
 
 “请求批准”模式下，写操作、发送请求及显式读取敏感信息需要批准；普通只读操作直接执行。自动批准和完全访问权限模式沿用原有行为。调用会显示在 Agent 工具记录中，API 的 MCP 调用历史中来源标记为 `Glint Workbench Agent`。取消会话后，尚未开始的排队调用不会继续修改工作区；已经启动的 HTTP / WebSocket 任务使用原有 API 工具查询或取消。30 秒超时覆盖排队及返回结果：排队超时明确表示未执行；开始执行后等待超时表示结果未确认，提示查询状态／调用历史，避免盲目重试写操作。
 
+## 项目编辑器导航
+
+使用 `Ctrl + Alt + ←` 返回上一处，`Ctrl + Alt + →` 前进到下一处。macOS 的 Alt 对应 Option。可在 **Agent 设置 → 键盘快捷键** 中修改。
+
+历史记录包括跳转定义、打开搜索结果和切换文件。后退后跳转到新位置会清空前进记录；切换项目时重置历史。
+
+在本地项目文件中右键点击标识符，选择「转到定义」或「查看引用」。引用结果按文件和行分组显示在搜索侧栏，点击即可定位。语言服务不可用时会标注为全词搜索，此时可能包含声明、注释或同名符号。查询使用已保存的文件内容。
+
+## 语言服务与格式化
+
+在 **Agent 设置 → 语言服务与格式化** 中编辑 JSON，点击「保存并应用」。配置保存在 Agent 数据目录的 `language-tools.json`，对已打开和新打开的本地项目文件生效，不从项目目录读取启动命令，不作用于 SSH 项目。示例：
+
+```json
+{
+  "js": {
+    "languageId": "javascript",
+    "server": ["typescript-language-server", "--stdio"],
+    "formatter": ["prettier", "--stdin-filepath", "{file}"]
+  },
+  "py": { "languageId": "python", "server": ["pyright-langserver", "--stdio"], "formatter": ["black", "-"] },
+  "rs": { "formatter": [] }
+}
+```
+
+- 键为不带点的小写扩展名。省略字段沿用默认值：Go 使用 `gopls serve` 和 `gofmt`，Rust 使用 `rust-analyzer` 和 `rustfmt`，JSON 使用内置格式化。`[]` 单独关闭对应工具，如上例仅关闭 Rust 格式化。
+- 先自行安装可信工具。数组第一项是 PATH 中的程序名或绝对路径，后续每项是一个参数，不经过 shell。工作目录为项目根目录。
+- 打开文件时启动 stdio LSP，用于跳转定义；`languageId` 默认取扩展名（`rs` 默认 `rust`）。可从后台任务查看启动状态。
+- 在编辑器右键选择「格式化」。工具从 stdin 读取当前文本，向 stdout 输出完整 UTF-8 文本；参数中的 `{file}` 替换为文件路径。不要配置原地写入参数。成功后只更新编辑器，需手动保存。超时（15 秒）、失败或编辑期间内容变化时不应用结果。
+
 ## 数据与兼容性
 
 沿用独立应用的数据目录和凭据存储，无需迁移；`GLINT_API_DB_PATH`、`GLINT_AGENT_DATA_DIR`、`GLINT_VAULT_DATA_DIR` 仍有效。密码箱由宿主创建单个 `VaultPage` 并注入两个模块；切换 API 工作区也复用此实例，保留解锁状态。独立运行的应用仍自行创建密码箱。

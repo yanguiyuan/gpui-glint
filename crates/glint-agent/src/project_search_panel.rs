@@ -29,10 +29,17 @@ pub(super) enum SearchRow {
     Hit {
         rel_path: SharedString,
         line: usize,
+        reference_column: Option<usize>,
         prefix: SharedString,
         matched: SharedString,
         suffix: SharedString,
     },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReferenceMode {
+    Semantic,
+    Text,
 }
 
 pub(super) struct SearchPanelState {
@@ -56,6 +63,7 @@ pub(super) struct SearchPanelState {
     pub debounce: Option<Task<()>>,
     pub job: Option<Job>,
     pub generation: u64,
+    references: Option<ReferenceMode>,
 }
 
 impl SearchPanelState {
@@ -95,10 +103,12 @@ impl SearchPanelState {
             debounce: None,
             job: None,
             generation: 0,
+            references: None,
         }
     }
 
     pub fn clear_for_root(&mut self, _cx: &mut Context<ProjectFiles>) {
+        self.references = None;
         self.debounce = None;
         self.job = None;
         self.generation += 1;
@@ -166,6 +176,8 @@ impl SearchPanelState {
                 rows.push(SearchRow::Hit {
                     rel_path: rel_shared.clone(),
                     line: hit.line,
+                    reference_column: (self.references == Some(ReferenceMode::Semantic))
+                        .then(|| hit.match_range.as_ref().map_or(0, |range| range.start)),
                     prefix: prefix.into(),
                     matched: matched.into(),
                     suffix: suffix.into(),
@@ -238,6 +250,7 @@ impl ProjectFiles {
         }
         if !self.search.last_input_value.trim().is_empty()
             && self.search.matches.is_empty()
+            && self.search.references.is_none()
             && !self.search.loading
         {
             self.run_sidebar_search(self.search.last_input_value.clone(), cx);
@@ -253,6 +266,7 @@ impl ProjectFiles {
         focus_mode: bool,
         cx: &mut Context<Self>,
     ) {
+        self.search.references = None;
         if focus_mode {
             self.explorer_visible = true;
             self.mode = ExplorerMode::Search;
@@ -294,6 +308,7 @@ impl ProjectFiles {
     }
 
     pub(super) fn schedule_sidebar_search(&mut self, query: String, cx: &mut Context<Self>) {
+        self.search.references = None;
         self.search.debounce = None;
         self.search.job = None;
         self.search.error = None;
@@ -324,6 +339,74 @@ impl ProjectFiles {
     }
 
     pub(super) fn run_sidebar_search(&mut self, query: String, cx: &mut Context<Self>) {
+        self.search.references = None;
+        self.search_text_with_options(query, self.search.options, cx);
+    }
+
+    pub(super) fn show_references(
+        &mut self,
+        query: String,
+        job: Option<provider::Job<project_search::TextSearchOutput>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.search.clear_for_root(cx);
+        self.explorer_visible = true;
+        self.mode = ExplorerMode::Search;
+        self.search.query = query.clone();
+        self.search.last_input_value = query.clone();
+        self.search
+            .input
+            .update(cx, |input, cx| input.set_value(&query, cx));
+        let Some(job) = job else {
+            self.reference_fallback(query, cx);
+            return;
+        };
+        self.search.loading = true;
+        self.search.references = Some(ReferenceMode::Semantic);
+        let generation = self.search.generation;
+        self.search.debounce = Some(cx.spawn(async move |weak, cx| {
+            let result = job.result().await;
+            let _ = weak.update(cx, |this, cx| {
+                if generation != this.search.generation {
+                    return;
+                }
+                if let Some(task) = this.search.debounce.take() {
+                    task.detach();
+                }
+                match result {
+                    Ok(output) => {
+                        this.search.matches = output.matches;
+                        this.search.truncated = output.truncated;
+                        this.search.loading = false;
+                        this.search.rebuild_rows();
+                        cx.notify();
+                    }
+                    Err(_) => this.reference_fallback(query, cx),
+                }
+            });
+        }));
+        cx.notify();
+    }
+
+    fn reference_fallback(&mut self, query: String, cx: &mut Context<Self>) {
+        self.search.references = Some(ReferenceMode::Text);
+        self.search_text_with_options(
+            query,
+            SearchOptions {
+                case_sensitive: true,
+                whole_word: true,
+                regex: false,
+            },
+            cx,
+        );
+    }
+
+    fn search_text_with_options(
+        &mut self,
+        query: String,
+        options: SearchOptions,
+        cx: &mut Context<Self>,
+    ) {
         let Some(root) = self.root.clone() else {
             return;
         };
@@ -348,7 +431,6 @@ impl ProjectFiles {
         self.search.query = query.clone();
         self.search.loading = true;
         self.search.error = None;
-        let options = self.search.options;
         let cancelled = Arc::new(AtomicBool::new(false));
         let cancel = cancelled.clone();
         let task = cx.spawn(async move |weak, cx| {
@@ -484,6 +566,7 @@ impl ProjectFiles {
             SearchRow::Hit {
                 rel_path,
                 line,
+                reference_column,
                 prefix,
                 matched,
                 suffix,
@@ -501,6 +584,7 @@ impl ProjectFiles {
                 let open_root = self.root.clone();
                 let open_rel = rel_path.clone();
                 let open_line = *line;
+                let column = *reference_column;
                 let query_for_open = self.search.query.clone();
 
                 let mut excerpt_row = div()
@@ -560,12 +644,16 @@ impl ProjectFiles {
                             } else {
                                 root.join(open_rel.as_ref()).to_string_lossy().into_owned()
                             };
-                            this.open_search_result(
-                                abs_path,
-                                Some(open_line),
-                                query_for_open.clone(),
-                                cx,
-                            );
+                            if let Some(column) = column {
+                                this.open_reference(abs_path, open_line, column, cx);
+                            } else {
+                                this.open_search_result(
+                                    abs_path,
+                                    Some(open_line),
+                                    query_for_open.clone(),
+                                    cx,
+                                );
+                            }
                         }
                         cx.notify();
                     }))
@@ -754,6 +842,11 @@ impl ProjectFiles {
             format!("{file_count} 个文件中有 {hit_count} 个结果")
         };
 
+        let summary_text = match self.search.references {
+            Some(ReferenceMode::Semantic) => format!("项目引用 · {summary_text}"),
+            Some(ReferenceMode::Text) => format!("全词搜索（非语义引用） · {summary_text}"),
+            None => summary_text,
+        };
         let toolbar = div()
             .px_3()
             .pb_1p5()

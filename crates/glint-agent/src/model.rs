@@ -360,6 +360,10 @@ pub struct History {
     pub diff_shortcut: String,
     #[serde(default = "crate::shortcuts::default_preview_shortcut")]
     pub preview_shortcut: String,
+    #[serde(default = "crate::shortcuts::default_back_shortcut")]
+    pub back_shortcut: String,
+    #[serde(default = "crate::shortcuts::default_forward_shortcut")]
+    pub forward_shortcut: String,
     #[serde(default)]
     pub definition_modifier: crate::shortcuts::DefinitionModifier,
     #[serde(default)]
@@ -405,6 +409,8 @@ impl Default for History {
             terminal_shortcut: crate::shortcuts::default_terminal_shortcut(),
             diff_shortcut: crate::shortcuts::default_diff_shortcut(),
             preview_shortcut: crate::shortcuts::default_preview_shortcut(),
+            back_shortcut: crate::shortcuts::default_back_shortcut(),
+            forward_shortcut: crate::shortcuts::default_forward_shortcut(),
             definition_modifier: Default::default(),
             terminal_default_position: Default::default(),
             workspace_display: Default::default(),

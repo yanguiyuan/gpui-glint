@@ -279,6 +279,10 @@ pub struct FilePreviewEntry {
 }
 #[derive(Clone, Debug)]
 pub enum FilePreviewEvent {
+    FormatRequested {
+        path: String,
+        editor: Entity<CodeCard>,
+    },
     OpenRequested(String),
     DirectoryRequested {
         path: String,
@@ -348,6 +352,8 @@ pub struct FilePreview {
     standalone: bool,
     content_only: bool,
     editable: bool,
+    external_formatter: Option<bool>,
+    symbol_handler: Option<super::code_card::SymbolHandler>,
     history_action: bool,
     reveal_in_project_action: bool,
     saved_content: String,
@@ -380,6 +386,7 @@ pub struct FilePreview {
     search_open: bool,
     pending_search: Option<(String, Option<usize>)>,
     pending_line: Option<(usize, usize)>,
+    pending_column: Option<usize>,
     _search_subscription: gpui::Subscription,
     subscriptions: Vec<gpui::Subscription>,
 }
@@ -414,6 +421,8 @@ impl FilePreview {
             standalone: false,
             content_only: false,
             editable: false,
+            external_formatter: None,
+            symbol_handler: None,
             history_action: false,
             reveal_in_project_action: false,
             saved_content: String::new(),
@@ -446,6 +455,7 @@ impl FilePreview {
             search_open: false,
             pending_search: None,
             pending_line: None,
+            pending_column: None,
             _search_subscription: search_subscription,
             subscriptions: Vec::new(),
         }
@@ -457,9 +467,27 @@ impl FilePreview {
         self
     }
 
+    pub fn on_symbol(
+        mut self,
+        handler: impl Fn(super::SymbolAction, SharedString, usize, &mut gpui::App) + 'static,
+    ) -> Self {
+        self.symbol_handler = Some(std::rc::Rc::new(handler));
+        self
+    }
+
     pub fn editable(mut self, editable: bool) -> Self {
         self.editable = editable;
         self
+    }
+
+    pub fn set_external_formatter(&mut self, enabled: Option<bool>, cx: &mut Context<Self>) {
+        self.external_formatter = enabled;
+        if let Page::File(Some(editor)) = &self.page {
+            editor.update(cx, |editor, cx| {
+                editor.external_formatter = enabled;
+                cx.notify();
+            });
+        }
     }
 
     /// Offer a "查看文件改动历史" action in file content and tree context menus.
@@ -626,6 +654,7 @@ impl FilePreview {
     /// Keep the current body visible while a replacement begins loading.
     pub fn begin_loading(&mut self, path: String, cx: &mut Context<Self>) -> bool {
         self.pending_line = None;
+        self.pending_column = None;
         self.open_breadcrumb = None;
         self.tree_menu = None;
         if self
@@ -910,7 +939,11 @@ impl FilePreview {
             cx,
         );
         if let Some((start, end)) = self.pending_line.take() {
-            self.reveal_line_range(start, end, cx);
+            if let Some(column) = self.pending_column.take() {
+                self.restore_position(start, column, cx);
+            } else {
+                self.reveal_line_range(start, end, cx);
+            }
         }
         if let Some((query, line)) = self.pending_search.take() {
             self.set_document_search(query, line, cx);
@@ -927,7 +960,7 @@ impl FilePreview {
         let history_action = self.history_action;
         let reveal_in_project_action = self.reveal_in_project_action;
         let editor = cx.new(|cx| {
-            let editor = CodeCard::new(cx, language, text)
+            let mut editor = CodeCard::new(cx, language, text)
                 .read_only(!editable)
                 .quote_context(true)
                 .track_selected_line(true)
@@ -937,31 +970,39 @@ impl FilePreview {
                 .show_header(false)
                 .viewport()
                 .theme(self.theme);
+            editor.external_formatter = self.external_formatter;
+            editor.symbol_handler = self.symbol_handler.clone();
             match &self.quote_label {
                 Some(label) => editor.quote_label(label.clone()),
                 None => editor,
             }
         });
-        self.subscriptions
-            .push(
-                cx.subscribe(&editor, |this, _, event: &CodeCardEvent, cx| match event {
-                    CodeCardEvent::QuoteRequested => this.quote(cx),
-                    CodeCardEvent::HistoryRequested if !this.path.is_empty() => {
-                        if this.history_action {
-                            cx.emit(FilePreviewEvent::HistoryRequested {
-                                path: this.path.clone(),
-                            });
-                        }
-                        if this.reveal_in_project_action {
-                            cx.emit(FilePreviewEvent::RevealInProject {
-                                path: this.path.clone(),
-                            });
-                        }
+        self.subscriptions.push(cx.subscribe(
+            &editor,
+            |this, editor, event: &CodeCardEvent, cx| match event {
+                CodeCardEvent::FormatRequested if this.editable => {
+                    cx.emit(FilePreviewEvent::FormatRequested {
+                        path: this.path.clone(),
+                        editor,
+                    })
+                }
+                CodeCardEvent::QuoteRequested => this.quote(cx),
+                CodeCardEvent::HistoryRequested if !this.path.is_empty() => {
+                    if this.history_action {
+                        cx.emit(FilePreviewEvent::HistoryRequested {
+                            path: this.path.clone(),
+                        });
                     }
-                    CodeCardEvent::Changed(_) if this.editable => cx.notify(),
-                    _ => {}
-                }),
-            );
+                    if this.reveal_in_project_action {
+                        cx.emit(FilePreviewEvent::RevealInProject {
+                            path: this.path.clone(),
+                        });
+                    }
+                }
+                CodeCardEvent::Changed(_) if this.editable => cx.notify(),
+                _ => {}
+            },
+        ));
         self.page = Page::File(Some(editor));
     }
     fn step_search(&mut self, previous: bool, cx: &mut Context<Self>) {
@@ -1160,6 +1201,28 @@ impl FilePreview {
         }
         cx.notify();
     }
+    pub fn navigation_position(&self, cx: &gpui::App) -> (usize, usize) {
+        if let Some((line, _)) = self.pending_line {
+            return (line, self.pending_column.unwrap_or(0));
+        }
+        match &self.page {
+            Page::File(Some(editor)) => editor.read(cx).navigation_position(),
+            _ => (1, 0),
+        }
+    }
+
+    pub fn restore_position(&mut self, line: usize, column: usize, cx: &mut Context<Self>) {
+        if self.loading_path.is_some() || matches!(self.page, Page::Loading) {
+            self.pending_line = Some((line, line));
+            self.pending_column = Some(column);
+        } else if matches!(self.page, Page::File(_)) {
+            self.set_rendered_preview(false, cx);
+            if let Page::File(Some(editor)) = &self.page {
+                editor.update(cx, |editor, cx| editor.restore_position(line, column, cx));
+            }
+        }
+    }
+
     pub fn reveal_line(&mut self, line: usize, cx: &mut Context<Self>) {
         self.reveal_line_range(line, line, cx);
     }
@@ -1170,6 +1233,7 @@ impl FilePreview {
         end_line: usize,
         cx: &mut Context<Self>,
     ) {
+        self.pending_column = None;
         let range = if start_line <= end_line {
             (start_line, end_line)
         } else {

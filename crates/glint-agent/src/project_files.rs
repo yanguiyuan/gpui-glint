@@ -34,6 +34,13 @@ pub(super) struct ProjectExcerpt {
     pub selection: CodeSelection,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+struct Location {
+    path: String,
+    line: usize,
+    column: usize,
+}
+
 struct Document {
     id: u64,
     path: String,
@@ -139,13 +146,16 @@ pub(super) struct ProjectFiles {
     details_task: Option<Task<()>>,
     /// The workspace that owns provider and prompt settings for the wand.
     owner: Option<gpui::WeakEntity<AgentWorkspace>>,
-    go_definitions: Option<GoDefinitions>,
-    rust_definitions: Option<GoDefinitions>,
+    servers: std::collections::BTreeMap<String, GoDefinitions>,
+    tools: language_tools::Tools,
+    format_task: Option<Task<()>>,
     definition_modifier: DefinitionModifier,
     definition_hover: Option<DefinitionHover>,
     definition_task: Option<Task<()>>,
     definition_error: Option<String>,
     documents: Vec<Document>,
+    back: Vec<Location>,
+    forward: Vec<Location>,
     active: Option<usize>,
     tab_menu: Option<DocumentTabMenu>,
     change_menu: Option<ChangeContextMenu>,
@@ -220,15 +230,42 @@ impl ProjectFiles {
         self.explorer_visible
     }
 
-    pub(super) fn rust_process(&self) -> Option<(&Path, ProcessState)> {
-        Some((
-            self.root()?,
-            self.rust_definitions.as_ref()?.process_state(),
-        ))
+    pub(super) fn language_processes(&self) -> impl Iterator<Item = (&Server, ProcessState)> {
+        self.servers
+            .values()
+            .map(|session| (&session.server, session.process_state()))
     }
 
-    pub(super) fn go_process(&self) -> Option<(&Path, ProcessState)> {
-        Some((self.root()?, self.go_definitions.as_ref()?.process_state()))
+    pub(super) fn set_language_tools(
+        &mut self,
+        tools: language_tools::Tools,
+        cx: &mut Context<Self>,
+    ) {
+        self.definition_task = None;
+        self.format_task = None;
+        self.definition_error = None;
+        self.clear_definition_hover(cx);
+        self.servers.retain(|extension, session| {
+            tools.server_for_extension(extension).as_ref() == Some(&session.server)
+        });
+        self.tools = tools;
+        for document in &self.documents {
+            if let DocumentView::File(view) = &document.view {
+                let enabled = self.external_formatter(&document.path);
+                view.update(cx, |view, cx| view.set_external_formatter(enabled, cx));
+            }
+        }
+        self.warm_definitions();
+        cx.notify();
+    }
+
+    fn external_formatter(&self, path: &str) -> Option<bool> {
+        if ssh_project::is_remote(self.root()?) {
+            return None;
+        }
+        self.tools
+            .formatter(Path::new(path))
+            .map(|command| !command.is_empty())
     }
 
     pub fn new(cx: &mut Context<Self>) -> Self {
@@ -270,13 +307,16 @@ impl ProjectFiles {
             _commit_subscriptions: Vec::new(),
             details_task: None,
             owner: None,
-            go_definitions: None,
-            rust_definitions: None,
+            servers: Default::default(),
+            tools: Default::default(),
+            format_task: None,
             definition_modifier: Default::default(),
             definition_hover: None,
             definition_task: None,
             definition_error: None,
             documents: vec![],
+            back: Vec::new(),
+            forward: Vec::new(),
             active: None,
             tab_menu: None,
             change_menu: None,
@@ -413,6 +453,7 @@ impl ProjectFiles {
             return;
         }
         self.root = Some(root.clone());
+        self.format_task = None;
         self.graph = None;
         self.changes = None;
         self.graph_task = None;
@@ -439,6 +480,8 @@ impl ProjectFiles {
             }
         }
         self.documents.clear();
+        self.back.clear();
+        self.forward.clear();
         self.active = None;
         self.tab_menu = None;
         self.change_menu = None;
@@ -1223,9 +1266,8 @@ impl ProjectFiles {
         self.definition_task = None;
         self.clear_definition_hover(cx);
         self.definition_error = None;
-        self.go_definitions = None;
-        self.rust_definitions = None;
-        self.warm_go_definitions();
+        self.servers.clear();
+        self.warm_definitions();
         self.directories.clear();
         let path = if ssh_project::is_remote(&root) {
             match ssh_project::Remote::from_path(&root) {
@@ -1304,63 +1346,104 @@ impl ProjectFiles {
         self.directories.insert(request, task);
     }
 
+    fn format_file(
+        &mut self,
+        path: &str,
+        editor: &Entity<gpui_glint::components::CodeCard>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self
+            .root
+            .clone()
+            .filter(|root| !ssh_project::is_remote(root))
+        else {
+            return;
+        };
+        let Some(command) = self.tools.formatter(Path::new(path)) else {
+            return;
+        };
+        let source = editor.read(cx).content().to_owned();
+        let editor = editor.downgrade();
+        let job = provider::Job::start(language_tools::format(
+            command.to_vec(),
+            root,
+            path.to_owned(),
+            source.clone(),
+        ));
+        self.definition_error = None;
+        self.format_task = Some(cx.spawn(async move |weak, cx| {
+            let result = match job {
+                Ok(job) => job.result().await,
+                Err(error) => Err(error),
+            };
+            let _ = weak.update(cx, |this, cx| {
+                if let Some(task) = this.format_task.take() {
+                    task.detach();
+                }
+                match result {
+                    Ok(text) => {
+                        let _ = editor.update(cx, |editor, cx| {
+                            if editor.content() == source {
+                                editor.apply_formatted(text, cx);
+                            } else {
+                                this.definition_error = Some("内容已修改，已忽略格式化结果".into());
+                            }
+                        });
+                    }
+                    Err(error) => this.definition_error = Some(format!("格式化失败：{error}")),
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
     fn open(&mut self, path: String, cx: &mut Context<Self>) {
         self.open_at(path, None, cx);
     }
 
-    fn go_definitions(&mut self, first_file: PathBuf) -> Result<&GoDefinitions, String> {
-        if self.go_definitions.is_none() {
-            let root = self.root.clone().ok_or("项目目录不可用")?;
-            self.go_definitions = Some(GoDefinitions::start(Server::Go, root, first_file)?);
-        }
-        Ok(self.go_definitions.as_ref().unwrap())
+    fn definitions(&mut self, server: Server, path: &Path) -> Result<&GoDefinitions, String> {
+        let root = self.root.clone().ok_or("项目目录不可用")?;
+        let session = match self.servers.entry(server.extension.clone()) {
+            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                entry.insert(GoDefinitions::start(server, root, path.to_owned())?)
+            }
+        };
+        Ok(session)
     }
 
-    fn rust_definitions(&mut self, first_file: PathBuf) -> Result<&GoDefinitions, String> {
-        if self.rust_definitions.is_none() {
-            let root = self.root.clone().ok_or("项目目录不可用")?;
-            self.rust_definitions = Some(GoDefinitions::start(Server::Rust, root, first_file)?);
-        }
-        Ok(self.rust_definitions.as_ref().unwrap())
-    }
-
-    fn warm_go_definitions(&mut self) {
+    fn warm_definitions(&mut self) {
         if self
-            .root
-            .as_deref()
+            .root()
             .is_some_and(|root| !ssh_project::is_remote(root))
             && let Some(index) = self.active
             && let document = &self.documents[index]
             && matches!(document.view, DocumentView::File(_))
-            && let Some(server) = Server::for_path(Path::new(&document.path))
+            && let Some(server) = self.tools.server(Path::new(&document.path))
         {
             let path = PathBuf::from(&document.path);
-            let _ = match server {
-                Server::Go => self.go_definitions(path).map(|_| ()),
-                Server::Rust => self.rust_definitions(path).map(|_| ()),
-            };
+            let _ = self.definitions(server, &path);
         }
     }
 
-    /// Go uses gopls; every other language falls back to declaration search.
     fn definition_lookup(
         &mut self,
         path: String,
         source: SharedString,
         range: Range<usize>,
     ) -> Result<provider::Job<(String, usize)>, String> {
-        if Path::new(&path).extension().is_some_and(|ext| ext == "go") {
-            return self
-                .go_definitions(PathBuf::from(&path))
-                .and_then(|session| session.lookup(path, source, range.start));
-        }
         let root = self.root.clone().ok_or("项目目录不可用")?;
         let ident = source[range.clone()].to_owned();
-        // rust-analyzer is authoritative; declaration search covers a missing server.
-        let language_server = if Path::new(&path).extension().is_some_and(|ext| ext == "rs") {
-            self.rust_definitions(PathBuf::from(&path))
-                .and_then(|session| session.lookup(path.clone(), source, range.start))
-                .ok()
+        let language_server = if let Some(server) = self.tools.server(Path::new(&path)) {
+            let go = server.extension == "go";
+            let job = self
+                .definitions(server, Path::new(&path))
+                .and_then(|session| session.lookup(path.clone(), source, range.start));
+            if go {
+                return job;
+            }
+            job.ok()
         } else {
             None
         };
@@ -1386,6 +1469,15 @@ impl ProjectFiles {
             return None;
         };
         let (path, source, offset) = view.read(cx).go_source_at(position, cx)?;
+        Some(Self::symbol(view.clone(), path, source, offset))
+    }
+
+    fn symbol(
+        view: Entity<FilePreview>,
+        path: String,
+        source: SharedString,
+        offset: usize,
+    ) -> GoSymbol {
         let identifier = |ch: char| ch == '_' || ch.is_alphanumeric();
         let start = source[..offset]
             .char_indices()
@@ -1397,12 +1489,12 @@ impl ProjectFiles {
             + source[offset..]
                 .find(|ch| !identifier(ch))
                 .unwrap_or(source.len() - offset);
-        Some(GoSymbol {
-            view: view.clone(),
+        GoSymbol {
+            view,
             path,
             source,
             range: start..end,
-        })
+        }
     }
 
     pub(super) fn set_definition_modifier(
@@ -1509,8 +1601,39 @@ impl ProjectFiles {
             return;
         };
         cx.stop_propagation();
+        self.jump_to_symbol(symbol, cx);
+    }
+
+    fn find_references(&mut self, symbol: GoSymbol, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        self.clear_definition_hover(cx);
         self.definition_task = None;
         self.definition_error = None;
+        let query = symbol.source[symbol.range.clone()].to_owned();
+        let path = Path::new(&symbol.path);
+        let job = self
+            .tools
+            .server(path)
+            .and_then(|server| self.definitions(server, path).ok())
+            .and_then(|session| {
+                session
+                    .references(symbol.path.clone(), symbol.source, symbol.range.start, root)
+                    .ok()
+            });
+        self.show_references(query, job, cx);
+    }
+
+    fn jump_to_symbol(&mut self, symbol: GoSymbol, cx: &mut Context<Self>) {
+        self.definition_task = None;
+        self.definition_error = None;
+        let prefix = &symbol.source[..symbol.range.start];
+        let origin = Location {
+            path: symbol.path.clone(),
+            line: 1 + prefix.bytes().filter(|byte| *byte == b'\n').count(),
+            column: prefix.rsplit('\n').next().unwrap_or_default().len(),
+        };
         let target = self
             .definition_hover
             .as_ref()
@@ -1518,7 +1641,7 @@ impl ProjectFiles {
             .and_then(|hover| hover.target.clone());
         self.clear_definition_hover(cx);
         if let Some((path, line)) = target {
-            self.open_at(path, Some(line), cx);
+            self.jump_from(Some(origin), path, Some(line), cx);
             return;
         }
         let GoSymbol {
@@ -1536,7 +1659,7 @@ impl ProjectFiles {
                             task.detach();
                         }
                         match result {
-                            Ok((path, line)) => this.open_at(path, Some(line), cx),
+                            Ok((path, line)) => this.jump_from(Some(origin), path, Some(line), cx),
                             Err(error) => this.definition_error = Some(error),
                         }
                         cx.notify();
@@ -1563,7 +1686,95 @@ impl ProjectFiles {
         }
     }
 
+    fn location(&self, cx: &App) -> Option<Location> {
+        let document = self.documents.get(self.active?)?;
+        let DocumentView::File(view) = &document.view else {
+            return None;
+        };
+        let (line, column) = view.read(cx).navigation_position(cx);
+        Some(Location {
+            path: document.path.clone(),
+            line,
+            column,
+        })
+    }
+
+    pub(super) fn navigate_history(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let Some(current) = self.location(cx) else {
+            return;
+        };
+        let (from, to) = if forward {
+            (&mut self.forward, &mut self.back)
+        } else {
+            (&mut self.back, &mut self.forward)
+        };
+        while let Some(target) = from.pop() {
+            if target == current {
+                continue;
+            }
+            to.push(current);
+            self.restore_location(target, cx);
+            break;
+        }
+    }
+
+    fn restore_location(&mut self, target: Location, cx: &mut Context<Self>) {
+        self.show_file(target.path, None, cx);
+        if let Some(index) = self.active
+            && let DocumentView::File(view) = &self.documents[index].view
+        {
+            view.update(cx, |view, cx| {
+                view.restore_position(target.line, target.column, cx)
+            });
+        }
+    }
+
+    pub(super) fn open_reference(
+        &mut self,
+        path: String,
+        line: usize,
+        column: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let target = Location { path, line, column };
+        if let Some(origin) = self.location(cx)
+            && origin != target
+        {
+            self.record_origin(origin);
+        }
+        self.restore_location(target, cx);
+    }
+
     pub(super) fn open_at(&mut self, path: String, line: Option<usize>, cx: &mut Context<Self>) {
+        self.jump_from(self.location(cx), path, line, cx);
+    }
+
+    fn jump_from(
+        &mut self,
+        origin: Option<Location>,
+        path: String,
+        line: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(origin) = origin
+            && (origin.path != path || line.is_some_and(|line| line != origin.line))
+        {
+            self.record_origin(origin);
+        }
+        self.show_file(path, line, cx);
+    }
+
+    fn record_origin(&mut self, origin: Location) {
+        self.forward.clear();
+        if self.back.last() != Some(&origin) {
+            self.back.push(origin);
+            if self.back.len() > 200 {
+                self.back.remove(0);
+            }
+        }
+    }
+
+    fn show_file(&mut self, path: String, line: Option<usize>, cx: &mut Context<Self>) {
         if let Some(index) = self.documents.iter().position(|document| {
             document.path == path && matches!(document.view, DocumentView::File(_))
         }) {
@@ -1575,11 +1786,44 @@ impl ProjectFiles {
             }
             return;
         }
+        let owner = cx.weak_entity();
+        let local = self
+            .root()
+            .is_some_and(|root| !ssh_project::is_remote(root));
         let view = cx.new(|cx| {
-            FilePreview::new(cx)
+            let preview = FilePreview::new(cx)
                 .editable(true)
                 .history_action(true)
-                .quote_label("交给 Agent")
+                .quote_label("交给 Agent");
+            if !local {
+                return preview;
+            }
+            let preview_id = cx.entity_id();
+            preview.on_symbol(move |action, source, offset, cx| {
+                let owner = owner.clone();
+                cx.defer(move |cx| {
+                    let _ = owner.update(cx, |files, cx| {
+                        let Some(index) = files.active else { return };
+                        let document = &files.documents[index];
+                        let DocumentView::File(view) = &document.view else {
+                            return;
+                        };
+                        if view.entity_id() != preview_id {
+                            return;
+                        }
+                        let symbol =
+                            Self::symbol(view.clone(), document.path.clone(), source, offset);
+                        match action {
+                            gpui_glint::components::SymbolAction::Definition => {
+                                files.jump_to_symbol(symbol, cx)
+                            }
+                            gpui_glint::components::SymbolAction::References => {
+                                files.find_references(symbol, cx)
+                            }
+                        }
+                    });
+                });
+            })
         });
         cx.observe(&view, |_, _, cx| cx.notify()).detach();
         cx.subscribe(&view, |this, preview, event: &FilePreviewEvent, cx| {
@@ -1598,6 +1842,9 @@ impl ProjectFiles {
                 }
                 FilePreviewEvent::HistoryRequested { path } => {
                     this.show_file_history(path.clone(), cx);
+                }
+                FilePreviewEvent::FormatRequested { path, editor } => {
+                    this.format_file(path, editor, cx);
                 }
                 FilePreviewEvent::SaveRequested { path, content } => {
                     let save_path = std::path::PathBuf::from(path);
@@ -1620,6 +1867,7 @@ impl ProjectFiles {
         })
         .detach();
         view.update(cx, |view, cx| {
+            view.set_external_formatter(self.external_formatter(&path), cx);
             view.set_theme(self.theme, cx);
             view.set_loading(path.clone(), cx);
             view.set_standalone(true, cx);
@@ -1706,7 +1954,8 @@ impl ProjectFiles {
         self.definition_task = None;
         self.definition_error = None;
         self.active = Some(index);
-        self.warm_go_definitions();
+        self.format_task = None;
+        self.warm_definitions();
         if matches!(self.documents[index].view, DocumentView::File(_)) {
             self.tree.update(cx, |view, cx| {
                 view.set_selected_path(self.documents[index].path.clone(), cx)
@@ -2152,7 +2401,11 @@ impl Render for ProjectFiles {
                     if let Some(index) =
                         this.documents.iter().position(|document| document.id == id)
                     {
-                        this.activate(index, cx);
+                        if matches!(this.documents[index].view, DocumentView::File(_)) {
+                            this.open(this.documents[index].path.clone(), cx);
+                        } else {
+                            this.activate(index, cx);
+                        }
                     }
                 });
             })
@@ -2193,6 +2446,7 @@ impl Render for ProjectFiles {
                     let status = self
                         .definition_error
                         .as_deref()
+                        .or(self.format_task.as_ref().map(|_| "正在格式化…"))
                         .or(self.definition_task.as_ref().map(|_| "正在查找定义…"));
                     tabs.trailing(
                         div()
@@ -2788,6 +3042,135 @@ impl ProjectFiles {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn project_symbol_menu_finds_references_and_definition(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let path = root.join("sample.py").to_string_lossy().into_owned();
+        std::fs::write(&path, "hello()\notherhello()\ndef hello(): pass\n").unwrap();
+        let (files, window) = cx.add_window_view(|_, cx| ProjectFiles::new(cx));
+        window.simulate_resize(size(px(1200.), px(800.)));
+        files.update(window, |files, cx| {
+            files.set_root(root, cx);
+            files.open(path, cx);
+        });
+        for selector in ["code-card-references", "code-card-definition"] {
+            window.run_until_parked();
+            let bounds = window.debug_bounds("project-file-preview").unwrap();
+            let point = files.read_with(window, |files, cx| {
+                for vertical in (1..80).step_by(3) {
+                    for horizontal in (20..220).step_by(3) {
+                        let point = gpui::point(
+                            bounds.left() + px(horizontal as f32),
+                            bounds.top() + px(vertical as f32),
+                        );
+                        if files
+                            .go_symbol_at(point, cx)
+                            .is_some_and(|symbol| symbol.range == (0..5))
+                        {
+                            return point;
+                        }
+                    }
+                }
+                panic!("missing symbol");
+            });
+            window.simulate_mouse_down(point, gpui::MouseButton::Right, Default::default());
+            window.run_until_parked();
+            let button = window.debug_bounds(selector).unwrap();
+            window.simulate_click(button.center(), Default::default());
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                window.run_until_parked();
+                if files.read_with(window, |files, _| {
+                    files.definition_task.is_none() && !files.search.loading
+                }) {
+                    break;
+                }
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            files.read_with(window, |files, cx| {
+                assert!(files.is_search_mode());
+                assert_eq!(files.search.hit_count, 2);
+                if selector == "code-card-definition" {
+                    assert_eq!(files.location(cx).unwrap().line, 3);
+                    assert_eq!(files.back.last().unwrap().line, 1);
+                }
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn project_navigation_shortcuts_restore_locations_and_branch(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        cx.update(crate::initialize);
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let first = root.join("one.txt").to_string_lossy().into_owned();
+        let second = root.join("two.txt").to_string_lossy().into_owned();
+        for path in [&first, &second] {
+            std::fs::write(path, "a\n中文 hello\nc\nd\n").unwrap();
+        }
+        std::fs::write(
+            root.join("providers.json"),
+            r#"{"providers":[],"active":null,"active_model":""}"#,
+        )
+        .unwrap();
+        let (host, window) =
+            cx.add_window_view(|_, cx| AgentWorkspace::with_path(root.join("sessions.json"), cx));
+        window.simulate_resize(size(px(1400.), px(1000.)));
+        let files = host.read_with(window, |host, _| host.project_files.clone());
+        host.update_in(window, |host, window, cx| {
+            host.navigate(crate::Page::Projects, window, cx);
+            host.choose_project(root.clone(), cx);
+            files.update(cx, |files, cx| files.open_at(first.clone(), Some(2), cx));
+        });
+        window.run_until_parked();
+        files.update(window, |files, cx| {
+            let origin = Location {
+                path: first.clone(),
+                line: 2,
+                column: 7,
+            };
+            files.jump_from(Some(origin), first.clone(), Some(4), cx);
+            files.open_at(second.clone(), Some(3), cx);
+        });
+        window.run_until_parked();
+        let check = |window: &mut gpui::VisualTestContext, key, path: &str, line, column| {
+            window.simulate_keystrokes(key);
+            window.run_until_parked();
+            files.read_with(window, |files, cx| {
+                assert_eq!(
+                    files.location(cx).unwrap(),
+                    Location {
+                        path: path.into(),
+                        line,
+                        column
+                    }
+                );
+            });
+        };
+        check(window, "ctrl-alt-left", &first, 4, 0);
+        check(window, "ctrl-alt-left", &first, 2, 7);
+        check(window, "ctrl-alt-right", &first, 4, 0);
+        check(window, "ctrl-alt-right", &second, 3, 0);
+        check(window, "ctrl-alt-left", &first, 4, 0);
+        files.update(window, |files, cx| {
+            files.open_at(first.clone(), Some(1), cx)
+        });
+        check(window, "ctrl-alt-right", &first, 1, 0);
+        files.update(window, |files, cx| {
+            files.open_reference(first.clone(), 2, 7, cx);
+        });
+        check(window, "ctrl-alt-left", &first, 1, 0);
+        check(window, "ctrl-alt-right", &first, 2, 7);
+        files.update(window, |files, cx| {
+            files.set_root(root.join("other"), cx);
+            assert!(files.back.is_empty() && files.forward.is_empty());
+        });
+    }
 
     #[gpui::test]
     fn project_changes_checkboxes_update_before_git_and_cancel_a_queued_click(

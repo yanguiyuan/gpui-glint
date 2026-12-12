@@ -107,7 +107,9 @@ pub use tree_list::{TreeList, TreeListNode, TreeListRow};
 pub use tree_list_item::{TreeDrop, TreeDropPlacement, TreeListItem};
 pub use wallpaper::wallpaper;
 
-pub use code_card::{CodeCard, CodeCardEvent, CodeColors, CodeSelection, bind_code_card_keys};
+pub use code_card::{
+    CodeCard, CodeCardEvent, CodeColors, CodeSelection, SymbolAction, bind_code_card_keys,
+};
 
 mod table;
 pub use table::{DataTable, TableAction, TableCell, TableColumn, TableEvent, TableRow};

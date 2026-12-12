@@ -103,6 +103,14 @@ pub struct CodeSelection {
     pub end_line: usize,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SymbolAction {
+    Definition,
+    References,
+}
+
+pub(super) type SymbolHandler = Rc<dyn Fn(SymbolAction, SharedString, usize, &mut gpui::App)>;
+
 /// Notifications for integrating source edits into the owning document.
 #[derive(Clone, Debug)]
 pub enum CodeCardEvent {
@@ -118,6 +126,7 @@ pub enum CodeCardEvent {
         extend: bool,
     },
     FormatApplied,
+    FormatRequested,
     ContinueAfter,
     Split {
         before: String,
@@ -229,6 +238,8 @@ struct WindowLayout {
 /// Unknown fence languages render as plain text. Create with `cx.new(...)` and
 /// subscribe to [`CodeCardEvent`] to integrate with a document.
 pub struct CodeCard {
+    pub(super) symbol_handler: Option<SymbolHandler>,
+    menu_symbol: Option<usize>,
     scrollbar_drag: Rc<std::cell::Cell<Option<Pixels>>>,
     vertical_scrollbar_drag: Rc<std::cell::Cell<Option<Pixels>>>,
     active_window: Option<gpui::WindowId>,
@@ -247,12 +258,14 @@ pub struct CodeCard {
     pending_reveal: Option<Range<usize>>,
     selected_lines: Option<(usize, usize)>,
     track_selected_line: bool,
+    navigation_anchor: Option<usize>,
     focus_handle: FocusHandle,
     content: SharedString,
     language: SharedString,
     language_menu_open: bool,
     read_only: bool,
     format_action: bool,
+    pub(super) external_formatter: Option<bool>,
     history_action: bool,
     line_annotations: Option<(SharedString, Rc<Vec<SharedString>>)>,
     selection_history: Vec<Range<usize>>,
@@ -631,6 +644,7 @@ impl CodeCard {
             self.selected_lines = Some((line, line));
         }
         self.active_search_match = Some(range.clone());
+        self.navigation_anchor = Some(range.start);
         self.pending_reveal = Some(range);
         cx.notify();
         true
@@ -644,6 +658,8 @@ impl CodeCard {
         let content = value.into();
         let end = content.len();
         Self {
+            symbol_handler: None,
+            menu_symbol: None,
             active_window: None,
             window_layouts: HashMap::new(),
             viewport: false,
@@ -662,12 +678,14 @@ impl CodeCard {
             pending_reveal: None,
             selected_lines: None,
             track_selected_line: false,
+            navigation_anchor: Some(0),
             focus_handle: cx.focus_handle(),
             content,
             language: language.into(),
             language_menu_open: false,
             read_only: false,
             format_action: false,
+            external_formatter: None,
             history_action: false,
             line_annotations: None,
             selection_history: Vec::new(),
@@ -912,6 +930,11 @@ impl CodeCard {
             return;
         }
         self.activate_window(window, cx);
+        self.menu_symbol = self
+            .symbol_handler
+            .as_ref()
+            .and_then(|_| self.identifier_source_at(event.position))
+            .map(|(_, offset)| offset);
         let offset = self.index_for_mouse_position(event.position);
         if !self.selected_range.contains(&offset) {
             self.move_to(offset, cx);
@@ -950,6 +973,26 @@ impl CodeCard {
                 .enabled(selected)
                 .into(),
             );
+        }
+        if let (Some(handler), Some(offset)) = (&self.symbol_handler, self.menu_symbol) {
+            items.push(PopupMenuEntry::Separator);
+            for (id, label, action) in [
+                ("code-card-definition", "转到定义", SymbolAction::Definition),
+                ("code-card-references", "查看引用", SymbolAction::References),
+            ] {
+                let handler = handler.clone();
+                let source = self.content.clone();
+                items.push(
+                    PopupMenuAction::in_context(id, label, cx, move |this, _, cx| {
+                        this.context_menu = None;
+                        if this.content == source && source.is_char_boundary(offset) {
+                            handler(action, source.clone(), offset, cx);
+                        }
+                        cx.notify();
+                    })
+                    .into(),
+                );
+            }
         }
         if self.can_format() {
             items.push(
@@ -1107,6 +1150,25 @@ impl CodeCard {
         )
     }
 
+    pub(super) fn navigation_position(&self) -> (usize, usize) {
+        let offset = self
+            .navigation_anchor
+            .unwrap_or_else(|| self.cursor_offset())
+            .min(self.content.len());
+        let line = self.source_line_at_offset(offset);
+        (line, offset.saturating_sub(self.source_line_start(line)))
+    }
+
+    pub(super) fn restore_position(&mut self, line: usize, column: usize, cx: &mut Context<Self>) {
+        self.reveal_line(line, cx);
+        let start = self.source_line_start(line);
+        let rest = &self.content[start..];
+        let end = rest.find('\n').unwrap_or(rest.len());
+        let offset = start + rest.floor_char_boundary(column.min(end));
+        self.move_to(offset, cx);
+        self.pending_reveal = Some(offset..offset);
+    }
+
     fn source_line_start(&self, line: usize) -> usize {
         let index = line.saturating_sub(1);
         self.source_ranges().map_or_else(
@@ -1143,6 +1205,7 @@ impl CodeCard {
             (end_line, start_line)
         };
         let offset = self.source_line_start(start_line);
+        self.navigation_anchor = Some(offset);
         if self.track_selected_line {
             let resolved_start = self.source_line_at_offset(offset);
             let total = self.source_line_count();
@@ -1221,22 +1284,38 @@ impl CodeCard {
     }
 
     fn can_format(&self) -> bool {
-        self.format_action && !self.read_only && super::code_format::supported(&self.language)
+        self.format_action
+            && !self.read_only
+            && self
+                .external_formatter
+                .unwrap_or_else(|| super::code_format::supported(&self.language))
     }
 
     fn format_document(&mut self, cx: &mut Context<Self>) {
         self.context_menu = None;
-        let cursor = self.selected_range.end;
-        if let Some(formatted) = super::code_format::format(&self.language, &self.content) {
-            self.set_content(formatted, cx);
-            let cursor = cursor.min(self.content.len());
-            let cursor = (0..=cursor)
-                .rev()
-                .find(|i| self.content.is_char_boundary(*i))
-                .unwrap_or(0);
-            self.selected_range = cursor..cursor;
-            cx.emit(CodeCardEvent::FormatApplied);
+        if self.external_formatter == Some(true) {
+            cx.emit(CodeCardEvent::FormatRequested);
+        } else if self.can_format()
+            && let Some(formatted) = super::code_format::format(&self.language, &self.content)
+        {
+            self.apply_formatted(formatted, cx);
         }
+        cx.notify();
+    }
+
+    pub fn apply_formatted(&mut self, formatted: String, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
+        let cursor = self.selected_range.end;
+        self.set_content(formatted, cx);
+        let cursor = cursor.min(self.content.len());
+        let cursor = (0..=cursor)
+            .rev()
+            .find(|i| self.content.is_char_boundary(*i))
+            .unwrap_or(0);
+        self.selected_range = cursor..cursor;
+        cx.emit(CodeCardEvent::FormatApplied);
         cx.notify();
     }
 
@@ -1479,6 +1558,7 @@ impl CodeCard {
     }
 
     fn changed(&mut self, cx: &mut Context<Self>) {
+        self.navigation_anchor = None;
         self.active_search_match = None;
         self.pending_reveal = None;
         self.selected_lines = None;
@@ -1706,6 +1786,7 @@ impl CodeCard {
     }
 
     fn move_to(&mut self, offset: usize, cx: &mut Context<Self>) {
+        self.navigation_anchor = None;
         self.selected_range = offset..offset;
         self.selection_reversed = false;
         self.reveal_cursor = true;
@@ -1713,6 +1794,7 @@ impl CodeCard {
     }
 
     fn select_to(&mut self, offset: usize, cx: &mut Context<Self>) {
+        self.navigation_anchor = None;
         if self.selection_reversed {
             self.selected_range.start = offset;
         } else {
@@ -1920,6 +2002,7 @@ impl CodeCard {
         self.is_selecting = true;
         window.focus(&self.focus_handle, cx);
         let offset = self.index_for_mouse_position(event.position);
+        self.navigation_anchor = None;
         if self.track_selected_line
             && (!self.viewport
                 || !self.read_only

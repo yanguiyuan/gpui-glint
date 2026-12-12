@@ -120,6 +120,7 @@ pub enum Section {
     #[default]
     General,
     Appearance,
+    LanguageTools,
     Layout,
     Storage,
     Shortcuts,
@@ -136,6 +137,7 @@ impl Section {
         match self {
             Self::General => "常规",
             Self::Appearance => "外观",
+            Self::LanguageTools => "语言服务与格式化",
             Self::Layout => "布局",
             Self::Storage => "存储",
             Self::Shortcuts => "键盘快捷键",
@@ -2001,6 +2003,7 @@ impl AgentWorkspace {
         for (section, icon) in [
             (Section::General, Icon::Settings),
             (Section::Appearance, Icon::HalfCircle),
+            (Section::LanguageTools, Icon::Code),
             (Section::Layout, Icon::Sidebar),
             (Section::Storage, Icon::Folder),
             (Section::Memory, Icon::Database),
@@ -2010,7 +2013,11 @@ impl AgentWorkspace {
             (Section::Tools, Icon::Puzzle),
             (Section::Shortcuts, Icon::Code),
         ] {
-            if !query.is_empty() && !section.title().to_lowercase().contains(&query) {
+            if !query.is_empty()
+                && !section.title().to_lowercase().contains(&query)
+                && !(section == Section::LanguageTools
+                    && "lsp formatter rustfmt gofmt prettier".contains(&query))
+            {
                 continue;
             }
             navigation = navigation.child(
@@ -2454,6 +2461,7 @@ impl AgentWorkspace {
                     )
                     .child(self.commit_prompt_settings(cx));
             }
+            Section::LanguageTools => page = page.child(self.language_tool_settings(cx)),
             Section::Appearance => {
                 page = page.child(div().mt_4().font_weight(FontWeight::SEMIBOLD).child("主题"));
                 card = card.child(

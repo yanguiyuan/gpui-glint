@@ -15,6 +15,7 @@ mod chatgpt;
 mod child_process;
 mod code_fonts;
 mod code_fonts_ui;
+mod language_tools;
 mod code_mode;
 mod command_output;
 mod command_runner;
@@ -224,6 +225,7 @@ pub struct AgentWorkspace {
     host_shell: Option<gpui_glint::components::ShellRenderer>,
     edits_ui: edits_ui::State,
     code_fonts: code_fonts_ui::State,
+    language_tools: language_tools::State,
     queued_requests: std::collections::HashMap<u64, (Uuid, provider::Config)>,
     group_list: Entity<GroupList>,
     session_context_menu: Option<project_ui::SessionContextMenu>,
@@ -820,6 +822,7 @@ impl AgentWorkspace {
         // The session restored on launch opens at its newest message too.
         let opened_session = history.active;
         let git_commit = cx.new(|_| git_changes_ui::GitCommitState::default());
+        let (language_tools, tools) = language_tools::State::load(&path, cx);
         let mut workspace = Self {
             trajectory: Default::default(),
             commands: commands::State::new(cx),
@@ -844,6 +847,7 @@ impl AgentWorkspace {
                 let commit_state = git_commit.clone();
                 cx.new(|cx| {
                     let mut files = project_files::ProjectFiles::new(cx);
+                    files.set_language_tools(tools, cx);
                     files.set_owner(owner, cx);
                     files.set_commit_state(commit_state, cx);
                     files.set_diff_style(diff_style, cx);
@@ -878,6 +882,7 @@ impl AgentWorkspace {
             queued_requests: Default::default(),
             edits_ui: Default::default(),
             code_fonts: code_fonts_ui::State::new(&path, cx),
+            language_tools,
             message_edit: None,
             subagent_ui: Default::default(),
             markdown_views: std::cell::RefCell::new(std::collections::HashMap::new()),

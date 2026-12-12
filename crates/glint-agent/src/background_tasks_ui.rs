@@ -10,8 +10,7 @@ pub struct State {
     pub refresh: Option<Task<()>>,
 }
 
-const GO_TASK_PREFIX: &str = "language-server:go:";
-const RUST_TASK_PREFIX: &str = "language-server:rust:";
+const SERVER_PREFIX: &str = "language-server:";
 
 #[cfg(test)]
 mod tests {
@@ -35,7 +34,7 @@ mod tests {
         let (agent, window) = cx.add_window_view(|_, cx| {
             AgentWorkspace::with_path(dir.path().join("sessions.json"), cx)
         });
-        let id = format!("{GO_TASK_PREFIX}{}", root.to_string_lossy());
+        let id = format!("{SERVER_PREFIX}go:{}", root.to_string_lossy());
         agent.update_in(window, |agent, window, cx| {
             agent.navigate(crate::Page::Projects, window, cx);
             agent.choose_project(root.clone(), cx);
@@ -320,17 +319,8 @@ impl AgentWorkspace {
                 }),
         );
         let files = self.project_files.read(cx);
-        for (prefix, label, process) in [
-            (GO_TASK_PREFIX, "Go 语言服务器 (gopls)", files.go_process()),
-            (
-                RUST_TASK_PREFIX,
-                "Rust 语言服务器 (rust-analyzer)",
-                files.rust_process(),
-            ),
-        ] {
-            let Some((root, process)) = process else {
-                continue;
-            };
+        for (server, process) in files.language_processes() {
+            let Some(root) = files.root() else { continue };
             let (state, status) = match process {
                 ProcessState::Starting => (BackgroundTaskState::Running, "启动中".into()),
                 ProcessState::Running(pid) => (BackgroundTaskState::Running, format!("PID {pid}")),
@@ -338,8 +328,12 @@ impl AgentWorkspace {
                 ProcessState::Finished => (BackgroundTaskState::Finished, "进程已退出".into()),
             };
             tasks.push(BackgroundTask {
-                id: format!("{prefix}{}", root.to_string_lossy()),
-                label: label.into(),
+                id: format!(
+                    "{SERVER_PREFIX}{}:{}",
+                    server.extension,
+                    root.to_string_lossy()
+                ),
+                label: format!("{} 语言服务器 ({})", server.label(), server.binary()).into(),
                 detail: format!("{status} · {}", gpui_glint::paths::display_path(root)),
                 group: "语言服务器".into(),
                 icon: Icon::Code,
@@ -453,8 +447,8 @@ impl AgentWorkspace {
     ) -> bool {
         self.background_tasks(cx);
         let go_root = id
-            .strip_prefix(GO_TASK_PREFIX)
-            .or_else(|| id.strip_prefix(RUST_TASK_PREFIX));
+            .strip_prefix(SERVER_PREFIX)
+            .and_then(|rest| rest.split_once(':').map(|(_, root)| root));
         if self.background_tasks.host && go_root.is_none() {
             self.navigate(crate::Page::Chat, window, cx);
         }

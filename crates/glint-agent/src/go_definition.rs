@@ -1,5 +1,6 @@
 //! Project-scoped language-server sessions (gopls, rust-analyzer) for the file preview.
 use gpui::SharedString;
+use gpui_glint::components::SymbolAction;
 use notify::{EventKind, RecursiveMode, Watcher};
 use reqwest::Url;
 use serde_json::{Value, json};
@@ -21,59 +22,41 @@ use tokio::{
 const TIMEOUT: Duration = Duration::from_secs(60);
 type Definition = Result<(String, usize), String>;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Server {
-    Go,
-    Rust,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Server {
+    pub extension: String,
+    pub language: String,
+    pub command: Vec<String>,
 }
 
 impl Server {
-    pub fn for_path(path: &Path) -> Option<Self> {
-        match path.extension()?.to_str()? {
-            "go" => Some(Self::Go),
-            "rs" => Some(Self::Rust),
-            _ => None,
+    pub fn binary(&self) -> &str {
+        &self.command[0]
+    }
+
+    pub fn label(&self) -> &str {
+        match self.language.as_str() {
+            "go" => "Go",
+            "rust" => "Rust",
+            other => other,
         }
     }
 
-    pub fn binary(self) -> &'static str {
-        match self {
-            Self::Go => "gopls",
-            Self::Rust => "rust-analyzer",
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Go => "Go",
-            Self::Rust => "Rust",
-        }
-    }
-
-    fn language_id(self) -> &'static str {
-        match self {
-            Self::Go => "go",
-            Self::Rust => "rust",
-        }
-    }
-
-    fn is_source(self, name: &str) -> bool {
-        match self {
-            Self::Go => {
-                name.ends_with(".go")
-                    || matches!(
-                        name,
-                        "go.mod" | "go.sum" | "go.work" | "go.work.sum" | "modules.txt"
-                    )
+    fn is_source(&self, name: &str) -> bool {
+        Path::new(name)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case(std::ffi::OsStr::new(&self.extension)))
+            || match self.language.as_str() {
+                "go" => matches!(
+                    name,
+                    "go.mod" | "go.sum" | "go.work" | "go.work.sum" | "modules.txt"
+                ),
+                "rust" => matches!(
+                    name,
+                    "Cargo.toml" | "Cargo.lock" | "rust-toolchain" | "rust-toolchain.toml"
+                ),
+                _ => false,
             }
-            Self::Rust => {
-                name.ends_with(".rs")
-                    || matches!(
-                        name,
-                        "Cargo.toml" | "Cargo.lock" | "rust-toolchain" | "rust-toolchain.toml"
-                    )
-            }
-        }
     }
 }
 
@@ -82,11 +65,12 @@ struct Lookup {
     source: SharedString,
     line: usize,
     character: usize,
-    reply: oneshot::Sender<Definition>,
+    action: SymbolAction,
+    reply: oneshot::Sender<Result<Value, String>>,
 }
 
 pub(super) struct GoDefinitions {
-    server: Server,
+    pub server: Server,
     lookups: mpsc::Sender<Lookup>,
     worker: JoinHandle<()>,
     status: watch::Receiver<ProcessState>,
@@ -105,7 +89,7 @@ impl GoDefinitions {
         let (lookups, receiver) = mpsc::channel(4);
         let (status_sender, status) = watch::channel(ProcessState::Starting);
         let worker = crate::provider::runtime()?.spawn(run(
-            server,
+            server.clone(),
             root,
             first_file,
             receiver,
@@ -129,8 +113,48 @@ impl GoDefinitions {
         source: SharedString,
         offset: usize,
     ) -> Result<crate::provider::Job<(String, usize)>, String> {
+        self.query(
+            path,
+            source,
+            offset,
+            SymbolAction::Definition,
+            parse_definition,
+        )
+    }
+
+    pub fn references(
+        &self,
+        path: String,
+        source: SharedString,
+        offset: usize,
+        root: PathBuf,
+    ) -> Result<crate::provider::Job<crate::project_search::TextSearchOutput>, String> {
+        self.query(
+            path,
+            source,
+            offset,
+            SymbolAction::References,
+            move |message| async move {
+                tokio::task::spawn_blocking(move || parse_references(message, &root))
+                    .await
+                    .map_err(|_| "读取引用已中断".to_owned())?
+            },
+        )
+    }
+
+    fn query<
+        Output: Send + 'static,
+        Response: std::future::Future<Output = Result<Output, String>> + Send + 'static,
+    >(
+        &self,
+        path: String,
+        source: SharedString,
+        offset: usize,
+        action: SymbolAction,
+        parse: impl FnOnce(Value) -> Response + Send + 'static,
+    ) -> Result<crate::provider::Job<Output>, String> {
         let lookups = self.lookups.clone();
-        let label = self.server.label();
+        let label = self.server.label().to_owned();
         crate::provider::Job::start(async move {
             let path = Path::new(&path);
             if tokio::fs::read(path).await.as_deref().ok() != Some(source.as_bytes()) {
@@ -146,13 +170,14 @@ impl GoDefinitions {
                 .encode_utf16()
                 .count();
             let (reply, result) = oneshot::channel();
-            tokio::time::timeout(TIMEOUT, async {
+            let message = tokio::time::timeout(TIMEOUT, async {
                 lookups
                     .send(Lookup {
                         uri,
                         source,
                         line,
                         character,
+                        action,
                         reply,
                     })
                     .await
@@ -160,7 +185,8 @@ impl GoDefinitions {
                 result.await.map_err(|_| "定义查询已中断")?
             })
             .await
-            .map_err(|_| format!("查找 {label} 定义超时"))?
+            .map_err(|_| format!("查询 {label} 符号超时"))??;
+            parse(message).await
         })
     }
 }
@@ -179,7 +205,7 @@ async fn run(
     status: watch::Sender<ProcessState>,
 ) {
     let initial = async {
-        let mut server = Session::start(&root, server_kind).await?;
+        let mut server = Session::start(&root, &server_kind).await?;
         let file = root.join(first_file);
         if tokio::fs::metadata(&file)
             .await
@@ -223,7 +249,7 @@ async fn run(
             Some(Err(error)) => Err(error),
             _ => {
                 status.send_replace(ProcessState::Starting);
-                let result = Session::start(&root, server_kind).await;
+                let result = Session::start(&root, &server_kind).await;
                 report_start(&result, &status);
                 result
             }
@@ -237,7 +263,7 @@ async fn run(
                         } else {
                             status.send_replace(ProcessState::Finished);
                         }
-                        parse_definition(response).await
+                        Ok(response)
                     }
                     Ok(Err(error)) => {
                         let error = format!("{} 连接中断：{error}", server_kind.binary());
@@ -289,19 +315,17 @@ impl Drop for Session {
 }
 
 impl Session {
-    async fn start(root: &Path, kind: Server) -> Result<Self, String> {
+    async fn start(root: &Path, kind: &Server) -> Result<Self, String> {
         let root = tokio::fs::canonicalize(root)
             .await
             .map_err(|_| "无法打开项目目录")?;
         let root_uri = file_uri(&root).ok_or("无法读取项目路径")?;
-        let binary = match kind {
-            Server::Go => kind.binary().into(),
-            Server::Rust => resolve_rust_analyzer().await?,
+        let binary = match kind.binary() {
+            "rust-analyzer" => resolve_rust_analyzer().await?,
+            other => other.into(),
         };
         let mut command = crate::child_process::async_command(binary);
-        if kind == Server::Go {
-            command.arg("serve");
-        }
+        command.args(&kind.command[1..]);
         let mut child = command
             .current_dir(&root)
             .stdin(Stdio::piped())
@@ -322,9 +346,9 @@ impl Session {
         let reader = tokio::spawn(read_messages(output, sender));
         let changes = Changes::default();
         *changes.lock().unwrap() = Some(HashMap::new());
-        let watcher = watch(&root, changes.clone(), kind).ok();
+        let watcher = watch(&root, changes.clone(), kind.clone()).ok();
         let mut session = Self {
-            kind,
+            kind: kind.clone(),
             child,
             reader,
             input,
@@ -342,7 +366,7 @@ impl Session {
                     "processId": std::process::id(),
                 "rootUri": root_uri.as_str(),
                     "capabilities": {},
-                    "initializationOptions": if kind == Server::Go { json!({ "diagnosticsTrigger": "Save" }) } else { json!({}) },
+                    "initializationOptions": if kind.binary() == "gopls" { json!({ "diagnosticsTrigger": "Save" }) } else { json!({}) },
                 }),
             ),
         )
@@ -369,7 +393,8 @@ impl Session {
         let mut attempts = 0;
         loop {
             let response = self.definition(lookup).await?;
-            let loading = self.kind == Server::Rust
+            let loading = lookup.action == SymbolAction::Definition
+                && self.kind.language == "rust"
                 && (response["result"].is_null()
                     || response["result"].as_array().is_some_and(Vec::is_empty)
                     || response.pointer("/error/code").and_then(Value::as_i64) == Some(-32801));
@@ -406,14 +431,18 @@ impl Session {
             .await?;
         }
         self.open_document(&lookup.uri, &lookup.source).await?;
-        self.request(
-            "textDocument/definition",
-            json!({
-                "textDocument": { "uri": lookup.uri.as_str() },
-                "position": { "line": lookup.line, "character": lookup.character }
-            }),
-        )
-        .await
+        let mut params = json!({
+            "textDocument": { "uri": lookup.uri.as_str() },
+            "position": { "line": lookup.line, "character": lookup.character }
+        });
+        let method = match lookup.action {
+            SymbolAction::Definition => "textDocument/definition",
+            SymbolAction::References => {
+                params["context"] = json!({"includeDeclaration": false});
+                "textDocument/references"
+            }
+        };
+        self.request(method, params).await
     }
 
     async fn open_document(&mut self, uri: &Url, source: &SharedString) -> io::Result<()> {
@@ -430,7 +459,7 @@ impl Session {
                 .await?;
             }
             self.notify("textDocument/didOpen", json!({
-                "textDocument": { "uri": uri.as_str(), "languageId": self.kind.language_id(), "version": 1, "text": source.as_ref() }
+                "textDocument": { "uri": uri.as_str(), "languageId": self.kind.language, "version": 1, "text": source.as_ref() }
             })).await?;
             self.document = Some((uri.clone(), source.clone()));
         }
@@ -553,7 +582,7 @@ fn watch(
                 .components()
                 .any(|part| {
                     part.as_os_str() == ".git"
-                        || (server == Server::Rust && part.as_os_str() == "target")
+                        || (server.language == "rust" && part.as_os_str() == "target")
                 })
             {
                 continue;
@@ -625,6 +654,87 @@ fn file_uri(path: &Path) -> Option<Url> {
     Url::from_file_path(path).ok()
 }
 
+fn parse_references(
+    message: Value,
+    root: &Path,
+) -> Result<crate::project_search::TextSearchOutput, String> {
+    use crate::project_search::{TextMatch, TextSearchOutput};
+    let mut output = TextSearchOutput::default();
+    if message.get("result") == Some(&Value::Null) {
+        return Ok(output);
+    }
+    let locations = message["result"]
+        .as_array()
+        .ok_or("语言服务未返回引用列表")?;
+    let root = root.canonicalize().map_err(|error| error.to_string())?;
+    let mut files = std::collections::BTreeMap::<
+        PathBuf,
+        std::collections::BTreeMap<usize, (usize, usize)>,
+    >::new();
+    let mut count = 0;
+    for location in locations {
+        let Some(path) = location["uri"]
+            .as_str()
+            .and_then(|uri| Url::parse(uri).ok())
+            .and_then(|uri| uri.to_file_path().ok())
+        else {
+            continue;
+        };
+        let range = &location["range"];
+        let Some(line) = range["start"]["line"].as_u64() else {
+            continue;
+        };
+        let start = range["start"]["character"].as_u64().unwrap_or(0) as usize;
+        let end = range["end"]["character"].as_u64().unwrap_or(0) as usize;
+        if count >= 500 {
+            output.truncated = true;
+            break;
+        }
+        if files
+            .entry(path)
+            .or_default()
+            .insert(line as usize, (start, end))
+            .is_none()
+        {
+            count += 1;
+        }
+    }
+    for (path, lines) in files {
+        let Ok(path) = path.canonicalize() else {
+            continue;
+        };
+        let Ok(relative) = path.strip_prefix(&root) else {
+            continue;
+        };
+        let Ok(Some(text)) = crate::atomic_file::current(&path) else {
+            continue;
+        };
+        for (index, line) in text.lines().enumerate() {
+            let Some(&(start, end)) = lines.get(&index) else {
+                continue;
+            };
+            let byte_offset = |units: usize| {
+                let mut consumed = 0;
+                for (offset, ch) in line.char_indices() {
+                    if consumed >= units {
+                        return offset;
+                    }
+                    consumed += ch.len_utf16();
+                }
+                line.len()
+            };
+            let range = byte_offset(start)..byte_offset(end);
+            output.matches.push(TextMatch {
+                path: relative.to_string_lossy().into_owned(),
+                line: index + 1,
+                excerpt: line.to_owned(),
+                match_range: (!range.is_empty()).then_some(range),
+            });
+        }
+    }
+    Ok(output)
+}
+
 async fn parse_definition(message: Value) -> Definition {
     let error = message.pointer("/error/message").and_then(Value::as_str);
     if let Some(error) = error {
@@ -661,6 +771,31 @@ async fn parse_definition(message: Value) -> Definition {
 mod tests {
     use super::*;
 
+    #[test]
+    fn reference_columns_use_utf16_and_results_stay_in_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("src");
+        std::fs::create_dir(&root).unwrap();
+        let file = root.join("sample.ts");
+        let outside = dir.path().join("ignored.ts");
+        for path in [&file, &outside] {
+            std::fs::write(path, "hello🙂hello").unwrap();
+        }
+        let location = |path: &Path| {
+            json!({
+                "uri": file_uri(path).unwrap().as_str(),
+                "range": {"start":{"line":0,"character":7},"end":{"line":0,"character":12}}
+            })
+        };
+        let result = parse_references(
+            json!({"result":[location(&file),location(&outside)]}),
+            &root,
+        )
+        .unwrap();
+        assert_eq!(result.matches.len(), 1);
+        assert_eq!(result.matches[0].match_range, Some(9..14));
+    }
+
     #[tokio::test]
     #[ignore = "requires Go and gopls on PATH"]
     async fn go_definitions_reuses_the_session_and_observes_file_edits() {
@@ -674,7 +809,10 @@ mod tests {
         std::fs::write(&router, call).unwrap();
         std::fs::write(&handler, declaration).unwrap();
 
-        let client = GoDefinitions::start(Server::Go, root, router.clone()).unwrap();
+        let server = crate::language_tools::Tools::default()
+            .server(&router)
+            .unwrap();
+        let client = GoDefinitions::start(server, root, router.clone()).unwrap();
         let lookup = || {
             client
                 .lookup(

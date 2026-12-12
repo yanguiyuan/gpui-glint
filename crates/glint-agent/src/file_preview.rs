@@ -522,6 +522,7 @@ impl State {
     pub fn new(cx: &mut Context<AgentWorkspace>) -> Self {
         let view = cx.new(FilePreview::new);
         cx.subscribe(&view, |this, _, event: &FilePreviewEvent, cx| match event {
+            FilePreviewEvent::FormatRequested { .. } => {}
             FilePreviewEvent::ExpandedChanged(expanded) => {
                 this.file_preview.expanded = *expanded;
                 this.layout.right_sidebar_resize = None;
