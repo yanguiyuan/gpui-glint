@@ -305,18 +305,32 @@ impl StreamCompletion {
     }
 
     pub fn push(&mut self, bytes: &[u8], elapsed_ms: u64) -> Result<(), String> {
-        self.pending.extend_from_slice(bytes);
-        while let Some(index) = self.pending.iter().position(|byte| *byte == b'\n') {
-            let bytes: Vec<_> = self.pending.drain(..=index).collect();
-            let line = std::str::from_utf8(&bytes)
+        // Scan each chunk once. Only an incomplete line crosses chunk boundaries.
+        for part in bytes.split_inclusive(|byte| *byte == b'\n') {
+            if !part.ends_with(b"\n") {
+                self.pending.extend_from_slice(part);
+                break;
+            }
+            let bytes = if self.pending.is_empty() {
+                part
+            } else {
+                self.pending.extend_from_slice(part);
+                &self.pending[..]
+            };
+            let line = std::str::from_utf8(bytes)
                 .map_err(|_| "Provider 返回了无效 UTF-8 流")?
                 .trim_end_matches(['\r', '\n']);
             if line.is_empty() {
                 self.flush(elapsed_ms)?;
+                if self.ended {
+                    self.pending.clear();
+                    break;
+                }
             } else if let Some(data) = line.strip_prefix("data:") {
                 self.data
                     .push(data.strip_prefix(' ').unwrap_or(data).to_owned());
             }
+            self.pending.clear();
         }
         Ok(())
     }
@@ -886,6 +900,20 @@ mod tests {
         assert_eq!(completion.stats.first_token_ms, Some(100));
         assert_eq!(completion.stats.generation_ms, Some(500));
         assert_eq!(completion.stats.output_tps(), Some(40.));
+    }
+
+    #[test]
+    fn sse_frames_are_independent_of_chunk_boundaries() {
+        let event = "data: {\"choices\":[{\"delta\":{\"content\":\"你好\"}}]}\r\n\r\n";
+        let input = format!(": heartbeat\n\n{}data: [DONE]\r\n\r\n", event.repeat(256));
+        for size in [1, 2, 7, 64, input.len()] {
+            let mut stream = StreamCompletion::default();
+            for chunk in input.as_bytes().chunks(size) {
+                stream.push(chunk, 10).unwrap();
+            }
+            assert!(stream.ended);
+            assert_eq!(stream.finish(20).unwrap().text, "你好".repeat(256));
+        }
     }
 
     #[test]

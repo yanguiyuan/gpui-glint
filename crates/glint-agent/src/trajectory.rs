@@ -17,6 +17,8 @@ enum Detail {
 #[derive(Default)]
 pub struct State {
     pub open: bool,
+    review: Option<(Uuid, usize)>,
+    issues_only: bool,
     detail_open: bool,
     selected: Option<(Uuid, String)>,
     detail: Detail,
@@ -33,6 +35,16 @@ struct RawEditor {
 }
 
 impl State {
+    pub(super) fn reset_review(&mut self) {
+        self.review = None;
+        self.issues_only = false;
+        self.selected = None;
+        self.detail_open = false;
+        self.detail = Detail::Arguments;
+        self.scroll = Default::default();
+        self.editor.get_mut().take();
+    }
+
     pub(super) fn close_detail(&mut self) {
         self.detail_open = false;
     }
@@ -54,7 +66,7 @@ fn result_preview(record: &tools::ToolRecord) -> String {
     let text = record.live_output.as_deref().unwrap_or(&record.result);
     if text.len() <= 65536 {
         if let Ok(value) = serde_json::from_str::<Value>(text) {
-            for key in if record.success {
+            for key in if app_tools_ui::tool_succeeded(record) {
                 ["stdout", "content", "message", "error", "stderr"]
             } else {
                 ["error", "stderr", "message", "stdout", "content"]
@@ -187,7 +199,7 @@ fn add_tool<'a>(
     let call = record.map(|r| &r.call).unwrap_or(call);
     let status = match record {
         Some(r) if r.result == "执行中…" => "执行中",
-        Some(r) if r.success => "成功",
+        Some(r) if app_tools_ui::tool_succeeded(r) => "成功",
         Some(r) if r.result.starts_with("未执行：") => "未执行",
         Some(_) => "失败",
         None if live => "待执行",
@@ -392,7 +404,142 @@ struct Row {
     icon: Icon,
 }
 
+/// Use the same traversal for the footer and drill-down, including nested
+/// tools, subagents and legacy records with only result blocks.
+fn turn_tools(message: &model::Message, index: usize) -> Vec<Entry<'_>> {
+    let mut rows = Vec::new();
+    add_blocks(
+        &mut rows,
+        &format!("message:{index}"),
+        &message.blocks,
+        &message.tools,
+        &[],
+        0,
+        false,
+    );
+    rows.retain(|entry| matches!(entry.payload, Payload::Tool { .. }));
+    rows
+}
+
+fn issue(entry: &Entry<'_>) -> bool {
+    matches!(entry.status, "失败" | "未执行" | "未完成")
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct ReviewCounts {
+    total: usize,
+    issues: usize,
+}
+
 impl AgentWorkspace {
+    pub(super) fn turn_usage(
+        &self,
+        index: usize,
+        stats: &generation::GenerationStats,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let elapsed = stats.elapsed_ms as f64 / 1000.;
+        let label = if let Some(tokens) = stats.output_tokens {
+            format!("{elapsed:.1}s · {tokens} tokens")
+        } else {
+            format!("{elapsed:.1}s")
+        };
+        gpui_glint::components::Tooltip::new(
+            div().id(("turn-usage", index)).child(label),
+            stats.caption(),
+        )
+        .theme(self.theme)
+        .render(cx)
+    }
+
+    pub(super) fn turn_review_action(
+        &self,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Div> {
+        let session = self.history.active();
+        let message = session.messages.get(index)?;
+        if message.tools.is_empty()
+            && !message.blocks.iter().any(|block| {
+                matches!(block, ContentBlock::ToolCall(_) | ContentBlock::ToolResult(_))
+            })
+        {
+            return None;
+        }
+        let id = session.id;
+        let count = || {
+            let rows = turn_tools(message, index);
+            ReviewCounts {
+                total: rows.len(),
+                issues: rows.iter().filter(|r| issue(r)).count(),
+            }
+        };
+        let counts = self
+            .process_panels
+            .borrow()
+            .get(&format!("{id}:{index}"))
+            .map(|panel| *panel.review.get_or_init(count))
+            .unwrap_or_else(count);
+        if counts.total == 0 {
+            return None;
+        }
+        let p = self.theme.palette();
+        let button = |issues_only: bool, label: String| {
+            let key = if issues_only {
+                "review-issues"
+            } else {
+                "review-tools"
+            };
+            div()
+                .id((key, index))
+                .debug_selector(move || format!("{key}-{index}"))
+                .cursor_pointer()
+                .whitespace_nowrap()
+                .text_color(rgb(if issues_only {
+                    status_tone("未执行").color(self.theme)
+                } else {
+                    p.text_muted
+                }))
+                .hover(move |s| s.text_color(rgb(p.accent)).underline())
+                .child(label)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if this.history.active != id {
+                        return;
+                    }
+                    this.open_turn_review(index, issues_only, cx);
+                }))
+        };
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(button(false, format!("{} 次工具调用", counts.total)))
+                .when(counts.issues > 0, |row| {
+                    row.child(button(true, format!("{} 项异常", counts.issues)))
+                }),
+        )
+    }
+
+    fn open_turn_review(&mut self, index: usize, issues_only: bool, cx: &mut Context<Self>) {
+        let session = self.history.active();
+        let Some(message) = session.messages.get(index) else {
+            return;
+        };
+        let rows = turn_tools(message, index);
+        let Some(first) = rows.iter().find(|row| !issues_only || issue(row)) else {
+            return;
+        };
+        self.trajectory.reset_review();
+        self.trajectory.open = true;
+        self.trajectory.review = Some((session.id, index));
+        self.trajectory.issues_only = issues_only;
+        self.trajectory.detail = Detail::Output;
+        self.trajectory.selected = Some((session.id, first.id.clone()));
+        self.trajectory.detail_open = true;
+        cx.notify();
+    }
+
     pub(super) fn session_view_tabs(&self, cx: &mut Context<Self>) -> gpui::Div {
         let weak = cx.entity().downgrade();
         div().flex_shrink_0().child(
@@ -402,6 +549,9 @@ impl AgentWorkspace {
                 .theme(self.theme)
                 .on_change(move |index, _, cx| {
                     let _ = weak.update(cx, |this, cx| {
+                        if index == 0 && this.trajectory.review.is_some() {
+                            this.trajectory.reset_review();
+                        }
                         this.trajectory.open = index == 1;
                         cx.notify();
                     });
@@ -431,20 +581,37 @@ impl AgentWorkspace {
     pub(super) fn trajectory_page(&self, cx: &mut Context<Self>) -> gpui::Div {
         let p = self.theme.palette();
         let session = self.history.active();
+        let review = self
+            .trajectory
+            .review
+            .filter(|(id, index)| *id == session.id && *index < session.messages.len());
         let agents = self.active_run().subagents.lock().ok();
-        let mut entries = entries(
-            session,
-            &self.active_run().transcript,
-            &self.active_run().tool_activity,
-            agents.as_deref().map(Vec::as_slice).unwrap_or_default(),
-            self.trajectory_running(),
-        );
-        if let Some(approval) = &self.active_run().approval {
+        let mut entries = if let Some((_, index)) = review {
+            turn_tools(&session.messages[index], index)
+        } else {
+            entries(
+                session,
+                &self.active_run().transcript,
+                &self.active_run().tool_activity,
+                agents.as_deref().map(Vec::as_slice).unwrap_or_default(),
+                self.trajectory_running(),
+            )
+        };
+        if review.is_none()
+            && let Some(approval) = &self.active_run().approval
+        {
+            let live = format!("message:{}/", session.messages.len());
             for entry in &mut entries {
-                if matches!(&entry.payload,Payload::Tool{call,..} if call.id==approval.call.id) {
+                if entry.id.starts_with(&live)
+                    && matches!(&entry.payload,Payload::Tool{call,..} if call.id==approval.call.id)
+                {
                     entry.status = "待批准";
                 }
             }
+        }
+        let issues = entries.iter().filter(|row| issue(row)).count();
+        if review.is_some() && self.trajectory.issues_only {
+            entries.retain(issue);
         }
         let selected = self
             .trajectory
@@ -469,8 +636,46 @@ impl AgentWorkspace {
                     .flex_1()
                     .text_size(px(11.))
                     .text_color(rgb(p.text_muted))
-                    .child(format!("{} 条记录 · 点击记录查看详情", entries.len())),
+                    .min_w_0()
+                    .truncate()
+                    .child(if review.is_some() {
+                        format!("本轮工具 · {} 条", entries.len())
+                    } else {
+                        format!("{} 条记录 · 点击记录查看详情", entries.len())
+                    }),
             )
+            .when_some(review, |bar, (_, index)| {
+                let only = self.trajectory.issues_only;
+                bar.when(issues > 0, |bar| {
+                    bar.child(
+                        Button::new(if only {
+                            "本轮全部".to_string()
+                        } else {
+                            format!("仅异常 {issues}")
+                        })
+                        .kind(ButtonKind::Plain)
+                        .size(ButtonSize::Small)
+                        .theme(self.theme)
+                        .render()
+                        .debug_selector(|| "review-toggle-issues".into())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_turn_review(index, !only, cx)
+                        })),
+                    )
+                })
+                .child(
+                    Button::new("完整轨迹")
+                        .kind(ButtonKind::Plain)
+                        .size(ButtonSize::Small)
+                        .theme(self.theme)
+                        .render()
+                        .debug_selector(|| "review-show-all".into())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.trajectory.reset_review();
+                            cx.notify();
+                        })),
+                )
+            })
             .child(
                 Button::new("复制全部轨迹")
                     .kind(ButtonKind::Plain)
@@ -922,6 +1127,53 @@ mod tests {
             );
         }
     }
+    #[gpui::test]
+    fn review_issues_opens_nested_failure_output_and_can_restore_all_rows(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let mut parent = failed("outer");
+        parent.call.name = "code_mode".into();
+        parent.success = true;
+        parent.result = "ok".into();
+        let mut child = failed("inner");
+        child.success = true;
+        child.result = "exit: 1\n测试未通过".into();
+        parent.nested_tools = vec![child].into();
+        let (host, window) = cx.add_window_view(|_, cx| {
+            let mut host = AgentWorkspace::with_path(dir.path().join("sessions.json"), cx);
+            host.history.sessions = vec![session(&parent)];
+            host.history.active = host.history.sessions[0].id;
+            host
+        });
+        window.simulate_resize(size(px(1440.), px(1000.)));
+        window.run_until_parked();
+        let button = window.debug_bounds("review-issues-1").unwrap();
+        window.simulate_click(button.center(), Default::default());
+        window.run_until_parked();
+        assert!(window.debug_bounds("trajectory-details-sidebar").is_some());
+        assert!(window.debug_bounds("trajectory-row-0").is_some());
+        assert!(window.debug_bounds("trajectory-row-1").is_none());
+        host.read_with(window, |h, _| {
+            assert!(h.trajectory.issues_only);
+            assert_eq!(
+                h.trajectory.editor.borrow().as_ref().unwrap().source,
+                "exit: 1\n测试未通过"
+            );
+        });
+        let toggle = window.debug_bounds("review-toggle-issues").unwrap();
+        window.simulate_click(toggle.center(), Default::default());
+        window.run_until_parked();
+        assert!(window.debug_bounds("trajectory-row-1").is_some());
+        assert!(window.debug_bounds("trajectory-row-2").is_none());
+        let all = window.debug_bounds("review-show-all").unwrap();
+        window.simulate_click(all.center(), Default::default());
+        window.run_until_parked();
+        assert!(window.debug_bounds("trajectory-row-2").is_some());
+        assert!(window.debug_bounds("trajectory-details-sidebar").is_none());
+    }
+
     #[gpui::test]
     fn tabs_show_full_json_copy_and_preserve_composer_and_session(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();

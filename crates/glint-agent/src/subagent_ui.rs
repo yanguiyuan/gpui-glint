@@ -143,28 +143,6 @@ impl AgentWorkspace {
         }
     }
 
-    pub fn subagent_waiting_label(&self) -> &'static str {
-        if self
-            .active_run()
-            .questions
-            .iter()
-            .any(|question| !question.request.respond.is_closed())
-        {
-            return "正在等待你的回答…";
-        }
-        let traces = self.all_subagents();
-        if traces
-            .iter()
-            .any(|trace| trace.status == Status::WaitingApproval)
-        {
-            "子代理正在等待批准…"
-        } else if traces.iter().any(|trace| trace.status.active()) {
-            "子代理正在执行任务…"
-        } else {
-            "正在等待模型回复…"
-        }
-    }
-
     pub fn subagent_revision(&self) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut hash = std::hash::DefaultHasher::new();

@@ -602,6 +602,52 @@ impl AgentWorkspace {
     }
 }
 
+fn session_row(session: &model::Session, running: bool) -> GroupListItem {
+    let item = GroupListItem::new(session.id.to_string(), session.title.clone())
+        .reserve_icon_space(true)
+        .meta(session.updated.format("%H:%M").to_string())
+        .action(Icon::Trash)
+        .confirm_action("删除此会话？");
+    if running {
+        return item.icon(Icon::Spinner);
+    }
+    match session.messages.last().filter(|m| m.role == Role::Notice) {
+        Some(m) if m.text.starts_with("请求失败：") || m.text.starts_with("请求未启动：") => {
+            item.meta("失败")
+        }
+        Some(m) if m.text == "已停止回复。" => item.meta("已停止"),
+        _ => item,
+    }
+}
+
+impl AgentWorkspace {
+    pub(super) fn mark_session_attention(&self, groups: &mut [GroupListGroup]) {
+        for group in groups {
+            self.mark_session_attention(&mut group.children);
+            for item in &mut group.items {
+                if !matches!(item.icon, Some(Icon::Spinner)) {
+                    continue;
+                }
+                let Ok(id) = Uuid::parse_str(&item.id) else {
+                    continue;
+                };
+                let run = self.run(id);
+                let (label, icon) = if run.waiting_for_approval() {
+                    ("待批准", Icon::Shield)
+                } else if run.waiting_for_answer() {
+                    ("待回答", Icon::MessageCircle)
+                } else if run.retry_status.is_some() {
+                    ("重试中", Icon::Spinner)
+                } else {
+                    continue;
+                };
+                item.meta = Some(label.into());
+                item.icon = Some(icon);
+            }
+        }
+    }
+}
+
 pub fn session_groups(
     history: &History,
     query: &str,
@@ -687,15 +733,9 @@ pub fn session_groups_with_partners(
                 ));
                 groups.len() - 1
             });
-        let mut item = GroupListItem::new(session.id.to_string(), session.title.clone())
-            .reserve_icon_space(true)
-            .meta(session.updated.format("%H:%M").to_string())
-            .action(Icon::Trash)
-            .confirm_action("删除此会话？");
-        if running.contains(&session.id) {
-            item = item.icon(Icon::Spinner);
-        }
-        groups[index].items.push(item);
+        groups[index]
+            .items
+            .push(session_row(session, running.contains(&session.id)));
     }
     if history.group_by_project {
         nest_project_groups(history, groups)
@@ -783,15 +823,9 @@ fn partner_session_groups(
                 ));
                 groups.len() - 1
             });
-        let mut item = GroupListItem::new(session.id.to_string(), session.title.clone())
-            .reserve_icon_space(true)
-            .meta(session.updated.format("%H:%M").to_string())
-            .action(Icon::Trash)
-            .confirm_action("删除此会话？");
-        if running.contains(&session.id) {
-            item = item.icon(Icon::Spinner);
-        }
-        groups[index].items.push(item);
+        groups[index]
+            .items
+            .push(session_row(session, running.contains(&session.id)));
     }
     groups
 }
@@ -1438,6 +1472,57 @@ mod tests {
             history.active().project.as_deref(),
             Some(std::path::Path::new("/project/a"))
         );
+    }
+
+    #[gpui::test]
+    fn attention_labels_follow_the_current_run_in_nested_groups(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let (host, window) = cx.add_window_view(|_, cx| {
+            AgentWorkspace::with_path(dir.path().join("sessions.json"), cx)
+        });
+        host.update(window, |host, cx| {
+            host.history
+                .active_mut()
+                .push(Role::Notice, "请求失败：超时".into());
+            assert_eq!(
+                session_row(host.history.active(), false).meta.as_deref(),
+                Some("失败")
+            );
+            let mut parent = GroupListGroup::new(GroupListHeader::new("group", "工作区"));
+            parent.children.push(
+                GroupListGroup::new(GroupListHeader::new("project", "项目"))
+                    .item(session_row(host.history.active(), true)),
+            );
+            let (respond, receiver) = tokio::sync::oneshot::channel();
+            let run = host.run_mut(host.history.active);
+            run.retry_status = Some("重试".into());
+            run.approval = Some(app_tools_ui::Approval {
+                agent_id: None,
+                respond,
+                call: tools::ToolCall {
+                    id: "a".into(),
+                    name: "run_command".into(),
+                    arguments: serde_json::json!({}),
+                },
+            });
+            let mut groups = vec![parent.clone()];
+            host.mark_session_attention(&mut groups);
+            assert_eq!(
+                groups[0].children[0].items[0].meta.as_deref(),
+                Some("待批准")
+            );
+            host.trajectory.open = true;
+            host.restore_draft(cx);
+            assert!(!host.trajectory.open);
+            drop(receiver);
+            let mut groups = vec![parent];
+            host.mark_session_attention(&mut groups);
+            assert_eq!(
+                groups[0].children[0].items[0].meta.as_deref(),
+                Some("重试中")
+            );
+        });
     }
 
     #[test]

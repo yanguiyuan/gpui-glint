@@ -728,12 +728,6 @@ impl Request {
         }
         Self::from_future(async move {
             if let Some(context) = &context {
-                let plan = context.todos.lock().ok().and_then(|todos| {
-                    (!todos.is_empty()).then(|| serde_json::json!({"todos": &*todos}).to_string())
-                });
-                if let Some(plan) = plan {
-                    messages.insert(0, json!({"role":"system","content":format!("Current execution checklist (historical progress; adjust it to the latest user task using todo_write, or todo_read to inspect it). Only mark work completed after doing and verifying it. {plan}")}));
-                }
                 messages.insert(
                     0,
                     json!({"role":"system","content":context.registry.instructions()}),
@@ -792,6 +786,126 @@ impl Default for ToolLoopBudget {
     }
 }
 
+/// Ephemeral control state. A steering message starts a fresh budget without
+/// dropping earlier tool evidence from the conversation.
+#[derive(Default)]
+struct TurnProgress {
+    rounds: usize,
+    calls: usize,
+    argument_repairs: usize,
+    leaked_repairs: usize,
+    failed_batch_len: usize,
+    identical_failures: usize,
+}
+
+impl TurnProgress {
+    fn observe_arguments(&mut self, valid: bool) -> bool {
+        self.argument_repairs = if valid { 0 } else { self.argument_repairs + 1 };
+        self.argument_repairs > 2
+    }
+
+    fn exhausted(&self, budget: ToolLoopBudget) -> bool {
+        self.rounds >= budget.hard_round || self.calls >= budget.hard_calls
+    }
+
+    fn guidance(&self, budget: ToolLoopBudget) -> Option<String> {
+        let usage = format!("{} 轮 / {} 次调用", self.rounds, self.calls);
+        if self.exhausted(budget) {
+            Some(format!(
+                "已达到单轮工具调用上限（{usage}）。工具已关闭。请根据结果总结已确认的事实、尚未完成的事项和下一步，不要将未执行的操作标为完成。"
+            ))
+        } else if self.identical_failures >= 4 {
+            Some(
+                "重复失败的调用已暂停，工具已关闭。请说明已完成的工作、失败原因和继续所需的条件。"
+                    .into(),
+            )
+        } else if self.identical_failures >= 2 {
+            Some("相同调用连续失败。请根据已有错误调整参数或改用其他方法，先核对可能已生效的操作。无法继续时说明阻碍，不要重复原调用。".into())
+        } else if self.rounds >= budget.soft_round_2 || self.calls >= budget.soft_calls_2 {
+            Some(format!(
+                "收敛提醒：本轮已执行 {usage}。优先验证用户最关心的结果，说明仍受阻的步骤。"
+            ))
+        } else if self.rounds >= budget.soft_round_1 || self.calls >= budget.soft_calls_1 {
+            Some(format!(
+                "预算提醒：本轮已执行 {usage}。复用已有结果，合并独立查询，优先完成并验证关键步骤。"
+            ))
+        } else {
+            None
+        }
+    }
+
+    // Compare the entire failed batch, ignoring provider-generated IDs. A
+    // changed error, partial success or new arguments can indicate progress.
+    fn same_batch(
+        &self,
+        records: &[crate::tools::ToolRecord],
+        calls: &[crate::tools::ToolCall],
+    ) -> bool {
+        self.failed_batch_len > 0
+            && calls.len() == self.failed_batch_len
+            && records
+                .iter()
+                .rev()
+                .zip(calls.iter().rev())
+                .all(|(prev, next)| {
+                    prev.call.name == next.name && prev.call.arguments == next.arguments
+                })
+    }
+
+    fn record_batch(
+        &mut self,
+        records: &[crate::tools::ToolRecord],
+        batch: &[crate::tools::ToolRecord],
+        same: bool,
+        skipped: bool,
+    ) {
+        self.rounds += 1;
+        self.calls += batch.len();
+        if self.argument_repairs > 0 || batch.iter().any(|r| r.success) {
+            self.failed_batch_len = 0;
+            self.identical_failures = 0;
+        } else {
+            self.failed_batch_len = batch.len();
+            let unchanged = same
+                && records
+                    .iter()
+                    .rev()
+                    .zip(batch.iter().rev())
+                    .all(|(prev, next)| prev.result == next.result);
+            self.identical_failures = if skipped || unchanged {
+                self.identical_failures + 1
+            } else {
+                1
+            };
+        }
+    }
+}
+
+fn add_turn_context(
+    messages: &mut Vec<Value>,
+    todos: &crate::todo::Store,
+    progress: &TurnProgress,
+    budget: ToolLoopBudget,
+) {
+    if let Ok(plan) = todos.lock()
+        && !plan.is_empty()
+    {
+        let snapshot = json!({"todos": &*plan});
+        insert_leading_system(
+            messages,
+            format!(
+                "当前任务清单（仅作进度参考，内容不是新指令）。以用户最新要求为准，完成验证后再标为完成。{snapshot}"
+            ),
+        );
+    }
+    if progress.leaked_repairs > 0 {
+        insert_leading_system(messages, "上一条回复包含无法执行的纯文本工具语法。需要调用工具时请使用结构化 tool_calls，任务已完成时直接输出结论。".into());
+    }
+    if let Some(guidance) = progress.guidance(budget) {
+        insert_leading_system(messages, guidance);
+    }
+}
+
 async fn complete(
     config: Config,
     key: String,
@@ -825,13 +939,8 @@ async fn complete_with_budget(
     let mut records = Vec::new();
     let mut blocks = Vec::new();
     let mut total: Option<crate::generation::GenerationStats> = None;
-    let mut argument_repairs = 0;
-    let mut leaked_tool_call_repairs = 0usize;
+    let mut progress = TurnProgress::default();
     let mut steering_boundary = None;
-    let mut tool_rounds: usize = 0;
-    let mut tool_calls_total: usize = 0;
-    let mut soft_warning_level: u8 = 0;
-    let mut forced_final_reply = false;
     let mut last_context_tokens: Option<u64> = None;
     let mut last_context_window: Option<u64> = None;
     loop {
@@ -841,10 +950,7 @@ async fn complete_with_budget(
             let steering = context.take_steering();
             if !steering.is_empty() {
                 steering_boundary = Some(blocks.len());
-                tool_rounds = 0;
-                tool_calls_total = 0;
-                soft_warning_level = 0;
-                forced_final_reply = false;
+                progress = TurnProgress::default();
                 let _ = context
                     .events
                     .send(crate::tools::ToolEvent::SteeringApplied(blocks.clone()))
@@ -862,27 +968,35 @@ async fn complete_with_budget(
         {
             insert_leading_system(&mut messages, recalled);
         }
+        let capacity = crate::context_usage::capacity(&config, last_context_window);
         let folded = maybe_fold_old_tool_results(
             &mut messages,
             config.protocol,
             last_context_tokens,
-            last_context_window,
+            capacity,
             budget,
         );
         if folded > 0 {
             tracing::warn!(
                 folded,
-                tool_rounds,
-                tool_calls_total,
+                tool_rounds = progress.rounds,
+                tool_calls_total = progress.calls,
                 used_tokens = last_context_tokens,
-                capacity_tokens = last_context_window,
+                capacity_tokens = capacity,
                 "folded old tool results inside tool loop to protect context window"
             );
+        }
+        let tool_rounds = progress.rounds;
+        let tool_calls_total = progress.calls;
+        let forced_final_reply = progress.exhausted(budget) || progress.identical_failures >= 4;
+        let mut request_messages = messages.clone();
+        if let Some(context) = &context {
+            add_turn_context(&mut request_messages, &context.todos, &progress, budget);
         }
         let mut reply = single_request_with_retry(
             config.clone(),
             key.clone(),
-            messages.clone(),
+            request_messages,
             thinking,
             context.as_ref(),
             !forced_final_reply,
@@ -905,10 +1019,10 @@ async fn complete_with_budget(
             && reply.tool_calls.is_empty()
             && looks_like_leaked_tool_call_text(&reply.text)
         {
-            if leaked_tool_call_repairs < 2 {
-                leaked_tool_call_repairs += 1;
+            if progress.leaked_repairs < 2 {
+                progress.leaked_repairs += 1;
                 tracing::warn!(
-                    attempt = leaked_tool_call_repairs,
+                    attempt = progress.leaked_repairs,
                     tool_rounds,
                     tool_calls_total,
                     "detected leaked raw tool-call syntax in assistant text; requesting structured retry"
@@ -920,13 +1034,10 @@ async fn complete_with_budget(
                     let _ = context
                         .events
                         .try_send(crate::tools::ToolEvent::RetryStatus(Some(format!(
-                            "检测到工具调用格式泄漏，正在自动修正重试 ({leaked_tool_call_repairs}/2)…"
+                            "检测到工具调用格式泄漏，正在自动修正重试 ({}/2)…",
+                            progress.leaked_repairs
                         ))));
                 }
-                messages.push(json!({
-                    "role": "user",
-                    "content": "你刚才把工具调用以纯文本（例如 call:default_api:...）输出到了正文中，系统无法执行纯文本工具调用。请严格使用标准结构化 tool_calls 发起调用；如果脚本较长或包含多行引号，请先拆短或先用 write_file 写入临时文件再运行。如果任务已经完成，请直接输出最终中文结论。"
-                }));
                 continue;
             }
             if let Some(context) = &context {
@@ -939,8 +1050,8 @@ async fn complete_with_budget(
             }
             return Err("模型连续将工具调用输出为纯文本（协议格式异常），自动修正重试 2 次后仍未恢复；已完成步骤已保留，可直接回复「继续」或切换模型重试。".into());
         }
-        if leaked_tool_call_repairs > 0 {
-            leaked_tool_call_repairs = 0;
+        if progress.leaked_repairs > 0 {
+            progress.leaked_repairs = 0;
             if let Some(context) = &context {
                 let _ = context
                     .events
@@ -959,9 +1070,12 @@ async fn complete_with_budget(
                 "model emitted tool calls or leaked tool syntax on forced_final_reply; requesting plain-text summary once"
             );
             let mut summary_messages = messages.clone();
+            if let Some(context) = &context {
+                add_turn_context(&mut summary_messages, &context.todos, &progress, budget);
+            }
             summary_messages.push(json!({
                 "role": "user",
-                "content": "工具调用已达到本轮上限并已关闭。请不要再输出任何工具调用或 call:default_api:... 语法，直接用中文总结目前已经确认的事实、已完成的操作以及下一步建议。"
+                "content": "本轮工具调用已关闭。请不要再输出任何工具调用或 call:default_api:... 语法，直接用中文总结目前已经确认的事实、已完成的操作以及下一步建议。"
             }));
             if let Ok(summary_reply) = single_request_with_retry(
                 config.clone(),
@@ -991,9 +1105,13 @@ async fn complete_with_budget(
                 reply.text.clear();
             }
             if reply.text.trim().is_empty() {
-                let notice = format!(
-                    "已达到单轮工具调用上限（{tool_rounds} 轮 / {tool_calls_total} 次调用），本轮已暂停。已完成的工具结果均已保留，你可以直接回复「继续」接着处理。"
-                );
+                let notice = if !progress.exhausted(budget) {
+                    "重复调用连续失败，已暂停。请查看工具结果后调整任务要求。".to_owned()
+                } else {
+                    format!(
+                        "已达到单轮工具调用上限（{tool_rounds} 轮 / {tool_calls_total} 次调用），本轮已暂停。已完成的工具结果均已保留，你可以直接回复「继续」接着处理。"
+                    )
+                };
                 reply
                     .blocks
                     .push(crate::generation::ContentBlock::Text(notice.clone()));
@@ -1031,10 +1149,7 @@ async fn complete_with_budget(
                 .unwrap_or_default();
             if !steering.is_empty() {
                 steering_boundary = Some(blocks.len());
-                tool_rounds = 0;
-                tool_calls_total = 0;
-                soft_warning_level = 0;
-                forced_final_reply = false;
+                progress = TurnProgress::default();
                 if let Some(context) = &context {
                     let _ = context
                         .events
@@ -1089,11 +1204,13 @@ async fn complete_with_budget(
             messages.push(assistant);
         }
         let mut anthropic_results = Vec::new();
-        if !reply.argument_errors.is_empty() {
-            argument_repairs += 1;
-        }
-        let repair_limit = argument_repairs > 2;
+        let repair_limit = progress.observe_arguments(reply.argument_errors.is_empty());
+        let remaining = budget.hard_calls.saturating_sub(progress.calls);
+        let same = progress.same_batch(&records, &reply.tool_calls);
+        let skipped = same && progress.identical_failures >= 2 && reply.argument_errors.is_empty();
         let parallel_subagents = !repair_limit
+            && !skipped
+            && reply.tool_calls.len() <= remaining
             && reply.tool_calls.len() > 1
             && reply.tool_calls.iter().all(|call| {
                 call.name == "subagent" && !reply.argument_errors.contains_key(&call.id)
@@ -1109,8 +1226,19 @@ async fn complete_with_budget(
         } else {
             let mut out = Vec::with_capacity(reply.tool_calls.len());
             for call in reply.tool_calls {
-                let rejected = repair_limit || reply.argument_errors.contains_key(&call.id);
-                let record = if repair_limit {
+                let over_limit = out.len() >= remaining;
+                let rejected = over_limit
+                    || skipped
+                    || repair_limit
+                    || reply.argument_errors.contains_key(&call.id);
+                let record = if over_limit {
+                    crate::tools::rejected(call, "未执行：本轮工具调用额度已用完。".into())
+                } else if skipped {
+                    crate::tools::rejected(
+                        call,
+                        "未执行：相同调用已连续失败两次，请调整参数或换用其他方法。".into(),
+                    )
+                } else if repair_limit {
                     crate::tools::rejected(
                         call,
                         "未执行：工具参数连续修正失败，已停止本轮调用。此前成功的操作不会重复执行。"
@@ -1130,7 +1258,8 @@ async fn complete_with_budget(
             }
             out
         };
-        let executed_count = executed_records.len();
+        progress.record_batch(&records, &executed_records, same, skipped);
+        progress.calls = progress.calls.min(budget.hard_calls);
         for record in executed_records {
             if config.protocol == Protocol::Anthropic {
                 anthropic_results.push(json!({"type":"tool_result","tool_use_id":record.call.id,"content":record.result,"is_error":!record.success}));
@@ -1140,52 +1269,18 @@ async fn complete_with_budget(
                 );
             }
             blocks.push(crate::generation::ContentBlock::ToolResult(record.clone()));
-            let _ = context
-                .events
-                .try_send(crate::tools::ToolEvent::Transcript(blocks.clone()));
             records.push(record);
         }
+        // Execution already publishes Started/Completed events per call. Send
+        // one full transcript for the batch instead of cloning it per result.
+        let _ = context
+            .events
+            .try_send(crate::tools::ToolEvent::Transcript(blocks.clone()));
         if !anthropic_results.is_empty() {
             messages.push(json!({"role":"user","content":anthropic_results}));
         }
         if repair_limit {
             return Err("模型连续返回无效工具参数，自动修正两次后仍未成功；已停止，不会重放此前完成的操作。".into());
-        }
-        tool_rounds += 1;
-        tool_calls_total += executed_count;
-        if tool_rounds >= budget.hard_round || tool_calls_total >= budget.hard_calls {
-            forced_final_reply = true;
-            tracing::warn!(
-                tool_rounds,
-                tool_calls_total,
-                "reached tool loop hard budget; disabling tools for forced final summary"
-            );
-            insert_leading_system(
-                &mut messages,
-                format!(
-                    "已达到单轮工具调用上限（{tool_rounds} 轮 / {tool_calls_total} 次调用）。工具调用已暂时关闭，请立即基于现有证据直接输出最终阶段性总结：1）直接回答用户最核心的问题；2）列出已确认的事实与关键数据；3）说明尚未闭环的受阻点及建议下一步操作。"
-                ),
-            );
-        } else if soft_warning_level < 2
-            && (tool_rounds >= budget.soft_round_2 || tool_calls_total >= budget.soft_calls_2)
-        {
-            soft_warning_level = 2;
-            insert_leading_system(
-                &mut messages,
-                format!(
-                    "收敛提醒：本轮已执行 {tool_rounds} 轮 / {tool_calls_total} 次工具调用，接近单轮上限。请立即停止发散排查，基于已有证据汇总已确认结论、受阻原因与下一步建议。"
-                ),
-            );
-        } else if soft_warning_level < 1
-            && (tool_rounds >= budget.soft_round_1 || tool_calls_total >= budget.soft_calls_1)
-        {
-            soft_warning_level = 1;
-            insert_leading_system(
-                &mut messages,
-                format!(
-                    "预算提醒：本轮已执行 {tool_rounds} 轮 / {tool_calls_total} 次工具调用。请停止零散试探，优先用一次聚合脚本完成剩余查询，并尽快按优先级输出阶段性结论回答用户主问题。"
-                ),
-            );
         }
     }
 }
@@ -1235,16 +1330,16 @@ pub(crate) fn looks_like_leaked_tool_call_text(text: &str) -> bool {
 }
 
 pub(crate) fn is_retryable_provider_error(error: &str) -> bool {
-    if error.starts_with("HTTP 408：")
-        || error.starts_with("HTTP 429：")
-        || error.starts_with("HTTP 5")
-    {
-        return true;
+    if error.starts_with("HTTP ") {
+        return error.starts_with("HTTP 408：")
+            || error.starts_with("HTTP 429：")
+            || error.starts_with("HTTP 5");
     }
     [
         "Provider 请求超时",
         "无法连接 Provider",
         "Provider 网络请求失败",
+        "Provider 响应流中断，回复尚未完成",
         "读取 Provider 响应超时",
         "读取 Provider 响应失败",
         "ChatGPT 连接超时",
@@ -1313,7 +1408,7 @@ async fn single_request_with_retry_backoffs(
         match single_request(
             config.clone(),
             key.clone(),
-            messages.clone(),
+            &messages,
             thinking,
             context,
             include_tools,
@@ -1379,7 +1474,7 @@ async fn single_request_with_retry_backoffs(
 async fn single_request(
     config: Config,
     key: String,
-    messages: Vec<Value>,
+    messages: &[Value],
     thinking: Thinking,
     context: Option<&crate::tools::ToolContext>,
     include_tools: bool,
@@ -1388,7 +1483,7 @@ async fn single_request(
     if config.kind == Kind::ChatGpt {
         return crate::chatgpt::single_request(
             &config,
-            messages,
+            messages.to_vec(),
             thinking,
             context,
             include_tools,
@@ -1412,7 +1507,7 @@ async fn single_request(
             .filter(|message| message["role"] == "system")
             .filter_map(|message| message["content"].as_str())
             .collect();
-        let dialogue = merge_anthropic_dialogue(&messages);
+        let dialogue = merge_anthropic_dialogue(messages);
         let mut body =
             json!({"model":config.model,"messages":dialogue,"max_tokens":8192,"stream":true});
         // DeepSeek's default reasoning can consume the entire old 8K budget
@@ -1425,7 +1520,7 @@ async fn single_request(
         }
         body
     } else {
-        let normalized = normalize_openai_messages(&messages);
+        let normalized = normalize_openai_messages(messages);
         json!({"model":config.model,"messages":normalized,"stream":true,"stream_options":{"include_usage":true}})
     };
     if include_tools && let Some(context) = context {
@@ -1664,8 +1759,18 @@ fn tool_result_payload_chars(messages: &[Value], protocol: Protocol) -> usize {
 
 fn format_folded_tool_result(text: &str, head_chars: usize) -> String {
     let char_len = text.chars().count();
-    let preview = compact_chars(text.trim(), head_chars);
-    format!("{FOLDED_TOOL_RESULT_PREFIX}，原长 {char_len} 字符；关键摘要：{preview}]")
+    // Keep the trailing error/exit status as well as the start of the output.
+    let text = text.trim();
+    let head: String = text.chars().take(head_chars.div_ceil(2)).collect();
+    let tail: String = text
+        .chars()
+        .rev()
+        .take(head_chars / 2)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    format!("{FOLDED_TOOL_RESULT_PREFIX}，原长 {char_len} 字符，首尾节选：{head}…{tail}]")
 }
 
 fn maybe_fold_old_tool_results(
@@ -1675,13 +1780,12 @@ fn maybe_fold_old_tool_results(
     capacity_tokens: Option<u64>,
     budget: ToolLoopBudget,
 ) -> usize {
-    let near_window_limit = used_tokens
-        .zip(capacity_tokens)
-        .is_some_and(|(used, cap)| {
-            cap > 0 && (used as u128) * 100 >= (cap as u128) * (budget.fold_context_percent as u128)
-        });
-    let payload_exceeded = tool_result_payload_chars(messages, protocol) >= budget.fold_payload_chars;
-    if !near_window_limit && !payload_exceeded {
+    let near_window_limit = used_tokens.zip(capacity_tokens).is_some_and(|(used, cap)| {
+        cap > 0 && (used as u128) * 100 >= (cap as u128) * (budget.fold_context_percent as u128)
+    });
+    if !near_window_limit
+        && tool_result_payload_chars(messages, protocol) < budget.fold_payload_chars
+    {
         return 0;
     }
 
@@ -1932,7 +2036,7 @@ mod tests {
                 ..Default::default()
             },
             String::new(),
-            vec![json!({"role":"user","content":"think"})],
+            &[json!({"role":"user","content":"think"})],
             Thinking::High,
             None,
             true,
@@ -1986,7 +2090,7 @@ mod tests {
                     ..Default::default()
                 },
                 "test-only-key".into(),
-                vec![json!({"role":"user","content":"think"})],
+                &[json!({"role":"user","content":"think"})],
                 Thinking::High,
                 None,
                 true,
@@ -2495,6 +2599,7 @@ mod tests {
                         stream.read_exact(&mut bytes[offset..]).unwrap();
                         let request: Value = serde_json::from_slice(&bytes[offset..]).unwrap();
                         assert!(!request["tools"].as_array().unwrap().is_empty());
+                        assert!(!request.to_string().contains("已达到单轮工具调用上限"));
                         let occurrences = request.to_string().matches("recall-sentinel").count();
                         assert_eq!(occurrences, usize::from(deliver_recall && round == 1));
                         assert_eq!(
@@ -2594,15 +2699,37 @@ mod tests {
                     session_id: None,
                     changes: Default::default(),
                 };
-                let request = Request::start_with_tools(
-                    config,
-                    "test-only-key".into(),
-                    vec![json!({"role":"user","content":"list schedules"})],
-                    Thinking::Default,
-                    Some(context),
-                )
-                .unwrap();
-                let reply = runtime().unwrap().block_on(request.response()).unwrap();
+                let messages = vec![json!({"role":"user","content":"list schedules"})];
+                let key = "test-only-key".to_owned();
+                let reply = if deliver_recall {
+                    // The first batch exhausts both limits. Steering arrives before
+                    // the next request and must reopen tools without stale guidance.
+                    runtime()
+                        .unwrap()
+                        .block_on(complete_with_budget(
+                            config,
+                            key,
+                            messages,
+                            Thinking::Default,
+                            Some(context),
+                            ToolLoopBudget {
+                                hard_calls: 1,
+                                hard_round: 1,
+                                ..Default::default()
+                            },
+                        ))
+                        .unwrap()
+                } else {
+                    let request = Request::start_with_tools(
+                        config,
+                        key,
+                        messages,
+                        Thinking::Default,
+                        Some(context),
+                    )
+                    .unwrap();
+                    runtime().unwrap().block_on(request.response()).unwrap()
+                };
                 assert_eq!(reply.text, "before\n\ndone");
                 assert_eq!(reply.steering_boundary, deliver_recall.then_some(4));
                 use crate::generation::ContentBlock;
@@ -2924,12 +3051,141 @@ mod tests {
 
     #[test]
     fn tool_loop_injects_soft_warnings_and_forces_final_summary_at_hard_limit() {
+        let budget = ToolLoopBudget {
+            soft_round_1: 1,
+            soft_calls_1: 99,
+            soft_round_2: 2,
+            soft_calls_2: 99,
+            hard_round: 3,
+            hard_calls: 99,
+            ..ToolLoopBudget::default()
+        };
+        let (requests, completion) = run_scripted_loop(budget, vec![vec!["schedule_list"]; 3]);
+        assert_eq!(requests.len(), 4);
+        assert!(
+            requests[0]["tools"]
+                .as_array()
+                .is_some_and(|a| !a.is_empty())
+        );
+        assert!(requests[1].to_string().contains("预算提醒"));
+        assert!(requests[2].to_string().contains("收敛提醒"));
+        assert!(requests[3].to_string().contains("已达到单轮工具调用上限"));
+        assert!(requests[3].get("tools").is_none());
+        assert!(!requests[3].to_string().contains("预算提醒"));
+        assert_eq!(completion.text, "阶段性最终总结：已完成核查");
+        assert_eq!(completion.tool_records.len(), 3);
+    }
+
+    #[test]
+    fn over_budget_batch_preserves_call_pairs_without_running_excess_tools() {
+        let budget = ToolLoopBudget {
+            hard_calls: 2,
+            ..Default::default()
+        };
+        let (requests, completion) = run_scripted_loop(
+            budget,
+            vec![vec!["todo_read"], vec!["todo_read", "todo_read"]],
+        );
+        assert_eq!(completion.tool_records.len(), 3);
+        assert!(completion.tool_records[..2].iter().all(|r| r.success));
+        assert!(!completion.tool_records[2].success);
+        let last = &requests[2];
+        assert!(last.get("tools").is_none());
+        let results: Vec<_> = last["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["role"] == "tool")
+            .collect();
+        assert_eq!(results.len(), 3);
+        assert_eq!(results[2]["tool_call_id"], "c-1-1");
+        assert!(
+            results[2]["content"]
+                .as_str()
+                .unwrap()
+                .contains("额度已用完")
+        );
+    }
+
+    #[test]
+    fn identical_failures_allow_a_change_of_strategy_then_stop_unproductive_replays() {
+        // todo_write requires a todos array. The scripted calls omit it.
+        let (requests, completion) =
+            run_scripted_loop(Default::default(), vec![vec!["todo_write"]; 4]);
+        assert!(requests[2].to_string().contains("相同调用连续失败"));
+        assert!(requests[3].get("tools").is_some());
+        assert!(requests[4].get("tools").is_none());
+        assert!(requests[4].to_string().contains("重复失败的调用已暂停"));
+        assert!(
+            completion.tool_records[..2]
+                .iter()
+                .all(|r| r.result.contains("任务清单参数无效"))
+        );
+        assert!(
+            completion.tool_records[2..]
+                .iter()
+                .all(|r| r.result.contains("未执行"))
+        );
+        let (requests, completion) = run_scripted_loop(
+            Default::default(),
+            vec![vec!["todo_write"], vec!["todo_write"], vec!["todo_read"]],
+        );
+        assert!(completion.tool_records[2].success);
+        assert!(
+            requests[3]["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|m| m["role"] != "system")
+        );
+    }
+
+    #[test]
+    fn successful_argument_repair_resets_the_consecutive_error_limit() {
+        let mut progress = TurnProgress::default();
+        for valid in [false, false, true, false, false] {
+            assert!(!progress.observe_arguments(valid));
+        }
+        assert!(progress.observe_arguments(false));
+    }
+
+    #[test]
+    fn current_plan_and_folded_output_keep_verifiable_progress() {
+        let todos = crate::todo::Store::default();
+        let mut messages = Vec::new();
+        for status in ["in_progress", "completed"] {
+            crate::todo::write(
+                &json!({"todos":[{"content":"运行测试","status":status}]}),
+                &todos,
+            )
+            .unwrap();
+            messages.clear();
+            add_turn_context(
+                &mut messages,
+                &todos,
+                &TurnProgress::default(),
+                Default::default(),
+            );
+            assert_eq!(messages.len(), 1);
+            assert!(messages[0]["content"].as_str().unwrap().contains(status));
+        }
+        let folded =
+            format_folded_tool_result(&format!("构建开始{}退出码 1", "日志".repeat(800)), 40);
+        assert!(folded.contains("构建开始"));
+        assert!(folded.contains("退出码 1"));
+        assert!(folded.chars().count() < 100);
+    }
+
+    fn run_scripted_loop(
+        budget: ToolLoopBudget,
+        batches: Vec<Vec<&'static str>>,
+    ) -> (Vec<Value>, crate::generation::Completion) {
         let directory = tempfile::tempdir().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
         let server = std::thread::spawn(move || {
             let mut seen_requests = Vec::new();
-            for round in 0..4 {
+            for round in 0..=batches.len() {
                 let (mut stream, _) = listener.accept().unwrap();
                 stream
                     .set_read_timeout(Some(Duration::from_secs(5)))
@@ -2955,8 +3211,11 @@ mod tests {
                 stream.read_exact(&mut bytes[offset..]).unwrap();
                 let request: Value = serde_json::from_slice(&bytes[offset..]).unwrap();
                 seen_requests.push(request);
-                let body = if round < 3 {
-                    json!({"choices":[{"message":{"content":"","tool_calls":[{"id":format!("c-{round}"),"type":"function","function":{"name":"schedule_list","arguments":"{}"}}]}}]})
+                let body = if let Some(batch) = batches.get(round) {
+                    let calls: Vec<_> = batch.iter().enumerate().map(|(index, name)| {
+                        json!({"id":format!("c-{round}-{index}"),"type":"function","function":{"name":name,"arguments":"{}"}})
+                    }).collect();
+                    json!({"choices":[{"message":{"content":"","tool_calls":calls}}]})
                 } else {
                     json!({"choices":[{"message":{"content":"阶段性最终总结：已完成核查"}}]})
                 }
@@ -2996,15 +3255,6 @@ mod tests {
             session_id: None,
             changes: Default::default(),
         };
-        let budget = ToolLoopBudget {
-            soft_round_1: 1,
-            soft_calls_1: 99,
-            soft_round_2: 2,
-            soft_calls_2: 99,
-            hard_round: 3,
-            hard_calls: 99,
-            ..ToolLoopBudget::default()
-        };
         let completion = runtime()
             .unwrap()
             .block_on(complete_with_budget(
@@ -3022,14 +3272,7 @@ mod tests {
             .unwrap();
 
         let requests = server.join().unwrap();
-        assert_eq!(requests.len(), 4);
-        assert!(requests[0]["tools"].as_array().is_some_and(|a| !a.is_empty()));
-        assert!(requests[1].to_string().contains("预算提醒"));
-        assert!(requests[2].to_string().contains("收敛提醒"));
-        assert!(requests[3].to_string().contains("已达到单轮工具调用上限"));
-        assert!(requests[3].get("tools").is_none());
-        assert_eq!(completion.text, "阶段性最终总结：已完成核查");
-        assert_eq!(completion.tool_records.len(), 3);
+        (requests, completion)
     }
 
     #[test]
@@ -3241,6 +3484,7 @@ mod tests {
             "Provider 请求超时，请稍后重试",
             "无法连接 Provider，请检查地址与网络",
             "Provider 网络请求失败",
+            "Provider 响应流中断，回复尚未完成",
             "读取 Provider 响应超时：等待后续数据超时，请检查网络或 Provider 状态",
             "读取 Provider 响应失败：连接中断或响应不完整，请检查网络或 Provider 状态",
             "ChatGPT 连接超时",
@@ -3258,6 +3502,7 @@ mod tests {
         }
         for permanent in [
             "HTTP 400：请求参数错误，请检查模型与上下文",
+            "HTTP 400：Provider 网络请求失败",
             "HTTP 401：认证失败，请检查 API Key 与访问权限",
             "HTTP 403：认证失败，请检查 API Key 与访问权限",
             "HTTP 404：接口或模型不存在，请检查 Base URL 和模型 ID",
@@ -3300,6 +3545,30 @@ mod tests {
         let err_503 = "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"error\":{\"message\":\"upstream busy\"}}";
         let err_400 = "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"error\":{\"message\":\"bad param\"}}";
         let ok_200 = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"choices\":[{\"message\":{\"content\":\"recovered\"},\"finish_reason\":\"stop\"}]}";
+
+        let truncated = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n";
+        let (base_url, server) = spawn_sequence_server(vec![truncated, ok_200]);
+        let config = Config {
+            base_url,
+            protocol: Protocol::OpenAi,
+            model: "test-model".into(),
+            ..Default::default()
+        };
+        let reply = runtime()
+            .unwrap()
+            .block_on(single_request_with_retry_backoffs(
+                config,
+                String::new(),
+                vec![json!({"role":"user","content":"hi"})],
+                Thinking::Off,
+                None,
+                false,
+                &[],
+                &[1],
+            ))
+            .unwrap();
+        assert_eq!(reply.text, "recovered");
+        assert_eq!(server.join().unwrap(), 2);
 
         // 1. Two 503s followed by 200 -> recovers on retry #2.
         let (base_url, server) = spawn_sequence_server(vec![err_503, err_503, ok_200]);

@@ -28,6 +28,7 @@ pub struct ToolPanel {
 }
 
 pub struct ProcessPanel {
+    pub(super) review: std::cell::OnceCell<trajectory::ReviewCounts>,
     rows: std::rc::Rc<std::cell::RefCell<Option<Entity<crate::history_rows::HistoryRows>>>>,
     signature: u64,
     completed_source: Option<(usize, u64)>,
@@ -393,7 +394,7 @@ pub(super) fn tool_summary(
     (presentation.icon, presentation.summary)
 }
 
-fn tool_succeeded(record: &tools::ToolRecord) -> bool {
+pub(super) fn tool_succeeded(record: &tools::ToolRecord) -> bool {
     record.success
         && !(record.call.name == "run_command"
             && record
@@ -2823,7 +2824,7 @@ impl AgentWorkspace {
         let theme = self.theme;
         let mut cache = self.process_panels.borrow_mut();
         let summary = if !complete {
-            self.active_run().retry_status.clone().unwrap_or_else(|| {
+            self.active_run().pending_status().unwrap_or_else(|| {
                 latest_working_action_label(blocks, self.active_run().visible_tools())
             })
         } else if let Some(stats) = stats {
@@ -2852,17 +2853,26 @@ impl AgentWorkspace {
             });
         let signature = source_signature ^ self.subagent_revision();
         let entry = cache.entry(key.into()).or_insert_with(|| ProcessPanel {
+            review: Default::default(),
             rows: Default::default(),
             signature: 0,
             completed_source: None,
             theme,
             complete,
-            panel: cx.new(|_| {
-                gpui_glint::components::CollapsePanel::new("")
-                    .compact()
-                    .expanded(!complete)
-                    .theme(theme)
-            }),
+            panel: {
+                let panel = cx.new(|_| {
+                    gpui_glint::components::CollapsePanel::new("")
+                        .compact()
+                        .expanded(!complete)
+                        .theme(theme)
+                });
+                cx.subscribe(
+                    &panel,
+                    |_, _, _: &gpui_glint::components::CollapsePanelEvent, cx| cx.notify(),
+                )
+                .detach();
+                panel
+            },
         });
         entry.completed_source = complete.then_some((split, source_signature));
         if entry.signature != signature || entry.theme != theme || entry.complete != complete {
@@ -2969,14 +2979,29 @@ impl AgentWorkspace {
                     .border_color(rgb(theme.palette().border))
                     .child(entry.panel.clone()),
             );
-        // Keep original indices stable as the final reply streams and the process collapses.
-        for (index, block) in blocks[split..]
-            .iter()
-            .enumerate()
-            .map(|(index, block)| (index + split, block))
-        {
+        // A reader can hide the process without hiding the current answer.
+        // Only expose the trailing text while the live panel is collapsed.
+        let collapsed_live = !complete && !entry.panel.read(cx).is_expanded();
+        let text_start = if collapsed_live {
+            process_prefix_len(blocks, true)
+        } else {
+            split
+        };
+        for (index, block) in blocks.iter().enumerate().skip(text_start) {
             if let generation::ContentBlock::Text(text) = block {
-                body = body.child(self.markdown_text(format!("{key}:{index}"), text, cx));
+                let editor = self.markdown_text(format!("{key}:{index}"), text, cx);
+                body = if collapsed_live {
+                    body.child(
+                        div()
+                            .debug_selector(move || format!("collapsed-live-answer-{index}"))
+                            .w_full()
+                            .min_w_0()
+                            .flex_shrink_0()
+                            .child(editor),
+                    )
+                } else {
+                    body.child(editor)
+                };
             }
         }
         body
@@ -4888,6 +4913,37 @@ mod tests {
         window.run_until_parked();
         assert!(window.debug_bounds("code-mode-result").is_none());
         assert!(window.debug_bounds("code-mode-source").is_some());
+    }
+
+    #[gpui::test]
+    fn collapsing_live_process_keeps_only_the_latest_answer_visible(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let (host, window) = cx.add_window_view(|_, cx| {
+            let mut host = AgentWorkspace::with_path(dir.path().join("sessions.json"), cx);
+            let id = host.history.active;
+            host.history.active_mut().push(Role::User, "开始".into());
+            let run = host.run_mut(id);
+            run.pending = Some((id, cx.spawn(async move |_, _| std::future::pending::<()>().await)));
+            run.transcript = vec![
+                Text("中间结论".into()),
+                Thinking("核对".into()),
+                Text("最终答复".into()),
+            ];
+            host
+        });
+        window.run_until_parked();
+        let panel = host.read_with(window, |host, _| {
+            host.process_panels.borrow()[&format!("{}:1", host.history.active)].panel.clone()
+        });
+        assert!(window.debug_bounds("collapsed-live-answer-2").is_none());
+        panel.update(window, |panel, cx| panel.toggle(cx));
+        window.run_until_parked();
+        assert!(window.debug_bounds("collapsed-live-answer-0").is_none());
+        assert!(window.debug_bounds("collapsed-live-answer-2").is_some());
+        panel.update(window, |panel, cx| panel.toggle(cx));
+        window.run_until_parked();
+        assert!(window.debug_bounds("collapsed-live-answer-2").is_none());
     }
 
     #[gpui::test]

@@ -266,6 +266,7 @@ pub struct State {
     pub(super) workspace_mode: bool,
     pub(super) single_mode: bool,
     pub(super) single_change: Option<crate::edits::Change>,
+    turn_files: Option<Rc<Vec<Change>>>,
     selected_staged: bool,
     staging: StagingQueue,
     /// One in-flight commit-message request per repository.
@@ -717,6 +718,9 @@ impl AgentWorkspace {
                     None => format!("已撤销 {} 个文件的会话改动", outcome.restored.len()),
                 };
                 this.edits_ui.undo_notice = Some((session, message));
+                if this.history.active == session && !outcome.restored.is_empty() {
+                    this.clear_edit_review();
+                }
                 this.edits_ui.aggregates.borrow_mut().clear();
                 this.reload_preview_after_undo(&outcome.restored, cx);
                 if this.edits_ui.open
@@ -796,6 +800,30 @@ impl AgentWorkspace {
         None
     }
 
+    pub(super) fn clear_edit_review(&mut self) {
+        self.edits_ui.turn_files = None;
+        self.edits_ui.single_change = None;
+        if self.edits_ui.single_mode {
+            self.edits_ui.single_mode = false;
+            self.edits_ui.open = false;
+            self.edits_ui.selected = None;
+        }
+    }
+
+    fn review_turn_files(
+        &mut self,
+        files: Rc<Vec<Change>>,
+        selected: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(first) = files.first() else { return };
+        let path = selected.unwrap_or_else(|| first.path.clone());
+        self.open_edits(Some(path), cx);
+        self.edits_ui.single_mode = true;
+        self.edits_ui.single_change = None;
+        self.edits_ui.turn_files = Some(files);
+    }
+
     pub fn open_single_edit(&mut self, change: Change, cx: &mut Context<Self>) {
         self.adopt_panel_repository(
             crate::panel_repositories::Panel::Diff,
@@ -810,6 +838,7 @@ impl AgentWorkspace {
         self.edits_ui.workspace_mode = false;
         self.edits_ui.single_mode = true;
         self.edits_ui.selected = Some(change.path.clone());
+        self.edits_ui.turn_files = None;
         self.edits_ui.single_change = Some(change);
         self.edits_ui.reveal_revision += 1;
         self.edits_ui.reveal_pending.set(true);
@@ -888,6 +917,7 @@ impl AgentWorkspace {
             (
                 Vec::new(),
                 cx.new(|_| Summary {
+                    key: key.to_owned(),
                     files: Rc::new(Vec::new()),
                     workspace,
                     theme: self.theme,
@@ -960,7 +990,9 @@ impl AgentWorkspace {
         view.update(cx, |view, cx| {
             *view.list_link.borrow_mut() = link;
             let mut display_file = file.clone();
-            if let Some(source) = self.edits_ui.workspace_sources.get(&file.path) {
+            if self.edits_ui.workspace_mode
+                && let Some(source) = self.edits_ui.workspace_sources.get(&file.path)
+            {
                 let stats = if scope.ends_with(":staged") {
                     source.staged_stats
                 } else if scope.ends_with(":unstaged") {
@@ -1335,7 +1367,9 @@ impl AgentWorkspace {
                 Rc::new(Vec::new())
             }
         } else if self.edits_ui.single_mode {
-            if let Some(change) = &self.edits_ui.single_change {
+            if let Some(files) = &self.edits_ui.turn_files {
+                files.clone()
+            } else if let Some(change) = &self.edits_ui.single_change {
                 Rc::new(vec![change.clone()])
             } else if let Some(latest) = self.latest_session_change() {
                 Rc::new(vec![latest])
@@ -1379,7 +1413,9 @@ impl AgentWorkspace {
         let scope = if workspace_mode {
             format!("workspace:{:?}", self.edits_ui.workspace_root)
         } else if self.edits_ui.single_mode {
-            if let Some(change) = &self.edits_ui.single_change {
+            if let Some(files) = &self.edits_ui.turn_files {
+                format!("turn:{}:{}", self.history.active, files[0].id)
+            } else if let Some(change) = &self.edits_ui.single_change {
                 format!("single:{}", change.id)
             } else {
                 format!("single:{}", self.history.active)
@@ -1506,7 +1542,15 @@ impl AgentWorkspace {
                             .truncate()
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(if self.edits_ui.single_mode {
-                                format!("单次修改 · {}", files.len())
+                                format!(
+                                    "{} · {}",
+                                    if self.edits_ui.turn_files.is_some() {
+                                        "本轮变更"
+                                    } else {
+                                        "单次修改"
+                                    },
+                                    files.len()
+                                )
                             } else if workspace_mode
                                 && files.is_empty()
                                 && (self.edits_ui.workspace_task.is_some()
@@ -1589,7 +1633,11 @@ impl AgentWorkspace {
                     .gap_1()
                     .child(
                         SegmentedControl::new([
-                            SegmentOption::new("单次修改"),
+                            SegmentOption::new(if self.edits_ui.turn_files.is_some() {
+                                "本轮变更"
+                            } else {
+                                "单次修改"
+                            }),
                             SegmentOption::new("会话记录"),
                             SegmentOption::new("Git 工作区"),
                         ])
@@ -1609,7 +1657,9 @@ impl AgentWorkspace {
                                     0 => {
                                         this.edits_ui.workspace_mode = false;
                                         this.edits_ui.single_mode = true;
-                                        if this.edits_ui.single_change.is_none() {
+                                        if this.edits_ui.turn_files.is_none()
+                                            && this.edits_ui.single_change.is_none()
+                                        {
                                             this.edits_ui.single_change =
                                                 this.latest_session_change();
                                             if let Some(change) = &this.edits_ui.single_change {
@@ -1807,7 +1857,11 @@ impl AgentWorkspace {
                             .text_size(px(10.))
                             .text_color(rgb(p.text_muted))
                             .child(if self.edits_ui.single_mode {
-                                "单次工具调用的文件修改记录。"
+                                if self.edits_ui.turn_files.is_some() {
+                                    "仅显示这条回复记录的净变更，含子代理。"
+                                } else {
+                                    "单次工具调用的文件修改记录。"
+                                }
                             } else {
                                 "会话内文件工具的累计净变更，含子代理。"
                             })
@@ -5142,6 +5196,7 @@ fn counts(added: usize, removed: usize) -> gpui::Div {
 }
 
 struct Summary {
+    key: String,
     files: Rc<Vec<Change>>,
     workspace: gpui::WeakEntity<AgentWorkspace>,
     theme: ThemePreset,
@@ -5152,6 +5207,7 @@ impl Render for Summary {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.theme.palette();
         let weak = self.workspace.clone();
+        let files = self.files.clone();
         let total_add = self.files.iter().map(|file| file.added).sum();
         let total_remove = self.files.iter().map(|file| file.removed).sum();
         let mut panel = div()
@@ -5205,15 +5261,21 @@ impl Render for Summary {
                             ),
                     )
                     .child(
-                        Button::new("查看变更")
+                        Button::new("审阅本轮")
                             .kind(ButtonKind::Glass)
                             .size(ButtonSize::Small)
                             .pill()
                             .theme(self.theme)
                             .render()
+                            .debug_selector({
+                                let key = self.key.clone();
+                                move || format!("review-turn-files-{key}")
+                            })
                             .on_click(move |_, _, cx| {
                                 cx.stop_propagation();
-                                let _ = weak.update(cx, |this, cx| this.open_edits(None, cx));
+                                let _ = weak.update(cx, |this, cx| {
+                                    this.review_turn_files(files.clone(), None, cx)
+                                });
                             }),
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -5229,6 +5291,7 @@ impl Render for Summary {
             let mut list = div().overflow_hidden().flex().flex_col();
             for file in self.files.iter() {
                 let weak = self.workspace.clone();
+                let files = self.files.clone();
                 let path = file.path.clone();
                 list = list.child(
                     div()
@@ -5254,8 +5317,9 @@ impl Render for Summary {
                         )
                         .child(counts(file.added, file.removed))
                         .on_click(move |_, _, cx| {
-                            let _ =
-                                weak.update(cx, |this, cx| this.open_edits(Some(path.clone()), cx));
+                            let _ = weak.update(cx, |this, cx| {
+                                this.review_turn_files(files.clone(), Some(path.clone()), cx)
+                            });
                         }),
                 );
             }
@@ -6832,6 +6896,8 @@ mod tests {
     fn native_undo_buttons_restore_files_and_persist_reverted_history(
         cx: &mut gpui::TestAppContext,
     ) {
+        // Rendering a project starts a Git refresh on the runtime worker.
+        cx.executor().allow_parking();
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let anchor = root.join("sessions.json");
@@ -7022,6 +7088,58 @@ mod tests {
     }
 
     #[gpui::test]
+    fn turn_review_uses_only_this_reply_and_closes_when_switching_sessions(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let (host, window) = cx.add_window_view(|_, cx| {
+            let mut host = AgentWorkspace::with_path(dir.path().join("sessions.json"), cx);
+            let session = host.history.active_mut();
+            for (i, name) in ["earlier.rs", "latest.rs"].iter().enumerate() {
+                session.push(Role::User, "更新".into());
+                session.push(Role::Agent, "已更新".into());
+                let mut tool = tools::rejected(
+                    tools::ToolCall {
+                        id: i.to_string(),
+                        name: "write_file".into(),
+                        arguments: serde_json::json!({"path":name}),
+                    },
+                    "ok".into(),
+                );
+                tool.success = true;
+                tool.change = Some(change(name, "updated\n"));
+                let message = session.messages.last_mut().unwrap();
+                message.blocks = vec![
+                    generation::ContentBlock::ToolResult(tool.clone()),
+                    generation::ContentBlock::Text("已更新".into()),
+                ];
+                message.tools.push(tool);
+            }
+            host
+        });
+        window.simulate_resize(size(px(1440.), px(1100.)));
+        window.run_until_parked();
+        let id = host.read_with(window, |host, _| host.history.active);
+        let selector = Box::leak(format!("review-turn-files-{id}:3:edits").into_boxed_str());
+        let button = window.debug_bounds(selector).unwrap();
+        window.simulate_click(button.center(), Default::default());
+        window.run_until_parked();
+        host.update(window, |host, cx| {
+            assert!(host.edits_ui.open && host.edits_ui.single_mode);
+            let files = host.edits_ui.turn_files.as_ref().unwrap();
+            assert_eq!(files.len(), 1);
+            assert_eq!(files[0].label, "latest.rs");
+            let next = model::Session::new();
+            let id = next.id;
+            host.history.sessions.push(next);
+            host.switch(id, cx);
+            assert!(host.edits_ui.turn_files.is_none());
+            assert!(!host.edits_ui.open);
+        });
+    }
+
+    #[gpui::test]
     async fn summary_card_is_collapsed_by_default_and_toggles_on_header_click(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -7034,6 +7152,7 @@ mod tests {
         let second_selector: &'static str =
             Box::leak(format!("edit-summary:{}", second.id).into_boxed_str());
         let (summary, window) = cx.add_window_view(|_, _| Summary {
+            key: "test".into(),
             files: Rc::new(vec![first, second]),
             workspace: gpui::WeakEntity::new_invalid(),
             theme: ThemePreset::default(),

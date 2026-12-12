@@ -1,4 +1,4 @@
-//! Edit a failed user turn in place and replace its failed continuation on send.
+//! Recover the latest interrupted turn without discarding subsequent work.
 use super::*;
 use base64::Engine as _;
 use gpui_glint::components::{PastedImage, Tooltip};
@@ -11,7 +11,131 @@ pub(super) struct Edit {
     _subscription: Subscription,
 }
 
+fn original_submission(message: &model::Message) -> Result<ComposerSubmission, &'static str> {
+    let images = message
+        .images
+        .iter()
+        .map(|image| {
+            let format = gpui::ImageFormat::from_mime_type(&image.media_type)
+                .ok_or("无法识别原消息的图片格式")?;
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(image.data.as_bytes())
+                .map_err(|_| "无法读取原消息的图片")?;
+            Ok::<_, &str>(PastedImage::new(format, bytes))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let text = message
+        .display
+        .as_ref()
+        .map_or_else(|| message.text.clone(), |display| display.text.clone());
+    let references = message
+        .display
+        .as_ref()
+        .map(|display| display.attachments.clone())
+        .unwrap_or_default();
+    Ok(ComposerSubmission {
+        text: text.into(),
+        images,
+        references,
+    })
+}
+
 impl AgentWorkspace {
+    pub(super) fn recovery_actions(
+        &self,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Div> {
+        let session = self.history.active();
+        if index + 1 != session.messages.len()
+            || self.session_busy(session.id)
+            || session.channel_group_member
+            || self
+                .message_edit
+                .as_ref()
+                .is_some_and(|e| e.session == session.id)
+        {
+            return None;
+        }
+        let (user, progress) = session.interrupted_turn()?;
+        let p = self.theme.palette();
+        let id = session.id;
+        let action = |key: &'static str, label: &'static str| {
+            div()
+                .id((key, index))
+                .debug_selector(move || key.into())
+                .px_2()
+                .py_1()
+                .rounded(px(6.))
+                .border_1()
+                .border_color(rgb(p.border))
+                .text_size(px(12.))
+                .text_color(rgb(p.accent))
+                .cursor_pointer()
+                .hover(move |s| s.bg(rgb(p.panel)))
+                .child(label)
+        };
+        let label = if progress {
+            "继续任务"
+        } else {
+            "重新发送"
+        };
+        let recover = action("recover-turn", label).on_click(cx.listener(move |this, _, _, cx| {
+            if this.history.active != id
+                || this.history.active().interrupted_turn() != Some((user, progress))
+            {
+                return;
+            }
+            if let Err(error) = this.recover_turn(user, progress, cx) {
+                this.provider_error = Some(error);
+                cx.notify();
+            }
+        }));
+        let row = div().flex().items_center().gap_2().pt_1().child(recover);
+        Some(if progress {
+            row.child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(rgb(p.text_muted))
+                    .child("保留已有记录，接着处理"),
+            )
+        } else {
+            row.child(
+                action("edit-interrupted-turn", "编辑后发送").on_click(cx.listener(
+                    move |this, _, window, cx| {
+                        if this.history.active == id {
+                            this.start_message_edit(user, window, cx);
+                        }
+                    },
+                )),
+            )
+        })
+    }
+
+    fn recover_turn(
+        &mut self,
+        user: usize,
+        progress: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let session = self.history.active();
+        let submission = if progress {
+            ComposerSubmission::text(
+                "请从上次中断处继续。先核对已有结果和当前状态，避免重复执行已完成的操作。",
+            )
+        } else {
+            original_submission(&session.messages[user])?
+        };
+        self.try_send_replacing(
+            session.id,
+            submission,
+            self.provider.clone(),
+            false,
+            (!progress).then_some(user),
+            cx,
+        )
+    }
+
     pub(super) fn is_editing_message(&self, index: usize) -> bool {
         self.message_edit
             .as_ref()
@@ -27,20 +151,8 @@ impl AgentWorkspace {
             return;
         }
         let message = &session.messages[index];
-        let images = message
-            .images
-            .iter()
-            .map(|image| {
-                let format = gpui::ImageFormat::from_mime_type(&image.media_type)
-                    .ok_or("无法识别原消息的图片格式")?;
-                let bytes = base64::engine::general_purpose::STANDARD
-                    .decode(image.data.as_bytes())
-                    .map_err(|_| "无法读取原消息的图片")?;
-                Ok::<_, &str>(PastedImage::new(format, bytes))
-            })
-            .collect::<Result<Vec<_>, _>>();
-        let images = match images {
-            Ok(images) => images,
+        let submission = match original_submission(message) {
+            Ok(submission) => submission,
             Err(error) => {
                 self.provider_error = Some(error.into());
                 cx.notify();
@@ -48,21 +160,12 @@ impl AgentWorkspace {
             }
         };
         let id = session.id;
-        let text = message
-            .display
-            .as_ref()
-            .map_or_else(|| message.text.clone(), |display| display.text.clone());
-        let references = message
-            .display
-            .as_ref()
-            .map(|display| display.attachments.clone())
-            .unwrap_or_default();
         let composer = cx.new(|cx| {
             let mut composer = Composer::new("编辑这条消息…", cx)
                 .theme(self.theme)
                 .clear_on_submit(false);
-            composer.set_draft(text, images, cx);
-            composer.set_references(references, cx);
+            composer.set_draft(submission.text.to_string(), submission.images, cx);
+            composer.set_references(submission.references, cx);
             composer
         });
         let subscription = cx.subscribe(
@@ -298,6 +401,67 @@ impl AgentWorkspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recovery_never_discards_partial_work_or_later_turns() {
+        let mut session = model::Session::new();
+        session.push(Role::User, "原始请求".into());
+        session.push(Role::Notice, "请求失败：超时".into());
+        session.draft = "下一条草稿".into();
+        let prefix = session.retry_prefix(0).unwrap();
+        assert!(prefix.messages.is_empty());
+        assert_eq!(prefix.draft, "下一条草稿");
+        session.push(Role::User, "新的请求".into());
+        session.push(Role::Notice, "已停止回复。".into());
+        assert!(session.retry_prefix(0).is_err());
+        assert!(session.can_retry_message(2));
+        session.messages[3]
+            .blocks
+            .push(generation::ContentBlock::Text("部分结果".into()));
+        assert_eq!(session.interrupted_turn(), Some((2, true)));
+        assert!(session.retry_prefix(2).is_err());
+        session.messages[3].blocks = vec![generation::ContentBlock::ToolCall(tools::ToolCall {
+            id: "call".into(),
+            name: "write_file".into(),
+            arguments: serde_json::json!({}),
+        })];
+        assert!(session.retry_prefix(2).is_err());
+        session.push(Role::Agent, "完成".into());
+        assert_eq!(session.interrupted_turn(), None);
+    }
+
+    #[gpui::test]
+    fn recovery_shows_edit_only_before_progress_and_keeps_history_on_validation_error(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let (host, window) =
+            cx.add_window_view(|_, cx| AgentWorkspace::with_path(dir.path().join("s.json"), cx));
+        host.update(window, |host, cx| {
+            let session = host.history.active_mut();
+            session.project = None;
+            session.push(Role::User, "检查改动".into());
+            session.push(Role::Notice, "请求失败：超时".into());
+            cx.notify();
+        });
+        window.run_until_parked();
+        let button = window.debug_bounds("recover-turn").unwrap();
+        assert!(window.debug_bounds("edit-interrupted-turn").is_some());
+        window.simulate_click(button.center(), Default::default());
+        host.update(window, |host, cx| {
+            assert!(host.provider_error.is_some());
+            let session = host.history.active_mut();
+            assert_eq!(session.messages.len(), 2);
+            session.messages[1]
+                .blocks
+                .push(generation::ContentBlock::Text("部分结果".into()));
+            cx.notify();
+        });
+        window.run_until_parked();
+        assert!(window.debug_bounds("recover-turn").is_some());
+        assert!(window.debug_bounds("edit-interrupted-turn").is_none());
+    }
 
     #[gpui::test]
     fn fork_button_creates_new_session_up_to_selected_agent_message(cx: &mut gpui::TestAppContext) {

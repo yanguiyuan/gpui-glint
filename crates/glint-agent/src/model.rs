@@ -220,16 +220,28 @@ impl Session {
         }
     }
 
+    /// Replacement truncates the conversation, so only the final pair is eligible.
+    pub fn interrupted_turn(&self) -> Option<(usize, bool)> {
+        let [.., user, notice] = self.messages.as_slice() else {
+            return None;
+        };
+        if user.role != Role::User
+            || notice.role != Role::Notice
+            || !(notice.text.starts_with("请求失败：") || notice.text == "已停止回复。")
+        {
+            return None;
+        }
+        let has_progress = !notice.tools.is_empty()
+            || notice.blocks.iter().any(|block| match block {
+                crate::generation::ContentBlock::Thinking(_) => false,
+                crate::generation::ContentBlock::Text(text) => !text.trim().is_empty(),
+                _ => true,
+            });
+        Some((self.messages.len() - 2, has_progress))
+    }
+
     pub fn can_retry_message(&self, index: usize) -> bool {
-        self.messages
-            .get(index)
-            .is_some_and(|message| message.role == Role::User)
-            && self.messages[index + 1..]
-                .iter()
-                .take_while(|message| message.role != Role::User)
-                .any(|message| {
-                    message.role == Role::Notice && message.text.starts_with("请求失败：")
-                })
+        self.interrupted_turn() == Some((index, false))
     }
 
     pub fn retry_prefix(&self, index: usize) -> Result<Self, String> {

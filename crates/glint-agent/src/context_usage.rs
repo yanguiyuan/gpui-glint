@@ -10,28 +10,24 @@ pub struct ContextSnapshot {
     pub capacity_tokens: Option<u64>,
 }
 
+/// Use the same window for in-turn folding and the composer gauge.
+pub fn capacity(config: &provider::Config, reported: Option<u64>) -> Option<u64> {
+    [
+        config.context_window_overrides.get(&config.model).copied(),
+        reported,
+        config.model_context_windows.get(&config.model).copied(),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|value| *value > 0)
+}
+
 pub fn state(config: &provider::Config, session: &model::Session) -> ComposerContextState {
     let sample = session
         .context
         .as_ref()
         .filter(|sample| sample.provider_id == config.id && sample.model == config.model);
-    let capacity = config
-        .context_window_overrides
-        .get(&config.model)
-        .copied()
-        .filter(|capacity| *capacity > 0)
-        .or_else(|| {
-            sample
-                .and_then(|sample| sample.capacity_tokens)
-                .filter(|capacity| *capacity > 0)
-        })
-        .or_else(|| {
-            config
-                .model_context_windows
-                .get(&config.model)
-                .copied()
-                .filter(|capacity| *capacity > 0)
-        });
+    let capacity = capacity(config, sample.and_then(|sample| sample.capacity_tokens));
     if session.messages.is_empty() {
         return ComposerContextState::Initial {
             capacity_tokens: capacity,

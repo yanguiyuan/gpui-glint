@@ -144,6 +144,55 @@ struct SessionRun {
 }
 
 impl SessionRun {
+    fn waiting_for_answer(&self) -> bool {
+        self.questions
+            .iter()
+            .any(|q| !q.request.respond.is_closed())
+    }
+
+    fn waiting_for_approval(&self) -> bool {
+        self.approval.as_ref().is_some_and(|a| !a.respond.is_closed())
+    }
+
+    // User input always takes precedence over the last streamed action.
+    fn pending_status(&self) -> Option<String> {
+        if self.waiting_for_approval() {
+            Some("等待你批准工具调用".into())
+        } else if self.waiting_for_answer() {
+            Some("等待你的回答".into())
+        } else if self.compacting {
+            Some("正在压缩上下文…".into())
+        } else if self.preparing.is_some() {
+            Some("正在准备请求…".into())
+        } else if self.steering_waiting {
+            Some("等待应用补充要求…".into())
+        } else {
+            self.retry_status.clone()
+        }
+    }
+
+    fn activity_label(&self) -> String {
+        if let Some(status) = self.pending_status() {
+            return status;
+        }
+        let blocks = self.visible_transcript();
+        if blocks.is_empty() {
+            if let Ok(traces) = self.subagents.lock() {
+                if traces
+                    .iter()
+                    .any(|t| t.status == subagent::Status::WaitingApproval)
+                {
+                    return "子代理正在等待批准…".into();
+                }
+                if traces.iter().any(|t| t.status.active()) {
+                    return "子代理正在执行任务…".into();
+                }
+            }
+            return "正在等待模型回复…".into();
+        }
+        app_tools_ui::latest_working_action_label(blocks, self.visible_tools())
+    }
+
     fn busy(&self) -> bool {
         self.pending.is_some() || self.preparing.is_some()
     }
@@ -1040,6 +1089,12 @@ impl AgentWorkspace {
     }
 
     fn restore_draft(&mut self, cx: &mut Context<Self>) {
+        self.clear_edit_review();
+        self.trajectory.reset_review();
+        // The trajectory has no approval controls or question form.
+        if self.active_run().waiting_for_answer() || self.active_run().waiting_for_approval() {
+            self.trajectory.open = false;
+        }
         self.message_edit = None;
         self.terminal_ui.open = false;
         self.git_ui.picker_open = false;
@@ -1228,7 +1283,6 @@ impl AgentWorkspace {
             .drafts_pending
             .insert(self.history.active, self.history.active().draft.clone());
         self.history.active = id;
-        self.trajectory.close_detail();
         self.history.preferred_partner = self.history.active().partner_id;
         if self.history.active().partner_id.is_none() {
             self.history.active_external_agent = self.history.active().external_agent.clone();
@@ -1317,7 +1371,6 @@ impl AgentWorkspace {
 
     fn new_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.trajectory.open = false;
-        self.trajectory.close_detail();
         if matches!(
             self.page,
             crate::Page::Vault
@@ -1836,7 +1889,7 @@ impl AgentWorkspace {
         run.steering_sender = Some((id, steering_sender));
         run.todo_live = todos;
         run.subagents = subagents;
-        self.watch_tools(id, receiver, cx);
+        self.watch_tools(id, receiver.clone(), cx);
         let message_index = self.history.sessions[index].messages.len();
         self.history.sessions[index].push_message(Role::User, text.clone(), images);
         self.history.sessions[index]
@@ -1879,6 +1932,14 @@ impl AgentWorkspace {
         }
         let task = cx.spawn(async move |weak, cx| {
             let result = request.response().await;
+            // The response and UI event stream arrive independently. Drain the
+            // final snapshots before persisting an interrupted turn.
+            receiver.close();
+            if let Ok(Some(listener)) =
+                weak.update(cx, |this, _| this.run_mut(id).tool_listener.take())
+            {
+                listener.await;
+            }
             let reply = result.as_ref().ok().map(|reply| reply.text.clone());
             let _ = weak.update(cx, |this, cx| {
                 let error = result.as_ref().err().cloned();
@@ -2403,6 +2464,7 @@ impl AgentWorkspace {
                 .filter_map(|(id, run)| run.busy().then_some(*id)),
             &partners,
         );
+        self.mark_session_attention(&mut groups);
         for group in &mut groups {
             if let Some(partner) = partners
                 .iter()
@@ -3214,6 +3276,7 @@ impl AgentWorkspace {
                                                 })
                                         })
                                     })
+                                    .children(self.recovery_actions(index, cx))
                                     .when_some(message.memory_recall.as_ref(), |body, recall| {
                                         body.child(
                                             div()
@@ -3246,10 +3309,12 @@ impl AgentWorkspace {
                                             .gap_3()
                                             .text_size(px(11.))
                                             .text_color(rgb(p.text_muted))
+                                            .flex_wrap()
                                             .child(time_label)
                                             .when_some(message.stats.as_ref(), |row, stats| {
-                                                row.child(stats.caption())
+                                                row.child(self.turn_usage(index, stats, cx))
                                             })
+                                            .children(self.turn_review_action(index, cx))
                                             .children(self.message_retry_action(index, cx))
                                             .children(self.message_fork_action(index, cx))
                                             .children(self.message_copy_action(index, cx)),
@@ -3312,36 +3377,27 @@ impl AgentWorkspace {
             }
             // Questions belong to the scrollable conversation so their intrinsic
             // height cannot push the fixed composer outside the viewport.
-            if self
-                .active_run()
-                .questions
-                .iter()
-                .any(|question| !question.request.respond.is_closed())
-            {
+            let run = self.active_run();
+            let awaiting_answer = run.waiting_for_answer();
+            if awaiting_answer {
                 messages = messages.child(self.question_panel(cx));
             }
             let live_item_index = session.messages.len();
+            let has_live_response = !run.visible_transcript().is_empty();
             let sticky_working_label = if !running {
                 None
-            } else if let Some(status) = self.active_run().retry_status.clone() {
-                Some(status)
-            } else if self.active_run().compacting {
-                Some("正在压缩上下文…".to_owned())
-            } else if self.active_run().visible_transcript().is_empty() {
-                Some(self.subagent_waiting_label().to_owned())
+            } else if !has_live_response {
+                Some(run.activity_label())
             } else {
-                let viewport = self.layout.scroll.bounds();
-                let offset_y = self.layout.scroll.offset().y;
-                self.layout
-                    .scroll
-                    .bounds_for_item(live_item_index)
-                    .is_some_and(|bounds| bounds.top() + offset_y < viewport.top())
-                    .then(|| {
-                        app_tools_ui::latest_working_action_label(
-                            self.active_run().visible_transcript(),
-                            self.active_run().visible_tools(),
-                        )
-                    })
+                run.pending_status().or_else(|| {
+                    let viewport = self.layout.scroll.bounds();
+                    let offset_y = self.layout.scroll.offset().y;
+                    self.layout
+                        .scroll
+                        .bounds_for_item(live_item_index)
+                        .is_some_and(|bounds| bounds.top() + offset_y < viewport.top())
+                        .then(|| run.activity_label())
+                })
             };
             div()
                 .flex_1()
@@ -3382,7 +3438,11 @@ impl AgentWorkspace {
                             .justify_center()
                             .cursor_pointer()
                             .on_click(move |_, _, _| {
-                                scroll.scroll_to_top_of_item(live_item_index);
+                                if awaiting_answer || !has_live_response {
+                                    scroll.scroll_to_bottom();
+                                } else {
+                                    scroll.scroll_to_top_of_item(live_item_index);
+                                }
                             })
                             .child(
                                 div()
@@ -3469,11 +3529,21 @@ impl AgentWorkspace {
                                             .gap_1()
                                             .text_size(px(11.))
                                             .text_color(rgb(p.text_muted))
-                                            .child("回到顶部")
+                                            .child(if awaiting_answer {
+                                                "查看问题"
+                                            } else if has_live_response {
+                                                "查看过程"
+                                            } else {
+                                                "回到最新"
+                                            })
                                             .child(
-                                                Icon::ArrowUp
-                                                    .render(11.)
-                                                    .text_color(rgb(p.text_muted)),
+                                                (if awaiting_answer || !has_live_response {
+                                                    Icon::ArrowDown
+                                                } else {
+                                                    Icon::ArrowUp
+                                                })
+                                                .render(11.)
+                                                .text_color(rgb(p.text_muted)),
                                             ),
                                     ),
                             ),
@@ -3487,6 +3557,17 @@ impl AgentWorkspace {
             .flex()
             .flex_col()
             .gap_2()
+            .when(
+                session.messages.is_empty() && self.session_busy(session.id),
+                |panel| {
+                    panel.child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(rgb(p.text_muted))
+                            .child(self.active_run().activity_label()),
+                    )
+                },
+            )
             .children(self.side_chat_panel(cx))
             .when(self.active_run().approval.is_some(), |panel| {
                 panel.child(self.approval_panel(cx))

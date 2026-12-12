@@ -130,6 +130,23 @@ mod tests {
             assert!(!agent.background_tasks.show);
         });
         agent.update(window, |agent, cx| {
+            agent.run_mut(id).retry_status = Some("正在自动重试 (1/3)…".into());
+            todo::write(
+                &serde_json::json!({"todos":[
+                    {"content":"检查","status":"completed"},
+                    {"content":"验证","status":"in_progress"}
+                ]}),
+                &agent.run(id).todo_live,
+            )
+            .unwrap();
+            let rows = agent.background_tasks(cx);
+            let row = rows
+                .iter()
+                .find(|t| t.id == format!("session:{id}"))
+                .unwrap();
+            assert!(row.detail.starts_with("正在自动重试"));
+            assert!(row.detail.contains("other"));
+            assert!(row.detail.contains("已完成 1/2 步"));
             agent.run_mut(id).pending.take();
             agent.notify_finished_background_tasks(cx);
             assert!(agent.git_ui.toasts.read(cx).toasts().any(|toast| {
@@ -329,10 +346,39 @@ impl AgentWorkspace {
                 state,
             });
         }
-        self.background_tasks
+        // Decorate only the live rows. The inbox also uses the saved detail
+        // for completion notifications, where a waiting label would be stale.
+        let mut rows = self
+            .background_tasks
             .inbox
             .borrow_mut()
-            .update(tasks, |task| self.background_task_outcome(&task.id, cx))
+            .update(tasks, |task| self.background_task_outcome(&task.id, cx));
+        for row in &mut rows {
+            if row.state.is_running()
+                && let Some(id) = row
+                    .id
+                    .strip_prefix("session:")
+                    .and_then(|s| Uuid::parse_str(s).ok())
+            {
+                let run = self.run(id);
+                let mut status = run.activity_label();
+                if let Ok(plan) = run.todo_live.lock()
+                    && !plan.is_empty()
+                {
+                    let done = plan
+                        .iter()
+                        .filter(|item| item.status == todo::Status::Completed)
+                        .count();
+                    status = format!("{status} · 已完成 {done}/{} 步", plan.len());
+                }
+                row.detail = if row.detail.is_empty() {
+                    status
+                } else {
+                    format!("{status} · {}", row.detail)
+                };
+            }
+        }
+        rows
     }
     fn background_task_outcome(&self, id: &str, cx: &App) -> BackgroundTaskState {
         if let Some(id) = id
