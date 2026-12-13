@@ -356,11 +356,7 @@ fn prepare_session(
     session: &crate::model::Session,
 ) -> Result<PreparedSession, String> {
     let id = session.id.to_string();
-    let mut payload = serde_json::to_value(session).map_err(|e| e.to_string())?;
-    let map = payload.as_object_mut().unwrap();
-    for key in ["id", "project", "title", "updated", "draft", "messages"] {
-        map.remove(key);
-    }
+    let payload = session.metadata_payload_value()?;
     let payload_json = payload.to_string();
     let mut messages = Vec::with_capacity(session.messages.len());
     for message in &session.messages {

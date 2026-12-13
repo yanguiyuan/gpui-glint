@@ -30,7 +30,7 @@ PRAGMA user_version=3;
 COMMIT;
 "#;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Partner {
     pub id: Uuid,
     pub name: String,

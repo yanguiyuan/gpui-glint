@@ -1,14 +1,36 @@
 use super::*;
 use gpui_glint::components::{BackgroundTask, BackgroundTasksMenu};
 
+type TaskSignature = (Vec<(String, gpui_glint::components::BackgroundTaskState, String)>, ThemePreset);
+
 pub(super) struct Tasks {
     api: gpui::WeakEntity<glint_api::Workbench>,
     agent: gpui::WeakEntity<glint_agent::AgentWorkspace>,
     owner: gpui::WeakEntity<Workbench>,
     open: bool,
+    last_signature: Option<TaskSignature>,
     _subscriptions: Vec<Subscription>,
 }
 impl Tasks {
+    fn snapshot_signature(&self, cx: &App) -> TaskSignature {
+        let mut items = Vec::new();
+        if let Some(agent) = self.agent.upgrade() {
+            for task in agent.read(cx).background_tasks(cx) {
+                items.push((format!("agent/{}", task.id), task.state, task.detail));
+            }
+        }
+        let theme = if let Some(api) = self.api.upgrade() {
+            let api_ref = api.read(cx);
+            for task in api_ref.background_tasks(cx) {
+                items.push((format!("api/{}", task.id), task.state, task.detail));
+            }
+            api_ref.host_theme()
+        } else {
+            ThemePreset::default()
+        };
+        (items, theme)
+    }
+
     pub(super) fn new(
         api: Entity<glint_api::Workbench>,
         agent: Entity<glint_agent::AgentWorkspace>,
@@ -16,14 +38,27 @@ impl Tasks {
         cx: &mut Context<Self>,
     ) -> Self {
         let subscriptions = vec![
-            cx.observe(&api, |_, _, cx| cx.notify()),
-            cx.observe(&agent, |_, _, cx| cx.notify()),
+            cx.observe(&api, |this, _, cx| {
+                let sig = this.snapshot_signature(cx);
+                if this.last_signature.as_ref() != Some(&sig) {
+                    this.last_signature = Some(sig);
+                    cx.notify();
+                }
+            }),
+            cx.observe(&agent, |this, _, cx| {
+                let sig = this.snapshot_signature(cx);
+                if this.last_signature.as_ref() != Some(&sig) {
+                    this.last_signature = Some(sig);
+                    cx.notify();
+                }
+            }),
         ];
         Self {
             api: api.downgrade(),
             agent: agent.downgrade(),
             owner,
             open: false,
+            last_signature: None,
             _subscriptions: subscriptions,
         }
     }

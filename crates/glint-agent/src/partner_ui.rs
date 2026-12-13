@@ -61,6 +61,7 @@ impl MemoryFilter {
 #[derive(Default)]
 struct CatalogSnapshot {
     items: std::sync::Arc<Vec<partners::Partner>>,
+    avatar_paths: std::collections::HashMap<String, Option<PathBuf>>,
     loaded: Option<std::time::Instant>,
     task: Option<Task<()>>,
 }
@@ -171,6 +172,7 @@ impl AgentWorkspace {
             let mut catalog = self.partners_ui.catalog.borrow_mut();
             catalog.loaded = None;
             catalog.task = None;
+            catalog.avatar_paths.clear();
         }
         self.cached_partners(cx);
     }
@@ -188,25 +190,69 @@ impl AgentWorkspace {
             catalog.task = Some(cx.spawn(async move |this, cx| {
                 let result = cx
                     .background_executor()
-                    .spawn(async move { partners::Repository::new(path).list() })
+                    .spawn(async move {
+                        let repo = partners::Repository::new(path);
+                        let items = repo.list()?;
+                        let mut avatar_paths = std::collections::HashMap::new();
+                        for partner in &items {
+                            if partners::is_avatar_reference(&partner.avatar) {
+                                avatar_paths
+                                    .entry(partner.avatar.clone())
+                                    .or_insert_with(|| repo.avatar_path(&partner.avatar));
+                            }
+                        }
+                        Ok::<_, String>((items, avatar_paths))
+                    })
                     .await;
                 let _ = this.update(cx, |this, cx| {
-                    {
+                    let changed = {
                         let mut catalog = this.partners_ui.catalog.borrow_mut();
                         if let Some(task) = catalog.task.take() {
                             task.detach();
                         }
                         catalog.loaded = Some(std::time::Instant::now());
-                        if let Ok(items) = result {
-                            catalog.items = std::sync::Arc::new(items);
+                        if let Ok((items, avatar_paths)) = result {
+                            let changed = catalog.items.as_ref() != &items
+                                || catalog.avatar_paths != avatar_paths;
+                            if changed {
+                                catalog.items = std::sync::Arc::new(items);
+                                catalog.avatar_paths = avatar_paths;
+                            }
+                            changed
+                        } else {
+                            false
                         }
+                    };
+                    if changed {
+                        this.sync_skill_context(cx);
+                        cx.notify();
                     }
-                    this.sync_skill_context(cx);
-                    cx.notify();
                 });
             }));
         }
         catalog.items.clone()
+    }
+
+    fn cached_avatar_path(&self, reference: &str) -> Option<PathBuf> {
+        if !partners::is_avatar_reference(reference) {
+            return None;
+        }
+        if let Some(cached) = self
+            .partners_ui
+            .catalog
+            .borrow()
+            .avatar_paths
+            .get(reference)
+        {
+            return cached.clone();
+        }
+        let resolved = self.partner_repo().avatar_path(reference);
+        self.partners_ui
+            .catalog
+            .borrow_mut()
+            .avatar_paths
+            .insert(reference.to_owned(), resolved.clone());
+        resolved
     }
 
     pub(crate) fn open_partners(&mut self, cx: &mut Context<Self>) {
@@ -336,11 +382,14 @@ impl AgentWorkspace {
         }));
     }
     pub(crate) fn partner_switcher(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let partner = self.partner_repo().list().ok().and_then(|partners| {
-            partners
-                .into_iter()
-                .find(|partner| Some(partner.id) == self.history.active().partner_id)
+        let active_partner = self.history.active().partner_id;
+        let partner = active_partner.and_then(|target| {
+            self.cached_partners(cx)
+                .iter()
+                .find(|partner| partner.id == target)
+                .cloned()
         });
+        let p = self.theme.palette();
         let name = partner
             .as_ref()
             .map(|p| p.name.clone())
@@ -350,19 +399,29 @@ impl AgentWorkspace {
             .debug_selector(|| "chat-partner".into())
             .flex()
             .items_center()
-            .gap_2()
+            .gap_1p5()
             .min_w_0()
             .max_w(px(220.))
             .px_2()
             .py_1()
             .rounded(px(6.))
             .cursor_pointer()
-            .text_color(rgb(self.theme.palette().accent))
-            .when_some(partner.as_ref(), |row, partner| {
-                row.child(
-                    self.partner_avatar(partner, 18.)
-                        .debug_selector(|| "chat-partner-avatar".into()),
-                )
+            .text_color(rgb(if partner.is_some() {
+                p.text
+            } else {
+                p.text_muted
+            }))
+            .hover(|style| style.bg(rgb(p.surface_subtle)))
+            .child(if let Some(partner) = partner.as_ref() {
+                self.partner_avatar(partner, 18.)
+                    .debug_selector(|| "chat-partner-avatar".into())
+                    .into_any_element()
+            } else {
+                Icon::User
+                    .render(14.)
+                    .text_color(rgb(p.text_muted))
+                    .flex_shrink_0()
+                    .into_any_element()
             })
             .child(
                 div()
@@ -370,6 +429,11 @@ impl AgentWorkspace {
                     .text_ellipsis()
                     .debug_selector(|| "chat-partner-name".into())
                     .child(name),
+            )
+            .child(
+                Icon::disclosure(11., false)
+                    .text_color(rgb(p.text_muted))
+                    .flex_shrink_0(),
             )
             .on_click(cx.listener(|this, _, _, cx| {
                 this.open_partners(cx);
@@ -437,7 +501,7 @@ impl AgentWorkspace {
     ) -> gpui_glint::components::Avatar {
         use gpui_glint::components::{Avatar, AvatarShape};
         let mut avatar = Avatar::new(partner.name.clone()).shape(AvatarShape::Rectangle);
-        if let Some(path) = self.partner_repo().avatar_path(&partner.avatar) {
+        if let Some(path) = self.cached_avatar_path(&partner.avatar) {
             avatar = avatar.image(path);
         } else if !partners::is_avatar_reference(&partner.avatar)
             && !partner.avatar.trim().is_empty()
@@ -449,7 +513,7 @@ impl AgentWorkspace {
 
     pub(super) fn partner_avatar(&self, p: &partners::Partner, size: f32) -> gpui::Div {
         let palette = self.theme.palette();
-        if let Some(path) = self.partner_repo().avatar_path(&p.avatar) {
+        if let Some(path) = self.cached_avatar_path(&p.avatar) {
             return div()
                 .w(px(size))
                 .h(px(size))
@@ -1192,6 +1256,7 @@ mod tests {
             h.partner_repo().update(id, "知微", &reference, "").unwrap();
             h.history.active_mut().partner_id = Some(id);
             h.page = crate::Page::Chat;
+            h.refresh_partner_snapshot(cx);
             cx.notify();
             reference
         });
@@ -1200,6 +1265,7 @@ mod tests {
                 host.update(window, |h, cx| {
                     std::fs::remove_file(h.partner_repo().avatar_path(&reference).unwrap())
                         .unwrap();
+                    h.refresh_partner_snapshot(cx);
                     cx.notify();
                 });
             }

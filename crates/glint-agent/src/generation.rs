@@ -163,6 +163,14 @@ pub fn close_unfinished_tools(
     }
 }
 
+fn push_json_str(slot: &mut Value, part: &str) {
+    if let Value::String(existing) = slot {
+        existing.push_str(part);
+    } else {
+        *slot = Value::String(part.to_owned());
+    }
+}
+
 #[derive(Clone)]
 enum StreamPart {
     Text(String),
@@ -421,8 +429,7 @@ impl StreamCompletion {
                         .blocks
                         .entry(index)
                         .or_insert_with(|| serde_json::json!({"type":"text","text":""}));
-                    let previous = block["text"].as_str().unwrap_or("").to_owned();
-                    block["text"] = (previous + text).into();
+                    push_json_str(&mut block["text"], text);
                 } else if event["delta"]["thinking"]
                     .as_str()
                     .is_some_and(|text| !text.is_empty())
@@ -433,16 +440,14 @@ impl StreamCompletion {
                         .blocks
                         .entry(index)
                         .or_insert_with(|| serde_json::json!({"type":"thinking","thinking":""}));
-                    let previous = block["thinking"].as_str().unwrap_or("").to_owned();
-                    block["thinking"] = (previous + text).into();
+                    push_json_str(&mut block["thinking"], text);
                 }
                 if let Some(signature) = event["delta"]["signature"].as_str() {
                     let block = self
                         .blocks
                         .entry(index)
                         .or_insert_with(|| serde_json::json!({"type":"thinking","thinking":""}));
-                    let previous = block["signature"].as_str().unwrap_or("").to_owned();
-                    block["signature"] = (previous + signature).into();
+                    push_json_str(&mut block["signature"], signature);
                 }
             }
             _ => {}
@@ -465,9 +470,7 @@ impl StreamCompletion {
                     }
                     for field in ["name", "arguments"] {
                         if let Some(part) = call["function"][field].as_str() {
-                            let previous =
-                                target["function"][field].as_str().unwrap_or("").to_owned();
-                            target["function"][field] = (previous + part).into();
+                            push_json_str(&mut target["function"][field], part);
                         }
                     }
                 }

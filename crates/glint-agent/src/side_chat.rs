@@ -317,7 +317,7 @@ impl AgentWorkspace {
             div()
                 .py(px(2.))
                 .text_size(px(12.))
-                .text_color(rgb(0xd9342b))
+                .text_color(rgb(self.theme.tokens().danger))
                 .child(error.clone())
                 .into_any_element()
         } else if let Some(answer) = &state.answer {

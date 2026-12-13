@@ -861,7 +861,13 @@ impl ThemePreset {
             panel: p.panel,
             surface: p.surface,
             surface_subtle: p.surface_subtle,
-            surface_hover: if dark { p.surface_subtle } else { 0xf0f2f4 },
+            surface_hover: if amber {
+                0x362d26
+            } else if dark {
+                0x34353a
+            } else {
+                0xf0f2f4
+            },
             surface_muted: if dark { p.surface_subtle } else { 0xe8ebe8 },
             preview_start: p.preview_start,
             preview_end: p.preview_end,
@@ -888,7 +894,13 @@ impl ThemePreset {
                 0x6aa9f4
             },
             accent_tint: p.accent_tint,
-            accent_tint_hover: if dark { p.accent_tint } else { 0xd4e8ff },
+            accent_tint_hover: if amber {
+                0x453422
+            } else if dark {
+                0x243b55
+            } else {
+                0xd4e8ff
+            },
             success: if amber {
                 0x8ac284
             } else if dark {
@@ -928,7 +940,7 @@ impl ThemePreset {
             danger_hover: if amber {
                 0xe38489
             } else if dark {
-                0xff6961
+                0xff7b73
             } else {
                 0xf0443a
             },
@@ -940,9 +952,9 @@ impl ThemePreset {
                 0xffe9e7
             },
             danger_tint_hover: if amber {
-                0x422528
+                0x522e32
             } else if dark {
-                0x492b2d
+                0x593437
             } else {
                 0xffdeda
             },

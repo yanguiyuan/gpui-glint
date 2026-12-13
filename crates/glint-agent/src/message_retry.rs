@@ -60,37 +60,34 @@ impl AgentWorkspace {
         let (user, progress) = session.interrupted_turn()?;
         let p = self.theme.palette();
         let id = session.id;
-        let action = |key: &'static str, label: &'static str| {
-            div()
+        let action = |key: &'static str, label: &'static str, kind: ButtonKind, icon: Icon| {
+            Button::new(label)
+                .icon(icon)
+                .kind(kind)
+                .size(ButtonSize::Small)
+                .theme(self.theme)
+                .render()
                 .id((key, index))
                 .debug_selector(move || key.into())
-                .px_2()
-                .py_1()
-                .rounded(px(6.))
-                .border_1()
-                .border_color(rgb(p.border))
-                .text_size(px(12.))
-                .text_color(rgb(p.accent))
-                .cursor_pointer()
-                .hover(move |s| s.bg(rgb(p.panel)))
-                .child(label)
         };
-        let label = if progress {
-            "继续任务"
+        let (label, icon) = if progress {
+            ("继续任务", Icon::ArrowUp)
         } else {
-            "重新发送"
+            ("重新发送", Icon::Refresh)
         };
-        let recover = action("recover-turn", label).on_click(cx.listener(move |this, _, _, cx| {
-            if this.history.active != id
-                || this.history.active().interrupted_turn() != Some((user, progress))
-            {
-                return;
-            }
-            if let Err(error) = this.recover_turn(user, progress, cx) {
-                this.provider_error = Some(error);
-                cx.notify();
-            }
-        }));
+        let recover = action("recover-turn", label, ButtonKind::Tinted, icon).on_click(
+            cx.listener(move |this, _, _, cx| {
+                if this.history.active != id
+                    || this.history.active().interrupted_turn() != Some((user, progress))
+                {
+                    return;
+                }
+                if let Err(error) = this.recover_turn(user, progress, cx) {
+                    this.provider_error = Some(error);
+                    cx.notify();
+                }
+            }),
+        );
         let row = div().flex().items_center().gap_2().pt_1().child(recover);
         Some(if progress {
             row.child(
@@ -101,13 +98,17 @@ impl AgentWorkspace {
             )
         } else {
             row.child(
-                action("edit-interrupted-turn", "编辑后发送").on_click(cx.listener(
-                    move |this, _, window, cx| {
-                        if this.history.active == id {
-                            this.start_message_edit(user, window, cx);
-                        }
-                    },
-                )),
+                action(
+                    "edit-interrupted-turn",
+                    "编辑后发送",
+                    ButtonKind::Glass,
+                    Icon::Pencil,
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if this.history.active == id {
+                        this.start_message_edit(user, window, cx);
+                    }
+                })),
             )
         })
     }
@@ -247,11 +248,11 @@ impl AgentWorkspace {
             div()
                 .flex()
                 .items_center()
-                .h(px(26.))
-                .invisible()
+                .h(px(24.))
+                .opacity(0.)
                 .group_hover(
                     SharedString::from(format!("message-actions-{index}")),
-                    |style| style.visible(),
+                    |style| style.opacity(1.),
                 )
                 .child(
                     Tooltip::new(button, "编辑并重新发送")
@@ -284,7 +285,7 @@ impl AgentWorkspace {
             .debug_selector(move || format!("fork-session-message-{index}"))
             .on_click(cx.listener(move |this, _, _, cx| this.fork_session_at(index, cx)));
         Some(
-            div().flex().items_center().h(px(20.)).child(
+            div().flex().items_center().h(px(24.)).child(
                 Tooltip::new(button, "从此处 Fork 新会话")
                     .theme(self.theme)
                     .render(cx),
@@ -332,7 +333,7 @@ impl AgentWorkspace {
             div()
                 .flex()
                 .items_center()
-                .h(px(20.))
+                .h(px(24.))
                 .child(Tooltip::new(button, tooltip).theme(self.theme).render(cx)),
         )
     }
@@ -366,7 +367,7 @@ impl AgentWorkspace {
             .as_ref()
             .filter(|_| self.is_editing_message(index))?;
         let busy = self.session_busy(edit.session);
-        let p = self.theme.palette();
+        let tokens = self.theme.tokens();
         edit.composer.update(cx, |composer, cx| {
             composer.set_theme(self.theme, cx);
             composer.set_disabled(busy, cx);
@@ -385,13 +386,38 @@ impl AgentWorkspace {
                         }
                     }))
                     .debug_selector(move || format!("message-retry-editor-{index}"))
-                    .rounded(px(10.))
-                    .border_1()
-                    .border_color(rgb(p.border))
-                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
                     .child(edit.composer.clone())
+                    .when(!busy, |panel| {
+                        panel.child(
+                            div().flex().justify_end().child(
+                                Button::new("取消")
+                                    .kind(ButtonKind::Ghost)
+                                    .size(ButtonSize::Small)
+                                    .theme(self.theme)
+                                    .render()
+                                    .id(("cancel-message-edit", index))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.message_edit = None;
+                                        this.sync_composer_run(cx);
+                                        cx.notify();
+                                    })),
+                            ),
+                        )
+                    })
                     .when_some(edit.error.clone(), |panel, error| {
-                        panel.child(div().px_3().py_2().text_size(px(12.)).child(error))
+                        panel.child(
+                            div()
+                                .px_3()
+                                .py_2()
+                                .rounded(px(8.))
+                                .bg(rgb(tokens.danger_tint))
+                                .text_size(px(12.))
+                                .text_color(rgb(tokens.danger))
+                                .child(error),
+                        )
                     }),
             ),
         )

@@ -231,7 +231,23 @@ def run(q):
         entries, matches, skipped = [], [], 0
         cap = 50000 if op == 'index' else 2000
         pattern = re.compile(args['pattern']) if op == 'search_files' else None
-        if not os.path.isdir(path): raise ValueError('目标不是目录')
+        if op == 'search_files' and not os.path.exists(path): raise ValueError('文件不存在')
+        if op == 'search_files' and os.path.isfile(path):
+            name = os.path.basename(path)
+            rel = os.path.relpath(path, root)
+            glob = args.get('glob')
+            if name.startswith('.env') or name.endswith('.pem') or (glob and not (fnmatch.fnmatch(rel, glob) or fnmatch.fnmatch(name, glob))):
+                return ''
+            try:
+                content = read(path)
+            except (OSError, ValueError, UnicodeError):
+                return ''
+            for number, line in enumerate(content.splitlines(), 1):
+                if pattern.search(line):
+                    matches.append('%s:%d:%s' % (rel, number, line[:4000]))
+                    if len(matches) >= 200: break
+            return '\n'.join(matches)
+        if not os.path.isdir(path): raise ValueError('搜索路径不存在或不是普通文件、目录')
         for directory, dirs, files in os.walk(path, followlinks=False):
             dirs[:] = sorted(d for d in dirs if d not in SKIP and not os.path.islink(os.path.join(directory, d)))
             files = sorted(f for f in files if not os.path.islink(os.path.join(directory, f)))

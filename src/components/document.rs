@@ -243,7 +243,8 @@ pub(super) struct PreparedFilePreview {
 
 impl PreparedFilePreview {
     pub(super) fn parse(source: &str) -> Self {
-        let blocks: Vec<_> = md::split(source)
+        let (split_blocks, references) = md::split_with_references(source);
+        let blocks: Vec<_> = split_blocks
             .into_iter()
             .enumerate()
             .map(|(index, markdown)| DocumentBlock {
@@ -251,7 +252,6 @@ impl PreparedFilePreview {
                 markdown,
             })
             .collect();
-        let references = md::references(source);
         let rendered = blocks
             .iter()
             .map(|block| RenderBlock::parse(block, &references))
@@ -764,7 +764,7 @@ impl DocumentEditor {
         }
         let previous = std::mem::take(&mut self.blocks);
         let references = self.render_references.clone();
-        let next_sources = md::split(markdown.as_ref());
+        let (next_sources, next_references) = md::split_with_references(markdown.as_ref());
         let prefix = previous
             .iter()
             .zip(&next_sources)
@@ -811,8 +811,9 @@ impl DocumentEditor {
                 DocumentBlock { id, markdown }
             })
             .collect();
-        self.refresh_render_blocks();
-        if references != self.render_references {
+        self.refresh_render_blocks_with(Some(next_references));
+        let references_changed = references != self.render_references;
+        if references_changed {
             changed.extend(self.blocks.iter().map(|block| block.id));
         }
         if self.selection.is_some_and(|selection| {
@@ -866,11 +867,22 @@ impl DocumentEditor {
                         source: String::new(),
                     });
                 }
-                view.source.update(cx, |editor, cx| {
-                    editor.sync_content(block.markdown.clone(), cx)
-                });
+                if !self.preview {
+                    view.source.update(cx, |editor, cx| {
+                        editor.sync_content(block.markdown.clone(), cx)
+                    });
+                }
+                let old_leaves = (!references_changed).then(|| block_leaves(&old_block.markdown));
                 let existing = leaves.len().min(view.inline.len());
-                for (editor, leaf) in view.inline[..existing].iter().zip(&leaves[..existing]) {
+                for (leaf_index, (editor, leaf)) in
+                    view.inline[..existing].iter().zip(&leaves[..existing]).enumerate()
+                {
+                    if let Some(old_leaves) = &old_leaves
+                        && old_leaves.get(leaf_index).map(|old| old.source.as_str())
+                            == Some(leaf.source.as_str())
+                    {
+                        continue;
+                    }
                     let text = format!("{}\n\n{}", leaf.source, self.render_references);
                     editor.update(cx, |editor, cx| editor.sync_rich_text(&text, cx));
                 }
@@ -922,9 +934,11 @@ impl DocumentEditor {
                     && view.cell_editors.len() >= cols
                     && view.cell_editors.len().is_multiple_of(cols);
                 if same_columns && let Some(table_entity) = view.table.clone() {
-                    view.source.update(cx, |editor, cx| {
-                        editor.sync_content(block.markdown.clone(), cx)
-                    });
+                    if !self.preview {
+                        view.source.update(cx, |editor, cx| {
+                            editor.sync_content(block.markdown.clone(), cx)
+                        });
+                    }
                     let old_body_rows = (view.cell_editors.len() / cols).saturating_sub(1);
                     let new_body_rows = new_table.cells.len().saturating_sub(1);
                     let shared_cells = cols + old_body_rows.min(new_body_rows) * cols;
@@ -1427,6 +1441,10 @@ impl DocumentEditor {
     }
     /// Parsing depends on document text and reference definitions, never scroll position.
     fn refresh_render_blocks(&mut self) {
+        self.refresh_render_blocks_with(None);
+    }
+
+    fn refresh_render_blocks_with(&mut self, precomputed_references: Option<String>) {
         let unchanged = self
             .blocks
             .iter()
@@ -1448,13 +1466,31 @@ impl DocumentEditor {
             .map(|block| block.id)
             .eq(self.render_order.iter().copied());
         self.render_order = self.blocks.iter().map(|block| block.id).collect();
-        let markdown = self.markdown();
-        let references = md::references(&markdown);
+        let (references, char_count) = if let Some(references) = precomputed_references {
+            let count = if self.preview {
+                0
+            } else {
+                self.markdown()
+                    .chars()
+                    .filter(|ch| !ch.is_whitespace())
+                    .count()
+            };
+            (references, count)
+        } else {
+            let markdown = self.markdown();
+            let references = md::references(&markdown);
+            let count = if self.preview {
+                0
+            } else {
+                markdown.chars().filter(|ch| !ch.is_whitespace()).count()
+            };
+            (references, count)
+        };
         let references_changed = references != self.render_references;
-        if order_changed || references_changed {
+        if !self.embedded_preview && (order_changed || references_changed) {
             self.layout_measure_passes = 2;
         }
-        self.character_count = markdown.chars().filter(|ch| !ch.is_whitespace()).count();
+        self.character_count = char_count;
         self.render_blocks.retain(|id, _| ids.contains(id));
         for block in &self.blocks {
             if !references_changed
@@ -4011,20 +4047,8 @@ impl DocumentEditor {
             .flex()
             .flex_col()
             .gap(px(12.))
-            .backdrop_blur(px(
-                if theme.is_dark()
-                    && !self.embedded_preview
-                    && !crate::desktop::reduce_transparency(cx)
-                {
-                    36.
-                } else {
-                    0.
-                },
-            ))
             .bg(if self.embedded_preview || self.scrollable_preview {
                 rgba(0x00000000)
-            } else if theme.is_dark() && !crate::desktop::reduce_transparency(cx) {
-                rgba(theme.panel_material())
             } else {
                 rgb(theme.palette().surface)
             });

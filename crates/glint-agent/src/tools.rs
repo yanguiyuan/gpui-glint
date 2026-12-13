@@ -207,8 +207,8 @@ pub fn definitions(anthropic: bool) -> Value {
         ),
         definition(
             "search_files",
-            "Search text with regex (ripgrep locally, Python regex over SSH); returns at most 200 matches. Optional path selects a directory, including an absolute AgentSpace repository path; defaults to the home project.",
-            json!({"pattern":string(),"glob":string(),"path":string()}),
+            "Search text with regex (ripgrep locally, Python regex over SSH); returns at most 200 matches. Optional path selects a file or directory, including an absolute AgentSpace repository path; defaults to the home project.",
+            json!({"pattern":string(),"glob":{"type":"string","description":"File name glob; for a single file path, the glob must match that file."},"path":{"type":"string","description":"Project-relative directory or file; absolute paths are supported only in FullAccess or a declared AgentSpace repository."}}),
             &["pattern"],
         ),
         definition(
@@ -996,15 +996,25 @@ async fn execute_inner(call: &ToolCall, context: &ToolContext) -> Result<String,
             if let Some(glob) = args["glob"].as_str() {
                 args_list.extend(["--glob".into(), glob.into()]);
             }
-            args_list.extend(["--".into(), text(args, "pattern")?.into(), ".".into()]);
-            let directory = resolve(args["path"].as_str().unwrap_or("."), false)?;
-            if !directory.is_dir() {
-                return Err("搜索路径必须为目录".into());
+            let target = resolve(args["path"].as_str().unwrap_or("."), false)?;
+            let single_file = target.is_file();
+            if single_file {
+                // Explicit file searches should bypass ignore rules but keep secret exclusions.
+                args_list.extend(["--no-ignore".into(), "--hidden".into(), "--text".into()]);
+            } else if !target.is_dir() {
+                return Err("搜索路径不存在或不是普通文件、目录".into());
             }
-            let result = command(&directory, "rg", &args_list, None).await?;
+            args_list.extend(["--".into(), text(args, "pattern")?.into(), ".".into()]);
+            let directory = if single_file {
+                target.parent().ok_or("无法确定搜索文件所在目录")?
+            } else {
+                target.as_path()
+            };
+            let result = command(directory, "rg", &args_list, None).await?;
             Ok(result
                 .lines()
                 .skip(1)
+                .filter(|line| !single_file || line.starts_with("./"))
                 .take(200)
                 .collect::<Vec<_>>()
                 .join("\n"))
@@ -1656,6 +1666,43 @@ mod tests {
         let outside=execute(ToolCall {id:"outside-project-cwd".into(),name:"run_command".into(),arguments:json!({"program":"must-not-be-started","args":[],"cwd":directory.path()})},&context).await;
         assert!(!outside.success);
         assert!(outside.result.contains("项目目录内"));
+    }
+
+    #[tokio::test]
+    async fn search_files_accepts_one_file_and_preserves_path_boundaries() {
+        let root = tempfile::tempdir().unwrap();
+        let context = crate::edits::tests::context(root.path());
+        std::fs::write(root.path().join("target.rs"), "let selected = true;\n").unwrap();
+        std::fs::write(root.path().join("other.rs"), "let selected = false;\n").unwrap();
+        let search = |path: &str| ToolCall {
+            id: "search-file".into(),
+            name: "search_files".into(),
+            arguments: json!({"path":path,"pattern":"selected = true"}),
+        };
+        let record = execute(search("target.rs"), &context).await;
+        assert!(record.success, "{}", record.result);
+        assert!(record.result.contains("./target.rs:1:let selected = true;"));
+        assert!(!record.result.contains("other.rs"));
+        let missing = execute(search("missing.rs"), &context).await;
+        assert!(!missing.success);
+        assert!(missing.result.contains("文件不存在"));
+        let outside = execute(search("../outside.rs"), &context).await;
+        assert!(!outside.success);
+        assert!(outside.result.contains("项目目录内"));
+        let directory = execute(
+            ToolCall {
+                arguments: json!({"path":".","pattern":"selected = false"}),
+                ..search("target.rs")
+            },
+            &context,
+        )
+        .await;
+        assert!(directory.success, "{}", directory.result);
+        assert!(
+            directory
+                .result
+                .contains("./other.rs:1:let selected = false;")
+        );
     }
 
     #[test]

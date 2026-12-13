@@ -4973,7 +4973,7 @@ impl Render for FileDiff {
                         header.child(div().text_size(px(11.)).text_color(rgb(color)).child(label))
                     })
                     .child(if let Some(loaded) = &self.loaded {
-                        counts(loaded.added, loaded.removed)
+                        counts(loaded.added, loaded.removed, self.theme)
                     } else if self
                         .source
                         .as_ref()
@@ -4984,7 +4984,7 @@ impl Render for FileDiff {
                             .text_color(rgb(p.text_muted))
                             .child("按需预览")
                     } else {
-                        counts(self.file.added, self.file.removed)
+                        counts(self.file.added, self.file.removed, self.theme)
                     })
                     .when_some(whitespace, |header, (count, hidden)| {
                         header.child(
@@ -5199,13 +5199,14 @@ impl Render for FileDiff {
     }
 }
 
-fn counts(added: usize, removed: usize) -> gpui::Div {
+fn counts(added: usize, removed: usize, theme: ThemePreset) -> gpui::Div {
+    let tokens = theme.tokens();
     div()
         .flex()
         .gap_1()
         .text_size(px(11.))
-        .child(div().text_color(rgb(0x34a853)).child(format!("+{added}")))
-        .child(div().text_color(rgb(0xd9342b)).child(format!("-{removed}")))
+        .child(div().text_color(rgb(tokens.success)).child(format!("+{added}")))
+        .child(div().text_color(rgb(tokens.danger)).child(format!("-{removed}")))
 }
 
 struct Summary {
@@ -5247,7 +5248,7 @@ impl Render for Summary {
                     .gap_2()
                     .cursor_pointer()
                     .hover(|style| style.bg(rgb(p.surface_subtle)))
-                    .child(Icon::Pencil.render(18.).text_color(rgb(p.text_muted)))
+                    .child(Icon::Pencil.render(15.).text_color(rgb(p.text_muted)))
                     .child(
                         div()
                             .flex_1()
@@ -5258,12 +5259,13 @@ impl Render for Summary {
                             .child(
                                 div()
                                     .min_w_0()
+                                    .text_size(px(12.5))
                                     .text_ellipsis()
                                     .debug_selector(|| "edit-summary-title".into())
                                     .child(format!("已编辑 {} 个文件", self.files.len())),
                             )
                             .child(
-                                counts(total_add, total_remove)
+                                counts(total_add, total_remove, self.theme)
                                     .flex_shrink_0()
                                     .debug_selector(|| "edit-summary-totals".into()),
                             )
@@ -5325,10 +5327,11 @@ impl Render for Summary {
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .text_color(rgb(p.text_muted))
+                                .text_size(px(12.))
+                                .text_color(rgb(p.text))
                                 .child(file.label.clone()),
                         )
-                        .child(counts(file.added, file.removed))
+                        .child(counts(file.added, file.removed, self.theme))
                         .on_click(move |_, _, cx| {
                             let _ = weak.update(cx, |this, cx| {
                                 this.review_turn_files(files.clone(), Some(path.clone()), cx)
@@ -6180,15 +6183,17 @@ mod tests {
             window.run_until_parked();
             let detail = window.debug_bounds("expanded-diff-content").unwrap();
             let body = window.debug_bounds("glass-diff-card-body").unwrap();
-            let horizontal = window
-                .debug_bounds("diff-card-horizontal-scrollbar")
-                .unwrap();
+            assert!(
+                window
+                    .debug_bounds("diff-card-horizontal-scrollbar")
+                    .is_none()
+            );
             let footer = window.debug_bounds("diff-panel-footer").unwrap();
             assert!(body.size.height > px(40.));
-            assert!(horizontal.bottom() <= detail.bottom() + px(1.));
+            assert!(body.bottom() <= detail.bottom() + px(1.));
             assert!(
-                horizontal.bottom() <= footer.top() + px(1.),
-                "horizontal rail stays visible above fixed footer"
+                body.bottom() <= footer.top() + px(1.),
+                "diff body stays above fixed footer"
             );
             assert!(
                 window
@@ -6212,12 +6217,6 @@ mod tests {
             });
             window.run_until_parked();
             assert_eq!(window.debug_bounds("diff-panel-footer").unwrap(), footer);
-            assert_eq!(
-                window
-                    .debug_bounds("diff-card-horizontal-scrollbar")
-                    .unwrap(),
-                horizontal
-            );
         }
     }
 

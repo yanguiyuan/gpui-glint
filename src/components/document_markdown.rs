@@ -44,10 +44,26 @@ pub(super) fn kind(source: &str) -> DocumentBlockKind {
 }
 /// Preserve original source inside every block, including references and HTML.
 pub(super) fn split(source: &str) -> Vec<String> {
+    split_with_references(source).0
+}
+/// Preserve original source inside every block and extract link definitions in one parse.
+pub(super) fn split_with_references(source: &str) -> (Vec<String>, String) {
+    let parser = Parser::new_ext(source, options());
+    let mut ref_spans = parser
+        .reference_definitions()
+        .iter()
+        .map(|(_, def)| def.span.clone())
+        .collect::<Vec<_>>();
+    ref_spans.sort_by_key(|span| span.start);
+    let references = ref_spans
+        .into_iter()
+        .map(|span| source[span].trim_end().to_owned())
+        .collect::<Vec<_>>()
+        .join("\n");
     let mut spans = Vec::new();
     let mut depth = 0;
     let mut start = 0;
-    for (event, range) in Parser::new_ext(source, options()).into_offset_iter() {
+    for (event, range) in parser.into_offset_iter() {
         match event {
             Event::Start(_) => {
                 if depth == 0 {
@@ -80,7 +96,7 @@ pub(super) fn split(source: &str) -> Vec<String> {
     if blocks.is_empty() {
         blocks.push(String::new());
     }
-    blocks
+    (blocks, references)
 }
 /// Extract only link definitions, so global references resolve without repeating footnotes.
 pub(super) fn references(source: &str) -> String {

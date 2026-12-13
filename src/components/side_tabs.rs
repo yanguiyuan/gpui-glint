@@ -192,7 +192,6 @@ impl SideTabs {
                 card.rounded(px(12.))
                     .border_1()
                     .border_color(rgba(0xffffff14))
-                    .backdrop_blur(px(24.))
             })
             .child(sidebar)
             .child(panel)

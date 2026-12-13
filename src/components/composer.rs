@@ -1723,21 +1723,11 @@ impl Render for Composer {
                 .rounded(px(7.))
                 .text_size(px(12.))
                 .text_color(rgb(tint.unwrap_or(p.text_muted)))
-                .when(active, |el| {
-                    el.bg(if dark {
-                        rgba(0x2d7df62e)
-                    } else {
-                        rgba(0x3b82f61c)
-                    })
-                })
+                .when(active, |el| el.bg(rgb(p.accent_tint)))
                 .cursor_pointer()
                 .hover(move |style| {
                     style.bg(if active {
-                        if dark {
-                            rgba(0x2d7df642)
-                        } else {
-                            rgba(0x3b82f62b)
-                        }
+                        rgb(theme.tokens().accent_tint_hover)
                     } else if dark {
                         rgba(0xffffff14)
                     } else {
@@ -1822,21 +1812,21 @@ impl Render for Composer {
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(if stopping { 14. } else { 8. }))
+            .rounded(px(8.))
             .cursor_pointer()
             .bg(rgb(if stopping {
-                p.text
+                theme.tokens().danger
             } else if sendable {
                 p.accent
             } else {
                 p.surface_subtle
             }))
-            .text_color(rgb(if sendable {
+            .text_color(rgb(if stopping || sendable {
                 theme.tokens().text_on_accent
             } else {
                 p.text_muted
             }))
-            .when(sendable, |button| {
+            .when(stopping || sendable, |button| {
                 button.hover(move |style| style.opacity(0.88))
             })
             .debug_selector(|| "composer-send-or-stop".into())
@@ -1851,11 +1841,21 @@ impl Render for Composer {
                 div()
                     .size(px(9.))
                     .rounded(px(1.))
-                    .bg(rgb(p.surface))
+                    .bg(rgb(theme.tokens().text_on_accent))
                     .into_any_element()
             } else {
                 Icon::ArrowUp.render(16.).into_any_element()
             });
+        let send_button = super::Tooltip::new(
+            send_button,
+            if stopping {
+                "停止生成"
+            } else {
+                "发送消息"
+            },
+        )
+        .theme(theme)
+        .render(cx);
 
         let mut bar = div()
             .w_full()
@@ -1867,6 +1867,8 @@ impl Render for Composer {
             .pb(px(10.))
             .child(
                 div()
+                    .min_w_0()
+                    .overflow_hidden()
                     .flex()
                     .items_center()
                     .gap(px(1.5))
@@ -1874,7 +1876,7 @@ impl Render for Composer {
             )
             .child(div().flex_1());
         if self.busy {
-            bar = bar.child(div().flex_shrink_0().text_color(rgb(p.text_muted)).child(
+            bar = bar.child(div().flex_shrink_0().text_color(rgb(p.accent)).child(
                 Icon::Spinner.render(14.).with_animation(
                     "glass-composer-spinner",
                     Animation::new(std::time::Duration::from_millis(900)).repeat(),
@@ -1887,6 +1889,16 @@ impl Render for Composer {
             ));
         }
         if let Some(usage) = self.context_usage {
+            let tokens = theme.tokens();
+            let ratio = usage.ratio();
+            let is_unknown = matches!(usage, ComposerContextState::Unknown { .. });
+            let arc_color = if ratio >= 0.90 {
+                tokens.danger
+            } else if ratio >= 0.75 {
+                tokens.warning
+            } else {
+                p.accent
+            };
             let ring = div()
                 .id("composer-context-usage")
                 .debug_selector(|| "composer-context-usage".into())
@@ -1901,8 +1913,33 @@ impl Render for Composer {
                         move |bounds, _, window, _| {
                             let center = bounds.center();
                             let radius = f32::from(bounds.size.width) / 2. - 1.5;
-                            for (fraction, color) in [(1., p.border), (usage.ratio(), p.text_muted)]
-                            {
+                            if is_unknown {
+                                let dashes = 8usize;
+                                let gap_rad = 0.28_f32;
+                                let span = std::f32::consts::TAU / dashes as f32;
+                                for dash in 0..dashes {
+                                    let a0 = -std::f32::consts::FRAC_PI_2 + dash as f32 * span;
+                                    let a1 = a0 + (span - gap_rad).max(0.1);
+                                    let mut path = gpui::PathBuilder::stroke(px(2.2));
+                                    for step in 0..=4 {
+                                        let angle = a0 + (a1 - a0) * step as f32 / 4.;
+                                        let pt = point(
+                                            center.x + px(radius * angle.cos()),
+                                            center.y + px(radius * angle.sin()),
+                                        );
+                                        if step == 0 {
+                                            path.move_to(pt);
+                                        } else {
+                                            path.line_to(pt);
+                                        }
+                                    }
+                                    if let Ok(path) = path.build() {
+                                        window.paint_path(path, rgb(p.text_muted));
+                                    }
+                                }
+                                return;
+                            }
+                            for (fraction, color) in [(1., p.border), (ratio, arc_color)] {
                                 if fraction <= 0. {
                                     continue;
                                 }
@@ -1937,20 +1974,23 @@ impl Render for Composer {
             );
         }
         if self.managed_queue && self.busy && self.stop_on_busy && sendable {
+            let stop_button = div()
+                .id("composer-stop-current")
+                .debug_selector(|| "composer-stop-current".into())
+                .size(px(28.))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(8.))
+                .bg(rgb(theme.tokens().danger))
+                .cursor_pointer()
+                .child(div().size(px(9.)).rounded(px(1.)).bg(rgb(theme.tokens().text_on_accent)))
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(ComposerEvent::StopRequested)));
             bar = bar.child(
-                div()
-                    .id("composer-stop-current")
-                    .debug_selector(|| "composer-stop-current".into())
-                    .size(px(28.))
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(14.))
-                    .bg(rgb(p.text))
-                    .cursor_pointer()
-                    .child(div().size(px(9.)).rounded(px(1.)).bg(rgb(p.surface)))
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(ComposerEvent::StopRequested))),
+                super::Tooltip::new(stop_button, "停止当前回复")
+                    .theme(theme)
+                    .render(cx),
             );
         }
         bar = bar
@@ -1986,14 +2026,7 @@ impl Render for Composer {
             } else {
                 rgb(p.border)
             })
-            .bg(if dark && !crate::desktop::reduce_transparency(cx) {
-                rgba(theme.menu_material())
-            } else {
-                rgb(p.surface)
-            })
-            .when(dark && !crate::desktop::reduce_transparency(cx), |card| {
-                card.backdrop_blur(px(48.))
-            })
+            .bg(rgb(p.surface))
             .shadow(vec![BoxShadow {
                 inset: false,
                 color: gpui::rgb_to_hsla(rgba(if dark { 0x0000002e } else { 0x00000014 })),
@@ -2570,7 +2603,11 @@ impl Composer {
                     .text_size(px(13.))
                     .text_color(rgb(if is_selected { p.accent } else { p.text }))
                     .cursor_pointer()
-                    .hover(move |style| style.bg(rgb(p.accent)).text_color(rgb(0xffffff)))
+                    .hover(move |style| {
+                        style
+                            .bg(rgb(p.accent))
+                            .text_color(rgb(theme.tokens().text_on_accent))
+                    })
                     .on_click({
                         let chip_id = chip.id.clone();
                         let value = option.value.clone();

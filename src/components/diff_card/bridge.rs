@@ -3,7 +3,8 @@ use std::{ops::Range, rc::Rc};
 use gpui::prelude::FluentBuilder;
 use gpui::{
     Bounds, Context, InteractiveElement, IntoElement, ParentElement, PathBuilder, Pixels,
-    SharedString, StatefulInteractiveElement, Styled, TextAlign, Window, div, point, px, rgb,
+    SharedString, StatefulInteractiveElement, Styled, TextAlign, TextRun, Window, div, point, px,
+    rgb,
 };
 
 use super::super::code_card::CodeColors;
@@ -76,15 +77,6 @@ pub(super) enum BridgeRow {
     },
 }
 
-impl BridgeRow {
-    fn height(self) -> f32 {
-        match self {
-            Self::Line { .. } | Self::Whitespace { .. } => LINE_HEIGHT,
-            Self::Fold { .. } => BRIDGE_FOLD_HEIGHT,
-        }
-    }
-}
-
 #[derive(Clone, Debug)]
 pub(super) struct BridgeBlock {
     pub kind: BridgeBlockKind,
@@ -104,17 +96,32 @@ pub(super) struct BridgeLayout {
     pub master_total: f32,
 }
 
-fn build_offsets(rows: &[BridgeRow]) -> Vec<f32> {
+fn build_offsets(rows: &[BridgeRow], line_height: &impl Fn(usize) -> f32) -> Vec<f32> {
     let mut offsets = Vec::with_capacity(rows.len() + 1);
     offsets.push(0.);
     for row in rows {
-        offsets.push(offsets.last().copied().unwrap_or(0.) + row.height());
+        let height = match *row {
+            BridgeRow::Line { index, .. } => line_height(index),
+            BridgeRow::Whitespace { old, new } => line_height(old).max(line_height(new)),
+            BridgeRow::Fold { .. } => BRIDGE_FOLD_HEIGHT,
+        };
+        offsets.push(offsets.last().copied().unwrap_or(0.) + height);
     }
     offsets
 }
 
 impl BridgeLayout {
+    #[cfg(test)]
     pub fn build(hunks: &[Row], lines: &[DiffLine], hide_whitespace: bool) -> Self {
+        Self::build_with_heights(hunks, lines, hide_whitespace, |_| LINE_HEIGHT)
+    }
+
+    pub fn build_with_heights(
+        hunks: &[Row],
+        lines: &[DiffLine],
+        hide_whitespace: bool,
+        line_height: impl Fn(usize) -> f32,
+    ) -> Self {
         let mut left_rows = Vec::new();
         let mut right_rows = Vec::new();
         let mut blocks = Vec::<BridgeBlock>::new();
@@ -173,22 +180,24 @@ impl BridgeLayout {
             };
             let change_id = change_blocks.len();
             change_blocks.push(blocks.len());
+            let mut lh = 0f32;
             for &index in left_buf.iter() {
+                lh += line_height(index);
                 left_rows.push(BridgeRow::Line {
                     index,
                     kind,
                     change_id: Some(change_id),
                 });
             }
+            let mut rh = 0f32;
             for &index in right_buf.iter() {
+                rh += line_height(index);
                 right_rows.push(BridgeRow::Line {
                     index,
                     kind,
                     change_id: Some(change_id),
                 });
             }
-            let lh = left_buf.len() as f32 * LINE_HEIGHT;
-            let rh = right_buf.len() as f32 * LINE_HEIGHT;
             let mh = lh.max(rh);
             let l0 = *left_y;
             let r0 = *right_y;
@@ -239,7 +248,7 @@ impl BridgeLayout {
                             &mut left_y,
                             &mut right_y,
                             &mut master_y,
-                            LINE_HEIGHT,
+                            line_height(index),
                         );
                     }
                 },
@@ -266,7 +275,7 @@ impl BridgeLayout {
                         &mut left_y,
                         &mut right_y,
                         &mut master_y,
-                        LINE_HEIGHT,
+                        line_height(old).max(line_height(new)),
                     );
                 }
                 Row::Hunk {
@@ -322,8 +331,8 @@ impl BridgeLayout {
             &mut master_y,
         );
 
-        let left_offsets = build_offsets(&left_rows);
-        let right_offsets = build_offsets(&right_rows);
+        let left_offsets = build_offsets(&left_rows, &line_height);
+        let right_offsets = build_offsets(&right_rows, &line_height);
         Self {
             left_rows,
             left_offsets,
@@ -367,18 +376,118 @@ impl BridgeLayout {
 }
 
 impl DiffCard {
-    pub(super) fn bridge_layout(&mut self) -> Rc<BridgeLayout> {
+    pub(super) fn bridge_layout_wrapped(
+        &mut self,
+        wrap_width: Option<Pixels>,
+        advance: Pixels,
+    ) -> Rc<BridgeLayout> {
         if let Some(layout) = &self.bridge {
             return layout.clone();
         }
         let hunks = self.hunks();
-        let layout = Rc::new(BridgeLayout::build(
+        let layout = Rc::new(BridgeLayout::build_with_heights(
             &hunks,
             &self.lines,
             self.hide_whitespace,
+            |index| self.visual_lines_for(index, advance, wrap_width) as f32 * LINE_HEIGHT,
         ));
         self.bridge = Some(layout.clone());
         layout
+    }
+
+    fn bridge_row_display_and_runs(
+        &mut self,
+        row: BridgeRow,
+        old: bool,
+        colors: CodeColors,
+        diff_colors: DiffColors,
+        bridge_colors: BridgeColors,
+    ) -> Option<(usize, SharedString, Vec<TextRun>)> {
+        match row {
+            BridgeRow::Fold { .. } => None,
+            BridgeRow::Whitespace {
+                old: old_i,
+                new: new_i,
+            } => {
+                let index = if old { old_i } else { new_i };
+                let line = &self.lines[index];
+                let hidden = self.hide_whitespace;
+                let display_text: SharedString = if hidden {
+                    line.text.clone()
+                } else {
+                    visualize_whitespace(&line.text)
+                };
+                let runs = self
+                    .runs
+                    .entry(index)
+                    .or_insert_with(|| {
+                        if hidden {
+                            line_runs(&line.text, &self.language, colors, None, None)
+                        } else {
+                            dim_runs(&display_text, diff_colors.whitespace_text)
+                        }
+                    })
+                    .clone();
+                Some((index, display_text, runs))
+            }
+            BridgeRow::Line { index, kind, .. } => {
+                let line = &self.lines[index];
+                let (word_bg, ranges) = match kind {
+                    BridgeBlockKind::Modified => (
+                        Some(bridge_colors.modified_word),
+                        self.word_tints[index]
+                            .as_ref()
+                            .map(|(d, a)| if old { d.as_slice() } else { a.as_slice() }),
+                    ),
+                    BridgeBlockKind::Deleted => (
+                        Some(bridge_colors.deleted_word),
+                        self.word_tints[index].as_ref().map(|(d, _)| d.as_slice()),
+                    ),
+                    BridgeBlockKind::Added => (
+                        Some(bridge_colors.added_word),
+                        self.word_tints[index].as_ref().map(|(_, a)| a.as_slice()),
+                    ),
+                    BridgeBlockKind::Context | BridgeBlockKind::Fold => (None, None),
+                };
+                let runs = self
+                    .runs
+                    .entry(index)
+                    .or_insert_with(|| {
+                        line_runs(&line.text, &self.language, colors, ranges, word_bg)
+                    })
+                    .clone();
+                Some((index, line.text.clone(), runs))
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn shape_bridge_row(
+        &mut self,
+        row: BridgeRow,
+        old: bool,
+        colors: CodeColors,
+        diff_colors: DiffColors,
+        bridge_colors: BridgeColors,
+        wrap_width: Pixels,
+        advance: Pixels,
+        window: &Window,
+    ) -> bool {
+        let Some((index, display_text, runs)) =
+            self.bridge_row_display_and_runs(row, old, colors, diff_colors, bridge_colors)
+        else {
+            return false;
+        };
+        let prev = self.visual_lines_for(index, advance, Some(wrap_width));
+        let shaped = self.ensure_shaped_line(index, &display_text, &runs, Some(wrap_width), window);
+        let actual = shaped.visual_lines();
+        if actual != prev {
+            self.measured_visual_lines.insert(index, actual);
+            true
+        } else {
+            self.measured_visual_lines.entry(index).or_insert(actual);
+            false
+        }
     }
 
     fn jump_to_change(&mut self, layout: &BridgeLayout, next_idx: usize, fallback_height: f32) {
@@ -396,6 +505,7 @@ impl DiffCard {
         self.scroll.set_offset(point(px(0.), px(-target_y)));
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn render_bridge_body(
         &mut self,
         window: &mut Window,
@@ -403,21 +513,21 @@ impl DiffCard {
         selection_focus: gpui::FocusHandle,
         colors: CodeColors,
         diff_colors: DiffColors,
+        advance: Pixels,
         maximum: Pixels,
     ) -> gpui::Div {
         let theme = self.theme;
         let p = theme.palette();
         let bridge_colors = theme.diff_bridge_colors();
-        let layout = self.bridge_layout();
-        let total_changes = layout.change_blocks.len();
-        if total_changes == 0 {
-            self.active_change = 0;
-        } else if self.active_change >= total_changes {
-            self.active_change = total_changes - 1;
+        let wrap_width = self.wrap_width(true);
+        let wrap_px = wrap_width.map_or(0, |w| f32::from(w).floor() as u32);
+        if self.wrap_width_px != wrap_px {
+            self.wrap_width_px = wrap_px;
+            self.bridge = None;
+            self.shaped_lines.clear();
+            self.measured_visual_lines.clear();
         }
-        let active_change = self.active_change;
-        let (adds, dels) = self.stats();
-
+        let mut layout = self.bridge_layout_wrapped(wrap_width, advance);
         let fallback_height = if self.fill_height {
             (f32::from(window.viewport_size().height) - 180.).max(240.)
         } else {
@@ -431,9 +541,89 @@ impl DiffCard {
         } else {
             fallback_height
         };
-        let max_master = (layout.master_total - viewport_height).max(0.);
-        let scroll_y = (-f32::from(self.scroll.offset().y)).clamp(0., max_master);
-        let (left_scroll, right_scroll) = layout.pane_scrolls(scroll_y, viewport_height);
+        let raw_scroll_y = -f32::from(self.scroll.offset().y);
+        let visible_window = |layout: &BridgeLayout| {
+            let max_master = (layout.master_total - viewport_height).max(0.);
+            let scroll_y = raw_scroll_y.clamp(0., max_master);
+            let (left_scroll, right_scroll) = layout.pane_scrolls(scroll_y, viewport_height);
+            let left_start = layout
+                .left_offsets
+                .partition_point(|offset| *offset < left_scroll)
+                .saturating_sub(4)
+                .min(layout.left_rows.len());
+            let left_end = (layout
+                .left_offsets
+                .partition_point(|offset| *offset <= left_scroll + viewport_height)
+                + 4)
+            .min(layout.left_rows.len());
+            let right_start = layout
+                .right_offsets
+                .partition_point(|offset| *offset < right_scroll)
+                .saturating_sub(4)
+                .min(layout.right_rows.len());
+            let right_end = (layout
+                .right_offsets
+                .partition_point(|offset| *offset <= right_scroll + viewport_height)
+                + 4)
+            .min(layout.right_rows.len());
+            (
+                scroll_y,
+                left_scroll,
+                right_scroll,
+                left_start..left_end,
+                right_start..right_end,
+            )
+        };
+        let (mut scroll_y, mut left_scroll, mut right_scroll, mut left_range, mut right_range) =
+            visible_window(&layout);
+        if self.soft_wrap
+            && let Some(wrap_width) = wrap_width
+        {
+            for _ in 0..2 {
+                let mut changed = false;
+                for row_idx in left_range.clone() {
+                    let row = layout.left_rows[row_idx];
+                    changed |= self.shape_bridge_row(
+                        row,
+                        true,
+                        colors,
+                        diff_colors,
+                        bridge_colors,
+                        wrap_width,
+                        advance,
+                        window,
+                    );
+                }
+                for row_idx in right_range.clone() {
+                    let row = layout.right_rows[row_idx];
+                    changed |= self.shape_bridge_row(
+                        row,
+                        false,
+                        colors,
+                        diff_colors,
+                        bridge_colors,
+                        wrap_width,
+                        advance,
+                        window,
+                    );
+                }
+                if !changed {
+                    break;
+                }
+                self.bridge = None;
+                layout = self.bridge_layout_wrapped(Some(wrap_width), advance);
+                (scroll_y, left_scroll, right_scroll, left_range, right_range) =
+                    visible_window(&layout);
+            }
+        }
+        let total_changes = layout.change_blocks.len();
+        if total_changes == 0 {
+            self.active_change = 0;
+        } else if self.active_change >= total_changes {
+            self.active_change = total_changes - 1;
+        }
+        let active_change = self.active_change;
+        let (adds, dels) = self.stats();
 
         let nav_prev_layout = layout.clone();
         let nav_next_layout = layout.clone();
@@ -652,30 +842,26 @@ impl DiffCard {
         let down_hits = hits.clone();
         let move_hits = hits.clone();
 
-        let left_start = layout
-            .left_offsets
-            .partition_point(|offset| *offset < left_scroll)
-            .saturating_sub(4)
-            .min(layout.left_rows.len());
-        let left_end = (layout
-            .left_offsets
-            .partition_point(|offset| *offset <= left_scroll + viewport_height)
-            + 4)
-        .min(layout.left_rows.len());
-        let right_start = layout
-            .right_offsets
-            .partition_point(|offset| *offset < right_scroll)
-            .saturating_sub(4)
-            .min(layout.right_rows.len());
-        let right_end = (layout
-            .right_offsets
-            .partition_point(|offset| *offset <= right_scroll + viewport_height)
-            + 4)
-        .min(layout.right_rows.len());
+        let left_start = left_range.start;
+        let left_end = left_range.end;
+        let right_start = right_range.start;
+        let right_end = right_range.end;
 
         // Bound accumulated syntax runs when browsing large diffs.
         if self.runs.len() > 512 {
             self.runs.retain(|index, _| {
+                layout.left_rows[left_start..left_end]
+                    .iter()
+                    .chain(&layout.right_rows[right_start..right_end])
+                    .any(|row| match *row {
+                        BridgeRow::Line { index: i, .. } => i == *index,
+                        BridgeRow::Whitespace { old, new } => old == *index || new == *index,
+                        BridgeRow::Fold { .. } => false,
+                    })
+            });
+        }
+        if self.shaped_lines.len() > 512 {
+            self.shaped_lines.retain(|index, _| {
                 layout.left_rows[left_start..left_end]
                     .iter()
                     .chain(&layout.right_rows[right_start..right_end])
@@ -706,10 +892,12 @@ impl DiffCard {
                 y0,
                 (y1 - y0).max(0.),
                 active_change,
+                wrap_width,
                 &hits,
                 colors,
                 diff_colors,
                 bridge_colors,
+                window,
                 cx,
             ));
         }
@@ -731,10 +919,12 @@ impl DiffCard {
                 y0,
                 (y1 - y0).max(0.),
                 active_change,
+                wrap_width,
                 &hits,
                 colors,
                 diff_colors,
                 bridge_colors,
+                window,
                 cx,
             ));
         }
@@ -972,8 +1162,12 @@ impl DiffCard {
             .track_scroll(&self.scroll)
             .flex()
             .flex_col()
-            .on_scroll_wheel(
+            .on_scroll_wheel({
+                let soft_wrap = self.soft_wrap;
                 cx.listener(move |this, event: &gpui::ScrollWheelEvent, _, cx| {
+                    if soft_wrap {
+                        return;
+                    }
                     let delta = event.delta.pixel_delta(px(LINE_HEIGHT));
                     if event.modifiers.shift || delta.x != px(0.) {
                         let horizontal = if event.modifiers.shift && delta.x == px(0.) {
@@ -989,8 +1183,8 @@ impl DiffCard {
                         cx.stop_propagation();
                         cx.notify();
                     }
-                }),
-            )
+                })
+            })
             .child(
                 div()
                     .relative()
@@ -1029,13 +1223,15 @@ impl DiffCard {
                             .top_0(),
                     ),
             )
-            .child(
-                Scrollbar::horizontal(&self.horizontal_scroll, &self.horizontal_bar)
-                    .theme(theme)
-                    .range(maximum, text_extent)
-                    .render()
-                    .debug_selector(|| "diff-card-horizontal-scrollbar".into()),
-            )
+            .when(!self.soft_wrap, |root| {
+                root.child(
+                    Scrollbar::horizontal(&self.horizontal_scroll, &self.horizontal_bar)
+                        .theme(theme)
+                        .range(maximum, text_extent)
+                        .render()
+                        .debug_selector(|| "diff-card-horizontal-scrollbar".into()),
+                )
+            })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1047,10 +1243,12 @@ impl DiffCard {
         top_y: f32,
         row_height: f32,
         active_change: usize,
+        wrap_width: Option<Pixels>,
         hits: &DiffTextHits,
         colors: CodeColors,
         diff_colors: DiffColors,
         bridge_colors: BridgeColors,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let p = self.theme.palette();
@@ -1114,34 +1312,43 @@ impl DiffCard {
                 }
                 bar.into_any_element()
             }
-            BridgeRow::Whitespace {
-                old: old_i,
-                new: new_i,
-            } => {
-                let index = if old { old_i } else { new_i };
+            BridgeRow::Whitespace { .. } | BridgeRow::Line { .. } => {
+                let (index, display_text, runs) = self
+                    .bridge_row_display_and_runs(row, old, colors, diff_colors, bridge_colors)
+                    .expect("line bridge row");
                 let line = &self.lines[index];
                 let line_number = if old {
                     line.old_number
                 } else {
                     line.new_number
                 };
-                let hidden = self.hide_whitespace;
-                let display_text: SharedString = if hidden {
-                    line.text.clone()
-                } else {
-                    visualize_whitespace(&line.text)
-                };
-                let runs = self
-                    .runs
-                    .entry(index)
-                    .or_insert_with(|| {
-                        if hidden {
-                            line_runs(&line.text, &self.language, colors, None, None)
+                let (row_bg, num_color) = match row {
+                    BridgeRow::Whitespace { .. } => (
+                        (!self.hide_whitespace).then_some(diff_colors.whitespace_row),
+                        diff_colors.number,
+                    ),
+                    BridgeRow::Line {
+                        kind, change_id, ..
+                    } => {
+                        let bg_color = match kind {
+                            BridgeBlockKind::Modified => Some(bridge_colors.modified_row),
+                            BridgeBlockKind::Deleted => Some(bridge_colors.deleted_row),
+                            BridgeBlockKind::Added => Some(bridge_colors.added_row),
+                            BridgeBlockKind::Context | BridgeBlockKind::Fold => None,
+                        };
+                        let is_active = change_id == Some(active_change);
+                        let color = if is_active {
+                            bridge_block_colors(bridge_colors, kind).2
                         } else {
-                            dim_runs(&display_text, diff_colors.whitespace_text)
-                        }
-                    })
-                    .clone();
+                            diff_colors.number
+                        };
+                        (bg_color, color)
+                    }
+                    BridgeRow::Fold { .. } => unreachable!(),
+                };
+                let shaped = wrap_width.map(|width| {
+                    self.ensure_shaped_line(index, &display_text, &runs, Some(width), window)
+                });
                 let selection = self.line_selection(hits, row_idx, old, index, colors);
                 let num_cell = div()
                     .w(px(BRIDGE_NUMBER_WIDTH))
@@ -1151,7 +1358,7 @@ impl DiffCard {
                     .text_align(TextAlign::Right)
                     .text_size(px(11.5))
                     .line_height(px(LINE_HEIGHT))
-                    .text_color(rgb(diff_colors.number))
+                    .text_color(rgb(num_color))
                     .when(old, |d| d.border_r_1().border_color(rgb(p.border)))
                     .when(!old, |d| d.border_l_1().border_color(rgb(p.border)))
                     .child(line_number.map(|n| n.to_string()).unwrap_or_default());
@@ -1159,104 +1366,30 @@ impl DiffCard {
                     .flex_1()
                     .min_w_0()
                     .overflow_hidden()
-                    .when(old, |d| d.pl_3().pr_1())
-                    .when(!old, |d| d.pl_2().pr_3())
+                    .when(old, |d| {
+                        if self.soft_wrap {
+                            d.pl_3().pr_3()
+                        } else {
+                            d.pl_3().pr_1()
+                        }
+                    })
+                    .when(!old, |d| {
+                        if self.soft_wrap {
+                            d.pl(px(10.)).pr(px(14.))
+                        } else {
+                            d.pl_2().pr_3()
+                        }
+                    })
                     .cursor(gpui::CursorStyle::IBeam)
                     .line_height(px(LINE_HEIGHT))
                     .child(DiffLineElement {
                         runs,
                         selection,
                         text: display_text,
-                        horizontal: Some(self.horizontal_scroll.clone()),
-                        measurement: Some((self.measured_width.clone(), cx.entity_id())),
-                    });
-                let mut row_div = div()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .top(px(top_y))
-                    .h(px(row_height))
-                    .flex()
-                    .when(!hidden, |d| d.bg(rgb(diff_colors.whitespace_row)));
-                if old {
-                    row_div = row_div.child(code_cell).child(num_cell);
-                } else {
-                    row_div = row_div.child(num_cell).child(code_cell);
-                }
-                row_div.into_any_element()
-            }
-            BridgeRow::Line {
-                index,
-                kind,
-                change_id,
-            } => {
-                let line = &self.lines[index];
-                let line_number = if old {
-                    line.old_number
-                } else {
-                    line.new_number
-                };
-                let (bg_color, word_bg, ranges) = match kind {
-                    BridgeBlockKind::Modified => (
-                        Some(bridge_colors.modified_row),
-                        Some(bridge_colors.modified_word),
-                        self.word_tints[index]
-                            .as_ref()
-                            .map(|(d, a)| if old { d.as_slice() } else { a.as_slice() }),
-                    ),
-                    BridgeBlockKind::Deleted => (
-                        Some(bridge_colors.deleted_row),
-                        Some(bridge_colors.deleted_word),
-                        self.word_tints[index].as_ref().map(|(d, _)| d.as_slice()),
-                    ),
-                    BridgeBlockKind::Added => (
-                        Some(bridge_colors.added_row),
-                        Some(bridge_colors.added_word),
-                        self.word_tints[index].as_ref().map(|(_, a)| a.as_slice()),
-                    ),
-                    BridgeBlockKind::Context | BridgeBlockKind::Fold => (None, None, None),
-                };
-                let runs = self
-                    .runs
-                    .entry(index)
-                    .or_insert_with(|| {
-                        line_runs(&line.text, &self.language, colors, ranges, word_bg)
-                    })
-                    .clone();
-                let selection = self.line_selection(hits, row_idx, old, index, colors);
-                let is_active = change_id == Some(active_change);
-                let accent = is_active.then(|| bridge_block_colors(bridge_colors, kind).2);
-
-                let num_cell = div()
-                    .w(px(BRIDGE_NUMBER_WIDTH))
-                    .h_full()
-                    .flex_shrink_0()
-                    .pr(px(8.))
-                    .text_align(TextAlign::Right)
-                    .text_size(px(11.5))
-                    .line_height(px(LINE_HEIGHT))
-                    .text_color(rgb(if is_active {
-                        accent.unwrap_or(diff_colors.number)
-                    } else {
-                        diff_colors.number
-                    }))
-                    .when(old, |d| d.border_r_1().border_color(rgb(p.border)))
-                    .when(!old, |d| d.border_l_1().border_color(rgb(p.border)))
-                    .child(line_number.map(|n| n.to_string()).unwrap_or_default());
-                let code_cell = div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .when(old, |d| d.pl_3().pr_1())
-                    .when(!old, |d| d.pl_2().pr_3())
-                    .cursor(gpui::CursorStyle::IBeam)
-                    .line_height(px(LINE_HEIGHT))
-                    .child(DiffLineElement {
-                        runs,
-                        selection,
-                        text: line.text.clone(),
-                        horizontal: Some(self.horizontal_scroll.clone()),
-                        measurement: Some((self.measured_width.clone(), cx.entity_id())),
+                        shaped,
+                        horizontal: (!self.soft_wrap).then(|| self.horizontal_scroll.clone()),
+                        measurement: (!self.soft_wrap)
+                            .then(|| (self.measured_width.clone(), cx.entity_id())),
                     });
 
                 let mut row_div = div()
@@ -1266,7 +1399,7 @@ impl DiffCard {
                     .top(px(top_y))
                     .h(px(row_height))
                     .flex()
-                    .when_some(bg_color, |d, color| d.bg(rgb(color)));
+                    .when_some(row_bg, |d, color| d.bg(rgb(color)));
                 if old {
                     row_div = row_div.child(code_cell).child(num_cell);
                 } else {

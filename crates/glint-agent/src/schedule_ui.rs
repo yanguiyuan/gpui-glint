@@ -481,19 +481,40 @@ impl AgentWorkspace {
                 cx.background_executor()
                     .timer(std::time::Duration::from_secs(1))
                     .await;
-                if weak
-                    .update(cx, |this, cx| {
-                        if this.any_run_busy() || this.edits_ui.undo_task.is_some() {
-                            return;
-                        }
-                        let due = this
-                            .schedule.schedules
+                let Ok(probe) = weak.read_with(cx, |this, _| {
+                    if this.any_run_busy() || this.edits_ui.undo_task.is_some() {
+                        None
+                    } else {
+                        let due_memory = this.memory_runtime.task.is_none()
+                            && this
+                                .memory_runtime
+                                .last_probe
+                                .is_none_or(|last| last.elapsed() >= std::time::Duration::from_secs(60));
+                        Some((this.schedule.schedules.clone(), due_memory))
+                    }
+                }) else {
+                    break;
+                };
+                let Some((schedules, due_memory)) = probe else {
+                    continue;
+                };
+                let due = cx
+                    .background_executor()
+                    .spawn(async move {
+                        schedules
                             .lock()
                             .map_err(|_| "日程存储不可用".to_owned())
                             .and_then(|mut store| {
                                 store.refresh()?;
                                 store.claim_due(Local::now())
-                            });
+                            })
+                    })
+                    .await;
+                if matches!(due, Ok(None)) && !due_memory {
+                    continue;
+                }
+                if weak
+                    .update(cx, |this, cx| {
                         match due {
                             Ok(Some(task)) => {
                                 let partner_config = task.partner_id

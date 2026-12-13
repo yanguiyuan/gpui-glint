@@ -1108,30 +1108,43 @@ impl AgentWorkspace {
                         Err(_) => break,
                     }
                 }
-                for event in coalesce_tool_snapshots(batch) {
-                    if weak
-                        .update(cx, |this, cx| {
-                            if !this.session_busy(id) {
-                                return;
-                            }
+                let events = coalesce_tool_snapshots(batch);
+                if weak
+                    .update(cx, |this, cx| {
+                        if !this.session_busy(id) {
+                            return;
+                        }
+                        let is_active = id == this.history.active;
+                        let mut should_notify = is_active;
+                        for event in events {
                             // Follow on the next layout only if the reader is still
                             // at the bottom of the previous layout. Scrolling back
                             // through history detaches until they return to the end.
-                            if !matches!(
-                                &event,
-                                tools::ToolEvent::ContextUsage { .. }
-                                    | tools::ToolEvent::SubagentUpdated
-                            ) && this.subagent_ui.selected.is_none()
-                                && id == this.history.active
+                            if is_active
+                                && !matches!(
+                                    &event,
+                                    tools::ToolEvent::ContextUsage { .. }
+                                        | tools::ToolEvent::SubagentUpdated
+                                )
+                                && this.subagent_ui.selected.is_none()
                             {
                                 scroll_follow::follow_if_at_bottom(&this.layout.scroll);
+                            }
+                            if !matches!(
+                                &event,
+                                tools::ToolEvent::Transcript(_)
+                                    | tools::ToolEvent::Output { .. }
+                                    | tools::ToolEvent::ContextUsage { .. }
+                                    | tools::ToolEvent::BatchProgress { .. }
+                            ) {
+                                should_notify = true;
                             }
                             match event {
                                 tools::ToolEvent::SteeringApplied(blocks) => {
                                     this.steering_applied(id, blocks);
                                 }
                                 tools::ToolEvent::SteeringFailed(error) => {
-                                    if this.history.active == id {
+                                    if is_active {
                                         this.provider_error = Some(format!(
                                             "引导未生效：{error}。补充要求已保存到会话。"
                                         ));
@@ -1147,7 +1160,7 @@ impl AgentWorkspace {
                                         session.todos = todos;
                                     }
                                     this.sync_todos(cx);
-                                    this.save(cx);
+                                    this.save_session(id, cx);
                                 }
                                 tools::ToolEvent::SubagentUpdated => {
                                     let run = this.run_mut(id);
@@ -1165,7 +1178,7 @@ impl AgentWorkspace {
                                     {
                                         run.approval = None;
                                     }
-                                    if id == this.history.active
+                                    if is_active
                                         && this
                                             .selected_subagent()
                                             .is_some_and(|trace| trace.status.active())
@@ -1233,10 +1246,17 @@ impl AgentWorkspace {
                                     this.sync_context_usage(cx);
                                 }
                                 tools::ToolEvent::RetryStatus(status) => {
+                                    let changed = this.run(id).retry_status != status;
                                     this.run_mut(id).retry_status = status;
+                                    if changed {
+                                        should_notify = true;
+                                    }
                                 }
                                 tools::ToolEvent::Transcript(blocks) => {
                                     let run = this.run_mut(id);
+                                    if run.retry_status.is_some() {
+                                        should_notify = true;
+                                    }
                                     run.retry_status = None;
                                     run.thinking_timings.observe(&blocks);
                                     run.transcript = blocks;
@@ -1295,15 +1315,85 @@ impl AgentWorkspace {
                                     }
                                 }
                             }
+                        }
+                        if should_notify {
                             cx.notify();
-                        })
-                        .is_err()
-                    {
-                        return;
-                    }
+                        }
+                    })
+                    .is_err()
+                {
+                    return;
                 }
             }
         }));
+    }
+
+    fn prune_tool_panels(
+        &self,
+        cache: &mut std::collections::HashMap<String, ToolPanel>,
+        keep_key: &str,
+    ) {
+        const CAP: usize = 256;
+        if cache.len() <= CAP {
+            return;
+        }
+        let active_prefix = format!("{}:", self.history.active);
+        let stale: Vec<_> = cache
+            .keys()
+            .filter(|k| k.as_str() != keep_key && !k.starts_with(&active_prefix))
+            .cloned()
+            .collect();
+        for key in stale {
+            if cache.len() <= CAP {
+                break;
+            }
+            cache.remove(&key);
+        }
+        if cache.len() > CAP {
+            let overflow: Vec<_> = cache
+                .keys()
+                .filter(|k| k.as_str() != keep_key)
+                .take(cache.len() - CAP)
+                .cloned()
+                .collect();
+            for key in overflow {
+                cache.remove(&key);
+            }
+        }
+    }
+
+    fn prune_process_panels(
+        &self,
+        cache: &mut std::collections::HashMap<String, ProcessPanel>,
+        keep_key: &str,
+    ) {
+        const CAP: usize = 64;
+        if cache.len() <= CAP {
+            return;
+        }
+        let active_prefix = format!("{}:", self.history.active);
+        let stale: Vec<_> = cache
+            .keys()
+            .filter(|k| k.as_str() != keep_key && !k.starts_with(&active_prefix))
+            .cloned()
+            .collect();
+        for key in stale {
+            if cache.len() <= CAP {
+                break;
+            }
+            cache.remove(&key);
+        }
+        if cache.len() > CAP {
+            let overflow: Vec<_> = cache
+                .keys()
+                .filter(|k| k.as_str() != keep_key)
+                .take(cache.len() - CAP)
+                .cloned()
+                .collect();
+            for key in overflow {
+                cache.remove(&key);
+            }
+        }
     }
 
     pub fn tool_records(
@@ -1334,8 +1424,10 @@ impl AgentWorkspace {
             || record.change.is_some();
         let is_read = record.call.name == "read_file";
         let is_file_op = is_edit || is_read;
+        let panel_key = format!("{key}:tool:{}", record.call.id);
+        let inserted = !cache.contains_key(&panel_key);
         let entry = cache
-            .entry(format!("{key}:tool:{}", record.call.id))
+            .entry(panel_key.clone())
             .or_insert_with(|| {
                 let mut panel = CollapsePanel::new("").expandable(!is_file_op).theme(theme);
                 if !is_file_op {
@@ -1412,6 +1504,7 @@ impl AgentWorkspace {
                             .show_header(false)
                             .read_only(true)
                             .viewport()
+                            .soft_wrap(true)
                             .theme(theme)
                     })
                 })
@@ -1430,6 +1523,7 @@ impl AgentWorkspace {
                                     .show_header(false)
                                     .read_only(true)
                                     .viewport()
+                                    .soft_wrap(true)
                                     .theme(theme)
                             })
                         });
@@ -2210,7 +2304,11 @@ impl AgentWorkspace {
             entry.signature = signature;
             entry.theme = theme;
         }
-        entry.panel.clone()
+        let panel = entry.panel.clone();
+        if inserted {
+            self.prune_tool_panels(&mut cache, &panel_key);
+        }
+        panel
     }
 
     pub fn markdown_text(
@@ -2520,7 +2618,8 @@ impl AgentWorkspace {
         );
 
         let mut cache = self.tool_panels.borrow_mut();
-        let entry = cache.entry(panel_key).or_insert_with(|| ToolPanel {
+        let inserted = !cache.contains_key(&panel_key);
+        let entry = cache.entry(panel_key.clone()).or_insert_with(|| ToolPanel {
             active: group.active,
             task_panel: None,
             output_panel: None,
@@ -2544,6 +2643,9 @@ impl AgentWorkspace {
             entry.signature = signature;
             entry.theme = theme;
             entry.active = group.active;
+        }
+        if inserted {
+            self.prune_tool_panels(&mut cache, &panel_key);
         }
         drop(cache);
 
@@ -2697,9 +2799,11 @@ impl AgentWorkspace {
                     let active = !complete && index + 1 == blocks.len();
                     let summary = thinking_summary(text, active, thinking_ms.get(&index).copied());
                     let signature = format!("{active}:{summary}:{text}");
+                    let thinking_key = format!("{key}:{index}:thinking");
                     let mut cache = self.tool_panels.borrow_mut();
+                    let inserted = !cache.contains_key(&thinking_key);
                     let entry = cache
-                        .entry(format!("{key}:{index}:thinking"))
+                        .entry(thinking_key.clone())
                         .or_insert_with(|| ToolPanel {
                             active: false,
                             task_panel: None,
@@ -2756,7 +2860,11 @@ impl AgentWorkspace {
                         entry.signature = signature;
                         entry.theme = theme;
                     }
-                    rows.push(entry.panel.clone().into());
+                    let panel = entry.panel.clone();
+                    if inserted {
+                        self.prune_tool_panels(&mut cache, &thinking_key);
+                    }
+                    rows.push(panel.into());
                 }
                 ContentBlock::ToolCall(call) => {
                     // Completed calls use their result row and the same panel
@@ -2867,6 +2975,7 @@ impl AgentWorkspace {
                 )
             });
         let signature = source_signature ^ self.subagent_revision();
+        let inserted = !cache.contains_key(key);
         let entry = cache.entry(key.into()).or_insert_with(|| ProcessPanel {
             review: Default::default(),
             rows: Default::default(),
@@ -2878,6 +2987,7 @@ impl AgentWorkspace {
                 let panel = cx.new(|_| {
                     gpui_glint::components::CollapsePanel::new("")
                         .compact()
+                        .guard_line(true)
                         .expanded(!complete)
                         .theme(theme)
                 });
@@ -2978,6 +3088,26 @@ impl AgentWorkspace {
             entry.theme = theme;
             entry.complete = complete;
         }
+        let panel_view = entry.panel.clone();
+        if inserted {
+            self.prune_process_panels(&mut cache, key);
+        }
+        let collapsed_live = !complete && !panel_view.read(cx).is_expanded();
+        let text_start = if collapsed_live {
+            process_prefix_len(blocks, true)
+        } else {
+            split
+        };
+        let trailing_text: Vec<_> = blocks
+            .iter()
+            .enumerate()
+            .skip(text_start)
+            .filter_map(|(index, block)| match block {
+                generation::ContentBlock::Text(text) => Some((index, text)),
+                _ => None,
+            })
+            .collect();
+        let show_divider = panel_view.read(cx).is_expanded() || !trailing_text.is_empty();
         let mut body = div()
             .w_full()
             .min_w_0()
@@ -2989,35 +3119,27 @@ impl AgentWorkspace {
                 div()
                     .w_full()
                     .flex_shrink_0()
-                    .pb_2()
-                    .border_b_1()
-                    .border_color(rgb(theme.palette().border))
-                    .child(entry.panel.clone()),
+                    .when(show_divider, |wrap| {
+                        wrap.pb_2()
+                            .border_b_1()
+                            .border_color(rgb(theme.palette().border))
+                    })
+                    .child(panel_view.clone()),
             );
-        // A reader can hide the process without hiding the current answer.
-        // Only expose the trailing text while the live panel is collapsed.
-        let collapsed_live = !complete && !entry.panel.read(cx).is_expanded();
-        let text_start = if collapsed_live {
-            process_prefix_len(blocks, true)
-        } else {
-            split
-        };
-        for (index, block) in blocks.iter().enumerate().skip(text_start) {
-            if let generation::ContentBlock::Text(text) = block {
-                let editor = self.markdown_text(format!("{key}:{index}"), text, cx);
-                body = if collapsed_live {
-                    body.child(
-                        div()
-                            .debug_selector(move || format!("collapsed-live-answer-{index}"))
-                            .w_full()
-                            .min_w_0()
-                            .flex_shrink_0()
-                            .child(editor),
-                    )
-                } else {
-                    body.child(editor)
-                };
-            }
+        for (index, text) in trailing_text {
+            let editor = self.markdown_text(format!("{key}:{index}"), text, cx);
+            body = if collapsed_live {
+                body.child(
+                    div()
+                        .debug_selector(move || format!("collapsed-live-answer-{index}"))
+                        .w_full()
+                        .min_w_0()
+                        .flex_shrink_0()
+                        .child(editor),
+                )
+            } else {
+                body.child(editor)
+            };
         }
         body
     }

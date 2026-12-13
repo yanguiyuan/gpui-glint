@@ -163,12 +163,124 @@ struct LineCacheKey {
 struct ViewportCache {
     key: LineCacheKey,
     ranges: Vec<Range<usize>>,
+    line_columns: Vec<usize>,
     folds: Option<HashMap<usize, super::json_folding::JsonFold>>,
     visible: Vec<usize>,
     fold_revision: u64,
+    row_offsets: Vec<f32>,
+    measured_visual_lines: HashMap<usize, usize>,
+    wrap_width_px: u32,
+    offsets_wrap_px: u32,
+    offsets_fold_revision: u64,
     tokens: Vec<(Range<usize>, TokenKind)>,
     lines: HashMap<usize, EditorLine>,
     width: Pixels,
+}
+impl ViewportCache {
+    fn visual_lines_for(&self, index: usize, advance: Pixels, wrap_width: Option<Pixels>) -> usize {
+        let Some(wrap_width) = wrap_width else {
+            return 1;
+        };
+        if let Some(&count) = self.measured_visual_lines.get(&index) {
+            return count;
+        }
+        let cols = self.line_columns.get(index).copied().unwrap_or(0);
+        estimate_wrapped_lines(cols, advance, wrap_width)
+    }
+
+    fn rebuild_row_offsets(&mut self, advance: Pixels, wrap_width: Option<Pixels>) {
+        self.row_offsets.clear();
+        self.row_offsets.reserve(self.visible.len() + 1);
+        self.row_offsets.push(0.);
+        for &index in &self.visible {
+            let h = self.visual_lines_for(index, advance, wrap_width) as f32 * LINE_HEIGHT;
+            self.row_offsets
+                .push(self.row_offsets.last().copied().unwrap_or(0.) + h);
+        }
+        self.offsets_wrap_px = wrap_width.map_or(0, |w| f32::from(w).floor() as u32);
+        self.offsets_fold_revision = self.fold_revision;
+    }
+
+    fn sync_wrapped_offsets(
+        &mut self,
+        content: &str,
+        advance: Pixels,
+        wrap_width: Option<Pixels>,
+    ) {
+        let wrap_px = wrap_width.map_or(0, |w| f32::from(w).floor() as u32);
+        if self.line_columns.len() != self.ranges.len() {
+            self.line_columns = self
+                .ranges
+                .iter()
+                .map(|r| line_visual_columns(&content[r.clone()]))
+                .collect();
+        }
+        if self.wrap_width_px != wrap_px {
+            self.wrap_width_px = wrap_px;
+            self.lines.clear();
+            self.measured_visual_lines.clear();
+        }
+        if self.offsets_wrap_px != wrap_px
+            || self.offsets_fold_revision != self.fold_revision
+            || self.row_offsets.len() != self.visible.len() + 1
+        {
+            self.rebuild_row_offsets(advance, wrap_width);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn ensure_line(
+        &mut self,
+        index: usize,
+        content: &str,
+        marked_range: Option<&Range<usize>>,
+        refs: &[TextReference],
+        reference_theme: ThemePreset,
+        font: &gpui::Font,
+        font_size: Pixels,
+        colors: CodeColors,
+        wrap_width: Option<Pixels>,
+        window: &Window,
+    ) -> EditorLine {
+        if let Some(line) = self.lines.get(&index) {
+            return line.clone();
+        }
+        let range = self.ranges[index].clone();
+        let start = range.start;
+        let runs = token_slice(&self.tokens, range.clone())
+            .iter()
+            .filter_map(|(token, kind)| {
+                let from = token.start.max(range.start);
+                let to = token.end.min(range.end);
+                (from < to).then(|| TextRun {
+                    letter_spacing: None,
+                    len: to - from,
+                    font: font.clone(),
+                    color: gpui::rgb_to_hsla(rgb(kind.color(colors))),
+                    background_color: None,
+                    underline: marked_range
+                        .filter(|marked| marked.start < to && marked.end > from)
+                        .map(|_| UnderlineStyle {
+                            color: Some(gpui::rgb_to_hsla(rgb(colors.text))),
+                            thickness: px(1.),
+                            wavy: false,
+                        }),
+                    strikethrough: None,
+                })
+            })
+            .collect::<Vec<_>>();
+        let runs = reference_runs(runs, start, refs, reference_theme);
+        let shaped = EditorLine::shape_wrapped(
+            window,
+            false,
+            content[range].to_owned().into(),
+            font_size,
+            &runs,
+            wrap_width,
+        );
+        self.lines.insert(index, shaped.clone());
+        shaped
+    }
 }
 fn token_slice(
     tokens: &[(Range<usize>, TokenKind)],
@@ -231,6 +343,7 @@ struct WindowLayout {
     viewport_cache: Option<ViewportCache>,
     viewport_scroll: gpui::UniformListScrollHandle,
     scroll: ScrollHandle,
+    scroll_y: ScrollHandle,
     last_lines: Vec<(usize, EditorLine, Bounds<Pixels>)>,
 }
 
@@ -245,6 +358,7 @@ pub struct CodeCard {
     active_window: Option<gpui::WindowId>,
     window_layouts: HashMap<gpui::WindowId, WindowLayout>,
     viewport: bool,
+    soft_wrap: bool,
     json_folding: bool,
     collapsed_json: HashSet<usize>,
     fold_revision: u64,
@@ -341,6 +455,7 @@ impl CodeCard {
         std::mem::swap(&mut self.viewport_cache, &mut layout.viewport_cache);
         std::mem::swap(&mut self.viewport_scroll, &mut layout.viewport_scroll);
         std::mem::swap(&mut self.scroll, &mut layout.scroll);
+        std::mem::swap(&mut self.scroll_y, &mut layout.scroll_y);
         std::mem::swap(&mut self.last_lines, &mut layout.last_lines);
         if open.contains(&previous) {
             self.window_layouts.insert(previous, layout);
@@ -443,8 +558,10 @@ impl CodeCard {
                     Ok(value) => format!("{expression} → {value}"),
                     Err(error) => format!("{expression} · {error}"),
                 };
-                let left = line.x_for_index(from - start);
-                let width = line.x_for_index(to - start) - left;
+                let rects = line.selection_rects(from - start..to - start, point(inset, px(0.)), height, false);
+                let Some(rect) = rects.first() else {
+                    return None;
+                };
                 let offset = reference.range.start;
                 Some(
                     super::Tooltip::new(div().size_full(), label)
@@ -453,9 +570,9 @@ impl CodeCard {
                         .id(("code-reference", offset))
                         .debug_selector(move || format!("code-reference-{offset}").into())
                         .absolute()
-                        .left(inset + left)
-                        .top_0()
-                        .w(width)
+                        .left(rect.left())
+                        .top(rect.top())
+                        .w(rect.size.width)
                         .h(height)
                         .into_any_element(),
                 )
@@ -566,6 +683,13 @@ impl CodeCard {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn wrapped_line_height_for_test(&self, index: usize) -> Option<Pixels> {
+        self.last_lines
+            .get(index)
+            .map(|(_, _, bounds)| bounds.size.height)
+    }
+
     #[cfg(all(test, feature = "markdown"))]
     pub(super) fn measured_widths(&self) -> (Pixels, Pixels, Pixels) {
         (
@@ -663,6 +787,7 @@ impl CodeCard {
             active_window: None,
             window_layouts: HashMap::new(),
             viewport: false,
+            soft_wrap: false,
             json_folding: false,
             collapsed_json: HashSet::new(),
             fold_revision: 0,
@@ -1406,6 +1531,21 @@ impl CodeCard {
         self
     }
 
+    /// Wrap long lines in viewport mode instead of scrolling horizontally.
+    pub fn soft_wrap(mut self, enabled: bool) -> Self {
+        self.soft_wrap = enabled;
+        self
+    }
+
+    pub fn set_soft_wrap(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.soft_wrap != enabled {
+            self.soft_wrap = enabled;
+            self.viewport_cache = None;
+            self.last_lines.clear();
+            cx.notify();
+        }
+    }
+
     pub fn set_language(&mut self, language: impl Into<SharedString>, cx: &mut Context<Self>) {
         let language = language.into();
         if self.language == language {
@@ -2003,17 +2143,18 @@ impl CodeCard {
         window.focus(&self.focus_handle, cx);
         let offset = self.index_for_mouse_position(event.position);
         self.navigation_anchor = None;
+        let in_viewport = if self.soft_wrap {
+            self.scroll_y.bounds().contains(&event.position)
+        } else {
+            self.viewport_scroll
+                .0
+                .borrow()
+                .base_handle
+                .bounds()
+                .contains(&event.position)
+        };
         if self.track_selected_line
-            && (!self.viewport
-                || !self.read_only
-                || self.prose
-                || self
-                    .viewport_scroll
-                    .0
-                    .borrow()
-                    .base_handle
-                    .bounds()
-                    .contains(&event.position))
+            && (!self.viewport || !self.read_only || self.prose || in_viewport)
             && let Some((start, _, _)) = self.last_lines.iter().find(|(_, _, bounds)| {
                 event.position.y >= bounds.top() && event.position.y < bounds.bottom()
             })
@@ -2141,13 +2282,24 @@ impl CodeCard {
 
     fn index_for_mouse_position(&self, position: gpui::Point<Pixels>) -> usize {
         let Some((start, line, bounds)) = self.last_lines.iter().min_by(|a, b| {
-            let distance =
-                |bounds: &Bounds<Pixels>| (f32::from(position.y - bounds.top()) - 10.5).abs();
+            let distance = |bounds: &Bounds<Pixels>| {
+                if position.y < bounds.top() {
+                    f32::from(bounds.top() - position.y)
+                } else if position.y > bounds.bottom() {
+                    f32::from(position.y - bounds.bottom())
+                } else {
+                    0.
+                }
+            };
             distance(&a.2).total_cmp(&distance(&b.2))
         }) else {
             return 0;
         };
-        start + line.closest_index_for_x(position.x - bounds.left())
+        start
+            + line.closest_index_for_position(
+                point(position.x - bounds.left(), position.y - bounds.top()),
+                px(LINE_HEIGHT),
+            )
     }
 }
 
@@ -2278,15 +2430,12 @@ impl EntityInputHandler for CodeCard {
             .iter()
             .rev()
             .find(|(start, _, _)| *start <= range.start)?;
+        let start_pos = line.position_for_index(range.start - start, px(LINE_HEIGHT));
+        let end_pos =
+            line.position_for_index((range.end - start).min(line.len()), px(LINE_HEIGHT));
         Some(Bounds::from_corners(
-            point(
-                bounds.left() + line.x_for_index(range.start - start),
-                bounds.top(),
-            ),
-            point(
-                bounds.left() + line.x_for_index((range.end - start).min(line.len())),
-                bounds.bottom(),
-            ),
+            bounds.origin + start_pos,
+            bounds.origin + point(end_pos.x, end_pos.y + px(LINE_HEIGHT)),
         ))
     }
 
@@ -2968,6 +3117,29 @@ fn utf16_range(text: &str, range: &Range<usize>) -> Range<usize> {
 }
 
 // Use shape_text for rich runs: shape_line merges adjacent fonts with identical decorations.
+pub(super) fn line_visual_columns(text: &str) -> usize {
+    text.chars().fold(0, |column, ch| {
+        column
+            + if ch == '\t' {
+                4 - column % 4
+            } else if ch.is_ascii() {
+                1
+            } else {
+                2
+            }
+    })
+}
+
+pub(super) fn estimate_wrapped_lines(columns: usize, advance: Pixels, wrap_width: Pixels) -> usize {
+    if columns == 0 || wrap_width <= px(0.) || advance <= px(0.) {
+        1
+    } else {
+        ((columns as f32 * f32::from(advance)) / f32::from(wrap_width))
+            .ceil()
+            .max(1.) as usize
+    }
+}
+
 #[derive(Clone)]
 enum EditorLineShape {
     Plain(ShapedLine),
@@ -2996,6 +3168,17 @@ impl EditorLine {
         size: Pixels,
         runs: &[TextRun],
         _: Option<usize>,
+    ) -> Self {
+        Self::shape_wrapped(window, rich, text, size, runs, None)
+    }
+
+    pub(super) fn shape_wrapped(
+        window: &Window,
+        rich: bool,
+        text: SharedString,
+        size: Pixels,
+        runs: &[TextRun],
+        wrap_width: Option<Pixels>,
     ) -> Self {
         let source_len = text.len();
         let mut tabs = Vec::new();
@@ -3029,14 +3212,16 @@ impl EditorLine {
             text
         };
         let runs = if tabs.is_empty() { runs } else { &display_runs };
-        let shape = if rich && !text.is_empty() {
-            EditorLineShape::Rich(std::sync::Arc::new(
-                window
-                    .text_system()
-                    .shape_text(text, size, runs, None, None)
-                    .unwrap()
-                    .remove(0),
-            ))
+        let shape = if (rich || wrap_width.is_some()) && !text.is_empty() {
+            match window
+                .text_system()
+                .shape_text(text.clone(), size, runs, wrap_width, None)
+            {
+                Ok(mut lines) if !lines.is_empty() => {
+                    EditorLineShape::Rich(std::sync::Arc::new(lines.remove(0)))
+                }
+                _ => EditorLineShape::Plain(window.text_system().shape_line(text, size, runs, None)),
+            }
         } else {
             EditorLineShape::Plain(window.text_system().shape_line(text, size, runs, None))
         };
@@ -3058,11 +3243,32 @@ impl EditorLine {
     pub(super) fn len(&self) -> usize {
         self.source_len
     }
+    pub(super) fn visual_lines(&self) -> usize {
+        match &self.shape {
+            EditorLineShape::Plain(_) => 1,
+            EditorLineShape::Rich(line) => line.wrap_boundaries.len() + 1,
+        }
+    }
+    pub(super) fn wrapped_height(&self, line_height: Pixels) -> Pixels {
+        line_height * self.visual_lines() as f32
+    }
     pub(super) fn x_for_index(&self, index: usize) -> Pixels {
         gpui::LineLayout::x_for_index(self, Self::display_index(&self.tabs, index))
     }
-    pub(super) fn closest_index_for_x(&self, x: Pixels) -> usize {
-        let index = gpui::LineLayout::closest_index_for_x(self, x);
+    pub(super) fn position_for_index(
+        &self,
+        index: usize,
+        line_height: Pixels,
+    ) -> gpui::Point<Pixels> {
+        let display = Self::display_index(&self.tabs, index.min(self.source_len));
+        match &self.shape {
+            EditorLineShape::Plain(line) => point(line.x_for_index(display), px(0.)),
+            EditorLineShape::Rich(line) => line.position_for_index(display, line_height).unwrap_or_else(
+                || point(px(0.), line_height * line.wrap_boundaries.len() as f32),
+            ),
+        }
+    }
+    fn source_index_from_display(&self, index: usize, unwrapped_x: Pixels) -> usize {
         let previous = self
             .tabs
             .partition_point(|(_, display)| display.start <= index);
@@ -3072,9 +3278,116 @@ impl EditorLine {
         let (source, display) = &self.tabs[previous - 1];
         if index < display.end {
             let midpoint = (self.x_for_index(*source) + self.x_for_index(source + 1)) / 2.;
-            return source + usize::from(x >= midpoint);
+            return source + usize::from(unwrapped_x >= midpoint);
         }
         index - (display.end - source - 1)
+    }
+    pub(super) fn closest_index_for_x(&self, x: Pixels) -> usize {
+        let index = gpui::LineLayout::closest_index_for_x(self, x);
+        self.source_index_from_display(index, x)
+    }
+    pub(super) fn closest_index_for_position(
+        &self,
+        position: gpui::Point<Pixels>,
+        line_height: Pixels,
+    ) -> usize {
+        match &self.shape {
+            EditorLineShape::Plain(_) => self.closest_index_for_x(position.x),
+            EditorLineShape::Rich(line) => {
+                if line.wrap_boundaries.is_empty() {
+                    return self.closest_index_for_x(position.x);
+                }
+                let max_y = line_height * line.wrap_boundaries.len() as f32 + line_height * 0.5;
+                let clamped_y = position.y.clamp(px(0.), max_y);
+                let display_idx = match line
+                    .closest_index_for_position(point(position.x, clamped_y), line_height)
+                {
+                    Ok(i) | Err(i) => i,
+                };
+                let row_ix = ((clamped_y / line_height) as usize).min(line.wrap_boundaries.len());
+                let row_start_x = if row_ix == 0 {
+                    px(0.)
+                } else {
+                    let b = &line.wrap_boundaries[row_ix - 1];
+                    line.unwrapped_layout.runs[b.run_ix].glyphs[b.glyph_ix]
+                        .position
+                        .x
+                };
+                self.source_index_from_display(display_idx, position.x + row_start_x)
+            }
+        }
+    }
+    pub(super) fn selection_rects(
+        &self,
+        range: Range<usize>,
+        origin: gpui::Point<Pixels>,
+        line_height: Pixels,
+        extend_eol: bool,
+    ) -> Vec<Bounds<Pixels>> {
+        let clamped_start = range.start.min(self.source_len);
+        let clamped_end = range.end.min(self.source_len).max(clamped_start);
+        if clamped_start == clamped_end && !extend_eol {
+            return Vec::new();
+        }
+        let disp_start = Self::display_index(&self.tabs, clamped_start);
+        let disp_end = Self::display_index(&self.tabs, clamped_end);
+        match &self.shape {
+            EditorLineShape::Rich(line) if !line.wrap_boundaries.is_empty() => {
+                let mut rects = Vec::new();
+                let last_row = line.wrap_boundaries.len();
+                let mut row_start = 0usize;
+                for row in 0..=last_row {
+                    let row_end = if row < last_row {
+                        let b = &line.wrap_boundaries[row];
+                        line.unwrapped_layout.runs[b.run_ix].glyphs[b.glyph_ix].index
+                    } else {
+                        line.len()
+                    };
+                    let row_start_x = line.unwrapped_layout.x_for_index(row_start);
+                    let touches_content = disp_start < disp_end
+                        && disp_end > row_start
+                        && disp_start < row_end;
+                    let touches_eol = extend_eol && row == last_row;
+                    if touches_content || touches_eol {
+                        let seg_start = if touches_content {
+                            disp_start.max(row_start)
+                        } else {
+                            disp_start.clamp(row_start, row_end)
+                        };
+                        let seg_end = disp_end.clamp(row_start, row_end);
+                        let left = (line.unwrapped_layout.x_for_index(seg_start) - row_start_x)
+                            .max(px(0.));
+                        let mut right = (line.unwrapped_layout.x_for_index(seg_end) - row_start_x)
+                            .max(left);
+                        if extend_eol && row == last_row && disp_end >= row_end {
+                            right = (line.unwrapped_layout.x_for_index(row_end) - row_start_x)
+                                + px(8.);
+                        }
+                        if right > left {
+                            rects.push(Bounds::new(
+                                point(origin.x + left, origin.y + line_height * row as f32),
+                                size(right - left, line_height),
+                            ));
+                        }
+                    }
+                    row_start = row_end;
+                }
+                rects
+            }
+            _ => {
+                let left = gpui::LineLayout::x_for_index(self, disp_start);
+                let right = if extend_eol {
+                    self.width + px(8.)
+                } else {
+                    gpui::LineLayout::x_for_index(self, disp_end)
+                };
+                if right > left {
+                    vec![Bounds::new(origin + point(left, px(0.)), size(right - left, line_height))]
+                } else {
+                    Vec::new()
+                }
+            }
+        }
     }
     pub(super) fn paint(
         &self,
@@ -3248,8 +3561,8 @@ struct LinePaint {
     file_link_underlines: Vec<gpui::PaintQuad>,
     search_highlights: Vec<gpui::PaintQuad>,
     cursor: Option<gpui::PaintQuad>,
-    selection: Option<gpui::PaintQuad>,
-    underline: Option<gpui::PaintQuad>,
+    selection: Vec<gpui::PaintQuad>,
+    underline: Vec<gpui::PaintQuad>,
 }
 
 impl IntoElement for CodeLine {
@@ -3279,7 +3592,7 @@ impl Element for CodeLine {
     ) -> (LayoutId, ()) {
         let mut style = Style::default();
         style.size.width = self.width.into();
-        style.size.height = self.line_height.into();
+        style.size.height = self.line.wrapped_height(self.line_height).into();
         (window.request_layout(style, [], cx), ())
     }
 
@@ -3328,27 +3641,24 @@ impl Element for CodeLine {
             .unwrap_or_default();
         #[cfg(not(feature = "markdown"))]
         let inline_code_backgrounds = Vec::new();
-        let selection = ((focused || input.document_selection.is_some())
+        let selection = if (focused || input.document_selection.is_some())
             && !selected.is_empty()
             && selection_start <= end
-            && selection_end >= self.start)
-            .then(|| {
-                let right = if selected.end > end {
-                    self.line.width + px(8.)
-                } else {
-                    self.line.x_for_index(selection_end - self.start)
-                };
-                fill(
-                    Bounds::from_corners(
-                        point(
-                            bounds.left() + self.line.x_for_index(selection_start - self.start),
-                            bounds.top(),
-                        ),
-                        point(bounds.left() + right, bounds.bottom()),
-                    ),
-                    rgb(colors.selection),
+            && selection_end >= self.start
+        {
+            self.line
+                .selection_rects(
+                    selection_start - self.start..selection_end - self.start,
+                    bounds.origin,
+                    self.line_height,
+                    selected.end > end,
                 )
-            });
+                .into_iter()
+                .map(|rect| fill(rect, rgb(colors.selection)))
+                .collect()
+        } else {
+            Vec::new()
+        };
         #[cfg(feature = "markdown")]
         let mut link_icons = Vec::new();
         #[cfg(feature = "markdown")]
@@ -3401,13 +3711,12 @@ impl Element for CodeLine {
             && input.cursor_offset() >= self.start
             && input.cursor_offset() <= end)
             .then(|| {
+                let pos = self
+                    .line
+                    .position_for_index(input.cursor_offset() - self.start, self.line_height);
                 fill(
                     Bounds::new(
-                        point(
-                            bounds.left()
-                                + self.line.x_for_index(input.cursor_offset() - self.start),
-                            bounds.top(),
-                        ),
+                        point(bounds.left() + pos.x, bounds.top() + pos.y),
                         size(px(1.5), self.line_height),
                     ),
                     rgb(0x007aff),
@@ -3423,49 +3732,61 @@ impl Element for CodeLine {
             .iter()
             .cloned()
             .chain(external)
-            .map(|hit| {
-                fill(
-                    Bounds::from_corners(
-                        point(
-                            bounds.left() + self.line.x_for_index(hit.start - self.start),
-                            bounds.top(),
-                        ),
-                        point(
-                            bounds.left() + self.line.x_for_index(hit.end - self.start),
-                            bounds.bottom(),
-                        ),
-                    ),
-                    if input
-                        .active_search_match
-                        .as_ref()
-                        .is_some_and(|active| active.start < hit.end && hit.start < active.end)
-                    {
-                        gpui::rgb_to_hsla(gpui::rgba(if input.dark {
-                            0xffa733aa
-                        } else {
-                            0xffa733bb
-                        }))
+            .flat_map(|hit| {
+                let color = if input
+                    .active_search_match
+                    .as_ref()
+                    .is_some_and(|active| active.start < hit.end && hit.start < active.end)
+                {
+                    gpui::rgb_to_hsla(gpui::rgba(if input.dark {
+                        0xffa733aa
                     } else {
-                        super::search_highlight::color(input.dark)
-                    },
-                )
+                        0xffa733bb
+                    }))
+                } else {
+                    super::search_highlight::color(input.dark)
+                };
+                self.line
+                    .selection_rects(
+                        hit.start - self.start..hit.end - self.start,
+                        bounds.origin,
+                        self.line_height,
+                        false,
+                    )
+                    .into_iter()
+                    .map(move |rect| fill(rect, color))
             })
             .collect();
-        let underline = input.source_underline.as_ref().and_then(|range| {
-            let start = range.start.max(self.start);
-            let end = range.end.min(end);
-            (start < end).then(|| {
-                let left = bounds.left() + self.line.x_for_index(start - self.start);
-                let right = bounds.left() + self.line.x_for_index(end - self.start);
-                fill(
-                    Bounds::new(
-                        point(left, bounds.bottom() - px(2.)),
-                        size(right - left, px(1.)),
-                    ),
-                    rgb(colors.text),
-                )
+        let underline = input
+            .source_underline
+            .as_ref()
+            .map(|range| {
+                let start = range.start.max(self.start);
+                let end = range.end.min(end);
+                if start < end {
+                    self.line
+                        .selection_rects(
+                            start - self.start..end - self.start,
+                            bounds.origin,
+                            self.line_height,
+                            false,
+                        )
+                        .into_iter()
+                        .map(|rect| {
+                            fill(
+                                Bounds::new(
+                                    point(rect.left(), rect.bottom() - px(2.)),
+                                    size(rect.size.width, px(1.)),
+                                ),
+                                rgb(colors.text),
+                            )
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                }
             })
-        });
+            .unwrap_or_default();
         LinePaint {
             inline_code_backgrounds,
             #[cfg(feature = "markdown")]
@@ -3507,7 +3828,7 @@ impl Element for CodeLine {
         for highlight in paint.search_highlights.drain(..) {
             window.paint_quad(highlight);
         }
-        if let Some(selection) = paint.selection.take() {
+        for selection in paint.selection.drain(..) {
             window.paint_quad(selection);
         }
         #[cfg(feature = "markdown")]
@@ -3529,7 +3850,7 @@ impl Element for CodeLine {
         for underline in paint.file_link_underlines.drain(..) {
             window.paint_quad(underline);
         }
-        if let Some(underline) = paint.underline.take() {
+        for underline in paint.underline.drain(..) {
             window.paint_quad(underline);
         }
         if let Some(cursor) = paint.cursor.take() {
@@ -3568,7 +3889,11 @@ impl CodeCard {
     fn viewport_scrollbar(&self, vertical: bool, cx: &mut Context<Self>) -> gpui::Div {
         let entity = cx.entity();
         let scroll = if vertical {
-            self.viewport_scroll.0.borrow().base_handle.clone()
+            if self.soft_wrap {
+                self.scroll_y.clone()
+            } else {
+                self.viewport_scroll.0.borrow().base_handle.clone()
+            }
         } else {
             self.scroll.clone()
         };
@@ -3774,6 +4099,9 @@ impl CodeCard {
         self.activate_window(window, cx);
         let delta = event.delta.pixel_delta(px(LINE_HEIGHT));
         if event.modifiers.shift {
+            if self.soft_wrap {
+                return false;
+            }
             let (width, gutter_width) =
                 self.viewport_cache
                     .as_ref()
@@ -3805,7 +4133,11 @@ impl CodeCard {
             // into a vertical conversation scroll.
             true
         } else {
-            let handle = self.viewport_scroll.0.borrow().base_handle.clone();
+            let handle = if self.soft_wrap {
+                self.scroll_y.clone()
+            } else {
+                self.viewport_scroll.0.borrow().base_handle.clone()
+            };
             let offset = handle.offset();
             let next = (offset.y + delta.y).clamp(-handle.max_offset().y, px(0.));
             if next != offset.y {
@@ -3892,6 +4224,7 @@ impl CodeCard {
         scroll_top: f32,
         line_height: f32,
         visible: Option<&[usize]>,
+        row_offsets: Option<&[f32]>,
     ) -> Vec<usize> {
         if scroll_top <= 0.5 || ranges.is_empty() || line_height <= 0. {
             return Vec::new();
@@ -3902,12 +4235,16 @@ impl CodeCard {
             Some(rows) if !rows.is_empty() => rows[row.min(rows.len() - 1)].min(max_line),
             _ => row.min(max_line),
         };
-        let base_probe = source_line((scroll_top / line_height).floor() as usize);
+        let row_at_y = |y: f32| match row_offsets {
+            Some(offsets) if offsets.len() >= 2 => offsets
+                .partition_point(|offset| *offset <= y)
+                .saturating_sub(1),
+            _ => (y / line_height).floor() as usize,
+        };
+        let base_probe = source_line(row_at_y(scroll_top));
         let mut scopes = Self::sticky_scope_lines(content, ranges, base_probe);
         while !scopes.is_empty() {
-            let probe = source_line(
-                ((scroll_top + scopes.len() as f32 * line_height) / line_height).floor() as usize,
-            );
+            let probe = source_line(row_at_y(scroll_top + scopes.len() as f32 * line_height));
             let next = Self::sticky_scope_lines(content, ranges, probe);
             let prev_len = scopes.len();
             scopes.retain(|line| next.contains(line));
@@ -3981,8 +4318,21 @@ impl CodeCard {
                         .hover(|row| row.bg(rgb(colors.head).opacity(0.45)))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if use_viewport_scroll {
-                                this.viewport_scroll
-                                    .scroll_to_item(index, gpui::ScrollStrategy::Top);
+                                if this.soft_wrap {
+                                    if let Some(cache) = &this.viewport_cache
+                                        && let Ok(vis) = cache.visible.binary_search(&index)
+                                        && let Some(&offset_y) = cache.row_offsets.get(vis)
+                                    {
+                                        let max_y =
+                                            f32::from(this.scroll_y.max_offset().y).max(0.);
+                                        let x = this.scroll_y.offset().x;
+                                        this.scroll_y
+                                            .set_offset(point(x, px(-offset_y.min(max_y))));
+                                    }
+                                } else {
+                                    this.viewport_scroll
+                                        .scroll_to_item(index, gpui::ScrollStrategy::Top);
+                                }
                             } else {
                                 let x = this.scroll_y.offset().x;
                                 this.scroll_y.set_offset(point(x, px(target_y)));
@@ -4218,9 +4568,15 @@ impl CodeCard {
             self.viewport_cache = Some(ViewportCache {
                 key,
                 ranges,
+                line_columns: Vec::new(),
                 folds: None,
                 visible: vec![],
                 fold_revision: u64::MAX,
+                row_offsets: Vec::new(),
+                measured_visual_lines: HashMap::new(),
+                wrap_width_px: 0,
+                offsets_wrap_px: u32::MAX,
+                offsets_fold_revision: u64::MAX,
                 tokens: tokens(&self.content, &self.language),
                 lines: HashMap::new(),
                 width: px(0.),
@@ -4230,6 +4586,7 @@ impl CodeCard {
                 self.viewport_scroll
                     .scroll_to_item(0, gpui::ScrollStrategy::Top);
                 self.scroll.set_offset(point(px(0.), px(0.)));
+                self.scroll_y.set_offset(point(px(0.), px(0.)));
             }
         }
         self.last_lines.clear();
@@ -4289,6 +4646,22 @@ impl CodeCard {
         let gutter_width =
             viewport_gutter_width(source_count) + if folding { px(16.) } else { px(0.) };
         let search_matches = self.cached_search_matches();
+        if self.soft_wrap {
+            return self.render_viewport_wrapped(
+                window,
+                cx,
+                colors,
+                font,
+                font_size,
+                gutter_width,
+                folding,
+                annotations,
+                &refs,
+                reference_theme,
+                &search_matches,
+                pending_reveal,
+            );
+        }
         if let Some((hit, index)) = pending_reveal {
             let cache = self.viewport_cache.as_mut().unwrap();
             let range = cache.ranges[index].clone();
@@ -4346,6 +4719,7 @@ impl CodeCard {
                 scroll_top,
                 LINE_HEIGHT,
                 folding.then_some(cache.visible.as_slice()),
+                None,
             );
             self.render_sticky_scopes(
                 &scopes,
@@ -4897,6 +5271,680 @@ impl CodeCard {
                     .child(self.viewport_horizontal_scrollbar(cx)),
             )
     }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_viewport_wrapped(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        colors: CodeColors,
+        font: gpui::Font,
+        font_size: Pixels,
+        gutter_width: Pixels,
+        folding: bool,
+        annotations: Option<Rc<Vec<SharedString>>>,
+        refs: &[TextReference],
+        reference_theme: ThemePreset,
+        search_matches: &[Range<usize>],
+        pending_reveal: Option<(Range<usize>, usize)>,
+    ) -> gpui::Div {
+        let resolved_font = window.text_system().resolve_font(&font);
+        let advance = window
+            .text_system()
+            .advance(resolved_font, font_size, '0')
+            .map_or(px(8.), |advance| advance.width);
+        let viewport_width = self.scroll_y.bounds().size.width;
+        let wrap_width = (viewport_width > px(0.))
+            .then(|| (viewport_width - gutter_width - px(16.)).max(px(60.)));
+        let content = self.content.clone();
+        let marked_range = self.marked_range.clone();
+        let input = cx.entity();
+
+        {
+            let cache = self.viewport_cache.as_mut().unwrap();
+            cache.sync_wrapped_offsets(&content, advance, wrap_width);
+        }
+
+        if let Some((hit, index)) = pending_reveal {
+            let (target_y, total_h) = {
+                let cache = self.viewport_cache.as_mut().unwrap();
+                let vis_idx = cache.visible.binary_search(&index).unwrap_or(0);
+                let line = cache.ensure_line(
+                    index,
+                    &content,
+                    marked_range.as_ref(),
+                    refs,
+                    reference_theme,
+                    &font,
+                    font_size,
+                    colors,
+                    wrap_width,
+                    window,
+                );
+                let range_start = cache.ranges[index].start;
+                let pos = line.position_for_index(hit.start.saturating_sub(range_start), px(LINE_HEIGHT));
+                let row_top = cache.row_offsets.get(vis_idx).copied().unwrap_or(0.);
+                let total = cache.row_offsets.last().copied().unwrap_or(0.);
+                (row_top + f32::from(pos.y), total)
+            };
+            let vh = f32::from(self.scroll_y.bounds().size.height);
+            let desired = if vh > 0. {
+                (target_y + LINE_HEIGHT * 0.5 - vh * 0.5).clamp(0., (total_h - vh).max(0.))
+            } else {
+                target_y.max(0.)
+            };
+            self.scroll_y.set_offset(point(px(0.), px(-desired)));
+        }
+
+        let visible_range = |offsets: &[f32], scroll_top: f32, height: f32, len: usize| {
+            let start = offsets
+                .partition_point(|offset| *offset < scroll_top)
+                .saturating_sub(8)
+                .min(len);
+            let end = (offsets.partition_point(|offset| *offset <= scroll_top + height) + 8)
+                .min(len);
+            start..end
+        };
+
+        let scroll_top = (-f32::from(self.scroll_y.offset().y)).max(0.);
+        let viewport_h = f32::from(self.scroll_y.bounds().size.height).max(24. * LINE_HEIGHT);
+        let mut visible = {
+            let cache = self.viewport_cache.as_ref().unwrap();
+            visible_range(&cache.row_offsets, scroll_top, viewport_h, cache.visible.len())
+        };
+
+        if let Some(wrap_width) = wrap_width {
+            let cache = self.viewport_cache.as_mut().unwrap();
+            if cache.lines.len() > 512 {
+                let retain_visible = &cache.visible[visible.clone()];
+                cache.lines.retain(|idx, _| retain_visible.contains(idx));
+            }
+            for _ in 0..2 {
+                let mut changed = false;
+                for vis_idx in visible.clone() {
+                    let index = cache.visible[vis_idx];
+                    let prev = cache.visual_lines_for(index, advance, Some(wrap_width));
+                    let line = cache.ensure_line(
+                        index,
+                        &content,
+                        marked_range.as_ref(),
+                        refs,
+                        reference_theme,
+                        &font,
+                        font_size,
+                        colors,
+                        Some(wrap_width),
+                        window,
+                    );
+                    let actual = line.visual_lines();
+                    if actual != prev {
+                        cache.measured_visual_lines.insert(index, actual);
+                        changed = true;
+                    } else {
+                        cache.measured_visual_lines.entry(index).or_insert(actual);
+                    }
+                }
+                if !changed {
+                    break;
+                }
+                cache.rebuild_row_offsets(advance, Some(wrap_width));
+                visible = visible_range(
+                    &cache.row_offsets,
+                    scroll_top,
+                    viewport_h,
+                    cache.visible.len(),
+                );
+            }
+        }
+
+        let sticky_overlay = {
+            let cache = self.viewport_cache.as_ref().unwrap();
+            let max_y = f32::from(self.scroll_y.max_offset().y).max(0.0);
+            let sticky_top = (-f32::from(self.scroll_y.offset().y)).clamp(0.0, max_y);
+            let scopes = Self::sticky_scopes_for_scroll(
+                &self.content,
+                &cache.ranges,
+                sticky_top,
+                LINE_HEIGHT,
+                folding.then_some(cache.visible.as_slice()),
+                Some(&cache.row_offsets),
+            );
+            self.render_sticky_scopes(
+                &scopes,
+                &cache.ranges,
+                &cache.tokens,
+                refs,
+                gutter_width,
+                folding,
+                px(0.),
+                &font,
+                font_size,
+                px(LINE_HEIGHT),
+                colors,
+                true,
+                window,
+                cx,
+            )
+        };
+
+        let inline_conflicts = if self.conflict_highlights {
+            let cache = self.viewport_cache.as_ref().unwrap();
+            Self::parse_inline_conflicts(&self.content, &cache.ranges)
+        } else {
+            Vec::new()
+        };
+        let conflict_total = inline_conflicts.len();
+
+        let (top_spacer, bottom_spacer, row_items) = {
+            let cache = self.viewport_cache.as_mut().unwrap();
+            let top = cache.row_offsets.get(visible.start).copied().unwrap_or(0.);
+            let bottom = cache.row_offsets.last().copied().unwrap_or(0.)
+                - cache.row_offsets.get(visible.end).copied().unwrap_or(0.);
+            let mut items = Vec::with_capacity(visible.len());
+            for vis_idx in visible.clone() {
+                let index = cache.visible[vis_idx];
+                let row_height = (cache.row_offsets.get(vis_idx + 1).copied().unwrap_or(LINE_HEIGHT)
+                    - cache.row_offsets.get(vis_idx).copied().unwrap_or(0.))
+                .max(LINE_HEIGHT);
+                let line = cache.ensure_line(
+                    index,
+                    &content,
+                    marked_range.as_ref(),
+                    refs,
+                    reference_theme,
+                    &font,
+                    font_size,
+                    colors,
+                    wrap_width,
+                    window,
+                );
+                let fold = if folding {
+                    cache.folds.as_ref().and_then(|folds| folds.get(&index))
+                } else {
+                    None
+                };
+                let collapsed = fold.is_some() && self.collapsed_json.contains(&index);
+                let fold_close = if collapsed {
+                    fold.map(|fold| {
+                        content[fold.close_offset..cache.ranges[fold.end_line].end].to_owned()
+                    })
+                } else {
+                    None
+                };
+                let range = cache.ranges[index].clone();
+                items.push((index, row_height, range, line, fold.is_some(), collapsed, fold_close));
+            }
+            (top, bottom.max(0.), items)
+        };
+
+        let selected_lines = self.selected_lines;
+        let mut rows_container = div().w_full().flex_shrink_0().flex().flex_col();
+        rows_container = rows_container.child(div().h(px(top_spacer)).flex_shrink_0());
+        for (index, row_height, range, line, has_fold, collapsed, fold_close) in row_items {
+            let start = range.start;
+            let end = start + line.len();
+            let selected =
+                selected_lines.is_some_and(|(s, e)| s <= index + 1 && index + 1 <= e);
+            let reference_tooltips = Self::reference_tooltips(
+                &content,
+                reference_theme,
+                refs,
+                (start, &line),
+                px(0.),
+                px(LINE_HEIGHT),
+                cx,
+            );
+            let conflict_role = inline_conflicts.iter().enumerate().find_map(
+                |(h, (s, m, e, ours_lbl, theirs_lbl))| {
+                    if index < *s || index > *e {
+                        None
+                    } else {
+                        Some((h, *s, *m, *e, ours_lbl.clone(), theirs_lbl.clone()))
+                    }
+                },
+            );
+            let row_bg = match &conflict_role {
+                Some((_, s, m, e, _, _)) => {
+                    if index == *s {
+                        Some(if self.dark {
+                            rgba(0x2563eb45)
+                        } else {
+                            rgb(0xc7dcff)
+                        })
+                    } else if index > *s && index < *m {
+                        Some(if self.dark {
+                            rgba(0x2563eb1f)
+                        } else {
+                            rgb(0xeff5ff)
+                        })
+                    } else if index == *m {
+                        Some(if self.dark {
+                            rgba(0x16a34a40)
+                        } else {
+                            rgb(0xccebd6)
+                        })
+                    } else if index > *m && index < *e {
+                        Some(if self.dark {
+                            rgba(0x16a34a1c)
+                        } else {
+                            rgb(0xedf9f0)
+                        })
+                    } else {
+                        Some(if self.dark {
+                            rgba(0x16a34a28)
+                        } else {
+                            rgb(0xdaf2e1)
+                        })
+                    }
+                }
+                None => None,
+            };
+            let mut row = div()
+                .w_full()
+                .h(px(row_height))
+                .flex_shrink_0()
+                .flex()
+                .group(format!("code-row-{index}"))
+                .when_some(row_bg, |row, bg_color| row.bg(bg_color))
+                .when(row_bg.is_none() && selected, |row| {
+                    row.bg(rgb(colors.key).opacity(0.09))
+                });
+            if let Some((h, s, m, _, _, _)) = &conflict_role {
+                if index == *s + 1 {
+                    let h = *h;
+                    row = row.debug_selector(move || format!("merge-side:{h}:0"));
+                } else if index == *m + 1 {
+                    let h = *h;
+                    row = row.debug_selector(move || format!("merge-side:{h}:1"));
+                }
+            }
+            row = row.child(
+                div()
+                    .w(gutter_width)
+                    .h_full()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_start()
+                    .font_family(crate::code_font::family())
+                    .overflow_hidden()
+                    .border_r_1()
+                    .border_color(rgb(colors.border))
+                    .when(selected, |gutter| {
+                        gutter
+                            .border_color(rgb(colors.key))
+                            .text_color(rgb(colors.key))
+                    })
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(LINE_HEIGHT))
+                            .flex()
+                            .items_center()
+                            .pr(px(if folding { 5. } else { 9. }))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .text_right()
+                                    .debug_selector(move || format!("code-line-number:{index}"))
+                                    .child((index + 1).to_string()),
+                            )
+                            .when(folding, |gutter| {
+                                gutter.child(
+                                    div()
+                                        .id(("json-fold", index))
+                                        .w(px(16.))
+                                        .h_full()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .when(has_fold, |button| {
+                                            button
+                                                .debug_selector(move || {
+                                                    format!("json-fold-{}", index + 1).into()
+                                                })
+                                                .cursor(gpui::CursorStyle::PointingHand)
+                                                .child(if collapsed { "▸" } else { "▾" })
+                                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                    cx.stop_propagation()
+                                                })
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    this.toggle_json_fold(index, cx);
+                                                }))
+                                        }),
+                                )
+                            }),
+                    ),
+            );
+            if let Some((h, s, m, e, ours_lbl, theirs_lbl)) = conflict_role
+                && (index == s || index == m || index == e)
+            {
+                let accent_text = if self.dark { 0x93c5fd } else { 0x1d4ed8 };
+                let incoming_text = if self.dark { 0x86efac } else { 0x15803d };
+                let bar = if index == s {
+                    let label = if ours_lbl.is_empty() {
+                        "当前".to_owned()
+                    } else {
+                        format!("当前 · {ours_lbl}")
+                    };
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .px_3()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .text_size(px(11.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_3()
+                                .child(
+                                    div()
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(rgb(colors.text))
+                                        .child(label),
+                                )
+                                .children(
+                                    [
+                                        ("采用当前", 0usize),
+                                        ("采用传入", 1usize),
+                                        ("保留两者", 2usize),
+                                    ]
+                                    .into_iter()
+                                    .map(|(btn_label, side)| {
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "inline-merge-choice:{h}:{side}"
+                                            )))
+                                            .debug_selector(move || {
+                                                format!("merge-choice:{h}:{side}")
+                                            })
+                                            .cursor_pointer()
+                                            .text_color(rgb(accent_text))
+                                            .hover(|s| s.underline())
+                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                cx.stop_propagation()
+                                            })
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.resolve_inline_conflict(h, side, cx);
+                                            }))
+                                            .child(btn_label)
+                                    }),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_color(rgb(colors.comment))
+                                .child(format!("{}/{}", h + 1, conflict_total)),
+                        )
+                } else if index == m {
+                    let label = if theirs_lbl.is_empty() {
+                        "传入".to_owned()
+                    } else {
+                        format!("传入 · {theirs_lbl}")
+                    };
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .px_3()
+                        .flex()
+                        .items_center()
+                        .text_size(px(11.))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(rgb(incoming_text))
+                        .child(label)
+                } else {
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .border_b_1()
+                        .border_color(rgb(incoming_text).opacity(0.4))
+                };
+                rows_container = rows_container.child(row.child(bar));
+                continue;
+            }
+            let code_line_width = wrap_width.unwrap_or(line.width);
+            let end_pos = line.position_for_index(line.len(), px(LINE_HEIGHT));
+            let row = row.child(
+                div().flex_1().min_w_0().h_full().overflow_hidden().px(px(8.)).child(
+                    div()
+                        .relative()
+                        .w_full()
+                        .h_full()
+                        .child(CodeLine {
+                            input: input.clone(),
+                            start,
+                            width: code_line_width,
+                            line,
+                            line_height: px(LINE_HEIGHT),
+                            search_matches: search_matches
+                                .iter()
+                                .filter_map(|hit| {
+                                    let from = hit.start.max(start);
+                                    let to = hit.end.min(end);
+                                    (from < to).then_some(from..to)
+                                })
+                                .collect(),
+                        })
+                        .children(fold_close.map(|close_text| {
+                            div()
+                                .absolute()
+                                .left(end_pos.x + px(6.))
+                                .top(end_pos.y)
+                                .h(px(LINE_HEIGHT))
+                                .flex()
+                                .items_center()
+                                .child(
+                                    div()
+                                        .id(("fold-pill", index))
+                                        .debug_selector(move || {
+                                            format!("code-fold-pill-{}", index + 1)
+                                        })
+                                        .px(px(6.))
+                                        .h(px(15.))
+                                        .rounded(px(4.))
+                                        .bg(rgb(colors.head))
+                                        .border_1()
+                                        .border_color(rgb(colors.border).opacity(0.7))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_size(px(12.))
+                                        .line_height(px(12.))
+                                        .text_color(rgb(colors.comment))
+                                        .cursor(gpui::CursorStyle::PointingHand)
+                                        .hover(|pill| {
+                                            pill.bg(rgb(colors.key).opacity(0.18))
+                                                .border_color(rgb(colors.key).opacity(0.45))
+                                                .text_color(rgb(colors.text))
+                                        })
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation()
+                                        })
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.toggle_json_fold(index, cx);
+                                        }))
+                                        .child("···"),
+                                )
+                                .when(!close_text.is_empty(), |wrap| {
+                                    wrap.child(
+                                        div()
+                                            .ml(px(6.))
+                                            .whitespace_nowrap()
+                                            .text_color(rgb(colors.comment))
+                                            .child(close_text),
+                                    )
+                                })
+                        }))
+                        .children(
+                            annotations
+                                .as_ref()
+                                .and_then(|lines| lines.get(index))
+                                .filter(|note| !note.is_empty())
+                                .map(|note| {
+                                    div()
+                                        .absolute()
+                                        .right_0()
+                                        .top_0()
+                                        .h(px(LINE_HEIGHT))
+                                        .flex()
+                                        .items_center()
+                                        .whitespace_nowrap()
+                                        .text_size(px(11.))
+                                        .italic()
+                                        .text_color(rgb(colors.comment).opacity(0.8))
+                                        .invisible()
+                                        .group_hover(format!("code-row-{index}"), |style| {
+                                            style.visible()
+                                        })
+                                        .child(note.clone())
+                                }),
+                        )
+                        .children(reference_tooltips),
+                ),
+            );
+            rows_container = rows_container.child(row);
+        }
+        rows_container = rows_container.child(div().h(px(bottom_spacer)).flex_shrink_0());
+
+        let paint_offset = self.scroll_y.offset();
+        let card = cx.entity();
+        let scroll_view = div()
+            .on_children_prepainted(move |_, _, cx| {
+                card.update(cx, |this, cx| {
+                    let size = this.scroll_y.bounds().size;
+                    if this.scroll_y.offset() != paint_offset
+                        || (size.width - this.wrap_width).abs() > px(0.5)
+                    {
+                        this.wrap_width = size.width;
+                        let id = cx.entity_id();
+                        cx.defer(move |cx| cx.notify(id));
+                    }
+                });
+            })
+            .id("code-card-wrapped-viewport")
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll_y)
+            .child(rows_container);
+
+        div()
+            .size_full()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .key_context("GlassCodeCard")
+            .track_focus(&self.focus_handle)
+            .text_size(font_size)
+            .line_height(px(LINE_HEIGHT))
+            .text_color(rgb(colors.comment))
+            .bg(rgb(colors.surface))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::on_context_menu))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .when(self.hovered_preview_link, |source| source.cursor_pointer())
+            .on_action(cx.listener(Self::select_all))
+            .on_action(cx.listener(Self::expand_selection))
+            .on_action(cx.listener(Self::shrink_selection))
+            .on_action(cx.listener(Self::copy))
+            .on_action(cx.listener(Self::quote_selection))
+            .when(!self.read_only, |card| {
+                self.attach_editing_actions(card, cx)
+            })
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" && this.context_menu.take().is_some() {
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
+            .children(self.show_header.then(|| {
+                div()
+                    .h(px(35.))
+                    .flex_shrink_0()
+                    .px_3()
+                    .flex()
+                    .items_center()
+                    .bg(rgb(colors.head))
+                    .child(self.language.clone())
+            }))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .child(scroll_view)
+                            .children(sticky_overlay)
+                            .child(
+                                gpui::canvas(
+                                    |bounds, window, _| {
+                                        window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal)
+                                    },
+                                    {
+                                        let entity = cx.entity().downgrade();
+                                        let strong = cx.entity();
+                                        let focus = self.focus_handle.clone();
+                                        let read_only = self.read_only;
+                                        move |bounds, hitbox: gpui::Hitbox, window, cx| {
+                                            if !read_only {
+                                                window.handle_input(
+                                                    &focus,
+                                                    ElementInputHandler::new(
+                                                        bounds,
+                                                        strong.clone(),
+                                                    ),
+                                                    cx,
+                                                );
+                                            }
+                                            window.on_mouse_event(
+                                                move |event: &gpui::ScrollWheelEvent,
+                                                      phase,
+                                                      window,
+                                                      cx| {
+                                                    if phase == gpui::DispatchPhase::Capture
+                                                        && hitbox.should_handle_scroll(window)
+                                                    {
+                                                        let consumed = entity
+                                                            .update(cx, |this, cx| {
+                                                                this.viewport_wheel(
+                                                                    event, window, cx,
+                                                                )
+                                                            })
+                                                            .unwrap_or(false);
+                                                        if consumed {
+                                                            cx.stop_propagation();
+                                                        }
+                                                    }
+                                                },
+                                            );
+                                        }
+                                    },
+                                )
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .size_full(),
+                            ),
+                    )
+                    .child(self.viewport_scrollbar(true, cx)),
+            )
+    }
 }
 
 impl Render for CodeCard {
@@ -5013,7 +6061,15 @@ impl Render for CodeCard {
             .as_ref()
             .is_some_and(|cache| cache.key == key)
         {
-            let all_tokens = tokens(&self.content, &self.language);
+            #[cfg(feature = "markdown")]
+            let has_rich = self.rich.is_some();
+            #[cfg(not(feature = "markdown"))]
+            let has_rich = false;
+            let all_tokens = if has_rich {
+                Vec::new()
+            } else {
+                tokens(&self.content, &self.language)
+            };
             let mut shaped = Vec::new();
             let mut width = px(0.);
             let mut start = 0;
@@ -5023,138 +6079,174 @@ impl Render for CodeCard {
             } else {
                 px(560.)
             };
-            let mut segments = Vec::new();
+            let mut segments: Vec<(String, bool, Option<EditorLine>)> = Vec::new();
             #[cfg(feature = "markdown")]
             let mut wrap_start = 0;
             for logical in self.content.split('\n') {
-                let mut text = logical;
-                if self.prose {
-                    while !text.is_empty() {
-                        let run = TextRun {
-                            letter_spacing: None,
-                            len: text.len(),
-                            font: font.clone(),
-                            color: gpui::rgb_to_hsla(rgb(colors.text)),
-                            background_color: None,
-                            underline: None,
-                            strikethrough: None,
-                        };
-                        #[cfg(feature = "markdown")]
-                        let measure_runs = self
-                            .rich
-                            .as_ref()
-                            .map(|rich| {
-                                rich.runs(
-                                    wrap_start..wrap_start + text.len(),
-                                    &font,
-                                    window.text_style().color,
-                                    self.dark,
-                                )
-                            })
-                            .unwrap_or_else(|| vec![run]);
-                        #[cfg(not(feature = "markdown"))]
-                        let measure_runs = vec![run];
-                        let measured = EditorLine::shape(
-                            window,
-                            rich_mode,
-                            text.to_owned().into(),
-                            font_size,
-                            &measure_runs,
-                            None,
-                        );
-                        if measured.width <= prose_width {
-                            break;
+                let mut seg_start = 0;
+                let mut pre_shaped = None;
+                if self.prose && !logical.is_empty() {
+                    let run = TextRun {
+                        letter_spacing: None,
+                        len: logical.len(),
+                        font: font.clone(),
+                        color: gpui::rgb_to_hsla(rgb(colors.text)),
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    };
+                    #[cfg(feature = "markdown")]
+                    let measure_runs = self
+                        .rich
+                        .as_ref()
+                        .map(|rich| {
+                            rich.runs(
+                                wrap_start..wrap_start + logical.len(),
+                                &font,
+                                window.text_style().color,
+                                self.dark,
+                            )
+                        })
+                        .unwrap_or_else(|| vec![run]);
+                    #[cfg(not(feature = "markdown"))]
+                    let measure_runs = vec![run];
+                    let measured = EditorLine::shape(
+                        window,
+                        rich_mode,
+                        logical.to_owned().into(),
+                        font_size,
+                        &measure_runs,
+                        None,
+                    );
+                    if measured.width <= prose_width {
+                        if has_rich {
+                            pre_shaped = Some(measured);
                         }
-                        let mut cut = measured
-                            .closest_index_for_x(prose_width)
-                            .max(text.chars().next().unwrap().len_utf8());
-                        while !text.is_char_boundary(cut) {
-                            cut -= 1;
-                        }
-                        // closest_index can choose the glyph just past the right edge.
-                        // Move back to a boundary that actually fits before splitting the line.
-                        while cut > text.chars().next().unwrap().len_utf8()
-                            && measured.x_for_index(cut) > prose_width
-                        {
-                            cut = text[..cut].char_indices().last().unwrap().0;
-                        }
-                        if let Some(space) = text[..cut].rfind(' ')
-                            && space > cut / 2
-                        {
-                            cut = space + 1;
-                        }
-                        #[cfg(feature = "markdown")]
-                        if let Some(rich) = &self.rich {
-                            let wrap_at = wrap_start + cut;
-                            // Keep the icon's spaces on the same row as the label.
-                            for (range, _) in rich.file_links() {
-                                let slot_start = range.start - rich.icon_slot(range.start);
-                                if wrap_start < slot_start
-                                    && slot_start < wrap_at
-                                    && wrap_at <= range.start
-                                {
-                                    cut = slot_start - wrap_start;
-                                    break;
+                    } else {
+                        let mut row_x = px(0.);
+                        while measured.width - row_x > prose_width && seg_start < logical.len() {
+                            let min_step = logical[seg_start..].chars().next().unwrap().len_utf8();
+                            let mut cut = measured
+                                .closest_index_for_x(row_x + prose_width)
+                                .max(seg_start + min_step)
+                                .min(logical.len());
+                            while !logical.is_char_boundary(cut) {
+                                cut -= 1;
+                            }
+                            // closest_index can choose the glyph just past the right edge.
+                            // Move back to a boundary that actually fits before splitting the line.
+                            while cut > seg_start + min_step
+                                && measured.x_for_index(cut) - row_x > prose_width
+                            {
+                                cut = logical[..cut].char_indices().last().unwrap().0;
+                            }
+                            if let Some(space) = logical[seg_start..cut].rfind(' ')
+                                && space > (cut - seg_start) / 2
+                            {
+                                cut = seg_start + space + 1;
+                            }
+                            #[cfg(feature = "markdown")]
+                            if let Some(rich) = &self.rich {
+                                let row_start = wrap_start + seg_start;
+                                let wrap_at = wrap_start + cut;
+                                // Keep the icon's spaces on the same row as the label.
+                                for (range, _) in rich.file_links() {
+                                    let slot_start = range.start - rich.icon_slot(range.start);
+                                    if row_start < slot_start
+                                        && slot_start < wrap_at
+                                        && wrap_at <= range.start
+                                    {
+                                        cut = slot_start - wrap_start;
+                                        break;
+                                    }
                                 }
                             }
-                        }
-                        segments.push((text[..cut].to_owned(), false));
-                        text = &text[cut..];
-                        #[cfg(feature = "markdown")]
-                        {
-                            wrap_start += cut;
+                            segments.push((logical[seg_start..cut].to_owned(), false, None));
+                            seg_start = cut;
+                            row_x = measured.x_for_index(cut);
                         }
                     }
                 }
-                segments.push((text.to_owned(), true));
+                let tail = &logical[seg_start..];
+                segments.push((tail.to_owned(), true, pre_shaped));
                 #[cfg(feature = "markdown")]
                 {
-                    wrap_start += text.len() + 1;
+                    wrap_start += logical.len() + 1;
                 }
             }
-            for (text, newline) in segments {
+            for (text, newline, pre_shaped) in segments {
                 let text = text.as_str();
                 let end = start + text.len();
-                let runs: Vec<TextRun> = token_slice(&all_tokens, start..end)
-                    .iter()
-                    .filter_map(|(range, kind)| {
-                        let from = range.start.max(start);
-                        let to = range.end.min(end);
-                        (from < to).then(|| TextRun {
-                            letter_spacing: None,
-                            len: to - from,
-                            font: font.clone(),
-                            color: gpui::rgb_to_hsla(rgb(kind.color(colors))),
-                            background_color: None,
-                            underline: self
-                                .marked_range
-                                .as_ref()
-                                .filter(|marked| marked.start < to && marked.end > from)
-                                .map(|_| UnderlineStyle {
-                                    color: Some(gpui::rgb_to_hsla(rgb(colors.text))),
-                                    thickness: px(1.),
-                                    wavy: false,
-                                }),
-                            strikethrough: None,
-                        })
-                    })
-                    .collect();
-                #[cfg(feature = "markdown")]
-                let runs = if let Some(rich) = &self.rich {
-                    rich.runs(start..end, &font, window.text_style().color, self.dark)
+                let line = if let Some(line) = pre_shaped {
+                    line
                 } else {
-                    reference_runs(runs, start, &refs, self.reference_theme())
+                    #[cfg(feature = "markdown")]
+                    let runs = if let Some(rich) = &self.rich {
+                        rich.runs(start..end, &font, window.text_style().color, self.dark)
+                    } else {
+                        let runs: Vec<TextRun> = token_slice(&all_tokens, start..end)
+                            .iter()
+                            .filter_map(|(range, kind)| {
+                                let from = range.start.max(start);
+                                let to = range.end.min(end);
+                                (from < to).then(|| TextRun {
+                                    letter_spacing: None,
+                                    len: to - from,
+                                    font: font.clone(),
+                                    color: gpui::rgb_to_hsla(rgb(kind.color(colors))),
+                                    background_color: None,
+                                    underline: self
+                                        .marked_range
+                                        .as_ref()
+                                        .filter(|marked| marked.start < to && marked.end > from)
+                                        .map(|_| UnderlineStyle {
+                                            color: Some(gpui::rgb_to_hsla(rgb(colors.text))),
+                                            thickness: px(1.),
+                                            wavy: false,
+                                        }),
+                                    strikethrough: None,
+                                })
+                            })
+                            .collect();
+                        reference_runs(runs, start, &refs, self.reference_theme())
+                    };
+                    #[cfg(not(feature = "markdown"))]
+                    let runs = {
+                        let runs: Vec<TextRun> = token_slice(&all_tokens, start..end)
+                            .iter()
+                            .filter_map(|(range, kind)| {
+                                let from = range.start.max(start);
+                                let to = range.end.min(end);
+                                (from < to).then(|| TextRun {
+                                    letter_spacing: None,
+                                    len: to - from,
+                                    font: font.clone(),
+                                    color: gpui::rgb_to_hsla(rgb(kind.color(colors))),
+                                    background_color: None,
+                                    underline: self
+                                        .marked_range
+                                        .as_ref()
+                                        .filter(|marked| marked.start < to && marked.end > from)
+                                        .map(|_| UnderlineStyle {
+                                            color: Some(gpui::rgb_to_hsla(rgb(colors.text))),
+                                            thickness: px(1.),
+                                            wavy: false,
+                                        }),
+                                    strikethrough: None,
+                                })
+                            })
+                            .collect();
+                        reference_runs(runs, start, &refs, self.reference_theme())
+                    };
+                    EditorLine::shape(
+                        window,
+                        rich_mode,
+                        text.to_owned().into(),
+                        font_size,
+                        &runs,
+                        None,
+                    )
                 };
-                #[cfg(not(feature = "markdown"))]
-                let runs = reference_runs(runs, start, &refs, self.reference_theme());
-                let line = EditorLine::shape(
-                    window,
-                    rich_mode,
-                    text.to_owned().into(),
-                    font_size,
-                    &runs,
-                    None,
-                );
                 width = width.max(line.width);
                 shaped.push((start, line));
                 start = end + usize::from(newline);
@@ -5720,6 +6812,7 @@ impl Render for CodeCard {
                 &ranges,
                 scroll_top,
                 f32::from(line_height),
+                None,
                 None,
             );
             let sticky_overlay = if scopes.is_empty() {
@@ -7292,8 +8385,17 @@ impl Workbench {
                 start = idx + 1;
             }
         }
-        assert!(CodeCard::sticky_scopes_for_scroll(source, &ranges, 0.0, 20.0, None).is_empty());
-        let scopes = CodeCard::sticky_scopes_for_scroll(source, &ranges, 20.0 * 5.2, 20.0, None);
+        assert!(
+            CodeCard::sticky_scopes_for_scroll(source, &ranges, 0.0, 20.0, None, None).is_empty()
+        );
+        let scopes = CodeCard::sticky_scopes_for_scroll(
+            source,
+            &ranges,
+            20.0 * 5.2,
+            20.0,
+            None,
+            None,
+        );
         assert_eq!(scopes, vec![0, 1, 2, 3, 4]);
     }
 
@@ -7385,5 +8487,62 @@ impl Workbench {
             assert!(editor.collapsed_json.is_empty());
         });
         assert!(window.debug_bounds("code-fold-pill-1").is_none());
+    }
+
+    #[gpui::test]
+    fn soft_wrap_viewport_wraps_long_lines_and_copies_original_text(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(bind_code_card_keys);
+        struct NarrowHost(Entity<CodeCard>);
+        impl Render for NarrowHost {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().w(px(280.)).h(px(220.)).child(self.0.clone())
+            }
+        }
+        let long_line = format!("let message = \"{}\";", "segment_token ".repeat(20));
+        let source = format!("{long_line}\nlet short = 1;");
+        let (host, window) = cx.add_window_view(|_, cx| {
+            NarrowHost(cx.new(|cx| {
+                CodeCard::new(cx, "rust", source.clone())
+                    .show_header(false)
+                    .read_only(true)
+                    .viewport()
+                    .soft_wrap(true)
+            }))
+        });
+        window.run_until_parked();
+        assert!(
+            window
+                .debug_bounds("code-card-horizontal-scrollbar")
+                .is_none()
+        );
+        let editor = host.read_with(window, |host, _| host.0.clone());
+        let line0_bounds = editor.read_with(window, |editor, _| {
+            let cache = editor.viewport_cache.as_ref().unwrap();
+            let total = cache.row_offsets.last().copied().unwrap_or(0.);
+            assert!(
+                total > 2. * LINE_HEIGHT,
+                "wrapped height {total} should exceed 2 single lines"
+            );
+            editor.last_lines[0].2
+        });
+        assert!(line0_bounds.size.height > px(LINE_HEIGHT));
+        let start = point(line0_bounds.left() + px(12.), line0_bounds.top() + px(10.));
+        let end = point(
+            line0_bounds.left() + px(160.),
+            line0_bounds.top() + px(LINE_HEIGHT * 1.5),
+        );
+        window.simulate_mouse_down(start, MouseButton::Left, Default::default());
+        window.simulate_mouse_move(end, MouseButton::Left, Default::default());
+        window.simulate_mouse_up(end, MouseButton::Left, Default::default());
+        window.run_until_parked();
+        window.simulate_keystrokes("cmd-c");
+        let copied = window.read_from_clipboard().unwrap().text().unwrap();
+        assert!(!copied.contains('\n'), "soft wrap must not add newlines: {copied:?}");
+        assert!(
+            copied.contains("segment_token"),
+            "expected copied text to include wrapped token, got {copied:?}"
+        );
     }
 }

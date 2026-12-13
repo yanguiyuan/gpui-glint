@@ -13,7 +13,7 @@ use gpui::{
     rgb,
 };
 
-use super::code_card::{CodeColors, EditorLine};
+use super::code_card::{CodeColors, EditorLine, estimate_wrapped_lines, line_visual_columns};
 use super::scroll_chain::ChainScroll;
 use super::{Icon, Scrollbar, ScrollbarState};
 use crate::theme::ThemePreset;
@@ -169,6 +169,11 @@ pub struct DiffCard {
     right_title: SharedString,
     fill_height: bool,
     theme: ThemePreset,
+    soft_wrap: bool,
+    wrap_width_px: u32,
+    line_columns: Vec<usize>,
+    shaped_lines: HashMap<usize, Rc<EditorLine>>,
+    measured_visual_lines: HashMap<usize, usize>,
     rows: Option<Rc<Vec<Row>>>,
     row_offsets: Vec<f32>,
     bridge: Option<Rc<bridge::BridgeLayout>>,
@@ -225,6 +230,18 @@ struct DiffTextHit {
     source: SharedString,
 }
 
+pub struct PreparedDiff {
+    lines: Vec<DiffLine>,
+    word_tints: Vec<Option<(Vec<Range<usize>>, Vec<Range<usize>>)>>,
+    line_columns: Vec<usize>,
+    max_columns: usize,
+    totals: (usize, usize),
+    whitespace_pairs: HashSet<usize>,
+    rows: Vec<Row>,
+    row_offsets: Vec<f32>,
+    side_by_side: bool,
+}
+
 fn offset_in(from: &str, to: &str, offset: usize) -> usize {
     if from == to {
         offset
@@ -234,19 +251,6 @@ fn offset_in(from: &str, to: &str, offset: usize) -> usize {
             .nth(from[..offset].chars().count())
             .map_or(to.len(), |(offset, _)| offset)
     }
-}
-
-/// Thread-safe diff preparation result. Build it on a background executor, then
-/// install it on the UI thread without repeating alignment or word comparisons.
-pub struct PreparedDiff {
-    lines: Vec<DiffLine>,
-    word_tints: Vec<Option<(Vec<Range<usize>>, Vec<Range<usize>>)>>,
-    max_columns: usize,
-    totals: (usize, usize),
-    whitespace_pairs: HashSet<usize>,
-    rows: Vec<Row>,
-    row_offsets: Vec<f32>,
-    side_by_side: bool,
 }
 
 impl gpui::EventEmitter<DiffCardEvent> for DiffCard {}
@@ -297,6 +301,11 @@ impl DiffCard {
             right_title: "修改后".into(),
             fill_height: false,
             theme: ThemePreset::default(),
+            soft_wrap: true,
+            wrap_width_px: 0,
+            line_columns: Vec::new(),
+            shaped_lines: HashMap::new(),
+            measured_visual_lines: HashMap::new(),
             rows: None,
             row_offsets: Vec::new(),
             bridge: None,
@@ -329,6 +338,7 @@ impl DiffCard {
         PreparedDiff {
             lines: card.lines,
             word_tints: card.word_tints,
+            line_columns: card.line_columns,
             max_columns: card.max_columns,
             totals: card.totals,
             whitespace_pairs: card.whitespace_pairs,
@@ -345,6 +355,7 @@ impl DiffCard {
     ) -> Self {
         let mut card = Self::with_lines(language.into(), prepared.lines);
         card.word_tints = prepared.word_tints;
+        card.line_columns = prepared.line_columns;
         card.max_columns = prepared.max_columns;
         card.totals = prepared.totals;
         card.whitespace_pairs = prepared.whitespace_pairs;
@@ -380,6 +391,36 @@ impl DiffCard {
         if self.theme != theme {
             self.theme = theme;
             self.runs.clear();
+            self.shaped_lines.clear();
+            self.measured_visual_lines.clear();
+            self.wrap_width_px = 0;
+            cx.notify();
+        }
+    }
+
+    /// Wrap long lines instead of scrolling horizontally.
+    pub fn soft_wrap(mut self, enabled: bool) -> Self {
+        if self.soft_wrap != enabled {
+            self.soft_wrap = enabled;
+            self.rows = None;
+            self.bridge = None;
+            self.shaped_lines.clear();
+            self.measured_visual_lines.clear();
+            self.wrap_width_px = 0;
+            self.selection = None;
+        }
+        self
+    }
+
+    pub fn set_soft_wrap(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.soft_wrap != enabled {
+            self.soft_wrap = enabled;
+            self.rows = None;
+            self.bridge = None;
+            self.shaped_lines.clear();
+            self.measured_visual_lines.clear();
+            self.wrap_width_px = 0;
+            self.selection = None;
             cx.notify();
         }
     }
@@ -389,6 +430,9 @@ impl DiffCard {
         if self.side_by_side != enabled {
             self.rows = None;
             self.bridge = None;
+            self.shaped_lines.clear();
+            self.measured_visual_lines.clear();
+            self.wrap_width_px = 0;
             self.selection = None;
         }
         self.side_by_side = enabled;
@@ -400,6 +444,9 @@ impl DiffCard {
             self.side_by_side = enabled;
             self.rows = None;
             self.bridge = None;
+            self.shaped_lines.clear();
+            self.measured_visual_lines.clear();
+            self.wrap_width_px = 0;
             self.selection = None;
             cx.notify();
         }
@@ -412,6 +459,9 @@ impl DiffCard {
             self.rows = None;
             self.bridge = None;
             self.runs.clear();
+            self.shaped_lines.clear();
+            self.measured_visual_lines.clear();
+            self.wrap_width_px = 0;
             self.selection = None;
         }
         self
@@ -423,6 +473,9 @@ impl DiffCard {
             self.rows = None;
             self.bridge = None;
             self.runs.clear();
+            self.shaped_lines.clear();
+            self.measured_visual_lines.clear();
+            self.wrap_width_px = 0;
             self.selection = None;
             cx.notify();
         }
@@ -488,6 +541,9 @@ impl DiffCard {
             self.bridge = None;
             self.selection = None;
             self.runs.clear();
+            self.shaped_lines.clear();
+            self.measured_visual_lines.clear();
+            self.wrap_width_px = 0;
             cx.notify();
         }
     }
@@ -560,26 +616,19 @@ impl DiffCard {
         self.selection = None;
         self.measured_width.set(px(0.));
         // A cheap upper bound avoids shaping every line just to size a rail.
-        self.max_columns = self
+        self.line_columns = self
             .lines
             .iter()
-            .map(|line| {
-                line.text.chars().fold(0, |column, ch| {
-                    column
-                        + if ch == '\t' {
-                            4 - column % 4
-                        } else if ch.is_ascii() {
-                            1
-                        } else {
-                            2
-                        }
-                })
-            })
-            .max()
-            .unwrap_or(0);
+            .map(|line| line_visual_columns(&line.text))
+            .collect();
+        self.max_columns = self.line_columns.iter().copied().max().unwrap_or(0);
         self.rows = None;
+        self.row_offsets.clear();
         self.bridge = None;
         self.runs.clear();
+        self.shaped_lines.clear();
+        self.measured_visual_lines.clear();
+        self.wrap_width_px = 0;
         self.whitespace_pairs.clear();
         self.totals = self.lines.iter().fold((0, 0), |(adds, dels), line| {
             (
@@ -637,29 +686,151 @@ impl DiffCard {
         }
     }
 
-    fn visible_rows(&mut self) -> (Rc<Vec<Row>>, Range<usize>) {
+    fn ensure_rows(&mut self) -> Rc<Vec<Row>> {
         let effective_side_by_side = self.diff_style == DiffStyle::Split || self.side_by_side;
-        let rows = if self.rows.is_none() {
-            let rows = Rc::new(if effective_side_by_side {
-                split_rows(self.hunks(), &self.lines)
-            } else {
-                self.hunks()
-            });
-            self.row_offsets = Vec::with_capacity(rows.len() + 1);
-            self.row_offsets.push(0.);
-            for row in rows.iter() {
-                let height = match row {
-                    Row::Line(_) | Row::Whitespace(_, _) | Row::Pair(_, _) => LINE_HEIGHT,
-                    Row::Hunk { .. } => 46.,
-                };
-                self.row_offsets
-                    .push(self.row_offsets.last().copied().unwrap_or(0.) + height);
-            }
-            self.rows = Some(rows.clone());
-            rows
+        if let Some(rows) = &self.rows {
+            return rows.clone();
+        }
+        let rows = Rc::new(if effective_side_by_side {
+            split_rows(self.hunks(), &self.lines)
         } else {
-            self.rows.as_ref().unwrap().clone()
+            self.hunks()
+        });
+        self.rows = Some(rows.clone());
+        self.row_offsets.clear();
+        rows
+    }
+
+    pub(super) fn wrap_width(&self, effective_side_by_side: bool) -> Option<Pixels> {
+        if !self.soft_wrap || self.viewport_width <= px(0.) {
+            return None;
+        }
+        let width = if self.diff_style == DiffStyle::Bridge {
+            (self.viewport_width - px(bridge::BRIDGE_GUTTER_WIDTH)) / 2.
+                - px(bridge::BRIDGE_NUMBER_WIDTH + 24.)
+        } else if effective_side_by_side {
+            (self.viewport_width - px(12. + 1.)) / 2. - px(50. + 8.)
+        } else {
+            self.viewport_width - px(12. + 6. + 88. + 8.)
         };
+        Some(width.max(px(60.)))
+    }
+
+    pub(super) fn visual_lines_for(
+        &self,
+        index: usize,
+        advance: Pixels,
+        wrap_width: Option<Pixels>,
+    ) -> usize {
+        let Some(wrap_width) = wrap_width else {
+            return 1;
+        };
+        if let Some(&count) = self.measured_visual_lines.get(&index) {
+            return count;
+        }
+        let columns = self.line_columns.get(index).copied().unwrap_or(0);
+        estimate_wrapped_lines(columns, advance, wrap_width)
+    }
+
+    fn rebuild_row_offsets(&mut self, advance: Pixels, wrap_width: Option<Pixels>) {
+        let rows = self.ensure_rows();
+        self.row_offsets.clear();
+        self.row_offsets.reserve(rows.len() + 1);
+        self.row_offsets.push(0.);
+        for row in rows.iter() {
+            let height = match row {
+                Row::Line(i) | Row::Whitespace(_, i) => {
+                    self.visual_lines_for(*i, advance, wrap_width) as f32 * LINE_HEIGHT
+                }
+                Row::Pair(l, r) => {
+                    let lh = l.map_or(1, |i| self.visual_lines_for(i, advance, wrap_width));
+                    let rh = r.map_or(1, |i| self.visual_lines_for(i, advance, wrap_width));
+                    lh.max(rh) as f32 * LINE_HEIGHT
+                }
+                Row::Hunk { .. } => 46.,
+            };
+            self.row_offsets
+                .push(self.row_offsets.last().copied().unwrap_or(0.) + height);
+        }
+    }
+
+    pub(super) fn ensure_shaped_line(
+        &mut self,
+        index: usize,
+        display_text: &SharedString,
+        runs: &[TextRun],
+        wrap_width: Option<Pixels>,
+        window: &Window,
+    ) -> Rc<EditorLine> {
+        if let Some(existing) = self.shaped_lines.get(&index) {
+            return existing.clone();
+        }
+        let mut font = window.text_style().font();
+        font.family = crate::code_font::family();
+        let mut font_runs = runs.to_vec();
+        for run in &mut font_runs {
+            run.font = font.clone();
+        }
+        let shaped = Rc::new(EditorLine::shape_wrapped(
+            window,
+            false,
+            display_text.clone(),
+            px(13.),
+            &font_runs,
+            wrap_width,
+        ));
+        self.shaped_lines.insert(index, shaped.clone());
+        shaped
+    }
+
+    fn line_display_and_runs(
+        &mut self,
+        index: usize,
+        colors: CodeColors,
+        diff_colors: DiffColors,
+    ) -> (SharedString, Vec<TextRun>) {
+        let line = &self.lines[index];
+        let whitespace_only = self.whitespace_pairs.contains(&index);
+        let hidden_whitespace = whitespace_only && self.hide_whitespace;
+        let display_text: SharedString = if whitespace_only && !hidden_whitespace {
+            visualize_whitespace(&line.text)
+        } else {
+            line.text.clone()
+        };
+        let runs = self
+            .runs
+            .entry(index)
+            .or_insert_with(|| {
+                if whitespace_only && !hidden_whitespace {
+                    dim_runs(&display_text, diff_colors.whitespace_text)
+                } else {
+                    let (word_bg, word_ranges) = if hidden_whitespace {
+                        (None, None)
+                    } else {
+                        match line.kind {
+                            DiffLineKind::Added => (
+                                Some(diff_colors.added_word),
+                                self.word_tints[index].as_ref().map(|(_, a)| a.as_slice()),
+                            ),
+                            DiffLineKind::Deleted => (
+                                Some(diff_colors.deleted_word),
+                                self.word_tints[index].as_ref().map(|(d, _)| d.as_slice()),
+                            ),
+                            DiffLineKind::Context => (None, None),
+                        }
+                    };
+                    line_runs(&line.text, &self.language, colors, word_ranges, word_bg)
+                }
+            })
+            .clone();
+        (display_text, runs)
+    }
+
+    fn visible_rows(&mut self) -> (Rc<Vec<Row>>, Range<usize>) {
+        let rows = self.ensure_rows();
+        if self.row_offsets.len() != rows.len() + 1 {
+            self.rebuild_row_offsets(px(8.), None);
+        }
         let top = (-f32::from(self.scroll.offset().y)).max(0.);
         let height = f32::from(self.scroll.bounds().size.height).max(24. * LINE_HEIGHT);
         let start = self
@@ -676,6 +847,9 @@ impl DiffCard {
         // Bound accumulated syntax runs when browsing very large diffs.
         if self.runs.len() > 2048 {
             self.runs.clear();
+        }
+        if self.shaped_lines.len() > 2048 {
+            self.shaped_lines.clear();
         }
         (rows, self.rendered_rows.clone())
     }
@@ -965,20 +1139,46 @@ impl DiffCard {
         })
     }
 
+    fn shape_diff_row_line(
+        &mut self,
+        index: usize,
+        colors: CodeColors,
+        diff_colors: DiffColors,
+        wrap_width: Pixels,
+        advance: Pixels,
+        window: &Window,
+    ) -> bool {
+        let prev = self.visual_lines_for(index, advance, Some(wrap_width));
+        let (display_text, runs) = self.line_display_and_runs(index, colors, diff_colors);
+        let shaped = self.ensure_shaped_line(index, &display_text, &runs, Some(wrap_width), window);
+        let actual = shaped.visual_lines();
+        if actual != prev {
+            self.measured_visual_lines.insert(index, actual);
+            true
+        } else {
+            self.measured_visual_lines.entry(index).or_insert(actual);
+            false
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn split_cell(
         &mut self,
         index: Option<usize>,
         location: (usize, bool),
+        row_height: f32,
+        wrap_width: Option<Pixels>,
         hits: &DiffTextHits,
         colors: CodeColors,
         palette: DiffColors,
+        window: &Window,
         owner: gpui::EntityId,
     ) -> gpui::Div {
         let (row_index, old) = location;
         let mut cell = div()
             .flex_1()
             .min_w_0()
-            .h(px(LINE_HEIGHT))
+            .h(px(row_height))
             .flex()
             .overflow_hidden();
         let Some(index) = index else {
@@ -994,47 +1194,24 @@ impl DiffCard {
             return cell.bg(rgb(fill));
         };
         let line = &self.lines[index];
+        let old_number = line.old_number;
+        let new_number = line.new_number;
         let whitespace_only = self.whitespace_pairs.contains(&index);
         let hidden_whitespace = whitespace_only && self.hide_whitespace;
-        let (background, word_bg, ranges) = if hidden_whitespace {
-            (None, None, None)
+        let background = if hidden_whitespace {
+            None
         } else if whitespace_only {
-            (Some(palette.whitespace_row), None, None)
+            Some(palette.whitespace_row)
         } else {
             match line.kind {
-                DiffLineKind::Deleted => (
-                    Some(palette.deleted_row),
-                    Some(palette.deleted_word),
-                    self.word_tints[index]
-                        .as_ref()
-                        .map(|(ranges, _)| ranges.as_slice()),
-                ),
-                DiffLineKind::Added => (
-                    Some(palette.added_row),
-                    Some(palette.added_word),
-                    self.word_tints[index]
-                        .as_ref()
-                        .map(|(_, ranges)| ranges.as_slice()),
-                ),
-                DiffLineKind::Context => (None, None, None),
+                DiffLineKind::Deleted => Some(palette.deleted_row),
+                DiffLineKind::Added => Some(palette.added_row),
+                DiffLineKind::Context => None,
             }
         };
-        let display_text: SharedString = if whitespace_only && !hidden_whitespace {
-            visualize_whitespace(&line.text)
-        } else {
-            line.text.clone()
-        };
-        let runs = self
-            .runs
-            .entry(index)
-            .or_insert_with(|| {
-                if whitespace_only && !hidden_whitespace {
-                    dim_runs(&display_text, palette.whitespace_text)
-                } else {
-                    line_runs(&line.text, &self.language, colors, ranges, word_bg)
-                }
-            })
-            .clone();
+        let (display_text, runs) = self.line_display_and_runs(index, colors, palette);
+        let shaped = wrap_width
+            .map(|width| self.ensure_shaped_line(index, &display_text, &runs, Some(width), window));
         cell = cell.when_some(background, |cell, background| cell.bg(rgb(background)));
         cell.child(
             div()
@@ -1046,13 +1223,9 @@ impl DiffCard {
                 .line_height(px(LINE_HEIGHT))
                 .text_color(rgb(palette.number))
                 .child(
-                    (if old {
-                        line.old_number
-                    } else {
-                        line.new_number
-                    })
-                    .map(|n| n.to_string())
-                    .unwrap_or_default(),
+                    (if old { old_number } else { new_number })
+                        .map(|n| n.to_string())
+                        .unwrap_or_default(),
                 ),
         )
         .child(
@@ -1060,14 +1233,16 @@ impl DiffCard {
                 .flex_1()
                 .min_w_0()
                 .overflow_hidden()
+                .when(self.soft_wrap, |d| d.pr(px(8.)))
                 .cursor(gpui::CursorStyle::IBeam)
                 .line_height(px(LINE_HEIGHT))
                 .child(DiffLineElement {
                     runs,
                     selection: self.line_selection(hits, row_index, old, index, colors),
                     text: display_text,
-                    horizontal: Some(self.horizontal_scroll.clone()),
-                    measurement: Some((self.measured_width.clone(), owner)),
+                    shaped,
+                    horizontal: (!self.soft_wrap).then(|| self.horizontal_scroll.clone()),
+                    measurement: (!self.soft_wrap).then(|| (self.measured_width.clone(), owner)),
                 }),
         )
     }
@@ -1203,9 +1378,9 @@ impl Render for DiffCard {
 
         if self.body_visible {
             let effective_side_by_side = self.diff_style == DiffStyle::Split || self.side_by_side;
-            let font = window
-                .text_system()
-                .resolve_font(&gpui::font(crate::code_font::family()));
+            let mut code_font = window.text_style().font();
+            code_font.family = crate::code_font::family();
+            let font = window.text_system().resolve_font(&code_font);
             let advance = window
                 .text_system()
                 .advance(font, px(13.), '0')
@@ -1219,7 +1394,7 @@ impl Render for DiffCard {
                     - px(if effective_side_by_side { 50. } else { 94. }))
                 .max(px(1.))
             };
-            let maximum = if self.viewport_width > px(0.) {
+            let maximum = if !self.soft_wrap && self.viewport_width > px(0.) {
                 ((advance * self.max_columns as f32).max(self.measured_width.get()) + px(16.)
                     - text_extent)
                     .max(px(0.))
@@ -1237,6 +1412,7 @@ impl Render for DiffCard {
                     selection_focus,
                     colors,
                     diff_colors,
+                    advance,
                     maximum,
                 );
                 return root.child(bridge_body);
@@ -1272,7 +1448,66 @@ impl Render for DiffCard {
                 }
                 root = root.child(headings);
             }
-            let (rows, visible) = self.visible_rows();
+            let wrap_width = self.wrap_width(effective_side_by_side);
+            let wrap_px = wrap_width.map_or(0, |w| f32::from(w).floor() as u32);
+            if self.wrap_width_px != wrap_px || self.rows.is_none() {
+                if self.wrap_width_px != wrap_px {
+                    self.wrap_width_px = wrap_px;
+                    self.shaped_lines.clear();
+                    self.measured_visual_lines.clear();
+                }
+                self.rebuild_row_offsets(advance, wrap_width);
+            }
+            let (rows, mut visible) = self.visible_rows();
+            if self.soft_wrap
+                && let Some(wrap_width) = wrap_width
+            {
+                for _ in 0..2 {
+                    let mut changed = false;
+                    for row in rows[visible.clone()].iter() {
+                        match *row {
+                            Row::Line(index) | Row::Whitespace(_, index) => {
+                                changed |= self.shape_diff_row_line(
+                                    index,
+                                    colors,
+                                    diff_colors,
+                                    wrap_width,
+                                    advance,
+                                    window,
+                                );
+                            }
+                            Row::Pair(left, right) => {
+                                if let Some(index) = left {
+                                    changed |= self.shape_diff_row_line(
+                                        index,
+                                        colors,
+                                        diff_colors,
+                                        wrap_width,
+                                        advance,
+                                        window,
+                                    );
+                                }
+                                if let Some(index) = right {
+                                    changed |= self.shape_diff_row_line(
+                                        index,
+                                        colors,
+                                        diff_colors,
+                                        wrap_width,
+                                        advance,
+                                        window,
+                                    );
+                                }
+                            }
+                            Row::Hunk { .. } => {}
+                        }
+                    }
+                    if !changed {
+                        break;
+                    }
+                    self.rebuild_row_offsets(advance, Some(wrap_width));
+                    visible = self.visible_rows().1;
+                }
+            }
             let hits = DiffTextHits::default();
             let down_hits = hits.clone();
             let move_hits = hits.clone();
@@ -1359,6 +1594,7 @@ impl Render for DiffCard {
                 .flex_col();
             // Handle horizontal input inside the vertical scroll viewport, so
             // Shift+wheel is consumed before GPUI applies its vertical delta.
+            let soft_wrap = self.soft_wrap;
             let mut content = div()
                 .w_full()
                 .flex_shrink_0()
@@ -1366,6 +1602,9 @@ impl Render for DiffCard {
                 .flex_col()
                 .on_scroll_wheel(cx.listener(
                     move |this, event: &gpui::ScrollWheelEvent, _, cx| {
+                        if soft_wrap {
+                            return;
+                        }
                         let delta = event.delta.pixel_delta(px(LINE_HEIGHT));
                         if event.modifiers.shift || delta.x != px(0.) {
                             let horizontal = if event.modifiers.shift && delta.x == px(0.) {
@@ -1398,29 +1637,54 @@ impl Render for DiffCard {
                     })
                 });
             }
+            if self.shaped_lines.len() > 512 {
+                self.shaped_lines.retain(|index, _| {
+                    rows[visible.clone()].iter().any(|row| match row {
+                        Row::Line(i) => i == index,
+                        Row::Whitespace(_, i) => i == index,
+                        Row::Pair(left, right) => {
+                            left.as_ref() == Some(index) || right.as_ref() == Some(index)
+                        }
+                        Row::Hunk { .. } => false,
+                    })
+                });
+            }
             for (row_index, row) in (visible.clone()).zip(rows[visible.clone()].iter().cloned()) {
+                let row_height = (self
+                    .row_offsets
+                    .get(row_index + 1)
+                    .copied()
+                    .unwrap_or(LINE_HEIGHT)
+                    - self.row_offsets.get(row_index).copied().unwrap_or(0.))
+                .max(LINE_HEIGHT);
                 match row {
                     Row::Pair(left, right) => {
                         let left = self.split_cell(
                             left,
                             (row_index, true),
+                            row_height,
+                            wrap_width,
                             &hits,
                             colors,
                             diff_colors,
+                            window,
                             cx.entity_id(),
                         );
                         let right = self.split_cell(
                             right,
                             (row_index, false),
+                            row_height,
+                            wrap_width,
                             &hits,
                             colors,
                             diff_colors,
+                            window,
                             cx.entity_id(),
                         );
                         content = content.child(
                             div()
                                 .w_full()
-                                .h(px(LINE_HEIGHT))
+                                .h(px(row_height))
                                 .flex_shrink_0()
                                 .flex()
                                 .child(left.border_r_1().border_color(rgb(p.border)))
@@ -1429,37 +1693,23 @@ impl Render for DiffCard {
                     }
                     Row::Line(index) | Row::Whitespace(_, index) => {
                         let line = &self.lines[index];
+                        let new_number = line.new_number;
                         let whitespace_only = self.whitespace_pairs.contains(&index);
                         let hidden_whitespace = whitespace_only && self.hide_whitespace;
-                        let (tint, word_ranges) = if hidden_whitespace {
-                            (None, None)
+                        let tint = if hidden_whitespace {
+                            None
                         } else if whitespace_only {
-                            (Some(rgb(diff_colors.whitespace_row)), None)
+                            Some(rgb(diff_colors.whitespace_row))
                         } else {
                             match line.kind {
-                                DiffLineKind::Context => (None, None),
-                                DiffLineKind::Added => (
-                                    Some(rgb(diff_colors.added_row)),
-                                    self.word_tints[index]
-                                        .as_ref()
-                                        .map(|(_, added)| added.clone()),
-                                ),
-                                DiffLineKind::Deleted => (
-                                    Some(rgb(diff_colors.deleted_row)),
-                                    self.word_tints[index]
-                                        .as_ref()
-                                        .map(|(deleted, _)| deleted.clone()),
-                                ),
+                                DiffLineKind::Context => None,
+                                DiffLineKind::Added => Some(rgb(diff_colors.added_row)),
+                                DiffLineKind::Deleted => Some(rgb(diff_colors.deleted_row)),
                             }
                         };
                         let old_number = match row {
                             Row::Whitespace(old, _) => self.lines[old].old_number,
                             _ => line.old_number,
-                        };
-                        let word_bg = match line.kind {
-                            DiffLineKind::Added => Some(diff_colors.added_word),
-                            DiffLineKind::Deleted => Some(diff_colors.deleted_word),
-                            DiffLineKind::Context => None,
                         };
                         let marker = match line.kind {
                             _ if hidden_whitespace => None,
@@ -1475,45 +1725,29 @@ impl Render for DiffCard {
                             }),
                             DiffLineKind::Context => None,
                         };
-                        let display_text: SharedString = if whitespace_only && !hidden_whitespace {
-                            visualize_whitespace(&line.text)
-                        } else {
-                            line.text.clone()
-                        };
-                        let runs = self
-                            .runs
-                            .entry(index)
-                            .or_insert_with(|| {
-                                if whitespace_only && !hidden_whitespace {
-                                    dim_runs(&display_text, diff_colors.whitespace_text)
-                                } else {
-                                    line_runs(
-                                        &line.text,
-                                        &self.language,
-                                        colors,
-                                        word_ranges.as_deref(),
-                                        word_bg,
-                                    )
-                                }
-                            })
-                            .clone();
+                        let (display_text, runs) =
+                            self.line_display_and_runs(index, colors, diff_colors);
+                        let shaped = wrap_width.map(|width| {
+                            self.ensure_shaped_line(index, &display_text, &runs, Some(width), window)
+                        });
                         let mut row = div()
                             .w_full()
-                            .h(px(LINE_HEIGHT))
+                            .h(px(row_height))
                             .flex_shrink_0()
                             .flex()
                             .when_some(tint, |row: gpui::Div, tint| row.bg(tint));
                         if let Some(color) = marker {
                             let bar = div()
                                 .w(px(6.))
+                                .h_full()
                                 .flex_shrink_0()
                                 .border_l_3()
                                 .border_color(rgb(color));
                             row = row.child(bar);
                         } else {
-                            row = row.child(div().w(px(6.)).flex_shrink_0());
+                            row = row.child(div().w(px(6.)).h_full().flex_shrink_0());
                         }
-                        for number in [old_number, line.new_number] {
+                        for number in [old_number, new_number] {
                             row = row.child(
                                 div()
                                     .w(px(44.))
@@ -1531,6 +1765,7 @@ impl Render for DiffCard {
                                 .flex_1()
                                 .min_w_0()
                                 .overflow_hidden()
+                                .when(self.soft_wrap, |d| d.pr(px(8.)))
                                 .cursor(gpui::CursorStyle::IBeam)
                                 .line_height(px(LINE_HEIGHT))
                                 .child(DiffLineElement {
@@ -1538,11 +1773,11 @@ impl Render for DiffCard {
                                     selection: self
                                         .line_selection(&hits, row_index, false, index, colors),
                                     text: display_text,
-                                    horizontal: Some(self.horizontal_scroll.clone()),
-                                    measurement: Some((
-                                        self.measured_width.clone(),
-                                        cx.entity_id(),
-                                    )),
+                                    shaped,
+                                    horizontal: (!self.soft_wrap)
+                                        .then(|| self.horizontal_scroll.clone()),
+                                    measurement: (!self.soft_wrap)
+                                        .then(|| (self.measured_width.clone(), cx.entity_id())),
                                 }),
                         );
                         content = content.child(row);
@@ -1611,13 +1846,15 @@ impl Render for DiffCard {
                                 .top_0(),
                         ),
                 )
-                .child(
-                    Scrollbar::horizontal(&self.horizontal_scroll, &self.horizontal_bar)
-                        .theme(theme)
-                        .range(maximum, text_extent)
-                        .render()
-                        .debug_selector(|| "diff-card-horizontal-scrollbar".into()),
-                );
+                .when(!self.soft_wrap, |root| {
+                    root.child(
+                        Scrollbar::horizontal(&self.horizontal_scroll, &self.horizontal_bar)
+                            .theme(theme)
+                            .range(maximum, text_extent)
+                            .render()
+                            .debug_selector(|| "diff-card-horizontal-scrollbar".into()),
+                    )
+                });
         }
         root
     }
@@ -1744,10 +1981,21 @@ fn hit_diff_text(
             old_column.map_or_else(|| hit.bounds.contains(&position), |column| *old == column)
         })
         .min_by(|(_, first), (_, second)| {
-            let distance = |hit: &DiffTextHit| f32::from(position.y - hit.bounds.center().y).abs();
+            let distance = |hit: &DiffTextHit| {
+                if position.y < hit.bounds.top() {
+                    f32::from(hit.bounds.top() - position.y)
+                } else if position.y > hit.bounds.bottom() {
+                    f32::from(position.y - hit.bounds.bottom())
+                } else {
+                    0.
+                }
+            };
             distance(first).total_cmp(&distance(second))
         })?;
-    let offset = hit.shape.closest_index_for_x(position.x - hit.origin_x);
+    let offset = hit.shape.closest_index_for_position(
+        gpui::point(position.x - hit.origin_x, position.y - hit.bounds.top()),
+        px(LINE_HEIGHT),
+    );
     Some((old, (row, offset_in(&hit.display, &hit.source, offset))))
 }
 
@@ -1764,6 +2012,7 @@ struct DiffLineElement {
     selection: Option<DiffLineSelection>,
     text: SharedString,
     runs: Vec<TextRun>,
+    shaped: Option<Rc<EditorLine>>,
     horizontal: Option<ScrollHandle>,
     measurement: Option<(Rc<std::cell::Cell<Pixels>>, gpui::EntityId)>,
 }
@@ -1800,7 +2049,11 @@ impl Element for DiffLineElement {
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
         let mut style = Style::default();
-        style.size.height = px(LINE_HEIGHT).into();
+        style.size.height = self
+            .shaped
+            .as_ref()
+            .map_or(px(LINE_HEIGHT), |line| line.wrapped_height(px(LINE_HEIGHT)))
+            .into();
         (window.request_layout(style, [], cx), ())
     }
 
@@ -1813,19 +2066,23 @@ impl Element for DiffLineElement {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
-        let style = window.text_style();
-        let mut runs = self.runs.clone();
-        for run in &mut runs {
-            run.font = style.font();
-        }
-        let line = EditorLine::shape(
-            window,
-            false,
-            self.text.clone(),
-            style.font_size.to_pixels(window.rem_size()),
-            &runs,
-            None,
-        );
+        let line = if let Some(line) = self.shaped.clone() {
+            line
+        } else {
+            let style = window.text_style();
+            let mut runs = self.runs.clone();
+            for run in &mut runs {
+                run.font = style.font();
+            }
+            Rc::new(EditorLine::shape(
+                window,
+                false,
+                self.text.clone(),
+                style.font_size.to_pixels(window.rem_size()),
+                &runs,
+                None,
+            ))
+        };
         if let Some((hint, owner)) = &self.measurement {
             let width = line.x_for_index(line.len());
             if width > hint.get() {
@@ -1834,9 +2091,7 @@ impl Element for DiffLineElement {
                 cx.defer(move |cx| cx.notify(owner));
             }
         }
-        DiffLinePrepaint {
-            line: Some(Rc::new(line)),
-        }
+        DiffLinePrepaint { line: Some(line) }
     }
 
     fn paint(
@@ -1871,18 +2126,10 @@ impl Element for DiffLineElement {
                     },
                 );
                 if let Some(range) = &selection.range {
-                    let x_for =
-                        |offset| line.x_for_index(offset_in(&selection.source, &self.text, offset));
-                    let left = x_for(range.start);
-                    let right = x_for(range.end);
-                    if right > left {
-                        window.paint_quad(gpui::fill(
-                            Bounds::new(
-                                gpui::point(origin.x + left, origin.y),
-                                gpui::size(right - left, px(LINE_HEIGHT)),
-                            ),
-                            rgb(selection.color),
-                        ));
+                    let start = offset_in(&selection.source, &self.text, range.start);
+                    let end = offset_in(&selection.source, &self.text, range.end);
+                    for rect in line.selection_rects(start..end, origin, px(LINE_HEIGHT), false) {
+                        window.paint_quad(gpui::fill(rect, rgb(selection.color)));
                     }
                 }
             }
@@ -2000,12 +2247,14 @@ mod tests {
             });
             window.run_until_parked();
             let body = window.debug_bounds("glass-diff-card-body").unwrap();
-            let rail = window
-                .debug_bounds("diff-card-horizontal-scrollbar")
-                .unwrap();
+            assert!(
+                window
+                    .debug_bounds("diff-card-horizontal-scrollbar")
+                    .is_none()
+            );
             let footer = window.debug_bounds("bounded-diff-footer").unwrap();
             assert!(body.size.height > px(20.));
-            assert!(rail.bottom() <= footer.top() + px(1.));
+            assert!(body.bottom() <= footer.top() + px(1.));
             assert!(footer.bottom() <= px(height) + px(1.));
             card.read_with(window, |card, _| {
                 assert!(card.scroll.max_offset().y > px(1000.))
@@ -2023,8 +2272,11 @@ mod tests {
         let new = (0..300)
             .map(|i| format!("new_{i} = \"{}\";\n", "b".repeat(400)))
             .collect::<String>();
-        let (card, window) =
-            cx.add_window_view(|_, cx| DiffCard::new(cx, "rust", old, new).side_by_side(true));
+        let (card, window) = cx.add_window_view(|_, cx| {
+            DiffCard::new(cx, "rust", old, new)
+                .side_by_side(true)
+                .soft_wrap(false)
+        });
         window.simulate_resize(gpui::size(px(800.), px(500.)));
         window.run_until_parked();
         let body = window.debug_bounds("glass-diff-card-body").unwrap();
@@ -2114,6 +2366,7 @@ mod tests {
                 selection: None,
                 runs: dim_runs(&text, 0x555555),
                 text: text.clone(),
+                shaped: None,
                 horizontal: None,
                 measurement: None,
             };
@@ -2121,6 +2374,7 @@ mod tests {
                 selection: None,
                 runs: dim_runs("        中文 return", 0x555555),
                 text: "        中文 return".into(),
+                shaped: None,
                 horizontal: None,
                 measurement: None,
             };
@@ -2666,5 +2920,89 @@ mod tests {
                 "row 120 bottom must match block endpoint with zero drift at scale {scale}"
             );
         }
+    }
+
+    #[gpui::test]
+    fn soft_wrap_wraps_long_lines_in_classic_split_and_bridge_without_horizontal_scrollbar(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let old = format!(
+            "let alpha_old = \"{}\";\nlet second = 2;\n",
+            "word_old ".repeat(24)
+        );
+        let new = format!(
+            "let alpha_new = \"{}\";\nlet second = 2;\n",
+            "word_new ".repeat(24)
+        );
+        let (card, window) = cx.add_window_view(|_, cx| {
+            DiffCard::new(cx, "rust", old, new).header_visible(false)
+        });
+        window.simulate_resize(gpui::size(px(420.), px(520.)));
+        window.run_until_parked();
+
+        // Classic mode wraps and hides horizontal scrollbar
+        assert!(
+            window
+                .debug_bounds("diff-card-horizontal-scrollbar")
+                .is_none()
+        );
+        card.read_with(window, |card, _| {
+            let total = card.row_offsets.last().copied().unwrap_or(0.);
+            assert!(
+                total > card.rows.as_ref().unwrap().len() as f32 * LINE_HEIGHT,
+                "classic wrapped height {total} should exceed single-line row heights"
+            );
+        });
+
+        // Dragging across wrapped sub-lines copies the unbroken source line
+        let body = window.debug_bounds("glass-diff-card-body").unwrap();
+        let start = gpui::point(body.left() + px(110.), body.top() + px(LINE_HEIGHT * 0.5));
+        let end = gpui::point(body.left() + px(220.), body.top() + px(LINE_HEIGHT * 1.5));
+        window.simulate_mouse_down(start, gpui::MouseButton::Left, Default::default());
+        window.simulate_mouse_move(end, gpui::MouseButton::Left, Default::default());
+        window.simulate_mouse_up(end, gpui::MouseButton::Left, Default::default());
+        window.run_until_parked();
+        window.simulate_keystrokes("cmd-c");
+        let copied = window.read_from_clipboard().unwrap().text().unwrap();
+        assert!(!copied.contains('\n'), "soft wrap must not insert newlines");
+        assert!(copied.contains("word_old"));
+
+        // Split mode wraps without horizontal scrollbar
+        card.update(window, |card, cx| {
+            card.set_diff_style(DiffStyle::Split, cx);
+        });
+        window.run_until_parked();
+        assert!(
+            window
+                .debug_bounds("diff-card-horizontal-scrollbar")
+                .is_none()
+        );
+        card.read_with(window, |card, _| {
+            let total = card.row_offsets.last().copied().unwrap_or(0.);
+            assert!(
+                total > card.rows.as_ref().unwrap().len() as f32 * LINE_HEIGHT,
+                "split wrapped height {total} should exceed single-line row heights"
+            );
+        });
+
+        // Bridge mode wraps and keeps ribbon blocks aligned with offsets
+        card.update(window, |card, cx| {
+            card.set_diff_style(DiffStyle::Bridge, cx);
+        });
+        window.run_until_parked();
+        assert!(
+            window
+                .debug_bounds("diff-card-horizontal-scrollbar")
+                .is_none()
+        );
+        card.read_with(window, |card, _| {
+            let bridge = card.bridge.as_ref().expect("bridge layout");
+            let left_total = bridge.left_offsets.last().copied().unwrap_or(0.);
+            let right_total = bridge.right_offsets.last().copied().unwrap_or(0.);
+            assert!(left_total > bridge.left_rows.len() as f32 * LINE_HEIGHT);
+            assert!(right_total > bridge.right_rows.len() as f32 * LINE_HEIGHT);
+            assert_eq!(bridge.blocks.last().unwrap().left_y.end, left_total);
+            assert_eq!(bridge.blocks.last().unwrap().right_y.end, right_total);
+        });
     }
 }

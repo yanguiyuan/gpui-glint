@@ -602,7 +602,7 @@ impl AgentWorkspace {
     }
 }
 
-fn session_row(session: &model::Session, running: bool) -> GroupListItem {
+fn session_row(session: &model::Session, running: bool, theme: ThemePreset) -> GroupListItem {
     let item = GroupListItem::new(session.id.to_string(), session.title.clone())
         .reserve_icon_space(true)
         .meta(session.updated.format("%H:%M").to_string())
@@ -618,16 +618,32 @@ fn session_row(session: &model::Session, running: bool) -> GroupListItem {
         Some(m) if m.text == "已停止回复。" => Some("已停止"),
         _ => None,
     };
+    let danger_color = theme.tokens().danger;
     match (status, session.queued.len()) {
         (None, 0) => item,
-        (Some(status), 0) => item.meta(status),
+        (Some(status), 0) => {
+            let item = item.meta(status);
+            if status == "失败" {
+                item.meta_color(danger_color)
+            } else {
+                item
+            }
+        }
         (None, count) => item.meta(format!("待发送 {count}")),
-        (Some(status), count) => item.meta(format!("{status} · 待发送 {count}")),
+        (Some(status), count) => {
+            let item = item.meta(format!("{status} · 待发送 {count}"));
+            if status == "失败" {
+                item.meta_color(danger_color)
+            } else {
+                item
+            }
+        }
     }
 }
 
 impl AgentWorkspace {
     pub(super) fn mark_session_attention(&self, groups: &mut [GroupListGroup]) {
+        let tokens = self.theme.tokens();
         for group in groups {
             self.mark_session_attention(&mut group.children);
             for item in &mut group.items {
@@ -638,16 +654,17 @@ impl AgentWorkspace {
                     continue;
                 };
                 let run = self.run(id);
-                let (label, icon) = if run.waiting_for_approval() {
-                    ("待批准", Icon::Shield)
+                let (label, icon, color) = if run.waiting_for_approval() {
+                    ("待批准", Icon::Shield, Some(tokens.warning))
                 } else if run.waiting_for_answer() {
-                    ("待回答", Icon::MessageCircle)
+                    ("待回答", Icon::MessageCircle, Some(tokens.accent))
                 } else if run.retry_status.is_some() {
-                    ("重试中", Icon::Spinner)
+                    ("重试中", Icon::Spinner, None)
                 } else {
                     continue;
                 };
                 item.meta = Some(label.into());
+                item.meta_color = color;
                 item.icon = Some(icon);
             }
         }
@@ -668,8 +685,24 @@ pub fn session_groups_with_partners(
     running: impl IntoIterator<Item = Uuid>,
     partners: &[partners::Partner],
 ) -> Vec<GroupListGroup> {
+    session_groups_with_partners_themed(
+        history,
+        query,
+        running,
+        partners,
+        ThemePreset::DEFAULT_LIGHT,
+    )
+}
+
+pub fn session_groups_with_partners_themed(
+    history: &History,
+    query: &str,
+    running: impl IntoIterator<Item = Uuid>,
+    partners: &[partners::Partner],
+    theme: ThemePreset,
+) -> Vec<GroupListGroup> {
     if history.group_by_partner {
-        return partner_session_groups(history, query, running, partners);
+        return partner_session_groups(history, query, running, partners, theme);
     }
     let running: std::collections::HashSet<_> = running.into_iter().collect();
     let query = query.trim().to_lowercase();
@@ -741,7 +774,7 @@ pub fn session_groups_with_partners(
             });
         groups[index]
             .items
-            .push(session_row(session, running.contains(&session.id)));
+            .push(session_row(session, running.contains(&session.id), theme));
     }
     if history.group_by_project {
         nest_project_groups(history, groups)
@@ -782,6 +815,7 @@ fn partner_session_groups(
     query: &str,
     running: impl IntoIterator<Item = Uuid>,
     partners: &[partners::Partner],
+    theme: ThemePreset,
 ) -> Vec<GroupListGroup> {
     let running: std::collections::HashSet<_> = running.into_iter().collect();
     let query = query.trim().to_lowercase();
@@ -831,7 +865,7 @@ fn partner_session_groups(
             });
         groups[index]
             .items
-            .push(session_row(session, running.contains(&session.id)));
+            .push(session_row(session, running.contains(&session.id), theme));
     }
     groups
 }
@@ -1492,7 +1526,9 @@ mod tests {
                 .active_mut()
                 .push(Role::Notice, "请求失败：超时".into());
             assert_eq!(
-                session_row(host.history.active(), false).meta.as_deref(),
+                session_row(host.history.active(), false, ThemePreset::DEFAULT_LIGHT)
+                    .meta
+                    .as_deref(),
                 Some("失败")
             );
             host.history.active_mut().queued.push(model::QueuedPrompt::new(
@@ -1501,13 +1537,19 @@ mod tests {
                 &ComposerSubmission::text("保留排队任务"),
             ));
             assert_eq!(
-                session_row(host.history.active(), false).meta.as_deref(),
+                session_row(host.history.active(), false, ThemePreset::DEFAULT_LIGHT)
+                    .meta
+                    .as_deref(),
                 Some("失败 · 待发送 1")
             );
             let mut parent = GroupListGroup::new(GroupListHeader::new("group", "工作区"));
             parent.children.push(
                 GroupListGroup::new(GroupListHeader::new("project", "项目"))
-                    .item(session_row(host.history.active(), true)),
+                    .item(session_row(
+                        host.history.active(),
+                        true,
+                        ThemePreset::DEFAULT_LIGHT,
+                    )),
             );
             let (respond, receiver) = tokio::sync::oneshot::channel();
             let run = host.run_mut(host.history.active);
@@ -1608,6 +1650,10 @@ mod tests {
         host.read_with(window, |host, cx| {
             assert!(host.group_list.read(cx).all_collapsed());
         });
+        window
+            .background_executor
+            .advance_clock(std::time::Duration::from_millis(200));
+        window.run_until_parked();
         assert!(window.debug_bounds(selector).is_none());
 
         let toggle_bounds = window.debug_bounds("toggle-all-session-groups").unwrap();

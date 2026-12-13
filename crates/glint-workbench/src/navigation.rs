@@ -137,17 +137,15 @@ impl Render for Navigation {
             Icon::Plus,
         ));
         agent.push(item(&routes[3]));
-        let mut footer: Vec<_> = routes[8..].iter().map(item).collect();
+        let tools: Vec<_> = routes[8..13].iter().map(item).collect();
         let terminal_item = NavigationItem::new("nav-terminal", "项目终端", Icon::Shell)
             .active(self.terminal_open)
-            .status_dot(self.terminal_running.then_some(0x22c55e));
-        let insert_at = footer.len().saturating_sub(1);
-        footer.insert(insert_at, terminal_item);
-        footer.push(NavigationItem::new(
-            "nav-theme",
-            "切换明暗主题",
-            Icon::HalfCircle,
-        ));
+            .status_dot(self.terminal_running.then_some(self.theme.tokens().success));
+        let footer = vec![
+            terminal_item,
+            item(&routes[13]),
+            NavigationItem::new("nav-theme", "切换明暗主题", Icon::HalfCircle),
+        ];
         let selected = if self.route == Route::Agent(Agent::Projects) {
             "nav-projects"
         } else {
@@ -161,6 +159,7 @@ impl Render for Navigation {
             .groups([
                 NavigationGroup::new("nav-agent", agent),
                 NavigationGroup::new("nav-api-agent", routes[4..8].iter().map(item)),
+                NavigationGroup::new("nav-tools", tools),
             ])
             .footer_group(NavigationGroup::new("nav-common", footer))
             .selected(selected)

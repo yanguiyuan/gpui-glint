@@ -197,9 +197,8 @@ impl AgentWorkspace {
                     .timer(std::time::Duration::from_secs(1))
                     .await;
                 let result = this.update(cx, |this, cx| {
-                    this.notify_finished_background_tasks(cx);
                     let current: Vec<_> = this
-                        .background_tasks(cx)
+                        .notify_finished_background_tasks(cx)
                         .into_iter()
                         .map(|task| (task.id, task.state, task.detail))
                         .collect();
@@ -217,15 +216,18 @@ impl AgentWorkspace {
     pub fn set_host_background_tasks(&mut self, hosted: bool) {
         self.background_tasks.host = hosted;
     }
-    pub(super) fn notify_finished_background_tasks(&mut self, cx: &mut Context<Self>) {
-        self.background_tasks(cx);
+    pub(super) fn notify_finished_background_tasks(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Vec<BackgroundTask> {
+        let tasks = self.background_tasks(cx);
         let finished = self
             .background_tasks
             .inbox
             .borrow_mut()
             .drain_finished_notifications();
         if finished.is_empty() {
-            return;
+            return tasks;
         }
         self.git_ui.toasts.update(cx, |toasts, cx| {
             for task in finished {
@@ -255,6 +257,7 @@ impl AgentWorkspace {
                 toasts.push(toast, cx);
             }
         });
+        tasks
     }
     pub fn background_tasks(&self, cx: &App) -> Vec<BackgroundTask> {
         let mut tasks: Vec<_> = self

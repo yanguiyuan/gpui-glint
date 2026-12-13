@@ -112,6 +112,7 @@ fn wave_width(position: usize, hover: Option<usize>, active: bool) -> f32 {
 impl Render for ConversationOutline {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.theme.palette();
+        let tokens = self.theme.tokens();
         let targets = self.widths();
         let ticks = self
             .entries
@@ -125,6 +126,27 @@ impl Render for ConversationOutline {
                     .copied()
                     .unwrap_or(targets[position]);
                 let target = targets[position];
+                let bar = div()
+                    .h(px(2.))
+                    .rounded_full()
+                    .bg(rgb(
+                        if self.active == Some(index) || self.hover == Some(position) {
+                            p.text
+                        } else {
+                            tokens.border_strong
+                        },
+                    ));
+                let bar = if (from - target).abs() < 0.01 {
+                    bar.w(px(target)).into_any_element()
+                } else {
+                    bar.with_animation(
+                        SharedString::from(format!("outline-wave:{}:{position}", self.version)),
+                        Animation::new(Duration::from_millis(180))
+                            .with_easing(|delta| 1. - (1. - delta).powi(3)),
+                        move |bar, delta| bar.w(px(from + (target - from) * delta)),
+                    )
+                    .into_any_element()
+                };
                 div()
                     .id(("outline-tick", position))
                     .debug_selector(move || format!("outline-tick-{position}").into())
@@ -134,27 +156,7 @@ impl Render for ConversationOutline {
                     .flex()
                     .items_center()
                     .cursor_pointer()
-                    .child(
-                        div()
-                            .h(px(2.))
-                            .rounded_full()
-                            .bg(rgb(
-                                if self.active == Some(index) || self.hover == Some(position) {
-                                    p.text
-                                } else {
-                                    p.border
-                                },
-                            ))
-                            .with_animation(
-                                SharedString::from(format!(
-                                    "outline-wave:{}:{position}",
-                                    self.version
-                                )),
-                                Animation::new(Duration::from_millis(180))
-                                    .with_easing(|delta| 1. - (1. - delta).powi(3)),
-                                move |bar, delta| bar.w(px(from + (target - from) * delta)),
-                            ),
-                    )
+                    .child(bar)
                     .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                         let next = if *hovered {
                             Some(position)
@@ -187,6 +189,9 @@ impl Render for ConversationOutline {
                 div()
                     .id("outline-ticks")
                     .debug_selector(|| "outline-ticks".into())
+                    .when(self.entries.len() > 40, |ticks| {
+                        ticks.max_h(relative(0.8)).overflow_y_scroll()
+                    })
                     .flex()
                     .flex_col()
                     .children(ticks),

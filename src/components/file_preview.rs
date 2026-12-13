@@ -969,6 +969,7 @@ impl FilePreview {
                 .history_action(history_action || reveal_in_project_action)
                 .show_header(false)
                 .viewport()
+                .soft_wrap(true)
                 .theme(self.theme);
             editor.external_formatter = self.external_formatter;
             editor.symbol_handler = self.symbol_handler.clone();
@@ -3982,5 +3983,49 @@ mod tests {
         window.simulate_click(reveal_item.center(), Default::default());
         window.run_until_parked();
         assert_eq!(*revealed.borrow(), vec!["/repo/main.rs".to_owned()]);
+    }
+
+    #[gpui::test]
+    fn file_preview_soft_wraps_long_source_lines_without_horizontal_scrollbar(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        struct NarrowPreview(Entity<FilePreview>);
+        impl Render for NarrowPreview {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().w(px(320.)).h(px(260.)).child(self.0.clone())
+            }
+        }
+        let (host, window) = cx.add_window_view(|_, cx| {
+            let view = cx.new(|cx| {
+                let mut preview = FilePreview::new(cx);
+                preview.set_content_only(true, cx);
+                preview.set_file(
+                    "/repo/main.rs".into(),
+                    None,
+                    "rust".into(),
+                    format!("let value = \"{}\";\n", "alpha_beta_gamma ".repeat(20)),
+                    cx,
+                );
+                preview
+            });
+            NarrowPreview(view)
+        });
+        window.run_until_parked();
+        assert!(
+            window
+                .debug_bounds("code-card-horizontal-scrollbar")
+                .is_none()
+        );
+        let editor = host.read_with(window, |host, cx| {
+            let Page::File(Some(editor)) = &host.0.read(cx).page else {
+                panic!("source editor expected");
+            };
+            editor.clone()
+        });
+        let num_bounds = window.debug_bounds("code-line-number:0").unwrap();
+        editor.read_with(window, |editor, _| {
+            assert!(editor.wrapped_line_height_for_test(0).unwrap() > px(25.));
+            assert!(num_bounds.size.height < px(25.));
+        });
     }
 }

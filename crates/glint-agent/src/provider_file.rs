@@ -290,11 +290,39 @@ impl State {
     pub fn connected(&self) -> bool {
         !self.injected.is_empty()
     }
+
+    pub fn matches_signature(&self, signature: &[u8]) -> bool {
+        self.signature.as_deref() == Some(signature)
+    }
+}
+
+pub fn snapshot() -> (Vec<u8>, Vec<u8>) {
+    let bytes = std::fs::read(config_path()).unwrap_or_default();
+    // 兜底网关地址可能来自 Magpie 的 gateway.json：它变了也要重新合并。
+    let mut signature = bytes.clone();
+    signature.push(0);
+    signature.extend_from_slice(default_gateway().as_bytes());
+    (bytes, signature)
 }
 
 /// 把文件里的供应商合并进目录。返回 true 表示有变化。
 pub fn apply(anchor: &Path, catalog: &mut ProviderCatalog, state: &mut State) -> bool {
-    let bytes = std::fs::read(config_path()).unwrap_or_default();
+    let (bytes, signature) = snapshot();
+    apply_snapshot(anchor, catalog, state, bytes, signature)
+}
+
+pub fn apply_snapshot(
+    anchor: &Path,
+    catalog: &mut ProviderCatalog,
+    state: &mut State,
+    bytes: Vec<u8>,
+    signature: Vec<u8>,
+) -> bool {
+    if state.signature.as_deref() == Some(signature.as_slice()) {
+        return false;
+    }
+    state.signature = Some(signature);
+    state.error = None;
     let parsed = if bytes.is_empty() {
         Ok(None)
     } else {
@@ -302,15 +330,6 @@ pub fn apply(anchor: &Path, catalog: &mut ProviderCatalog, state: &mut State) ->
             .map(Some)
             .map_err(|error| format!("供应商配置文件解析失败：{error}"))
     };
-    // 兜底网关地址可能来自 Magpie 的 gateway.json：它变了也要重新合并。
-    let mut signature = bytes.clone();
-    signature.push(0);
-    signature.extend_from_slice(default_gateway().as_bytes());
-    if state.signature.as_deref() == Some(signature.as_slice()) {
-        return false;
-    }
-    state.signature = Some(signature);
-    state.error = None;
 
     let file = match parsed {
         Ok(file) => file.unwrap_or_default(),

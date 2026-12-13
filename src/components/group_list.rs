@@ -67,6 +67,7 @@ pub struct GroupListItem {
     pub icon: Option<Icon>,
     pub label: SharedString,
     pub meta: Option<SharedString>,
+    pub meta_color: Option<u32>,
     pub prefix: Option<SharedString>,
     pub prefix_color: Option<u32>,
     pub hover_icon: Option<Icon>,
@@ -82,6 +83,7 @@ impl GroupListItem {
             icon: None,
             label: label.into(),
             meta: None,
+            meta_color: None,
             prefix: None,
             prefix_color: None,
             hover_icon: None,
@@ -113,6 +115,11 @@ impl GroupListItem {
     }
     pub fn meta(mut self, meta: impl Into<SharedString>) -> Self {
         self.meta = Some(meta.into());
+        self
+    }
+
+    pub fn meta_color(mut self, color: u32) -> Self {
+        self.meta_color = Some(color);
         self
     }
 
@@ -165,6 +172,7 @@ fn item_equal(a: &GroupListItem, b: &GroupListItem) -> bool {
         && a.icon == b.icon
         && a.label == b.label
         && a.meta == b.meta
+        && a.meta_color == b.meta_color
         && a.prefix == b.prefix
         && a.prefix_color == b.prefix_color
         && a.hover_icon == b.hover_icon
@@ -261,6 +269,7 @@ pub struct GroupList {
     fold_animations: HashMap<SharedString, GroupFoldAnimation>,
     theme: ThemePreset,
     width: Option<f32>,
+    hide_single_group_header: bool,
 }
 
 impl EventEmitter<GroupListEvent> for GroupList {}
@@ -278,6 +287,7 @@ impl GroupList {
             fold_animations: HashMap::new(),
             theme: ThemePreset::default(),
             width: None,
+            hide_single_group_header: false,
         }
     }
 
@@ -347,8 +357,10 @@ impl GroupList {
     }
 
     pub fn set_selected(&mut self, selected: Option<SharedString>, cx: &mut Context<Self>) {
-        self.selected = selected;
-        cx.notify();
+        if self.selected != selected {
+            self.selected = selected;
+            cx.notify();
+        }
     }
 
     /// The currently selected item id, if any.
@@ -435,6 +447,13 @@ impl GroupList {
         !self.groups.is_empty() && check(&self.groups, &self.collapsed)
     }
 
+    pub fn set_hide_single_group_header(&mut self, hide: bool, cx: &mut Context<Self>) {
+        if self.hide_single_group_header != hide {
+            self.hide_single_group_header = hide;
+            cx.notify();
+        }
+    }
+
     pub fn set_groups(
         &mut self,
         groups: impl IntoIterator<Item = GroupListGroup>,
@@ -469,10 +488,11 @@ impl Render for GroupList {
             .id("glass-group-list")
             .when_some(self.width, |list, width| list.w(px(width)))
             .px_2()
+            .pt_2()
             .pb_4()
             .flex()
             .flex_col()
-            .gap(px(10.))
+            .gap(px(if self.hide_single_group_header { 2. } else { 10. }))
             .text_size(px(13.));
 
         fn ensure_body_heights(
@@ -516,7 +536,7 @@ impl GroupList {
         } else if dark {
             rgba(0xffffff1f)
         } else {
-            rgb(p.surface_subtle)
+            rgb(p.accent_tint)
         };
 
         let group_id = group.header.id.clone();
@@ -539,9 +559,8 @@ impl GroupList {
             .text_size(px(13.))
             .font_weight(gpui::FontWeight::MEDIUM)
             .text_color(rgb(p.text_muted))
-            .when(header_hovered && !group.header.actions.is_empty(), |row| {
-                row.bg(hover_bg)
-            })
+            .cursor_pointer()
+            .when(header_hovered, |row| row.bg(hover_bg))
             .on_hover(cx.listener({
                 let key = header_key.clone();
                 move |this, hovered: &bool, _, cx| {
@@ -696,14 +715,20 @@ impl GroupList {
                 }
             }
         }
+        let is_collapsed = self.collapsed.contains(&group_id);
         let mut section = div()
             .when(depth > 0, |section| section.ml(px(14.)))
             .flex()
             .flex_col()
             .gap(px(2.))
-            .child(header);
+            .when(
+                !(depth == 0
+                    && self.hide_single_group_header
+                    && self.groups.len() == 1
+                    && !is_collapsed),
+                |section| section.child(header),
+            );
 
-        let is_collapsed = self.collapsed.contains(&group_id);
         let anim = self.fold_animations.get(&group_id);
         if is_collapsed && anim.is_none() {
             return section;
@@ -775,7 +800,15 @@ impl GroupList {
                 let leading = div()
                     .size(px(14.))
                     .flex_shrink_0()
-                    .text_color(rgb(p.text_muted));
+                    .text_color(rgb(if icon == Icon::Spinner {
+                        p.accent
+                    } else if let Some(color) = item.meta_color {
+                        color
+                    } else if is_selected {
+                        p.text
+                    } else {
+                        theme.tokens().text_secondary
+                    }));
                 row = if matches!(icon, Icon::Spinner) {
                     row.child(leading.child(icon.render(14.).with_animation(
                         SharedString::from(format!("group-list-running:{}", item.id)),
@@ -813,6 +846,7 @@ impl GroupList {
                     .min_w_0()
                     .flex_1()
                     .truncate()
+                    .when(is_selected, |el| el.font_weight(gpui::FontWeight::MEDIUM))
                     .child(item.label.clone()),
             );
             let trailing_action = (item_hovered || self.confirming.as_ref() == Some(&item_id))
@@ -937,7 +971,7 @@ impl GroupList {
                         .flex_shrink_0()
                         .pr_1()
                         .text_size(px(11.))
-                        .text_color(rgb(p.text_muted))
+                        .text_color(rgb(item.meta_color.unwrap_or(theme.tokens().text_secondary)))
                         .child(meta.clone()),
                 );
             }

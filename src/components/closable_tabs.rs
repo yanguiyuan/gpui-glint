@@ -484,7 +484,6 @@ impl ClosableTabs {
                 card.rounded(px(12.))
                     .border_1()
                     .border_color(rgba(0xffffff14))
-                    .backdrop_blur(px(24.))
             });
         card = if let Some(trailing) = self.trailing {
             card.child(

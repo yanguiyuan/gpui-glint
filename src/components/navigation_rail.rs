@@ -99,24 +99,34 @@ impl NavigationRail {
         self
     }
     pub fn render(self, cx: &mut Context<impl Render>) -> AnyElement {
+        let mut upper = div()
+            .id("nav-rail-groups")
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(3.));
+        let mut first = true;
+        for group in self.groups.iter().filter(|group| !group.items.is_empty()) {
+            if !first {
+                upper = upper.child(self.separator(&group.id));
+            }
+            first = false;
+            for item in &group.items {
+                upper = upper.child(self.button(item, cx));
+            }
+        }
         let mut rail = div()
             .size_full()
             .flex()
             .flex_col()
             .items_center()
             .gap(px(3.))
-            .py_2();
-        let mut first = true;
-        for group in self.groups.iter().filter(|group| !group.items.is_empty()) {
-            if !first {
-                rail = rail.child(self.separator(&group.id));
-            }
-            first = false;
-            for item in &group.items {
-                rail = rail.child(self.button(item, cx));
-            }
-        }
-        rail = rail.child(div().flex_1().min_h_0());
+            .py_2()
+            .child(upper);
         if !self.footer.items.is_empty() {
             rail = rail.child(self.separator(&self.footer.id));
             for item in &self.footer.items {

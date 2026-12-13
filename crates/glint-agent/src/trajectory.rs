@@ -545,6 +545,7 @@ impl AgentWorkspace {
         div().flex_shrink_0().child(
             SegmentedControl::new([SegmentOption::new("聊天"), SegmentOption::new("轨迹")])
                 .id("session-view-tabs")
+                .compact()
                 .selected(usize::from(self.trajectory.open))
                 .theme(self.theme)
                 .on_change(move |index, _, cx| {
@@ -697,6 +698,7 @@ impl AgentWorkspace {
                         .read_only(true)
                         .show_header(false)
                         .viewport()
+                        .soft_wrap(true)
                         .theme(self.theme)
                 }),
             });

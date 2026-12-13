@@ -102,16 +102,17 @@ mod workspace_diff;
 mod workspace_tree;
 
 use gpui::{
-    App, AppContext, Bounds, Context, Entity, Focusable, FontWeight, Image, ImageFormat,
-    KeyBinding, ObjectFit, ScrollHandle, SharedString, Subscription, Task, TitlebarOptions, Window,
-    WindowBounds, WindowOptions, div, img, point, prelude::*, px, rgb, size,
+    AnimationExt, App, AppContext, Bounds, Context, Entity, Focusable, FontWeight, Image,
+    ImageFormat, KeyBinding, ObjectFit, ScrollHandle, SharedString, Subscription, Task,
+    TitlebarOptions, Window, WindowBounds, WindowOptions, div, img, point, prelude::*, px, rgb,
+    size,
 };
 use gpui_glint::{
     components::{
         AppLayout, Button, ButtonKind, ButtonSize, Calendar, CalendarEvent, Composer, ComposerChip,
         ComposerContextEntry, ComposerContextSection, ComposerEvent, ComposerSubmission,
         GlintAssets, GroupList, GroupListEvent, Icon, IconButton, Popover, SearchInput,
-        SegmentOption, SegmentedControl, ShimmerText, TextEntry, bind_composer_keys,
+        SegmentOption, SegmentedControl, ShimmerText, TextEntry, Tooltip, bind_composer_keys,
         bind_prompt_editor_keys, bind_text_entry_keys, window_drag_region,
     },
     theme::ThemePreset,
@@ -237,11 +238,14 @@ pub struct AgentWorkspace {
     markdown_views:
         std::cell::RefCell<std::collections::HashMap<String, app_tools_ui::MarkdownView>>,
     image_views: std::cell::RefCell<images::PreviewCache>,
+    image_loading: std::cell::RefCell<std::collections::HashSet<String>>,
+    image_failed: std::cell::RefCell<std::collections::HashSet<String>>,
     /// Full-window view of a message image opened from its thumbnail.
     image_preview: Entity<gpui_glint::components::ImageLightbox>,
     process_panels:
         std::cell::RefCell<std::collections::HashMap<String, app_tools_ui::ProcessPanel>>,
     tool_panels: std::cell::RefCell<std::collections::HashMap<String, app_tools_ui::ToolPanel>>,
+    outline_cache: std::cell::RefCell<Option<((Uuid, usize, u64), Vec<outline::Entry>)>>,
     access: std::sync::Arc<std::sync::Mutex<tools::AccessMode>>,
     catalog: provider_catalog::ProviderCatalog,
     provider_file_state: provider_file::State,
@@ -284,6 +288,7 @@ struct ConversationLayoutState {
     right_sidebar_width: f32,
     right_sidebar_resize: Option<(gpui::Pixels, f32)>,
     scroll: ScrollHandle,
+    sessions_scroll: ScrollHandle,
     message_layout: MessageLayout,
     conversation_layouts: Vec<(Uuid, ScrollHandle, MessageLayout)>,
     show_sessions: bool,
@@ -830,6 +835,7 @@ impl AgentWorkspace {
                 right_sidebar_width: 480.,
                 right_sidebar_resize: None,
                 scroll: ScrollHandle::new(),
+                sessions_scroll: ScrollHandle::new(),
                 message_layout: MessageLayout {
                     pin: Some(PinnedEnd::new(opened_session)),
                     ..Default::default()
@@ -907,6 +913,9 @@ impl AgentWorkspace {
             },
             process_panels: std::cell::RefCell::new(std::collections::HashMap::new()),
             tool_panels: std::cell::RefCell::new(std::collections::HashMap::new()),
+            image_loading: Default::default(),
+            image_failed: Default::default(),
+            outline_cache: Default::default(),
             access,
             history,
             catalog,
@@ -1028,8 +1037,22 @@ impl AgentWorkspace {
                 cx.background_executor()
                     .timer(std::time::Duration::from_secs(2))
                     .await;
+                let (bytes, signature) = cx
+                    .background_executor()
+                    .spawn(async { provider_file::snapshot() })
+                    .await;
+                let Ok(unchanged) = weak.read_with(cx, |this, _| {
+                    this.provider_file_state.matches_signature(&signature)
+                }) else {
+                    break;
+                };
+                if unchanged {
+                    continue;
+                }
                 if weak
-                    .update(cx, |this, cx| this.poll_provider_file(cx))
+                    .update(cx, |this, cx| {
+                        this.apply_provider_snapshot(bytes, signature, cx)
+                    })
                     .is_err()
                 {
                     break;
@@ -1038,9 +1061,20 @@ impl AgentWorkspace {
         }));
     }
 
-    fn poll_provider_file(&mut self, cx: &mut Context<Self>) {
+    fn apply_provider_snapshot(
+        &mut self,
+        bytes: Vec<u8>,
+        signature: Vec<u8>,
+        cx: &mut Context<Self>,
+    ) {
         let anchor = self.path.clone();
-        if !provider_file::apply(&anchor, &mut self.catalog, &mut self.provider_file_state) {
+        if !provider_file::apply_snapshot(
+            &anchor,
+            &mut self.catalog,
+            &mut self.provider_file_state,
+            bytes,
+            signature,
+        ) {
             return;
         }
         self.provider = self.catalog.current();
@@ -1354,6 +1388,22 @@ impl AgentWorkspace {
             .update(cx, |runner, _| runner.cancel(id));
         external_agent::acp::evict_session(id);
         images::release_previews(self.image_views.borrow_mut().remove_session(id), cx);
+        let prefix = format!("{id}:");
+        self.image_loading
+            .borrow_mut()
+            .retain(|key| !key.starts_with(&prefix));
+        self.image_failed
+            .borrow_mut()
+            .retain(|key| !key.starts_with(&prefix));
+        self.markdown_views
+            .borrow_mut()
+            .retain(|key, _| !key.starts_with(&prefix));
+        self.tool_panels
+            .borrow_mut()
+            .retain(|key, _| !key.starts_with(&prefix));
+        self.process_panels
+            .borrow_mut()
+            .retain(|key, _| !key.starts_with(&prefix));
         let previous_active = self.history.active;
         if !self.history.remove(id) {
             return;
@@ -1862,6 +1912,12 @@ impl AgentWorkspace {
             self.history.sessions[index] = replacement;
             images::release_previews(self.image_views.borrow_mut().remove_session(id), cx);
             let prefix = format!("{id}:");
+            self.image_loading
+                .borrow_mut()
+                .retain(|key| !key.starts_with(&prefix));
+            self.image_failed
+                .borrow_mut()
+                .retain(|key| !key.starts_with(&prefix));
             self.markdown_views
                 .borrow_mut()
                 .retain(|key, _| !key.starts_with(&prefix));
@@ -2189,9 +2245,10 @@ impl AgentWorkspace {
         div()
             .id(id)
             .debug_selector(move || selector.into())
-            .w(px(232.))
+            .min_w(px(140.))
+            .w(px(210.))
             .h(px(28.))
-            .flex_shrink_0()
+            .flex_shrink_1()
             .flex()
             .items_center()
             .gap_2()
@@ -2244,23 +2301,22 @@ impl AgentWorkspace {
             .when(
                 self.page == crate::Page::Settings || self.page == crate::Page::Vault,
                 |bar| {
-                    bar.child(
-                        IconButton::new(Icon::ArrowLeft, "返回会话")
-                            .plain()
-                            .theme(self.theme)
-                            .render()
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                if matches!(this.page, crate::Page::Vault | crate::Page::Settings) {
-                                    this.page = crate::Page::Chat;
-                                }
-                                window.focus(&this.composer.focus_handle(cx), cx);
-                                cx.notify();
-                            })),
-                    )
+                    let back = IconButton::new(Icon::ArrowLeft, "返回会话")
+                        .plain()
+                        .theme(self.theme)
+                        .render()
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            if matches!(this.page, crate::Page::Vault | crate::Page::Settings) {
+                                this.page = crate::Page::Chat;
+                            }
+                            window.focus(&this.composer.focus_handle(cx), cx);
+                            cx.notify();
+                        }));
+                    bar.child(Tooltip::new(back, "返回会话").theme(self.theme).render(cx))
                 },
             )
-            .child(
-                IconButton::new(Icon::Sidebar, "展开或收起侧栏")
+            .child({
+                let sidebar_btn = IconButton::new(Icon::Sidebar, "展开或收起侧栏")
                     .plain()
                     .theme(self.theme)
                     .render()
@@ -2276,8 +2332,11 @@ impl AgentWorkspace {
                             this.layout.show_sessions = !this.layout.show_sessions;
                         }
                         cx.notify();
-                    })),
-            )
+                    }));
+                Tooltip::new(sidebar_btn, "展开或收起侧栏")
+                    .theme(self.theme)
+                    .render(cx)
+            })
             .when(self.page == crate::Page::Chat, |bar| {
                 bar.child(self.project_selector_at(project_ui::WorkspacePicker::ChatProject, cx))
                     .child(div().text_color(rgb(p.text_muted)).opacity(0.45).child("/"))
@@ -2417,7 +2476,7 @@ impl AgentWorkspace {
                                 .right(px(5.))
                                 .size(px(5.))
                                 .rounded_full()
-                                .bg(rgb(0x22c55e)),
+                                .bg(rgb(self.theme.tokens().success)),
                         )
                     })
                     .on_click(
@@ -2463,13 +2522,15 @@ impl AgentWorkspace {
     fn sidebar(&self, cx: &mut Context<Self>) -> gpui::Div {
         let p = self.theme.palette();
         let partners = self.cached_partners(cx);
-        let mut groups = project_ui::session_groups_with_partners(
+        let search_query = self.search.read(cx).value().trim().to_owned();
+        let mut groups = project_ui::session_groups_with_partners_themed(
             &self.history,
-            self.search.read(cx).value(),
+            &search_query,
             self.runs
                 .iter()
                 .filter_map(|(id, run)| run.busy().then_some(*id)),
             &partners,
+            self.theme,
         );
         self.mark_session_attention(&mut groups);
         for group in &mut groups {
@@ -2480,12 +2541,55 @@ impl AgentWorkspace {
                 group.header.avatar = Some(self.partner_avatar_model(partner));
             }
         }
+        fn count_group_items(groups: &[gpui_glint::components::GroupListGroup]) -> usize {
+            groups
+                .iter()
+                .map(|g| g.items.len() + count_group_items(&g.children))
+                .sum()
+        }
+        let matched_count = count_group_items(&groups);
         self.group_list.update(cx, |list, cx| {
             list.set_groups(groups, cx);
             list.set_selected(Some(self.history.active.to_string().into()), cx);
+            list.set_hide_single_group_header(self.history.group_by_project, cx);
             list.set_theme(self.theme, cx);
         });
         let weak = cx.entity().downgrade();
+        let empty_search = !search_query.is_empty() && matched_count == 0;
+        let open_project_btn = IconButton::new(Icon::Folder, "打开项目")
+            .plain()
+            .theme(self.theme)
+            .render()
+            .on_click(cx.listener(|this, _, _, cx| this.open_project(cx)));
+        let open_ssh_btn = IconButton::new(Icon::Globe, "打开 SSH 项目")
+            .plain()
+            .theme(self.theme)
+            .render()
+            .debug_selector(|| "open-ssh-project".into())
+            .on_click(cx.listener(|this, _, window, cx| this.open_ssh_project(window, cx)));
+        let all_collapsed = self.group_list.read(cx).all_collapsed();
+        let (toggle_icon, toggle_label) = if all_collapsed {
+            (Icon::ChevronDown, "展开全部分组")
+        } else {
+            (Icon::ChevronUp, "收缩全部分组")
+        };
+        let toggle_groups_btn = IconButton::new(toggle_icon, toggle_label)
+            .plain()
+            .theme(self.theme)
+            .render()
+            .debug_selector(|| "toggle-all-session-groups".into())
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if all_collapsed {
+                    this.expand_all_session_groups(cx);
+                } else {
+                    this.collapse_all_session_groups(cx);
+                }
+            }));
+        let new_session_btn = IconButton::new(Icon::Plus, "新建会话")
+            .plain()
+            .theme(self.theme)
+            .render()
+            .on_click(cx.listener(|this, _, window, cx| this.new_session(window, cx)));
         div()
             .size_full()
             .flex()
@@ -2513,50 +2617,24 @@ impl AgentWorkspace {
                             .items_center()
                             .gap_1()
                             .child(
-                                IconButton::new(Icon::Folder, "打开项目")
-                                    .plain()
+                                Tooltip::new(open_project_btn, "打开项目")
                                     .theme(self.theme)
-                                    .render()
-                                    .on_click(cx.listener(|this, _, _, cx| this.open_project(cx))),
+                                    .render(cx),
                             )
                             .child(
-                                IconButton::new(Icon::Globe, "打开 SSH 项目")
-                                    .plain()
+                                Tooltip::new(open_ssh_btn, "打开 SSH 项目")
                                     .theme(self.theme)
-                                    .render()
-                                    .debug_selector(|| "open-ssh-project".into())
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.open_ssh_project(window, cx)
-                                    })),
+                                    .render(cx),
                             )
-                            .child({
-                                let all_collapsed = self.group_list.read(cx).all_collapsed();
-                                let (icon, label) = if all_collapsed {
-                                    (Icon::ChevronDown, "展开全部分组")
-                                } else {
-                                    (Icon::ChevronUp, "收缩全部分组")
-                                };
-                                IconButton::new(icon, label)
-                                    .plain()
-                                    .theme(self.theme)
-                                    .render()
-                                    .debug_selector(|| "toggle-all-session-groups".into())
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if all_collapsed {
-                                            this.expand_all_session_groups(cx);
-                                        } else {
-                                            this.collapse_all_session_groups(cx);
-                                        }
-                                    }))
-                            })
                             .child(
-                                IconButton::new(Icon::Plus, "新建会话")
-                                    .plain()
+                                Tooltip::new(toggle_groups_btn, toggle_label)
                                     .theme(self.theme)
-                                    .render()
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.new_session(window, cx)
-                                    })),
+                                    .render(cx),
+                            )
+                            .child(
+                                Tooltip::new(new_session_btn, "新建会话")
+                                    .theme(self.theme)
+                                    .render(cx),
                             ),
                     ),
             )
@@ -2603,18 +2681,56 @@ impl AgentWorkspace {
                     .relative()
                     .flex_1()
                     .min_h_0()
-                    .child(
+                    .child(if empty_search {
+                        div()
+                            .size_full()
+                            .px_4()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .justify_center()
+                            .gap_2()
+                            .child(
+                                Icon::Search
+                                    .render(20.)
+                                    .text_color(rgb(p.text_muted)),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .text_color(rgb(p.text_muted))
+                                    .child("没有匹配的会话"),
+                            )
+                            .child(
+                                Button::new("清空搜索")
+                                    .kind(ButtonKind::Ghost)
+                                    .size(ButtonSize::Small)
+                                    .theme(self.theme)
+                                    .render()
+                                    .id("clear-session-search")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.search.update(cx, |entry, cx| entry.set_value("", cx));
+                                        cx.notify();
+                                    })),
+                            )
+                            .into_any_element()
+                    } else {
                         div()
                             .id("session-groups")
                             .size_full()
                             .overflow_y_scroll()
-                            .child(self.group_list.clone()),
-                    )
-                    .child(
-                        gpui_glint::components::ScrollFade::new(p.panel)
-                            .height(16.)
-                            .render(),
-                    ),
+                            .track_scroll(&self.layout.sessions_scroll)
+                            .child(self.group_list.clone())
+                            .into_any_element()
+                    })
+                    .when(!empty_search, |container| {
+                        container.child(
+                            gpui_glint::components::ScrollFade::new(p.panel)
+                                .from_scroll(&self.layout.sessions_scroll)
+                                .height(16.)
+                                .render(),
+                        )
+                    }),
             )
             .child(
                 div()
@@ -2624,10 +2740,14 @@ impl AgentWorkspace {
                     .border_color(rgb(p.border))
                     .text_size(px(10.))
                     .text_color(rgb(p.text_muted))
-                    .child(format!(
-                        "{} 个会话 · 自动保存到本机",
-                        self.history.sessions.len()
-                    )),
+                    .child(if search_query.is_empty() {
+                        format!("{} 个会话 · 自动保存到本机", self.history.sessions.len())
+                    } else {
+                        format!(
+                            "匹配 {matched_count} / {} 个会话",
+                            self.history.sessions.len()
+                        )
+                    }),
             )
     }
 
@@ -2635,7 +2755,29 @@ impl AgentWorkspace {
     /// scroll container's child index), the question preview, and the agent's
     /// reply preview shown on hover.
     fn outline_entries(&self) -> Vec<(usize, String, String)> {
+        use std::hash::{Hash, Hasher};
         let session = self.history.active();
+        let mut hasher = std::hash::DefaultHasher::new();
+        for message in &session.messages {
+            std::mem::discriminant(&message.role).hash(&mut hasher);
+            message.text.len().hash(&mut hasher);
+            if let Some(head) = message.text.as_bytes().get(..32) {
+                head.hash(&mut hasher);
+            }
+            if let Some(tail) = message
+                .text
+                .as_bytes()
+                .get(message.text.len().saturating_sub(32)..)
+            {
+                tail.hash(&mut hasher);
+            }
+        }
+        let key = (session.id, session.messages.len(), hasher.finish());
+        if let Some((cached_key, entries)) = self.outline_cache.borrow().as_ref()
+            && *cached_key == key
+        {
+            return entries.clone();
+        }
         let mut entries = Vec::new();
         for (index, message) in session.messages.iter().enumerate() {
             if message.role != Role::User {
@@ -2652,6 +2794,7 @@ impl AgentWorkspace {
                 .unwrap_or_default();
             entries.push((index, question, reply));
         }
+        *self.outline_cache.borrow_mut() = Some((key, entries.clone()));
         entries
     }
 
@@ -2666,14 +2809,61 @@ impl AgentWorkspace {
         if let Some(found) = self.image_views.borrow_mut().get(&key) {
             return Some(found);
         }
-        let format = ImageFormat::from_mime_type(&image.media_type)?;
-        let bytes = images::decode(image).ok()?;
-        let decoded = std::sync::Arc::new(Image::from_bytes(format, bytes));
-        images::release_previews(
-            self.image_views.borrow_mut().insert(key, decoded.clone()),
-            cx,
-        );
-        Some(decoded)
+        if self.image_failed.borrow().contains(&key) {
+            return None;
+        }
+        #[cfg(test)]
+        {
+            let Some(format) = ImageFormat::from_mime_type(&image.media_type) else {
+                self.image_failed.borrow_mut().insert(key);
+                return None;
+            };
+            let Ok(bytes) = images::decode(image) else {
+                self.image_failed.borrow_mut().insert(key);
+                return None;
+            };
+            let decoded = std::sync::Arc::new(Image::from_bytes(format, bytes));
+            images::release_previews(
+                self.image_views.borrow_mut().insert(key, decoded.clone()),
+                cx,
+            );
+            Some(decoded)
+        }
+        #[cfg(not(test))]
+        {
+            let Some(format) = ImageFormat::from_mime_type(&image.media_type) else {
+                self.image_failed.borrow_mut().insert(key);
+                return None;
+            };
+            if self.image_loading.borrow_mut().insert(key.clone()) {
+                let image_copy = image.clone();
+                let key_copy = key.clone();
+                cx.spawn(async move |weak, cx| {
+                    let decoded = cx
+                        .background_executor()
+                        .spawn(async move {
+                            images::decode(&image_copy)
+                                .ok()
+                                .map(|bytes| std::sync::Arc::new(Image::from_bytes(format, bytes)))
+                        })
+                        .await;
+                    let _ = weak.update(cx, |this, cx| {
+                        this.image_loading.borrow_mut().remove(&key_copy);
+                        if let Some(decoded) = decoded {
+                            images::release_previews(
+                                this.image_views.borrow_mut().insert(key_copy, decoded),
+                                cx,
+                            );
+                        } else {
+                            this.image_failed.borrow_mut().insert(key_copy);
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            None
+        }
     }
 
     fn open_image_preview(
@@ -2801,6 +2991,125 @@ impl AgentWorkspace {
         welcome
     }
 
+    fn notice_card(&self, index: usize, text: &str, cx: &mut Context<Self>) -> gpui::Div {
+        let p = self.theme.palette();
+        let tokens = self.theme.tokens();
+        let is_failure = text.starts_with("请求失败：") || text.starts_with("请求未启动：");
+        if is_failure {
+            let (title, detail) = text.split_once('：').unwrap_or(("请求失败", text));
+            div()
+                .w_full()
+                .min_w_0()
+                .rounded(px(10.))
+                .border_1()
+                .border_color(gpui::rgba((tokens.danger << 8) | 0x45))
+                .bg(rgb(tokens.danger_tint))
+                .px_3p5()
+                .py_2p5()
+                .flex()
+                .flex_col()
+                .gap_1p5()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .child(Icon::Close.render(14.).text_color(rgb(tokens.danger)))
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(tokens.danger))
+                                .child(title.to_owned()),
+                        ),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .text_size(px(13.))
+                        .line_height(px(20.))
+                        .text_color(rgb(p.text))
+                        .child(self.markdown_text(
+                            format!("{}:{index}:notice", self.history.active),
+                            detail,
+                            cx,
+                        )),
+                )
+                .children(self.recovery_actions(index, cx))
+        } else {
+            div()
+                .w_full()
+                .min_w_0()
+                .rounded(px(8.))
+                .border_1()
+                .border_color(rgb(p.border))
+                .bg(rgb(p.surface_subtle))
+                .px_3()
+                .py_2()
+                .flex()
+                .flex_col()
+                .gap_1p5()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(Icon::Pause.render(13.).text_color(rgb(p.text_muted)))
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .text_color(rgb(p.text_muted))
+                                .child(text.to_owned()),
+                        ),
+                )
+                .children(self.recovery_actions(index, cx))
+        }
+    }
+
+    fn error_banner(
+        &self,
+        id: &'static str,
+        text: String,
+        dismiss_provider: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let tokens = self.theme.tokens();
+        div()
+            .id(id)
+            .w_full()
+            .flex_shrink_0()
+            .px_4()
+            .py_2()
+            .border_b_1()
+            .border_color(gpui::rgba((tokens.danger << 8) | 0x45))
+            .bg(rgb(tokens.danger_tint))
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(Icon::Close.render(14.).text_color(rgb(tokens.danger)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(12.))
+                    .text_color(rgb(tokens.danger))
+                    .child(text),
+            )
+            .when(dismiss_provider, |row| {
+                row.child(
+                    IconButton::new(Icon::Close, "关闭提示")
+                        .plain()
+                        .theme(self.theme)
+                        .render()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.provider_error = None;
+                            cx.notify();
+                        })),
+                )
+            })
+    }
+
     fn content(&self, cx: &mut Context<Self>) -> gpui::Div {
         if let Some(trace) = self.selected_subagent() {
             return self.subagent_page(&trace, cx);
@@ -2810,6 +3119,11 @@ impl AgentWorkspace {
         let active_provider = self
             .session_model(self.history.active, self.provider.clone())
             .unwrap_or_default();
+        let right_sidebar_open = self.file_preview.open
+            || self.edits_ui.open
+            || self.git_ui.open
+            || (self.terminal_ui.open && !self.terminal_ui.bottom);
+        let content_px: f32 = if right_sidebar_open { 20. } else { 40. };
         let session = self.history.active();
         let conversation = if self.trajectory.open {
             self.trajectory_page(cx)
@@ -2949,7 +3263,14 @@ impl AgentWorkspace {
                 .flex()
                 .flex_col()
                 .items_center()
-                .px(px(40.))
+                .pl(px(
+                    if show_outline && viewport.size.width > px(0.) && viewport.size.width < px(900.) {
+                        content_px.max(54.)
+                    } else {
+                        content_px
+                    },
+                ))
+                .pr(px(content_px))
                 .pt_6()
                 // The todo panel floats above the composer. Keep enough scrollable
                 // space for its expanded height so the final message stays visible.
@@ -3037,15 +3358,21 @@ impl AgentWorkspace {
                         });
                     let time_label = message.time.format("%H:%M").to_string();
                     let bubble_bg = if self.theme.is_dark() {
-                        p.panel
-                    } else {
                         p.surface
+                    } else {
+                        p.surface_subtle
                     };
 
                     if user {
                         let user_display = message.display_markdown(self.history.active, index);
                         let has_rich_markdown = user_display.contains(['`', '[', '*', '#', '\n'])
                             || user_display.contains("http");
+                        let has_block_markdown = user_display.contains("```")
+                            || user_display.contains("\n- ")
+                            || user_display.contains("\n* ")
+                            || user_display.contains("\n1. ")
+                            || user_display.contains("\n#")
+                            || user_display.contains("\n|");
                         let has_text = !user_display.trim().is_empty();
                         messages = messages.child(
                             div()
@@ -3129,6 +3456,14 @@ impl AgentWorkspace {
                                                                     },
                                                                 ))
                                                         } else {
+                                                            let key = format!(
+                                                                "{}:{index}:img{image_index}",
+                                                                self.history.active
+                                                            );
+                                                            let loading = self
+                                                                .image_loading
+                                                                .borrow()
+                                                                .contains(&key);
                                                             card.bg(rgb(bubble_bg))
                                                                 .flex()
                                                                 .items_center()
@@ -3136,7 +3471,11 @@ impl AgentWorkspace {
                                                                 .px_3()
                                                                 .text_size(px(12.))
                                                                 .text_color(rgb(p.text_muted))
-                                                                .child("图片无法显示")
+                                                                .child(if loading {
+                                                                    "加载图片…"
+                                                                } else {
+                                                                    "图片无法显示"
+                                                                })
                                                         }
                                                     },
                                                 )),
@@ -3148,7 +3487,7 @@ impl AgentWorkspace {
                                 })
                                 .when(!self.is_editing_message(index) && has_text, |col| {
                                     let needs_full_width =
-                                        !message.blocks.is_empty() || has_rich_markdown;
+                                        !message.blocks.is_empty() || has_block_markdown;
                                     col.child(
                                         div()
                                             .debug_selector(move || {
@@ -3231,6 +3570,16 @@ impl AgentWorkspace {
                                     .gap_2()
                                     .children(self.message_retry_editor(index, cx))
                                     .when(!self.is_editing_message(index), |body| {
+                                        let notice = message.role == Role::Notice;
+                                        let notice_text = notice.then(|| {
+                                            if message.blocks.is_empty() {
+                                                message
+                                                    .display_markdown(self.history.active, index)
+                                                    .into_owned()
+                                            } else {
+                                                message.text.clone()
+                                            }
+                                        });
                                         body.child(if message.blocks.is_empty() {
                                             div()
                                                 .w_full()
@@ -3238,17 +3587,24 @@ impl AgentWorkspace {
                                                 .flex()
                                                 .flex_col()
                                                 .flex_shrink_0()
-                                                .child(self.markdown_text(
-                                                    format!(
-                                                        "{}:{index}:legacy",
-                                                        self.history.active
-                                                    ),
-                                                    &message.display_markdown(
-                                                        self.history.active,
-                                                        index,
-                                                    ),
-                                                    cx,
-                                                ))
+                                                .gap_2()
+                                                .child(if let Some(text) = notice_text.as_deref() {
+                                                    self.notice_card(index, text, cx)
+                                                        .into_any_element()
+                                                } else {
+                                                    self.markdown_text(
+                                                        format!(
+                                                            "{}:{index}:legacy",
+                                                            self.history.active
+                                                        ),
+                                                        &message.display_markdown(
+                                                            self.history.active,
+                                                            index,
+                                                        ),
+                                                        cx,
+                                                    )
+                                                    .into_any_element()
+                                                })
                                                 .when(!message.tools.is_empty(), |body| {
                                                     body.child(self.tool_records(
                                                         &format!("{}:{index}", self.history.active),
@@ -3263,6 +3619,7 @@ impl AgentWorkspace {
                                                 .flex()
                                                 .flex_col()
                                                 .flex_shrink_0()
+                                                .gap_2()
                                                 .child(self.response_view(
                                                     &format!("{}:{index}", self.history.active),
                                                     &message.blocks,
@@ -3271,19 +3628,17 @@ impl AgentWorkspace {
                                                     true,
                                                     cx,
                                                 ))
-                                                .when(message.role == Role::Notice, |body| {
-                                                    body.child(self.markdown_text(
-                                                        format!(
-                                                            "{}:{index}:notice",
-                                                            self.history.active
-                                                        ),
-                                                        &message.text,
-                                                        cx,
-                                                    ))
-                                                })
+                                                .when_some(
+                                                    notice_text.as_deref(),
+                                                    |body, text| {
+                                                        body.child(self.notice_card(index, text, cx))
+                                                    },
+                                                )
                                         })
                                     })
-                                    .children(self.recovery_actions(index, cx))
+                                    .when(message.role != Role::Notice, |body| {
+                                        body.children(self.recovery_actions(index, cx))
+                                    })
                                     .when_some(message.memory_recall.as_ref(), |body, recall| {
                                         body.child(
                                             div()
@@ -3389,23 +3744,44 @@ impl AgentWorkspace {
             if awaiting_answer {
                 messages = messages.child(self.question_panel(cx));
             }
-            let live_item_index = session.messages.len();
-            let has_live_response = !run.visible_transcript().is_empty();
-            let sticky_working_label = if !running {
-                None
-            } else if !has_live_response {
-                Some(run.activity_label())
-            } else {
-                run.pending_status().or_else(|| {
-                    let viewport = self.layout.scroll.bounds();
-                    let offset_y = self.layout.scroll.offset().y;
-                    self.layout
-                        .scroll
-                        .bounds_for_item(live_item_index)
-                        .is_some_and(|bounds| bounds.top() + offset_y < viewport.top())
-                        .then(|| run.activity_label())
-                })
-            };
+            if running && !awaiting_answer {
+                messages = messages.child(
+                    div()
+                        .id("reply-pending")
+                        .debug_selector(|| "reply-pending".into())
+                        .w_full()
+                        .max_w(px(800.))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px_1()
+                        .py_2()
+                        .child(
+                            Icon::Spinner
+                                .render(15.)
+                                .text_color(rgb(p.accent))
+                                .with_animation(
+                                    "agent-reply-pending",
+                                    gpui::Animation::new(std::time::Duration::from_millis(900))
+                                        .repeat(),
+                                    |spinner, delta| {
+                                        spinner.with_transformation(
+                                            gpui::Transformation::rotate(gpui::radians(
+                                                std::f32::consts::TAU * delta,
+                                            )),
+                                        )
+                                    },
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(rgb(self.theme.tokens().text_secondary))
+                                .child(run.activity_label()),
+                        ),
+                );
+            }
             div()
                 .flex_1()
                 .min_h_0()
@@ -3413,149 +3789,6 @@ impl AgentWorkspace {
                 .flex()
                 .flex_col()
                 .child(messages)
-                .when_some(sticky_working_label, |wrap, label| {
-                    use gpui::AnimationExt as _;
-                    let scroll = self.layout.scroll.clone();
-                    let dark =
-                        self.theme.is_dark() && !gpui_glint::desktop::reduce_transparency(cx);
-                    wrap.child(
-                        div()
-                            .id("sticky-working-header")
-                            .debug_selector(|| "sticky-working-header".into())
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .right_0()
-                            .px_6()
-                            .py(px(8.))
-                            .occlude()
-                            .border_b_1()
-                            .border_color(if dark {
-                                gpui::rgba(self.theme.glass_line())
-                            } else {
-                                rgb(p.border)
-                            })
-                            .bg(if dark {
-                                gpui::rgba(self.theme.menu_material())
-                            } else {
-                                rgb(p.workspace)
-                            })
-                            .when(dark, |bar| bar.backdrop_blur(px(36.)))
-                            .flex()
-                            .justify_center()
-                            .cursor_pointer()
-                            .on_click(move |_, _, _| {
-                                if awaiting_answer || !has_live_response {
-                                    scroll.scroll_to_bottom();
-                                } else {
-                                    scroll.scroll_to_top_of_item(live_item_index);
-                                }
-                            })
-                            .child(
-                                div()
-                                    .w_full()
-                                    .max_w(px(800.))
-                                    .px_3()
-                                    .py(px(6.))
-                                    .rounded(px(9.))
-                                    .border_1()
-                                    .border_color(if dark {
-                                        gpui::rgba(self.theme.glass_line())
-                                    } else {
-                                        rgb(p.border)
-                                    })
-                                    .bg(if dark {
-                                        gpui::rgba(0xffffff08)
-                                    } else {
-                                        rgb(p.surface)
-                                    })
-                                    .shadow_sm()
-                                    .hover(move |s| {
-                                        s.bg(if dark {
-                                            gpui::rgba(0xffffff12)
-                                        } else {
-                                            rgb(p.panel)
-                                        })
-                                    })
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_3()
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .flex()
-                                            .items_center()
-                                            .gap_2()
-                                            .child(
-                                                Icon::Spinner
-                                                    .render(13.)
-                                                    .flex_shrink_0()
-                                                    .text_color(rgb(p.accent))
-                                                    .with_animation(
-                                                        "agent-sticky-working-spinner",
-                                                        gpui::Animation::new(
-                                                            std::time::Duration::from_millis(900),
-                                                        )
-                                                        .repeat(),
-                                                        |spinner, delta| {
-                                                            spinner.with_transformation(
-                                                                gpui::Transformation::rotate(
-                                                                    gpui::radians(
-                                                                        std::f32::consts::TAU
-                                                                            * delta,
-                                                                    ),
-                                                                ),
-                                                            )
-                                                        },
-                                                    ),
-                                            )
-                                            .child(
-                                                div()
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .overflow_hidden()
-                                                    .whitespace_nowrap()
-                                                    .text_size(px(12.))
-                                                    .text_color(rgb(p.text_muted))
-                                                    .child(
-                                                        ShimmerText::new(
-                                                            "agent-sticky-working",
-                                                            label,
-                                                        )
-                                                        .theme(self.theme),
-                                                    ),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .flex()
-                                            .items_center()
-                                            .gap_1()
-                                            .text_size(px(11.))
-                                            .text_color(rgb(p.text_muted))
-                                            .child(if awaiting_answer {
-                                                "查看问题"
-                                            } else if has_live_response {
-                                                "查看过程"
-                                            } else {
-                                                "回到最新"
-                                            })
-                                            .child(
-                                                (if awaiting_answer || !has_live_response {
-                                                    Icon::ArrowDown
-                                                } else {
-                                                    Icon::ArrowUp
-                                                })
-                                                .render(11.)
-                                                .text_color(rgb(p.text_muted)),
-                                            ),
-                                    ),
-                            ),
-                    )
-                })
                 .when(show_outline, |wrap| wrap.child(self.outline.clone()))
         };
         let composer = div()
@@ -3579,33 +3812,37 @@ impl AgentWorkspace {
             .when(self.active_run().approval.is_some(), |panel| {
                 panel.child(self.approval_panel(cx))
             })
-            .child(
+            .child(if session.messages.is_empty() {
                 div()
-                    .rounded(px(12.))
+                    .rounded(px(14.))
                     .bg(rgb(p.surface_subtle))
                     .flex()
                     .flex_col()
-                    .when(session.messages.is_empty(), |card| {
-                        card.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .px_3()
-                                .py_2()
-                                .gap_2()
-                                .child(self.project_selector(cx))
-                                .children(self.git_branch_selector(cx)),
-                        )
-                    })
-                    .child(self.composer.clone()),
-            );
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .px_3()
+                            .py_2()
+                            .gap_2()
+                            .child(self.project_selector(cx))
+                            .children(self.git_branch_selector(cx)),
+                    )
+                    .child(self.composer.clone())
+                    .into_any_element()
+            } else {
+                self.composer.clone().into_any_element()
+            });
         if session.messages.is_empty() && !self.trajectory.open {
             return div()
                 .size_full()
                 .flex()
                 .flex_col()
                 .when_some(self.provider_error.clone(), |root, error| {
-                    root.child(div().px_5().py_2().text_color(rgb(0xd9342b)).child(error))
+                    root.child(self.error_banner("provider-error-banner", error, true, cx))
+                })
+                .when_some(self.storage_error.clone(), |root, error| {
+                    root.child(self.error_banner("storage-error-banner", error, false, cx))
                 })
                 .child(new_session_layout(
                     self.welcome(),
@@ -3613,16 +3850,12 @@ impl AgentWorkspace {
                     self.starter_suggestions(cx),
                 ));
         }
-        let right_sidebar_open = self.file_preview.open
-            || self.edits_ui.open
-            || self.git_ui.open
-            || (self.terminal_ui.open && !self.terminal_ui.bottom);
         div()
             .size_full()
             .flex()
             .flex_col()
             .when_some(self.provider_error.clone(), |root, error| {
-                root.child(div().px_5().py_2().text_color(rgb(0xd9342b)).child(error))
+                root.child(self.error_banner("provider-error-banner", error, true, cx))
             })
             .child(
                 div()
@@ -3644,7 +3877,7 @@ impl AgentWorkspace {
                                 .child(format!("已压缩前 {} 条", summary.through)),
                         )
                     })
-                    .child(self.subagent_selector(cx))
+                    .children(self.subagent_selector(cx))
                     .child(self.edits_button(cx))
                     .child(
                         div()
@@ -3655,7 +3888,7 @@ impl AgentWorkspace {
                     ),
             )
             .when_some(self.storage_error.clone(), |root, error| {
-                root.child(div().px_5().py_2().text_color(rgb(0xd9342b)).child(error))
+                root.child(self.error_banner("storage-error-banner", error, false, cx))
             })
             .child(
                 div()
@@ -3679,7 +3912,7 @@ impl AgentWorkspace {
                         .debug_selector(|| "agent-composer-panel".into())
                         .flex_shrink_0()
                         .w_full()
-                        .px(px(if right_sidebar_open { 16. } else { 32. }))
+                        .px(px(content_px))
                         .pb_3()
                         .flex()
                         .flex_col()
@@ -3824,16 +4057,30 @@ impl Render for AgentWorkspace {
                 cx.listener(|this, _: &SearchSessions, window, cx| this.open_commands(window, cx)),
             )
             .child({
+                let sidebar_visible = if self.page == crate::Page::Projects
+                    || self.page == crate::Page::Vault
+                    || self.page == crate::Page::Partners
+                    || self.page == crate::Page::Channels
+                {
+                    false
+                } else if self.page == crate::Page::Settings
+                    || self.page == crate::Page::Calendar
+                {
+                    self.layout.show_auxiliary_sidebar
+                } else {
+                    self.layout.show_sessions
+                };
                 let slots = gpui_glint::components::WorkspaceSlots {
                     topbar: self.topbar(cx).into_any_element(),
-                    sidebar: (if self.page == crate::Page::Settings {
-                        self.settings_sidebar(cx)
+                    sidebar: if !sidebar_visible {
+                        div().into_any_element()
+                    } else if self.page == crate::Page::Settings {
+                        self.settings_sidebar(cx).into_any_element()
                     } else if self.page == crate::Page::Calendar {
-                        self.calendar_sidebar(cx)
+                        self.calendar_sidebar(cx).into_any_element()
                     } else {
-                        self.sidebar(cx)
-                    })
-                    .into_any_element(),
+                        self.sidebar(cx).into_any_element()
+                    },
                     content: (if self.page == crate::Page::Projects {
                         self.expanded_project_panel(self.projects_page(cx), cx)
                     } else if self.page == crate::Page::Chat
@@ -3975,19 +4222,7 @@ impl Render for AgentWorkspace {
                     } else {
                         260.
                     },
-                    sidebar_visible: if self.page == crate::Page::Projects
-                        || self.page == crate::Page::Vault
-                        || self.page == crate::Page::Partners
-                        || self.page == crate::Page::Channels
-                    {
-                        false
-                    } else if self.page == crate::Page::Settings
-                        || self.page == crate::Page::Calendar
-                    {
-                        self.layout.show_auxiliary_sidebar
-                    } else {
-                        self.layout.show_sessions
-                    },
+                    sidebar_visible,
                     sidebar_resize_handle: None,
                     theme: self.theme,
                 };

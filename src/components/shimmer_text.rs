@@ -67,20 +67,20 @@ impl ShimmerText {
                 self.id,
                 Animation::new(self.duration).repeat(),
                 move |label, phase| {
+                    let quantized = (phase * 24.).floor() / 24.;
                     let count = ranges.len() as f32;
-                    let highlights = ranges.iter().enumerate().map(|(index, range)| {
+                    let highlights = ranges.iter().enumerate().filter_map(|(index, range)| {
                         let position = (index as f32 + 0.5) / count;
-                        (
-                            range.clone(),
-                            HighlightStyle {
-                                color: Some(rgb_to_hsla(rgb(mix(
-                                    base,
-                                    peak,
-                                    strength(position, phase),
-                                )))),
-                                ..Default::default()
-                            },
-                        )
+                        let factor = strength(position, quantized);
+                        (factor > 0.01).then(|| {
+                            (
+                                range.clone(),
+                                HighlightStyle {
+                                    color: Some(rgb_to_hsla(rgb(mix(base, peak, factor)))),
+                                    ..Default::default()
+                                },
+                            )
+                        })
                     });
                     // Style one continuous text run: spacing, wrapping, emoji
                     // and combining marks retain their normal text layout.

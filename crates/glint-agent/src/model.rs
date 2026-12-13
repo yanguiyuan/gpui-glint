@@ -238,6 +238,52 @@ pub struct Session {
 }
 
 impl Session {
+    /// Serializes session metadata columns' companion JSON payload without cloning or serializing `messages`.
+    pub fn metadata_payload_value(&self) -> Result<serde_json::Value, String> {
+        #[derive(Serialize)]
+        struct SessionPayload<'a> {
+            channel_group_member: bool,
+            compaction: &'a Option<crate::compaction::Summary>,
+            partner_id: Option<Uuid>,
+            partner_goal: Option<Uuid>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            external_agent: &'a Option<String>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            external_model: &'a Option<String>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            external_session_id: &'a Option<String>,
+            wake_mode: Option<crate::schedules::WakeMode>,
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            todos: &'a Vec<crate::todo::Item>,
+            #[serde(skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+            reverted_changes: &'a std::collections::BTreeSet<Uuid>,
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            draft_references: &'a Vec<gpui_glint::components::ComposerReference>,
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            queued: &'a Vec<QueuedPrompt>,
+            context: &'a Option<crate::context_usage::ContextSnapshot>,
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            draft_image_files: &'a Vec<DraftImageFile>,
+        }
+        serde_json::to_value(SessionPayload {
+            channel_group_member: self.channel_group_member,
+            compaction: &self.compaction,
+            partner_id: self.partner_id,
+            partner_goal: self.partner_goal,
+            external_agent: &self.external_agent,
+            external_model: &self.external_model,
+            external_session_id: &self.external_session_id,
+            wake_mode: self.wake_mode,
+            todos: &self.todos,
+            reverted_changes: &self.reverted_changes,
+            draft_references: &self.draft_references,
+            queued: &self.queued,
+            context: &self.context,
+            draft_image_files: &self.draft_image_files,
+        })
+        .map_err(|e| e.to_string())
+    }
+
     pub fn new() -> Self {
         Self {
             compaction: None,

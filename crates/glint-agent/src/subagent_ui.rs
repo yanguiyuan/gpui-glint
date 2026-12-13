@@ -156,10 +156,10 @@ impl AgentWorkspace {
         hash.finish()
     }
 
-    pub fn subagent_selector(&self, cx: &mut Context<Self>) -> gpui::Div {
+    pub fn subagent_selector(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let traces = self.all_subagents();
         if traces.is_empty() {
-            return div();
+            return None;
         }
         let p = self.theme.palette();
         let running = traces.iter().filter(|trace| trace.status.active()).count();
@@ -175,17 +175,18 @@ impl AgentWorkspace {
             format!("子代理 · {}", traces.len())
         };
         let trigger = div()
+            .h(px(26.))
             .flex()
             .items_center()
-            .gap_2()
+            .gap_1p5()
             .px_2()
-            .py_1()
             .rounded(px(6.))
+            .text_size(px(12.))
             .text_color(rgb(if waiting > 0 { p.accent } else { p.text_muted }))
-            .hover(|style| style.bg(rgb(p.surface_subtle)))
-            .child(Icon::Workflow.render(15.))
+            .hover(|style| style.bg(rgb(self.theme.tokens().surface_hover)))
+            .child(Icon::Workflow.render(14.))
             .child(label)
-            .child(Icon::disclosure(12., self.subagent_ui.picker_open));
+            .child(Icon::disclosure(11., self.subagent_ui.picker_open));
         let mut menu = div()
             .id("subagent-menu-list")
             .max_h(px(360.))
@@ -226,7 +227,7 @@ impl AgentWorkspace {
             );
         }
         let weak = cx.entity().downgrade();
-        div().flex_shrink_0().child(
+        Some(div().flex_shrink_0().child(
             div()
                 .id("subagent-selector")
                 .debug_selector(|| "subagent-selector".into())
@@ -243,7 +244,7 @@ impl AgentWorkspace {
                             });
                         }),
                 ),
-        )
+        ))
     }
 
     pub fn subagent_summary(&self, trace: &Trace, cx: &mut Context<Self>) -> gpui::AnyView {
@@ -339,7 +340,7 @@ impl AgentWorkspace {
                     .text_color(rgb(trace.status.tone().color(self.theme)))
                     .child(trace_caption(trace)),
             )
-            .child(self.subagent_selector(cx));
+            .children(self.subagent_selector(cx));
         let header = header.child(self.edits_button(cx));
         let key = format!("{}:subagent:{id}", self.history.active);
         let rows = self.transcript_rows(
