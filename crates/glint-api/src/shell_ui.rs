@@ -1034,6 +1034,12 @@ impl Render for Workbench {
                     cx.notify();
                     return;
                 }
+                if event.keystroke.key == "escape" && this.mcp_history.show_sources_dialog {
+                    this.mcp_history.show_sources_dialog = false;
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
                 if this.show_collection_menu {
                     match event.keystroke.key.as_str() {
                         "escape" => {
@@ -1060,5 +1066,6 @@ impl Render for Workbench {
             .children(self.workspace_transfer_dialog(cx))
             .children(self.group_dialog(cx))
             .children(self.duplicate_version_dialog(cx))
+            .children(self.tool_sources_dialog(cx))
     }
 }

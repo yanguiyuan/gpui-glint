@@ -693,6 +693,7 @@ impl Workbench {
                 }
             }),
         );
+        this.init_tool_source_subscriptions(cx);
         this.reset_proxy_profiles(cx);
         this.workspace.storage_dirty |= migrated_proxies;
         this.reset_variable_rows(cx);

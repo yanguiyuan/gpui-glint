@@ -3,6 +3,13 @@ use chrono::{FixedOffset, TimeZone};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub const BUILTIN_GLINT_MCP_SOURCE_ID: &str = "builtin:glint-mcp";
+pub const EXTERNAL_WORKSPACE_ID: &str = "__external__";
+
+fn default_source_id() -> String {
+    BUILTIN_GLINT_MCP_SOURCE_ID.to_owned()
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Summary {
     pub id: i64,
@@ -12,6 +19,16 @@ pub struct Summary {
     pub tool: String,
     pub duration_ms: u64,
     pub success: bool,
+    #[serde(default = "default_source_id")]
+    pub source_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub external_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub workspace: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub session_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub turn_id: String,
 }
 impl Summary {
     pub fn date(&self) -> String {
@@ -37,6 +54,10 @@ pub struct Record {
     pub summary: Summary,
     pub arguments: Value,
     pub result: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<Value>,
 }
 pub struct Page {
     pub rows: Vec<Summary>,
@@ -64,13 +85,111 @@ pub fn bounded(value: Value) -> Value {
 impl super::storage::Store {
     pub fn append_mcp_call(&mut self, record: &Record) -> Result<i64, String> {
         let summary = &record.summary;
-        self.connection.execute("INSERT INTO mcp_calls(started_at_ms,client,rpc_id,tool,duration_ms,success,arguments,result,workspace_id) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-            rusqlite::params![summary.started_at_ms,summary.client,summary.rpc_id,summary.tool,summary.duration_ms.min(i64::MAX as u64) as i64,summary.success,record.arguments.to_string(),record.result.to_string(),self.workspace_id])
-            .map_err(|e|e.to_string())?;
+        let source_id = if summary.source_id.is_empty() {
+            BUILTIN_GLINT_MCP_SOURCE_ID
+        } else {
+            summary.source_id.as_str()
+        };
+        let error_json = record
+            .error
+            .as_ref()
+            .map(Value::to_string)
+            .unwrap_or_default();
+        let meta_json = record
+            .meta
+            .as_ref()
+            .map(Value::to_string)
+            .unwrap_or_default();
+        self.connection.execute(
+            "INSERT INTO mcp_calls(started_at_ms,client,rpc_id,tool,duration_ms,success,arguments,result,workspace_id,source_id,external_id,workspace,session_id,turn_id,error_json,meta_json) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",
+            rusqlite::params![
+                summary.started_at_ms,
+                summary.client,
+                summary.rpc_id,
+                summary.tool,
+                summary.duration_ms.min(i64::MAX as u64) as i64,
+                summary.success,
+                record.arguments.to_string(),
+                record.result.to_string(),
+                self.workspace_id,
+                source_id,
+                summary.external_id,
+                summary.workspace,
+                summary.session_id,
+                summary.turn_id,
+                error_json,
+                meta_json,
+            ],
+        )
+        .map_err(|e| e.to_string())?;
         Ok(self.connection.last_insert_rowid())
+    }
+    pub fn append_external_calls(
+        &mut self,
+        source_id: &str,
+        records: &[Record],
+    ) -> Result<usize, String> {
+        if records.is_empty() {
+            return Ok(0);
+        }
+        let tx = self.connection.transaction().map_err(|e| e.to_string())?;
+        let mut inserted = 0usize;
+        {
+            let mut stmt = tx
+                .prepare(
+                    "INSERT OR IGNORE INTO mcp_calls(started_at_ms,client,rpc_id,tool,duration_ms,success,arguments,result,workspace_id,source_id,external_id,workspace,session_id,turn_id,error_json,meta_json) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",
+                )
+                .map_err(|e| e.to_string())?;
+            for record in records {
+                let summary = &record.summary;
+                let error_json = record
+                    .error
+                    .as_ref()
+                    .map(Value::to_string)
+                    .unwrap_or_default();
+                let meta_json = record
+                    .meta
+                    .as_ref()
+                    .map(Value::to_string)
+                    .unwrap_or_default();
+                let changed = stmt
+                    .execute(rusqlite::params![
+                        summary.started_at_ms,
+                        summary.client,
+                        summary.rpc_id,
+                        summary.tool,
+                        summary.duration_ms.min(i64::MAX as u64) as i64,
+                        summary.success,
+                        record.arguments.to_string(),
+                        record.result.to_string(),
+                        EXTERNAL_WORKSPACE_ID,
+                        source_id,
+                        summary.external_id,
+                        summary.workspace,
+                        summary.session_id,
+                        summary.turn_id,
+                        error_json,
+                        meta_json,
+                    ])
+                    .map_err(|e| e.to_string())?;
+                inserted += changed;
+            }
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(inserted)
     }
     pub fn mcp_call_page(
         &self,
+        query: &str,
+        success: Option<bool>,
+        before: Option<i64>,
+        limit: usize,
+    ) -> Result<Page, String> {
+        self.mcp_call_page_for_source(None, query, success, before, limit)
+    }
+    pub fn mcp_call_page_for_source(
+        &self,
+        source_id: Option<&str>,
         query: &str,
         success: Option<bool>,
         before: Option<i64>,
@@ -84,24 +203,37 @@ impl super::storage::Store {
                 .replace('%', "!%")
                 .replace('_', "!_")
         );
-        let filter = "workspace_id=?3 AND (?1 IS NULL OR success=?1) AND (tool LIKE ?2 ESCAPE '!' OR client LIKE ?2 ESCAPE '!' OR (success=0 AND result LIKE ?2 ESCAPE '!'))";
+        let filter = "(workspace_id=?3 OR workspace_id=?4) AND (?5 IS NULL OR source_id=?5) AND (?1 IS NULL OR success=?1) AND (tool LIKE ?2 ESCAPE '!' OR client LIKE ?2 ESCAPE '!' OR workspace LIKE ?2 ESCAPE '!' OR session_id LIKE ?2 ESCAPE '!' OR (success=0 AND (result LIKE ?2 ESCAPE '!' OR error_json LIKE ?2 ESCAPE '!')))";
         let total = self
             .connection
             .query_row(
                 &format!("SELECT COUNT(*) FROM mcp_calls WHERE {filter}"),
-                rusqlite::params![success, query, self.workspace_id],
+                rusqlite::params![
+                    success,
+                    query,
+                    self.workspace_id,
+                    EXTERNAL_WORKSPACE_ID,
+                    source_id,
+                ],
                 |row| row.get::<_, i64>(0),
             )
             .map_err(|e| e.to_string())? as usize;
-        let mut statement=self.connection.prepare(&format!("SELECT id,started_at_ms,client,rpc_id,tool,duration_ms,success FROM mcp_calls WHERE {filter} AND (?4 IS NULL OR started_at_ms<(SELECT started_at_ms FROM mcp_calls WHERE id=?4 AND workspace_id=?3) OR (started_at_ms=(SELECT started_at_ms FROM mcp_calls WHERE id=?4 AND workspace_id=?3) AND id<?4)) ORDER BY started_at_ms DESC,id DESC LIMIT ?5")).map_err(|e|e.to_string())?;
+        let mut statement = self
+            .connection
+            .prepare(&format!(
+                "SELECT id,started_at_ms,client,rpc_id,tool,duration_ms,success,source_id,external_id,workspace,session_id,turn_id FROM mcp_calls WHERE {filter} AND (?6 IS NULL OR started_at_ms<(SELECT started_at_ms FROM mcp_calls WHERE id=?6 AND (workspace_id=?3 OR workspace_id=?4)) OR (started_at_ms=(SELECT started_at_ms FROM mcp_calls WHERE id=?6 AND (workspace_id=?3 OR workspace_id=?4)) AND id<?6)) ORDER BY started_at_ms DESC,id DESC LIMIT ?7"
+            ))
+            .map_err(|e| e.to_string())?;
         let mut rows = statement
             .query_map(
                 rusqlite::params![
                     success,
                     query,
                     self.workspace_id,
+                    EXTERNAL_WORKSPACE_ID,
+                    source_id,
                     before,
-                    limit.saturating_add(1).min(i64::MAX as usize) as i64
+                    limit.saturating_add(1).min(i64::MAX as usize) as i64,
                 ],
                 summary_row,
             )
@@ -117,13 +249,44 @@ impl super::storage::Store {
         })
     }
     pub fn mcp_call_record(&self, id: i64) -> Result<Record, String> {
-        self.connection.query_row("SELECT id,started_at_ms,client,rpc_id,tool,duration_ms,success,arguments,result FROM mcp_calls WHERE id=?1 AND workspace_id=?2",rusqlite::params![id,self.workspace_id],|row|{
-            let parse=|index|->rusqlite::Result<Value>{
-                let text:String=row.get(index)?;
-                serde_json::from_str(&text).map_err(|error|rusqlite::Error::FromSqlConversionFailure(index,rusqlite::types::Type::Text,Box::new(error)))
-            };
-            Ok(Record{summary:summary_row(row)?,arguments:parse(7)?,result:parse(8)?})
-        }).map_err(|e|e.to_string())
+        self.connection
+            .query_row(
+                "SELECT id,started_at_ms,client,rpc_id,tool,duration_ms,success,source_id,external_id,workspace,session_id,turn_id,arguments,result,error_json,meta_json FROM mcp_calls WHERE id=?1 AND (workspace_id=?2 OR workspace_id=?3)",
+                rusqlite::params![id, self.workspace_id, EXTERNAL_WORKSPACE_ID],
+                |row| {
+                    let parse = |index| -> rusqlite::Result<Value> {
+                        let text: String = row.get(index)?;
+                        serde_json::from_str(&text).map_err(|error| {
+                            rusqlite::Error::FromSqlConversionFailure(
+                                index,
+                                rusqlite::types::Type::Text,
+                                Box::new(error),
+                            )
+                        })
+                    };
+                    let parse_opt = |index| -> rusqlite::Result<Option<Value>> {
+                        let text: String = row.get(index)?;
+                        if text.trim().is_empty() {
+                            return Ok(None);
+                        }
+                        serde_json::from_str(&text).map(Some).map_err(|error| {
+                            rusqlite::Error::FromSqlConversionFailure(
+                                index,
+                                rusqlite::types::Type::Text,
+                                Box::new(error),
+                            )
+                        })
+                    };
+                    Ok(Record {
+                        summary: summary_row(row)?,
+                        arguments: parse(12)?,
+                        result: parse(13)?,
+                        error: parse_opt(14)?,
+                        meta: parse_opt(15)?,
+                    })
+                },
+            )
+            .map_err(|e| e.to_string())
     }
 }
 fn summary_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Summary> {
@@ -135,6 +298,11 @@ fn summary_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Summary> {
         tool: row.get(4)?,
         duration_ms: row.get::<_, i64>(5)?.max(0) as u64,
         success: row.get(6)?,
+        source_id: row.get(7)?,
+        external_id: row.get(8)?,
+        workspace: row.get(9)?,
+        session_id: row.get(10)?,
+        turn_id: row.get(11)?,
     })
 }
 
@@ -152,9 +320,16 @@ pub(super) mod tests {
                 tool: tool.into(),
                 duration_ms: 7,
                 success,
+                source_id: BUILTIN_GLINT_MCP_SOURCE_ID.into(),
+                external_id: String::new(),
+                workspace: String::new(),
+                session_id: String::new(),
+                turn_id: String::new(),
             },
             arguments: json!({"foo":"bar"}),
             result: json!({"ok":success}),
+            error: None,
+            meta: None,
         }
     }
     #[test]

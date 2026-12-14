@@ -455,20 +455,51 @@ impl Store {
             INSERT INTO workspaces(id,name) SELECT 'default','个人工作区' WHERE NOT EXISTS (SELECT 1 FROM workspaces);
             CREATE TABLE IF NOT EXISTS workspace_selection (id INTEGER PRIMARY KEY CHECK(id=1), workspace_id TEXT NOT NULL);
             INSERT OR IGNORE INTO workspace_selection SELECT 1,id FROM workspaces ORDER BY rowid LIMIT 1;").map_err(|e| e.to_string())?;
-        let has_workspace_column = connection
+        let existing_columns: std::collections::HashSet<String> = connection
             .prepare("PRAGMA table_info(mcp_calls)")
             .map_err(|e| e.to_string())?
             .query_map([], |row| row.get::<_, String>(1))
             .map_err(|e| e.to_string())?
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string())?
-            .iter()
-            .any(|name| name == "workspace_id");
-        if !has_workspace_column {
-            connection.execute_batch("ALTER TABLE mcp_calls ADD COLUMN workspace_id TEXT NOT NULL DEFAULT 'default';").map_err(|e|e.to_string())?;
+            .into_iter()
+            .collect();
+        for (column, definition) in [
+            ("workspace_id", "TEXT NOT NULL DEFAULT 'default'"),
+            ("source_id", "TEXT NOT NULL DEFAULT 'builtin:glint-mcp'"),
+            ("external_id", "TEXT NOT NULL DEFAULT ''"),
+            ("workspace", "TEXT NOT NULL DEFAULT ''"),
+            ("session_id", "TEXT NOT NULL DEFAULT ''"),
+            ("turn_id", "TEXT NOT NULL DEFAULT ''"),
+            ("error_json", "TEXT NOT NULL DEFAULT ''"),
+            ("meta_json", "TEXT NOT NULL DEFAULT ''"),
+        ] {
+            if !existing_columns.contains(column) {
+                connection
+                    .execute_batch(&format!(
+                        "ALTER TABLE mcp_calls ADD COLUMN {column} {definition};"
+                    ))
+                    .map_err(|e| e.to_string())?;
+            }
         }
         connection
-            .execute_batch("CREATE INDEX IF NOT EXISTS mcp_calls_workspace ON mcp_calls(workspace_id,started_at_ms DESC,id DESC); PRAGMA user_version=3; COMMIT;")
+            .execute_batch(
+                "CREATE INDEX IF NOT EXISTS mcp_calls_workspace ON mcp_calls(workspace_id,started_at_ms DESC,id DESC);
+                 CREATE INDEX IF NOT EXISTS mcp_calls_source_time ON mcp_calls(source_id,started_at_ms DESC,id DESC);
+                 CREATE UNIQUE INDEX IF NOT EXISTS mcp_calls_source_external ON mcp_calls(workspace_id,source_id,external_id) WHERE external_id != '';
+                 CREATE TABLE IF NOT EXISTS tool_call_sources (
+                    id TEXT PRIMARY KEY NOT NULL,
+                    name TEXT NOT NULL UNIQUE,
+                    mode TEXT NOT NULL,
+                    driver TEXT NOT NULL,
+                    config_json TEXT NOT NULL,
+                    cursor TEXT NOT NULL DEFAULT '',
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    last_sync_at_ms INTEGER,
+                    last_error TEXT
+                 );
+                 PRAGMA user_version=3; COMMIT;",
+            )
             .map_err(|e| e.to_string())?;
         let workspace_id = connection
             .query_row(

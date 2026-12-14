@@ -20,6 +20,7 @@ mod mcp_history;
 mod mcp_history_ui;
 mod mcp_tools;
 mod mcp_ui;
+mod tool_sources;
 mod model;
 mod oauth;
 mod oauth_ui;

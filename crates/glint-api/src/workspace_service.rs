@@ -654,9 +654,16 @@ impl ApiWorkspace {
                     .as_millis()
                     .min(u64::MAX as u128) as u64,
                 success: result.is_ok(),
+                source_id: crate::mcp_history::BUILTIN_GLINT_MCP_SOURCE_ID.into(),
+                external_id: String::new(),
+                workspace: String::new(),
+                session_id: String::new(),
+                turn_id: String::new(),
             },
             arguments: crate::mcp_history::bounded(arguments),
             result: crate::mcp_history::bounded(output),
+            error: None,
+            meta: None,
         };
         self.storage.append_mcp_call(&record).map(|_| ())
     }
