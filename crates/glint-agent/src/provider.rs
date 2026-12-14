@@ -1072,6 +1072,59 @@ async fn complete_with_budget(
         }
         if !forced_final_reply
             && reply.tool_calls.is_empty()
+            && let Some((cleaned_text, extracted_calls)) =
+                recover_leaked_dsml_tool_calls(&reply.text)
+        {
+            tracing::warn!(
+                tool_rounds,
+                tool_calls_total,
+                recovered_calls = extracted_calls.len(),
+                "recovered leaked DSML tool calls from assistant text"
+            );
+            reply.text = cleaned_text.clone();
+            reply
+                .blocks
+                .retain(|block| !matches!(block, crate::generation::ContentBlock::Text(_)));
+            if !cleaned_text.trim().is_empty() {
+                reply
+                    .blocks
+                    .push(crate::generation::ContentBlock::Text(cleaned_text.clone()));
+            }
+            reply.blocks.extend(
+                extracted_calls
+                    .iter()
+                    .cloned()
+                    .map(crate::generation::ContentBlock::ToolCall),
+            );
+            if config.protocol == Protocol::Anthropic {
+                let mut raw_parts = Vec::new();
+                if !reply.reasoning.is_empty() {
+                    raw_parts.push(json!({"type": "thinking", "thinking": reply.reasoning}));
+                }
+                if !cleaned_text.trim().is_empty() {
+                    raw_parts.push(json!({"type": "text", "text": cleaned_text}));
+                }
+                for call in &extracted_calls {
+                    raw_parts.push(json!({
+                        "type": "tool_use",
+                        "id": call.id,
+                        "name": call.name,
+                        "input": call.arguments,
+                    }));
+                }
+                reply.raw_content = Value::Array(raw_parts);
+            }
+            reply.tool_calls = extracted_calls;
+            if let Some(context) = &context {
+                let mut live = blocks.clone();
+                live.extend(reply.blocks.clone());
+                let _ = context
+                    .events
+                    .try_send(crate::tools::ToolEvent::Transcript(live));
+            }
+        }
+        if !forced_final_reply
+            && reply.tool_calls.is_empty()
             && looks_like_leaked_tool_call_text(&reply.text)
         {
             if progress.leaked_repairs < 2 {
@@ -1343,12 +1396,16 @@ async fn complete_with_budget(
 const PROVIDER_RETRY_BACKOFFS_MS: [u64; 3] = [1_000, 2_000, 4_000];
 
 /// Detects raw model/proxy tool-call syntax (such as Gemini's
-/// `call:default_api:run_command{...}` or `<|call:...|>` tags) that leaked
-/// into plain assistant text instead of structured `tool_calls`.
+/// `call:default_api:run_command{...}`, `<|call:...|>` tags, or DeepSeek DSML
+/// `<｜DSML｜calls>` / `< | | DSML | | calls>` tags) that leaked into plain
+/// assistant text instead of structured `tool_calls`.
 pub(crate) fn looks_like_leaked_tool_call_text(text: &str) -> bool {
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return false;
+    }
+    if !find_dsml_tags_outside_fences(text).is_empty() {
+        return true;
     }
     let mut in_fence = false;
     for line in trimmed.lines() {
@@ -1382,6 +1439,346 @@ pub(crate) fn looks_like_leaked_tool_call_text(text: &str) -> bool {
         }
     }
     false
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DsmlTagKind {
+    Calls,
+    Invoke,
+    Parameter,
+    Other,
+}
+
+#[derive(Clone, Debug)]
+struct DsmlTag {
+    span: std::ops::Range<usize>,
+    closing: bool,
+    kind: DsmlTagKind,
+    attrs: Vec<(String, String)>,
+}
+
+fn is_dsml_pipe(ch: char) -> bool {
+    ch == '|' || ch == '｜'
+}
+
+fn parse_dsml_attributes(mut input: &str) -> Vec<(String, String)> {
+    let mut attrs = Vec::new();
+    loop {
+        input = input.trim_start();
+        if input.is_empty() {
+            break;
+        }
+        let key_len = input
+            .char_indices()
+            .take_while(|&(_, ch)| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
+            .map(|(idx, ch)| idx + ch.len_utf8())
+            .last()
+            .unwrap_or(0);
+        if key_len == 0 {
+            break;
+        }
+        let key = &input[..key_len];
+        input = input[key_len..].trim_start();
+        let Some(rest) = input.strip_prefix('=') else {
+            break;
+        };
+        input = rest.trim_start();
+        let (val, next) = if let Some(quote) = input.chars().next().filter(|&c| c == '"' || c == '\'')
+        {
+            let after_open = &input[quote.len_utf8()..];
+            let mut end = None;
+            let mut escaped = false;
+            for (idx, ch) in after_open.char_indices() {
+                if escaped {
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == quote {
+                    end = Some(idx);
+                    break;
+                }
+            }
+            let Some(close_idx) = end else {
+                break;
+            };
+            (
+                after_open[..close_idx].to_owned(),
+                &after_open[close_idx + quote.len_utf8()..],
+            )
+        } else {
+            let val_len = input
+                .char_indices()
+                .take_while(|&(_, ch)| !ch.is_whitespace())
+                .map(|(idx, ch)| idx + ch.len_utf8())
+                .last()
+                .unwrap_or(0);
+            if val_len == 0 {
+                break;
+            }
+            (input[..val_len].to_owned(), &input[val_len..])
+        };
+        attrs.push((key.to_owned(), val));
+        input = next;
+    }
+    attrs
+}
+
+fn parse_dsml_tag(raw_tag: &str, span: std::ops::Range<usize>) -> Option<DsmlTag> {
+    if raw_tag.contains('\n') || raw_tag.contains('\r') {
+        return None;
+    }
+    let inner = raw_tag.strip_prefix('<')?.strip_suffix('>')?.trim();
+    let (closing, mut rest) = if let Some(after_slash) = inner.strip_prefix('/') {
+        (true, after_slash.trim_start())
+    } else {
+        (false, inner)
+    };
+    let mut leading_pipes = 0usize;
+    let mut prefix_bytes = 0usize;
+    for (idx, ch) in rest.char_indices() {
+        if ch.is_whitespace() {
+            prefix_bytes = idx + ch.len_utf8();
+        } else if is_dsml_pipe(ch) {
+            leading_pipes += 1;
+            prefix_bytes = idx + ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    if leading_pipes == 0 {
+        return None;
+    }
+    rest = rest[prefix_bytes..].strip_prefix("DSML")?;
+    let mut trailing_pipes = 0usize;
+    let mut suffix_bytes = 0usize;
+    for (idx, ch) in rest.char_indices() {
+        if ch.is_whitespace() {
+            suffix_bytes = idx + ch.len_utf8();
+        } else if is_dsml_pipe(ch) {
+            trailing_pipes += 1;
+            suffix_bytes = idx + ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    if trailing_pipes == 0 {
+        return None;
+    }
+    rest = &rest[suffix_bytes..];
+    let name_len = rest
+        .char_indices()
+        .take_while(|&(_, ch)| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
+        .map(|(idx, ch)| idx + ch.len_utf8())
+        .last()
+        .unwrap_or(0);
+    if name_len == 0 {
+        return None;
+    }
+    let tag_name = &rest[..name_len];
+    let attr_str = rest[name_len..].trim().trim_end_matches('/');
+    let kind = match tag_name {
+        "calls" | "tool_calls" | "function_calls" => DsmlTagKind::Calls,
+        "invoke" => DsmlTagKind::Invoke,
+        "parameter" => DsmlTagKind::Parameter,
+        _ => DsmlTagKind::Other,
+    };
+    Some(DsmlTag {
+        span,
+        closing,
+        kind,
+        attrs: parse_dsml_attributes(attr_str),
+    })
+}
+
+fn find_dsml_tags_outside_fences(text: &str) -> Vec<DsmlTag> {
+    let mut tags = Vec::new();
+    let mut in_fence = false;
+    let mut offset = 0usize;
+    for segment in text.split_inclusive('\n') {
+        let line_start = offset;
+        offset += segment.len();
+        let trimmed = segment.trim();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence {
+            continue;
+        }
+        let mut cursor = 0usize;
+        while let Some(rel_lt) = segment[cursor..].find('<') {
+            let lt = cursor + rel_lt;
+            let Some(rel_gt) = segment[lt + 1..].find('>') else {
+                break;
+            };
+            let gt = lt + 1 + rel_gt;
+            let span = (line_start + lt)..(line_start + gt + 1);
+            if let Some(tag) = parse_dsml_tag(&segment[lt..=gt], span) {
+                tags.push(tag);
+                cursor = gt + 1;
+            } else {
+                cursor = lt + 1;
+            }
+        }
+    }
+    tags
+}
+
+fn parse_dsml_parameter_value(raw: &str, string_attr: Option<&str>) -> Value {
+    match string_attr {
+        Some("true") => Value::String(raw.to_owned()),
+        Some("false") => serde_json::from_str::<Value>(raw.trim())
+            .unwrap_or_else(|_| Value::String(raw.to_owned())),
+        _ => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                Value::String(String::new())
+            } else {
+                match serde_json::from_str::<Value>(trimmed) {
+                    Ok(v @ (Value::Number(_) | Value::Bool(_) | Value::Null | Value::Array(_) | Value::Object(_))) => v,
+                    _ => Value::String(raw.to_owned()),
+                }
+            }
+        }
+    }
+}
+
+fn parse_single_dsml_invoke(
+    open_invoke: &DsmlTag,
+    inner_tags: &[DsmlTag],
+    text: &str,
+) -> Option<crate::tools::ToolCall> {
+    let name = open_invoke
+        .attrs
+        .iter()
+        .find(|(k, _)| k == "name")
+        .map(|(_, v)| v.trim().to_owned())
+        .filter(|n| !n.is_empty())?;
+    let mut args = serde_json::Map::new();
+    let mut idx = 0usize;
+    while idx < inner_tags.len() {
+        let tag = &inner_tags[idx];
+        if !tag.closing && tag.kind == DsmlTagKind::Parameter {
+            if let Some(rel_end) = inner_tags[idx + 1..]
+                .iter()
+                .position(|t| t.closing && t.kind == DsmlTagKind::Parameter)
+            {
+                let end_idx = idx + 1 + rel_end;
+                let end_tag = &inner_tags[end_idx];
+                if let Some((_, param_name)) = tag.attrs.iter().find(|(k, _)| k == "name") {
+                    let param_name = param_name.trim();
+                    if !param_name.is_empty() {
+                        let string_attr = tag
+                            .attrs
+                            .iter()
+                            .find(|(k, _)| k == "string")
+                            .map(|(_, v)| v.as_str());
+                        let raw_val = &text[tag.span.end..end_tag.span.start];
+                        args.insert(
+                            param_name.to_owned(),
+                            parse_dsml_parameter_value(raw_val, string_attr),
+                        );
+                    }
+                }
+                idx = end_idx + 1;
+                continue;
+            }
+        }
+        idx += 1;
+    }
+    Some(crate::tools::ToolCall {
+        id: format!("dsml_{}", Uuid::new_v4()),
+        name,
+        arguments: Value::Object(args),
+    })
+}
+
+fn parse_dsml_invokes_in_slice(
+    tags: &[DsmlTag],
+    text: &str,
+) -> Vec<crate::tools::ToolCall> {
+    let mut calls = Vec::new();
+    let mut idx = 0usize;
+    while idx < tags.len() {
+        let tag = &tags[idx];
+        if !tag.closing && tag.kind == DsmlTagKind::Invoke {
+            if let Some(rel_end) = tags[idx + 1..]
+                .iter()
+                .position(|t| t.closing && t.kind == DsmlTagKind::Invoke)
+            {
+                let end_idx = idx + 1 + rel_end;
+                if let Some(call) = parse_single_dsml_invoke(tag, &tags[idx + 1..end_idx], text) {
+                    calls.push(call);
+                }
+                idx = end_idx + 1;
+                continue;
+            }
+        }
+        idx += 1;
+    }
+    calls
+}
+
+/// Extracts leaked DeepSeek DSML tool call blocks (`<｜DSML｜calls>` or
+/// `< | | DSML | | calls>`) from assistant text and returns `(cleaned_text, calls)`.
+pub(crate) fn recover_leaked_dsml_tool_calls(
+    text: &str,
+) -> Option<(String, Vec<crate::tools::ToolCall>)> {
+    let tags = find_dsml_tags_outside_fences(text);
+    if tags.is_empty() {
+        return None;
+    }
+    let mut calls = Vec::new();
+    let mut remove_spans: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut idx = 0usize;
+    while idx < tags.len() {
+        let tag = &tags[idx];
+        if !tag.closing && tag.kind == DsmlTagKind::Calls {
+            if let Some(rel_end) = tags[idx + 1..]
+                .iter()
+                .position(|t| t.closing && t.kind == DsmlTagKind::Calls)
+            {
+                let end_idx = idx + 1 + rel_end;
+                let batch = parse_dsml_invokes_in_slice(&tags[idx + 1..end_idx], text);
+                if !batch.is_empty() {
+                    remove_spans.push(tag.span.start..tags[end_idx].span.end);
+                    calls.extend(batch);
+                }
+                idx = end_idx + 1;
+                continue;
+            }
+        } else if !tag.closing && tag.kind == DsmlTagKind::Invoke {
+            if let Some(rel_end) = tags[idx + 1..]
+                .iter()
+                .position(|t| t.closing && t.kind == DsmlTagKind::Invoke)
+            {
+                let end_idx = idx + 1 + rel_end;
+                if let Some(call) = parse_single_dsml_invoke(tag, &tags[idx + 1..end_idx], text) {
+                    remove_spans.push(tag.span.start..tags[end_idx].span.end);
+                    calls.push(call);
+                }
+                idx = end_idx + 1;
+                continue;
+            }
+        }
+        idx += 1;
+    }
+    if calls.is_empty() {
+        return None;
+    }
+    let mut cleaned = String::with_capacity(text.len());
+    let mut cursor = 0usize;
+    for span in remove_spans {
+        if span.start > cursor {
+            cleaned.push_str(&text[cursor..span.start]);
+        }
+        cursor = span.end;
+    }
+    if cursor < text.len() {
+        cleaned.push_str(&text[cursor..]);
+    }
+    let cleaned = cleaned.trim().to_owned();
+    Some((cleaned, calls))
 }
 
 pub(crate) fn is_retryable_provider_error(error: &str) -> bool {
@@ -3777,5 +4174,56 @@ mod tests {
         assert!(!looks_like_leaked_tool_call_text(
             "示例：\n```text\ncall:default_api:run_command{args:[]}\n```"
         ));
+        assert!(looks_like_leaked_tool_call_text(
+            "< | | DSML | | calls>\n< | | DSML | | invoke name=\"read_file\">\n</ | | DSML | | invoke>\n</ | | DSML | | calls>"
+        ));
+        assert!(!looks_like_leaked_tool_call_text(
+            "说明：\n```xml\n< | | DSML | | calls>\n</ | | DSML | | calls>\n```"
+        ));
+    }
+
+    #[test]
+    fn recovers_leaked_dsml_tool_calls_with_spaced_and_fullwidth_pipes() {
+        let spaced = r#"先读取相关代码：
+< | | DSML | | calls>
+< | | DSML | | invoke name="read_file">
+< | | DSML | | parameter name="path" string="true">crates/glint-agent/src/tools.rs</ | | DSML | | parameter>
+< | | DSML | | parameter name="start_line" string="false">150</ | | DSML | | parameter>
+< | | DSML | | parameter name="lines" string="false">110</ | | DSML | | parameter>
+</ | | DSML | | invoke>
+< | | DSML | | invoke name="read_file">
+< | | DSML | | parameter name="path" string="true">crates/glint-agent/src/tools.rs</ | | DSML | | parameter>
+< | | DSML | | parameter name="start_line" string="false">500</ | | DSML | | parameter>
+< | | DSML | | parameter name="lines" string="false">90</ | | DSML | | parameter>
+</ | | DSML | | invoke>
+</ | | DSML | | calls>"#;
+        let (cleaned, calls) = recover_leaked_dsml_tool_calls(spaced).expect("should parse DSML");
+        assert_eq!(cleaned, "先读取相关代码：");
+        assert_eq!(calls.len(), 2);
+        assert!(calls[0].id.starts_with("dsml_"));
+        assert_eq!(calls[0].name, "read_file");
+        assert_eq!(
+            calls[0].arguments,
+            json!({"path": "crates/glint-agent/src/tools.rs", "start_line": 150, "lines": 110})
+        );
+        assert_eq!(
+            calls[1].arguments,
+            json!({"path": "crates/glint-agent/src/tools.rs", "start_line": 500, "lines": 90})
+        );
+
+        let fullwidth = "<｜DSML｜function_calls>\n<｜DSML｜invoke name=\"run_command\">\n<｜DSML｜parameter name=\"command\" string=\"true\">git status</｜DSML｜parameter>\n<｜DSML｜parameter name=\"background\" string=\"false\">false</｜DSML｜parameter>\n</｜DSML｜invoke>\n</｜DSML｜function_calls>";
+        let (cleaned_fw, calls_fw) =
+            recover_leaked_dsml_tool_calls(fullwidth).expect("should parse fullwidth DSML");
+        assert!(cleaned_fw.is_empty());
+        assert_eq!(calls_fw.len(), 1);
+        assert_eq!(calls_fw[0].name, "run_command");
+        assert_eq!(
+            calls_fw[0].arguments,
+            json!({"command": "git status", "background": false})
+        );
+
+        // Code fence examples must not be extracted as executable calls.
+        let fenced = "```xml\n< | | DSML | | calls>\n< | | DSML | | invoke name=\"read_file\">\n</ | | DSML | | invoke>\n</ | | DSML | | calls>\n```";
+        assert!(recover_leaked_dsml_tool_calls(fenced).is_none());
     }
 }

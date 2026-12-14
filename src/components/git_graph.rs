@@ -88,6 +88,9 @@ pub enum GitGraphEvent {
         base: String,
         path: String,
     },
+    OpenFilePreview {
+        path: String,
+    },
     RefreshFiles,
     Refresh,
     /// Request a wider history window from the host.
@@ -413,19 +416,24 @@ impl GitGraph {
         });
         let files_subscription = cx.subscribe(
             &branch_files,
-            |this: &mut Self, _, event: &ChangeNavigationEvent, cx| {
-                if let ChangeNavigationEvent::Select { path, .. } = event
-                    && let Some(Ok(files)) = this
+            |this: &mut Self, _, event: &ChangeNavigationEvent, cx| match event {
+                ChangeNavigationEvent::Select { path, .. } => {
+                    if let Some(Ok(files)) = this
                         .data
                         .comparison
                         .as_ref()
                         .and_then(|comparison| comparison.file_changes.as_ref())
-                {
-                    cx.emit(GitGraphEvent::OpenComparedFile {
-                        base: files.base.clone(),
-                        path: path.clone(),
-                    });
+                    {
+                        cx.emit(GitGraphEvent::OpenComparedFile {
+                            base: files.base.clone(),
+                            path: path.clone(),
+                        });
+                    }
                 }
+                ChangeNavigationEvent::Open { path } => {
+                    cx.emit(GitGraphEvent::OpenFilePreview { path: path.clone() });
+                }
+                _ => {}
             },
         );
         Self {
@@ -1105,11 +1113,15 @@ impl GitGraph {
                         )
                     })
                     .child(Icon::ChevronRight.render(12.))
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.emit(GitGraphEvent::OpenFile {
-                            commit: commit.clone(),
-                            path: path.clone(),
-                        })
+                    .on_click(cx.listener(move |_, event: &gpui::ClickEvent, _, cx| {
+                        if event.click_count() >= 2 {
+                            cx.emit(GitGraphEvent::OpenFilePreview { path: path.clone() });
+                        } else {
+                            cx.emit(GitGraphEvent::OpenFile {
+                                commit: commit.clone(),
+                                path: path.clone(),
+                            });
+                        }
                     })),
             );
         }
@@ -2529,6 +2541,29 @@ mod tests {
                     path: "main.rs".into(),
                 }
             ]
+        );
+        let file_pos = window
+            .debug_bounds("change-file:main.rs:false")
+            .unwrap()
+            .center();
+        window.simulate_event(gpui::MouseDownEvent {
+            button: gpui::MouseButton::Left,
+            position: file_pos,
+            click_count: 2,
+            ..Default::default()
+        });
+        window.simulate_event(gpui::MouseUpEvent {
+            button: gpui::MouseButton::Left,
+            position: file_pos,
+            click_count: 2,
+            ..Default::default()
+        });
+        window.run_until_parked();
+        assert_eq!(
+            events.borrow().last(),
+            Some(&GitGraphEvent::OpenFilePreview {
+                path: "main.rs".into(),
+            })
         );
     }
     #[test]

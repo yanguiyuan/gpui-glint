@@ -528,6 +528,15 @@ impl ProjectFiles {
                 GitGraphEvent::OpenComparedFile { base, path } => {
                     this.open_diff(CommitDiff::against_worktree(base.clone(), path.clone()), cx)
                 }
+                GitGraphEvent::OpenFilePreview { path } => {
+                    let full = match this.root.as_ref() {
+                        Some(root) if !ssh_project::is_remote(root) => {
+                            root.join(path).to_string_lossy().into_owned()
+                        }
+                        _ => path.clone(),
+                    };
+                    this.open(full, cx);
+                }
                 GitGraphEvent::RefreshFiles => this.load_graph(false, cx),
                 GitGraphEvent::Refresh => this.refresh_graph(cx),
                 GitGraphEvent::LoadMore => {

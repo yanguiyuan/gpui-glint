@@ -122,33 +122,200 @@ pub struct SyncOutcome {
 }
 
 pub fn default_devspace_db_path() -> String {
-    let candidates = [
-        expand_tilde("~/.local/share/devspace/database.sqlite"),
-        expand_tilde("~/.devspace/database.sqlite"),
-    ];
+    let home = home_dir();
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(configured) = configured_devspace_state_dir(&home) {
+        candidates.push(configured.join("devspace.sqlite"));
+        candidates.push(configured.join("database.sqlite"));
+    }
+    if let Some(ref home) = home {
+        candidates.push(
+            home.join("devspace-local")
+                .join("windows")
+                .join("state")
+                .join("devspace.sqlite"),
+        );
+        candidates.push(
+            home.join("devspace-local")
+                .join("state")
+                .join("devspace.sqlite"),
+        );
+        candidates.push(
+            home.join(".local")
+                .join("share")
+                .join("devspace")
+                .join("devspace.sqlite"),
+        );
+        candidates.push(home.join(".devspace").join("devspace.sqlite"));
+    }
+    if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+        candidates.push(
+            PathBuf::from(local_app_data)
+                .join("devspace")
+                .join("devspace.sqlite"),
+        );
+    }
     for candidate in &candidates {
-        if candidate.exists() {
-            return candidate.to_string_lossy().into_owned();
+        if candidate.is_file() {
+            return gpui_glint::paths::display_path(candidate);
         }
     }
-    candidates[0].to_string_lossy().into_owned()
+    candidates
+        .into_iter()
+        .next()
+        .map(|p| gpui_glint::paths::display_path(&p))
+        .unwrap_or_else(|| "devspace.sqlite".into())
+}
+
+fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("USERPROFILE")
+        .filter(|v| !v.is_empty())
+        .or_else(|| std::env::var_os("HOME").filter(|v| !v.is_empty()))
+        .map(PathBuf::from)
+}
+
+fn configured_devspace_state_dir(home: &Option<PathBuf>) -> Option<PathBuf> {
+    let config_dir = std::env::var_os("DEVSPACE_CONFIG_DIR")
+        .filter(|v| !v.is_empty())
+        .map(|v| expand_tilde(&v.to_string_lossy()))
+        .or_else(|| home.as_ref().map(|h| h.join(".devspace")))?;
+    for filename in ["config.jsonc", "config.json"] {
+        let path = config_dir.join(filename);
+        if let Ok(raw) = std::fs::read_to_string(&path)
+            && let Some(state_dir) = parse_devspace_state_dir(&raw)
+        {
+            return Some(expand_tilde(&state_dir));
+        }
+    }
+    None
+}
+
+fn parse_devspace_state_dir(raw: &str) -> Option<String> {
+    let stripped = strip_json_comments(raw);
+    let value: Value = serde_json::from_str(&stripped).ok()?;
+    value
+        .get("storage")
+        .and_then(|s| s.get("stateDir"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+fn strip_json_comments(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    let mut in_string = false;
+    let mut escape = false;
+    while let Some(ch) = chars.next() {
+        if in_string {
+            out.push(ch);
+            if escape {
+                escape = false;
+            } else if ch == '\\' {
+                escape = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        if ch == '"' {
+            in_string = true;
+            out.push(ch);
+            continue;
+        }
+        if ch == '/' {
+            match chars.peek() {
+                Some('/') => {
+                    chars.next();
+                    while let Some(&c) = chars.peek() {
+                        chars.next();
+                        if c == '\n' {
+                            out.push('\n');
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                Some('*') => {
+                    chars.next();
+                    while let Some(c) = chars.next() {
+                        if c == '*' && chars.peek() == Some(&'/') {
+                            chars.next();
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn join_normalized_segments(base: &Path, rest: &str) -> PathBuf {
+    let mut out = base.to_path_buf();
+    for segment in rest.split(['/', '\\']) {
+        match segment {
+            "" | "." => {}
+            ".." => {
+                out.pop();
+            }
+            part => out.push(part),
+        }
+    }
+    out
 }
 
 pub fn expand_tilde(raw: &str) -> PathBuf {
-    let trimmed = raw.trim();
-    if let Some(rest) = trimmed
-        .strip_prefix("~/")
-        .or_else(|| trimmed.strip_prefix("~\\"))
+    let mut trimmed = raw.trim();
+    if trimmed.len() >= 2
+        && ((trimmed.starts_with('"') && trimmed.ends_with('"'))
+            || (trimmed.starts_with('\'') && trimmed.ends_with('\'')))
     {
-        if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
-            return PathBuf::from(home).join(rest);
+        trimmed = trimmed[1..trimmed.len() - 1].trim();
+    }
+    let stripped_uri = gpui_glint::paths::strip_file_uri(trimmed);
+    let normalized_verbatim = gpui_glint::paths::normalize_windows_verbatim_path(
+        stripped_uri.as_deref().unwrap_or(trimmed),
+    );
+    let text = normalized_verbatim.as_ref();
+
+    if let Some(rest) = text.strip_prefix("~/").or_else(|| text.strip_prefix("~\\")) {
+        if let Some(home) = home_dir() {
+            return join_normalized_segments(&home, rest);
         }
-    } else if trimmed == "~" {
-        if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
-            return PathBuf::from(home);
+    } else if text == "~" {
+        if let Some(home) = home_dir() {
+            return home;
         }
     }
-    PathBuf::from(trimmed)
+    if cfg!(windows) {
+        let bytes = text.as_bytes();
+        if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+            let root = format!("{}\\", &text[..2]);
+            return join_normalized_segments(Path::new(&root), &text[2..]);
+        }
+    }
+    PathBuf::from(text)
+}
+
+pub fn resolve_source_path(driver: SourceDriver, raw: &str) -> PathBuf {
+    let expanded = expand_tilde(raw);
+    if driver == SourceDriver::DevSpaceSqlite && expanded.is_dir() {
+        for candidate in [
+            expanded.join("devspace.sqlite"),
+            expanded.join("state").join("devspace.sqlite"),
+            expanded.join("database.sqlite"),
+        ] {
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+    }
+    expanded
 }
 
 pub fn validate_source_input(
@@ -160,30 +327,44 @@ pub fn validate_source_input(
     if name.is_empty() || name.chars().count() > 64 {
         return Err("数据源名称须为 1–64 个字符".into());
     }
-    let path = config.path.trim();
-    if path.is_empty() {
+    let raw_path = config.path.trim();
+    if raw_path.is_empty() {
         return Err(match driver {
-            SourceDriver::DevSpaceSqlite => "请填写 DevSpace 的 database.sqlite 文件路径".into(),
+            SourceDriver::DevSpaceSqlite => "请填写 DevSpace 的 devspace.sqlite 文件路径".into(),
             SourceDriver::JsonlFile => "请填写 JSONL 日志文件路径".into(),
         });
     }
+    let resolved = resolve_source_path(driver, raw_path);
+    let cleaned_path = if raw_path.starts_with('~') {
+        // Keep ~ shorthand tidy with platform separators when user explicitly typed ~
+        raw_path
+            .trim_matches('"')
+            .trim_matches('\'')
+            .replace(
+                if cfg!(windows) { '/' } else { '\\' },
+                if cfg!(windows) { "\\" } else { "/" },
+            )
+    } else {
+        gpui_glint::paths::display_path(&resolved)
+    };
     let poll_interval_secs = config.poll_interval_secs.clamp(2, 3600);
     Ok((
         name.to_owned(),
         SourceConfig {
-            path: path.to_owned(),
+            path: cleaned_path,
             poll_interval_secs,
         },
     ))
 }
 
 pub fn test_source_config(driver: SourceDriver, config: &SourceConfig) -> Result<String, String> {
-    let resolved = expand_tilde(&config.path);
+    let resolved = resolve_source_path(driver, &config.path);
+    let display = gpui_glint::paths::display_path(&resolved);
     if !resolved.exists() {
-        return Err(format!("文件不存在：{}", resolved.display()));
+        return Err(format!("文件不存在：{display}"));
     }
     if !resolved.is_file() {
-        return Err(format!("目标不是文件：{}", resolved.display()));
+        return Err(format!("目标不是文件（请选择具体的 SQLite 文件）：{display}"));
     }
     match driver {
         SourceDriver::DevSpaceSqlite => {
@@ -305,9 +486,13 @@ fn parse_timestamp_ms(raw: &str) -> i64 {
 }
 
 fn fetch_devspace_sqlite(source: &DataSource) -> Result<SyncBatch, String> {
-    let resolved = expand_tilde(&source.config.path);
+    let resolved = resolve_source_path(source.driver, &source.config.path);
+    let display = gpui_glint::paths::display_path(&resolved);
     if !resolved.exists() {
-        return Err(format!("DevSpace 数据库不存在：{}", resolved.display()));
+        return Err(format!("DevSpace 数据库不存在：{display}"));
+    }
+    if !resolved.is_file() {
+        return Err(format!("DevSpace 数据库路径不是文件：{display}"));
     }
     let conn = open_readonly_sqlite(&resolved)?;
     let last_id = source.cursor.trim().parse::<i64>().unwrap_or(0);
@@ -437,9 +622,10 @@ fn fetch_devspace_sqlite(source: &DataSource) -> Result<SyncBatch, String> {
 }
 
 fn fetch_jsonl_file(source: &DataSource) -> Result<SyncBatch, String> {
-    let resolved = expand_tilde(&source.config.path);
+    let resolved = resolve_source_path(source.driver, &source.config.path);
+    let display = gpui_glint::paths::display_path(&resolved);
     if !resolved.exists() {
-        return Err(format!("JSONL 文件不存在：{}", resolved.display()));
+        return Err(format!("JSONL 文件不存在：{display}"));
     }
     let mut file = File::open(&resolved).map_err(|e| format!("无法打开 JSONL 文件：{e}"))?;
     let file_len = file
@@ -811,6 +997,7 @@ impl Store {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn sync_tool_call_source(&mut self, id: &str) -> Result<SyncOutcome, String> {
         let source = self
             .tool_call_sources()?
@@ -1023,6 +1210,58 @@ mod tests {
                 .unwrap()
                 .total,
             3
+        );
+    }
+
+    #[test]
+    fn path_normalization_strips_quotes_resolves_directories_and_parses_jsonc_state_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let state_dir = dir.path().join("windows").join("state");
+        std::fs::create_dir_all(&state_dir).unwrap();
+        let db_file = state_dir.join("devspace.sqlite");
+        create_mock_devspace_db(&db_file);
+
+        // Quoted path copied from Explorer resolves cleanly.
+        let quoted = format!("\"{}\"", db_file.display());
+        assert_eq!(
+            resolve_source_path(SourceDriver::DevSpaceSqlite, &quoted),
+            db_file
+        );
+
+        // Passing either the state directory or parent workspace directory resolves to devspace.sqlite.
+        assert_eq!(
+            resolve_source_path(
+                SourceDriver::DevSpaceSqlite,
+                &state_dir.to_string_lossy()
+            ),
+            db_file
+        );
+        assert_eq!(
+            resolve_source_path(
+                SourceDriver::DevSpaceSqlite,
+                &dir.path().join("windows").to_string_lossy()
+            ),
+            db_file
+        );
+
+        // Tilde expansion never leaves mixed forward/backward slashes.
+        let expanded = expand_tilde("~/.local/share/devspace/devspace.sqlite");
+        let expanded_str = expanded.to_string_lossy();
+        if cfg!(windows) {
+            assert!(!expanded_str.contains('/'), "unexpected slash in {expanded_str}");
+        }
+
+        // JSONC config parser extracts storage.stateDir while ignoring comments.
+        let jsonc = r#"{
+            // comment with "fake": "value"
+            "storage": {
+                /* block comment */
+                "stateDir": "~/devspace-local/windows/state"
+            }
+        }"#;
+        assert_eq!(
+            parse_devspace_state_dir(jsonc).as_deref(),
+            Some("~/devspace-local/windows/state")
         );
     }
 }

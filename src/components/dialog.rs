@@ -86,6 +86,7 @@ impl Dialog {
             .w(px(self.width))
             .max_w_full()
             .max_h_full()
+            .overflow_x_hidden()
             .overflow_y_scroll()
             .p_5()
             .rounded(px(12.))
@@ -122,7 +123,7 @@ impl Dialog {
                     }
                 }
             })
-            .child(self.content);
+            .child(div().w_full().min_w_0().child(self.content));
         gpui::deferred(
             div()
                 .absolute()

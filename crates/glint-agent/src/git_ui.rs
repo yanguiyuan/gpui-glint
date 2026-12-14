@@ -145,6 +145,9 @@ impl State {
                 GitGraphEvent::OpenComparedFile { base, path } => {
                     this.open_git_file(CommitDiff::against_worktree(base.clone(), path.clone()), cx)
                 }
+                GitGraphEvent::OpenFilePreview { path } => {
+                    this.reveal_preview_in_project(path.clone(), cx);
+                }
                 GitGraphEvent::RefreshFiles => this.load_git_graph(false, cx),
                 GitGraphEvent::Refresh => {
                     this.refresh_git_repository(true, cx);
