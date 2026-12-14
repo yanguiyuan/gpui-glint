@@ -9,6 +9,7 @@ pub(super) struct State {
     pub(super) environment_settings: EnvironmentSettingsCache,
     /// Header action overrides keyed by `identity::action`, plus their cached detail-page editors.
     pub(super) action_settings: plugins::HeaderActionSettings,
+    pub(super) sessions: std::collections::BTreeMap<String, std::collections::BTreeMap<String, serde_json::Value>>,
     pub(super) setting_entries: PluginSettingCache,
     pub(super) disabled: HashSet<String>,
     pub(super) approved_agent: HashSet<String>,
@@ -22,6 +23,7 @@ impl State {
     pub(super) fn load(storage: &storage::Store) -> Self {
         let (catalog, errors) = plugins::catalog();
         let action_settings = storage.plugin_settings().expect("无法读取插件动作配置");
+        let sessions = storage.plugin_sessions().expect("无法读取插件会话缓存");
         let disabled = storage.disabled_plugins().expect("无法读取插件启用状态");
         let approved_agent = storage
             .approved_agent_plugins()
@@ -30,6 +32,7 @@ impl State {
             catalog,
             environment_settings: Default::default(),
             action_settings,
+            sessions,
             setting_entries: Default::default(),
             disabled,
             approved_agent,

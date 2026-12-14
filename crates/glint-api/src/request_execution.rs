@@ -274,6 +274,9 @@ impl Workbench {
         let plugin_ids = self.enabled_before_actions(&draft.plugins);
         let plugin_catalog = self.plugins.catalog.clone();
         let plugin_settings = self.plugins.action_settings.clone();
+        let plugin_sessions = self.plugins.sessions.clone();
+        let plugin_proxy_url = proxy.enabled.then(|| proxy.url.clone());
+        let plugin_proxy_skip_tls = proxy.enabled && proxy.skip_tls_verification;
         let plugin_variables = variables.clone();
         let refresh_draft = draft.clone();
         let refresh_request_id = request_id.clone();
@@ -362,29 +365,48 @@ impl Workbench {
             } else {
                 Ok((request.unwrap(), plugin_variables))
             };
-            let prepared = match refreshed {
+            let retry_context = refreshed.as_ref().ok().cloned();
+            let mut all_session_updates: Vec<(String, String, Option<serde_json::Value>)> =
+                Vec::new();
+            let applied = match refreshed {
                 Ok((request, variables)) => {
+                    let ids = plugin_ids.clone();
+                    let catalog = plugin_catalog.clone();
+                    let settings = plugin_settings.clone();
+                    let sessions = plugin_sessions.clone();
+                    let proxy_url = plugin_proxy_url.clone();
                     cx.background_executor()
                         .spawn(async move {
-                            plugins::apply_with_settings(
+                            plugins::apply_with_context(
                                 request,
-                                &plugin_ids,
-                                &plugin_catalog,
+                                &ids,
+                                &catalog,
                                 &variables,
-                                &plugin_settings,
+                                &plugins::ApplyContext {
+                                    plugin_settings: &settings,
+                                    sessions: &sessions,
+                                    auth_expired: false,
+                                    skip_tls_verification,
+                                    proxy_url: proxy_url.as_deref(),
+                                    proxy_skip_tls_verification: plugin_proxy_skip_tls,
+                                },
                             )
                         })
                         .await
                 }
                 Err(error) => Err(error),
             };
-            let failure_title = if prepared.is_ok() {
+            let failure_title = if applied.is_ok() {
                 "请求失败"
             } else {
                 "无法发送请求"
             };
-            let result = match prepared {
-                Ok(request) => {
+            let mut refresh_policy = None;
+            let mut result = match applied {
+                Ok(outcome) => {
+                    refresh_policy = outcome.refresh_policy;
+                    all_session_updates.extend(outcome.session_updates);
+                    let request = outcome.request;
                     let _ = this.update(cx, |this, cx| {
                         this.with_request_executor(&request_id, cx, |this, cx| {
                             let index = this.active;
@@ -418,6 +440,88 @@ impl Workbench {
                 }
                 Err(error) => Err(error),
             };
+            if let Ok(ref response) = result
+                && !response.is_event_stream()
+                && refresh_policy
+                    .as_ref()
+                    .is_some_and(|policy| policy.matches(response.status, &response.text))
+                && let Some((base_request, variables)) = retry_context
+            {
+                let _ = this.update(cx, |this, cx| {
+                    this.with_request_executor(&request_id, cx, |this, cx| {
+                        this.push_trace("检测到登录态失效，正在自动刷新凭证并重试", cx);
+                    });
+                });
+                let mut retry_sessions = plugin_sessions.clone();
+                for (plugin_id, key, val) in &all_session_updates {
+                    let entry = retry_sessions.entry(plugin_id.clone()).or_default();
+                    match val {
+                        Some(v) => {
+                            entry.insert(key.clone(), v.clone());
+                        }
+                        None => {
+                            entry.remove(key);
+                        }
+                    }
+                }
+                let retry_applied = cx
+                    .background_executor()
+                    .spawn(async move {
+                        plugins::apply_with_context(
+                            base_request,
+                            &plugin_ids,
+                            &plugin_catalog,
+                            &variables,
+                            &plugins::ApplyContext {
+                                plugin_settings: &plugin_settings,
+                                sessions: &retry_sessions,
+                                auth_expired: true,
+                                skip_tls_verification,
+                                proxy_url: plugin_proxy_url.as_deref(),
+                                proxy_skip_tls_verification: plugin_proxy_skip_tls,
+                            },
+                        )
+                    })
+                    .await;
+                result = match retry_applied {
+                    Ok(outcome) => {
+                        all_session_updates.extend(outcome.session_updates);
+                        let retry_request = outcome.request;
+                        let _ = this.update(cx, |this, cx| {
+                            this.with_request_executor(&request_id, cx, |this, cx| {
+                                let index = this.active;
+                                this.push_trace("凭证已刷新，重新发送 HTTP 请求", cx);
+                                this.workspace.entries[index].sent_request =
+                                    Some(retry_request.preview.clone());
+                                this.workspace.entries[index].sent_curl =
+                                    retry_request.to_curl().ok();
+                                if this.active == index {
+                                    this.sync_request_preview(cx);
+                                }
+                                cx.notify();
+                            });
+                        });
+                        let (progress, updates) = async_channel::bounded(1);
+                        let execution = cx
+                            .background_executor()
+                            .spawn(http::execute_stream(retry_request, Some(progress)));
+                        while let Ok(response) = updates.recv().await {
+                            if this
+                                .update(cx, |this, cx| {
+                                    this.with_request_executor(&request_id, cx, |this, cx| {
+                                        this.apply_stream_response(this.active, response, cx)
+                                    })
+                                })
+                                .is_err()
+                            {
+                                return;
+                            }
+                        }
+                        execution.await
+                    }
+                    Err(error) => Err(error),
+                };
+            }
             let elapsed_ms = started.elapsed().as_millis();
             let mut next_upload: Option<(
                 presigned_upload::PendingUpload,
@@ -425,6 +529,22 @@ impl Workbench {
             )> = None;
             let _ = this.update(cx, |this, cx| {
                 this.with_request_executor(&request_id, cx, |this, cx| {
+                    for (plugin_id, key, val) in all_session_updates {
+                        let entry = this.plugins.sessions.entry(plugin_id.clone()).or_default();
+                        match &val {
+                            Some(v) => {
+                                entry.insert(key.clone(), v.clone());
+                            }
+                            None => {
+                                entry.remove(&key);
+                            }
+                        }
+                        let _ = this.workspace.storage.set_plugin_session(
+                            &plugin_id,
+                            &key,
+                            val.as_ref(),
+                        );
+                    }
                     let index = this.active;
                     let (label, detail) = match &result {
                         Ok(response) => (

@@ -3367,12 +3367,6 @@ impl AgentWorkspace {
                         let user_display = message.display_markdown(self.history.active, index);
                         let has_rich_markdown = user_display.contains(['`', '[', '*', '#', '\n'])
                             || user_display.contains("http");
-                        let has_block_markdown = user_display.contains("```")
-                            || user_display.contains("\n- ")
-                            || user_display.contains("\n* ")
-                            || user_display.contains("\n1. ")
-                            || user_display.contains("\n#")
-                            || user_display.contains("\n|");
                         let has_text = !user_display.trim().is_empty();
                         messages = messages.child(
                             div()
@@ -3487,7 +3481,7 @@ impl AgentWorkspace {
                                 })
                                 .when(!self.is_editing_message(index) && has_text, |col| {
                                     let needs_full_width =
-                                        !message.blocks.is_empty() || has_block_markdown;
+                                        !message.blocks.is_empty() || has_rich_markdown;
                                     col.child(
                                         div()
                                             .debug_selector(move || {

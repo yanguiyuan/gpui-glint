@@ -5305,35 +5305,48 @@ impl CodeCard {
             cache.sync_wrapped_offsets(&content, advance, wrap_width);
         }
 
+        let vh = f32::from(self.scroll_y.bounds().size.height);
+        let compute_reveal_scroll = |cache: &mut ViewportCache,
+                                     hit: &Range<usize>,
+                                     index: usize,
+                                     window: &Window|
+         -> f32 {
+            let vis_idx = cache.visible.binary_search(&index).unwrap_or(0);
+            let line = cache.ensure_line(
+                index,
+                &content,
+                marked_range.as_ref(),
+                refs,
+                reference_theme,
+                &font,
+                font_size,
+                colors,
+                wrap_width,
+                window,
+            );
+            let range_start = cache.ranges[index].start;
+            let pos =
+                line.position_for_index(hit.start.saturating_sub(range_start), px(LINE_HEIGHT));
+            let row_top = cache.row_offsets.get(vis_idx).copied().unwrap_or(0.);
+            let total = cache.row_offsets.last().copied().unwrap_or(0.);
+            let target_y = row_top + f32::from(pos.y);
+            (target_y + LINE_HEIGHT * 0.5 - vh * 0.5).clamp(0., (total - vh).max(0.))
+        };
+
+        let mut reveal_target = None;
         if let Some((hit, index)) = pending_reveal {
-            let (target_y, total_h) = {
-                let cache = self.viewport_cache.as_mut().unwrap();
-                let vis_idx = cache.visible.binary_search(&index).unwrap_or(0);
-                let line = cache.ensure_line(
-                    index,
-                    &content,
-                    marked_range.as_ref(),
-                    refs,
-                    reference_theme,
-                    &font,
-                    font_size,
-                    colors,
-                    wrap_width,
-                    window,
-                );
-                let range_start = cache.ranges[index].start;
-                let pos = line.position_for_index(hit.start.saturating_sub(range_start), px(LINE_HEIGHT));
-                let row_top = cache.row_offsets.get(vis_idx).copied().unwrap_or(0.);
-                let total = cache.row_offsets.last().copied().unwrap_or(0.);
-                (row_top + f32::from(pos.y), total)
-            };
-            let vh = f32::from(self.scroll_y.bounds().size.height);
-            let desired = if vh > 0. {
-                (target_y + LINE_HEIGHT * 0.5 - vh * 0.5).clamp(0., (total_h - vh).max(0.))
+            if wrap_width.is_none() || vh <= 0. {
+                // Viewport bounds are not measured yet on the first layout pass;
+                // retain pending_reveal until wrap_width and height are known.
+                self.pending_reveal = Some(hit);
             } else {
-                target_y.max(0.)
-            };
-            self.scroll_y.set_offset(point(px(0.), px(-desired)));
+                let desired = {
+                    let cache = self.viewport_cache.as_mut().unwrap();
+                    compute_reveal_scroll(cache, &hit, index, window)
+                };
+                self.scroll_y.set_offset(point(px(0.), px(-desired)));
+                reveal_target = Some((hit, index));
+            }
         }
 
         let visible_range = |offsets: &[f32], scroll_top: f32, height: f32, len: usize| {
@@ -5346,7 +5359,7 @@ impl CodeCard {
             start..end
         };
 
-        let scroll_top = (-f32::from(self.scroll_y.offset().y)).max(0.);
+        let mut scroll_top = (-f32::from(self.scroll_y.offset().y)).max(0.);
         let viewport_h = f32::from(self.scroll_y.bounds().size.height).max(24. * LINE_HEIGHT);
         let mut visible = {
             let cache = self.viewport_cache.as_ref().unwrap();
@@ -5388,6 +5401,11 @@ impl CodeCard {
                     break;
                 }
                 cache.rebuild_row_offsets(advance, Some(wrap_width));
+                if let Some((ref hit, index)) = reveal_target {
+                    let desired = compute_reveal_scroll(cache, hit, index, window);
+                    self.scroll_y.set_offset(point(px(0.), px(-desired)));
+                    scroll_top = desired;
+                }
                 visible = visible_range(
                     &cache.row_offsets,
                     scroll_top,
@@ -5823,6 +5841,9 @@ impl CodeCard {
                     let size = this.scroll_y.bounds().size;
                     if this.scroll_y.offset() != paint_offset
                         || (size.width - this.wrap_width).abs() > px(0.5)
+                        || (this.pending_reveal.is_some()
+                            && size.width > px(0.)
+                            && size.height > px(0.))
                     {
                         this.wrap_width = size.width;
                         let id = cx.entity_id();
@@ -8544,5 +8565,63 @@ impl Workbench {
             copied.contains("segment_token"),
             "expected copied text to include wrapped token, got {copied:?}"
         );
+    }
+
+    #[gpui::test]
+    fn soft_wrap_viewport_reveals_distant_line_on_initial_render(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        struct NarrowHost(Entity<CodeCard>);
+        impl Render for NarrowHost {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().w(px(300.)).h(px(240.)).child(self.0.clone())
+            }
+        }
+        let target_line = 320usize;
+        let source = (1..=400)
+            .map(|line| {
+                if line == target_line {
+                    format!("func TargetLine{line}() {{ return {line} }}")
+                } else {
+                    format!(
+                        "func WrappedLine{line}(ctx context.Context, req *appV3.GetEnableAppRobotByMidsRequest) (*appV3.GetEnableAppRobotByMidsResponse, error) {{ return nil, nil }}"
+                    )
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let (host, window) = cx.add_window_view(|_, cx| {
+            NarrowHost(cx.new(|cx| {
+                let mut card = CodeCard::new(cx, "go", source.clone())
+                    .show_header(false)
+                    .read_only(true)
+                    .track_selected_line(true)
+                    .viewport()
+                    .soft_wrap(true);
+                card.reveal_line(target_line, cx);
+                card
+            }))
+        });
+        window.run_until_parked();
+        let editor = host.read_with(window, |host, _| host.0.clone());
+        editor.read_with(window, |editor, _| {
+            assert!(
+                editor.pending_reveal.is_none(),
+                "pending_reveal should be consumed after viewport bounds are measured"
+            );
+            let viewport = editor.scroll_y.bounds();
+            let target_offset = editor.source_line_start(target_line);
+            let target_bounds = editor
+                .last_lines
+                .iter()
+                .find(|(start, _, _)| *start == target_offset)
+                .map(|(_, _, bounds)| *bounds)
+                .expect("target line should be mounted in the visible viewport");
+            assert!(
+                target_bounds.top() >= viewport.top() - px(LINE_HEIGHT)
+                    && target_bounds.bottom() <= viewport.bottom() + px(LINE_HEIGHT),
+                "expected target line {target_line} ({target_bounds:?}) to be visible inside viewport ({viewport:?})"
+            );
+        });
     }
 }

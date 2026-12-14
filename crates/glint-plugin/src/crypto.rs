@@ -6,6 +6,10 @@ use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
 };
 use hmac::{Hmac, Mac};
+use rsa::{
+    Pkcs1v15Encrypt, RsaPublicKey, pkcs1::DecodeRsaPublicKey, pkcs8::DecodePublicKey,
+    rand_core::OsRng,
+};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -58,4 +62,33 @@ pub(crate) fn extend(host: &mut HostRegistry) {
         Ok(Value::String(text.into()))
     })
     .expect("unique builtin");
+    host.register("crypto.rsaPkcs1v15EncryptBase64", "crypto", |args| {
+        let key_str = arg(&args, 0)?.trim();
+        let plaintext = arg(&args, 1)?;
+        let pub_key = parse_rsa_public_key(key_str)?;
+        let encrypted = pub_key
+            .encrypt(&mut OsRng, Pkcs1v15Encrypt, plaintext.as_bytes())
+            .map_err(|_| PluginError("RSA encryption failed".into()))?;
+        Ok(Value::String(STANDARD.encode(encrypted)))
+    })
+    .expect("unique builtin");
+}
+
+fn parse_rsa_public_key(raw: &str) -> crate::Result<RsaPublicKey> {
+    if raw.contains("BEGIN ") {
+        let pkcs1 = raw
+            .replace("BEGIN PUBLIC KEY", "BEGIN RSA PUBLIC KEY")
+            .replace("END PUBLIC KEY", "END RSA PUBLIC KEY");
+        if let Ok(key) = RsaPublicKey::from_pkcs1_pem(&pkcs1) {
+            return Ok(key);
+        }
+        return RsaPublicKey::from_public_key_pem(raw)
+            .map_err(|_| PluginError("Invalid RSA public key PEM".into()));
+    }
+    let der = STANDARD
+        .decode(raw)
+        .map_err(|_| PluginError("Invalid Base64 RSA public key".into()))?;
+    RsaPublicKey::from_public_key_der(&der)
+        .or_else(|_| RsaPublicKey::from_pkcs1_der(&der))
+        .map_err(|_| PluginError("Invalid RSA public key DER".into()))
 }

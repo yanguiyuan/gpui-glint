@@ -238,3 +238,28 @@ fn declarative_contributions_need_data_and_do_not_change_existing_wire_format() 
     plugin.manifest.contributions[0].data = None;
     assert!(plugin.manifest.validate().is_err());
 }
+
+#[test]
+fn rsa_pkcs1v15_encrypt_host_call_roundtrips_with_private_key() {
+    use rsa::{RsaPrivateKey, pkcs8::EncodePublicKey};
+    let mut rng = rsa::rand_core::OsRng;
+    let priv_key = RsaPrivateKey::new(&mut rng, 1024).unwrap();
+    let spki_pem = priv_key
+        .to_public_key()
+        .to_public_key_pem(rsa::pkcs8::LineEnding::LF)
+        .unwrap();
+    let p = plugin(
+        "glint.on('database.inspect', ([pem, msg]) => glint.host.call('crypto.rsaPkcs1v15EncryptBase64', pem, msg));",
+        &["crypto"],
+    );
+    let mut grants = std::collections::BTreeSet::new();
+    grants.insert("crypto".to_owned());
+    let mut rt = PluginRuntime::activate(&p, HostRegistry::default().with_crypto(), grants, Limits::default()).unwrap();
+    let ct_b64: String = serde_json::from_value(
+        rt.invoke("database.inspect", &json!([spki_pem, "hello-woa"])).unwrap(),
+    )
+    .unwrap();
+    let ct = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, ct_b64).unwrap();
+    let pt = priv_key.decrypt(rsa::Pkcs1v15Encrypt, &ct).unwrap();
+    assert_eq!(pt, b"hello-woa");
+}

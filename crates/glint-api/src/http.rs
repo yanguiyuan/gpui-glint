@@ -28,6 +28,7 @@ fn resolve_pairs(
         .collect()
 }
 
+#[derive(Clone)]
 pub struct PreparedRequest {
     method: Method,
     pub(super) url: Url,
@@ -38,6 +39,26 @@ pub struct PreparedRequest {
     pub(super) proxy: Option<ProxySettings>,
     pub preview: String,
 }
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RefreshPolicy {
+    pub statuses: Vec<u16>,
+    pub body_contains: Vec<String>,
+}
+
+impl RefreshPolicy {
+    pub fn matches(&self, status: u16, body: &str) -> bool {
+        self.statuses.contains(&status)
+            || self
+                .body_contains
+                .iter()
+                .any(|needle| !needle.is_empty() && body.contains(needle))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.statuses.is_empty() && self.body_contains.is_empty()
+    }
+}
+
 impl PreparedRequest {
     pub fn with_oauth_token(mut self, token: &str) -> Result<Self, String> {
         let mut value = HeaderValue::from_str(&format!("Bearer {token}"))
@@ -153,10 +174,56 @@ impl PreparedRequest {
         output: &serde_json::Value,
         grants: &std::collections::BTreeSet<String>,
     ) -> Result<(), String> {
+        self.apply_plugin_headers_with_refresh(output, grants)
+            .map(|_| ())
+    }
+
+    pub fn apply_plugin_headers_with_refresh(
+        &mut self,
+        output: &serde_json::Value,
+        grants: &std::collections::BTreeSet<String>,
+    ) -> Result<Option<RefreshPolicy>, String> {
         let object = output
             .as_object()
-            .filter(|o| o.len() == 1)
+            .filter(|o| {
+                !o.is_empty()
+                    && o.contains_key("setHeaders")
+                    && o.keys().all(|k| k == "setHeaders" || k == "refreshOn")
+            })
             .ok_or("插件应返回 setHeaders 对象")?;
+        let refresh = match object.get("refreshOn") {
+            Some(raw) => {
+                let obj = raw.as_object().ok_or("插件 refreshOn 配置无效")?;
+                let statuses = obj
+                    .get("statuses")
+                    .and_then(serde_json::Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|v| v.as_u64().and_then(|n| u16::try_from(n).ok()))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let body_contains = obj
+                    .get("bodyContains")
+                    .and_then(serde_json::Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|v| v.as_str().map(str::to_owned))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let policy = RefreshPolicy {
+                    statuses,
+                    body_contains,
+                };
+                if policy.is_empty() {
+                    None
+                } else {
+                    Some(policy)
+                }
+            }
+            None => None,
+        };
         let patch = object
             .get("setHeaders")
             .and_then(serde_json::Value::as_object)
@@ -211,7 +278,7 @@ impl PreparedRequest {
                 .as_ref()
                 .map_or(self.body.as_str(), |(description, _)| description),
         );
-        Ok(())
+        Ok(refresh)
     }
     pub fn with_proxy(mut self, proxy: &ProxySettings) -> Result<Self, String> {
         proxy.validate()?;

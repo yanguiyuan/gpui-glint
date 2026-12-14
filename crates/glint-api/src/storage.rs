@@ -266,6 +266,64 @@ impl Store {
         .map(|_| ())
         .map_err(|e| format!("无法保存插件配置：{e}"))
     }
+    pub fn plugin_sessions(
+        &self,
+    ) -> Result<std::collections::BTreeMap<String, std::collections::BTreeMap<String, serde_json::Value>>, String> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT plugin_id, cache_key, value_json FROM plugin_sessions")
+            .map_err(|e| e.to_string())?;
+        let mut map: std::collections::BTreeMap<String, std::collections::BTreeMap<String, serde_json::Value>> =
+            std::collections::BTreeMap::new();
+        let rows = statement
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })
+            .map_err(|e| e.to_string())?;
+        for row in rows {
+            let (plugin_id, cache_key, value_json) = row.map_err(|e| e.to_string())?;
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&value_json) {
+                map.entry(plugin_id).or_default().insert(cache_key, value);
+            }
+        }
+        Ok(map)
+    }
+    pub fn set_plugin_session(
+        &self,
+        plugin_id: &str,
+        cache_key: &str,
+        value: Option<&serde_json::Value>,
+    ) -> Result<(), String> {
+        if plugin_id.is_empty() || plugin_id.len() > 200 || cache_key.is_empty() || cache_key.len() > 300 {
+            return Err("插件会话键无效".into());
+        }
+        match value {
+            None => {
+                self.connection.execute(
+                    "DELETE FROM plugin_sessions WHERE plugin_id=?1 AND cache_key=?2",
+                    [plugin_id, cache_key],
+                )
+            }
+            Some(val) => {
+                let json = serde_json::to_string(val).map_err(|e| format!("序列化会话失败：{e}"))?;
+                if json.len() > 32 * 1024 {
+                    return Err("插件会话数据过大".into());
+                }
+                let now = chrono::Utc::now().timestamp();
+                self.connection.execute(
+                    "INSERT INTO plugin_sessions(plugin_id,cache_key,value_json,updated_at) VALUES(?1,?2,?3,?4)
+                     ON CONFLICT(plugin_id,cache_key) DO UPDATE SET value_json=excluded.value_json, updated_at=excluded.updated_at",
+                    rusqlite::params![plugin_id, cache_key, json, now],
+                )
+            }
+        }
+        .map(|_| ())
+        .map_err(|e| format!("无法保存插件会话：{e}"))
+    }
     pub fn default_path() -> Result<PathBuf, String> {
         if let Some(path) = std::env::var_os("GLINT_API_DB_PATH") {
             return Ok(path.into());
@@ -346,7 +404,8 @@ impl Store {
             .execute_batch(
                 "CREATE TABLE IF NOT EXISTS disabled_plugins (family TEXT PRIMARY KEY NOT NULL);
                  CREATE TABLE IF NOT EXISTS agent_plugin_approvals (fingerprint TEXT PRIMARY KEY NOT NULL);
-                 CREATE TABLE IF NOT EXISTS plugin_settings (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);",
+                 CREATE TABLE IF NOT EXISTS plugin_settings (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);
+                 CREATE TABLE IF NOT EXISTS plugin_sessions (plugin_id TEXT NOT NULL, cache_key TEXT NOT NULL, value_json TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (plugin_id, cache_key));",
             )
             .map_err(|e| e.to_string())?;
         connection.execute_batch("BEGIN; CREATE TABLE IF NOT EXISTS workspace (id INTEGER PRIMARY KEY CHECK(id = 1), data TEXT NOT NULL); COMMIT;").map_err(|e| e.to_string())?;
