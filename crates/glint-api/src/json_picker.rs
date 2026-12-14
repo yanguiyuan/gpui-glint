@@ -232,30 +232,28 @@ impl Render for ExtractorCell {
         };
         let path = row.value.read(cx).value();
         let name = row.key.read(cx).value();
+        let selected_env = host.selected_environment(cx);
         let sensitive = ["token", "secret", "password", "authorization", "cookie"]
             .iter()
             .any(|word| format!("{name} {path}").to_lowercase().contains(word))
-            || host.workspace.environments[host.selected_environment(cx)]
-                .variables
-                .variables
-                .iter()
-                .chain(
+            || host.workspace.is_variable_secret_in_chain(selected_env, name)
+            || host
+                .workspace
+                .request(host.active)
+                .and_then(|r| {
                     host.workspace
-                        .request(host.active)
-                        .and_then(|r| {
-                            host.workspace
-                                .collections
-                                .iter()
-                                .find(|c| c.collection == r.collection)
-                        })
-                        .and_then(|c| {
-                            c.environments
-                                .get(host.environment_name(host.selected_environment(cx)))
-                        })
+                        .collections
+                        .iter()
+                        .find(|c| c.collection == r.collection)
+                })
+                .is_some_and(|c| {
+                    host.workspace
+                        .environment_chain(selected_env)
                         .into_iter()
-                        .flat_map(|env| env.variables.iter()),
-                )
-                .any(|v| v.secret && v.name == name);
+                        .filter_map(|i| c.environments.get(host.environment_name(i)))
+                        .flat_map(|env| env.variables.iter())
+                        .any(|v| v.secret && v.name == name)
+                });
         let description = preview(host.response_json.as_ref(), path, sensitive);
         let theme = host.theme;
         let row_index = self.row;

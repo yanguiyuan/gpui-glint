@@ -694,6 +694,11 @@ impl Workbench {
         this.reset_proxy_profiles(cx);
         this.workspace.storage_dirty |= migrated_proxies;
         this.reset_variable_rows(cx);
+        let env_options = this.environment_select_options();
+        this.environment.update(cx, |select, cx| {
+            select.set_options(env_options, cx);
+            select.set_selected(Some(selected_environment.to_string().into()), cx);
+        });
         this.load(&initial, cx);
         this.restore_response(cx);
         let subscription = cx.observe_self(|this, cx| {

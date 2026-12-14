@@ -105,17 +105,15 @@ impl super::Workbench {
             .get(&environment_name)
             .cloned()
             .unwrap_or_default();
-        // Preserve a globally marked secret when a rule first creates its local override.
+        // Preserve a globally marked secret (including inherited ones) when a rule first creates its local override.
         for rule in draft.extractors.iter().filter(|r| r.enabled) {
-            if !local.variables.iter().any(|v| v.name == rule.key.trim()) {
-                if let Some(global) = self.workspace.environments[environment_index]
-                    .variables
-                    .variables
-                    .iter()
-                    .find(|v| v.name == rule.key.trim() && v.secret)
-                {
-                    local.save(None, &global.name, "", true)?;
-                }
+            let key = rule.key.trim();
+            if !local.variables.iter().any(|v| v.name == key)
+                && self
+                    .workspace
+                    .is_variable_secret_in_chain(environment_index, key)
+            {
+                local.save(None, key, "", true)?;
             }
         }
         let result = extract(&draft.extractors, response.json.as_ref(), Some(&local));

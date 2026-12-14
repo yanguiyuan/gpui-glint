@@ -72,6 +72,11 @@ impl Workbench {
                 .select
                 .update(cx, |select, cx| select.set_theme(theme, cx));
         }
+        for input in &self.variables.parent_inputs {
+            input
+                .select
+                .update(cx, |select, cx| select.set_theme(theme, cx));
+        }
         for proxy in &self.proxy.profile_inputs {
             proxy
                 .table

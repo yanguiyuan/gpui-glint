@@ -261,6 +261,189 @@ impl ApiWorkspace {
         self.environments.get(index)
     }
 
+    pub fn environment_index_by_name(&self, name: &str) -> Option<usize> {
+        self.environments.iter().position(|entry| entry.name == name)
+    }
+
+    /// Ancestor chain ordered from top-most parent down to `index`, guarded against cycles.
+    pub fn environment_chain(&self, index: usize) -> Vec<usize> {
+        if index == 0 || index >= self.environments.len() {
+            return vec![index.min(self.environments.len().saturating_sub(1))];
+        }
+        let mut chain = Vec::new();
+        let mut visited = std::collections::HashSet::new();
+        let mut current = Some(index);
+        while let Some(i) = current {
+            if i == 0 || !visited.insert(i) {
+                break;
+            }
+            chain.push(i);
+            current = self
+                .environments
+                .get(i)
+                .and_then(|entry| entry.variables.parent.as_deref())
+                .and_then(|name| self.environment_index_by_name(name));
+        }
+        chain.reverse();
+        chain
+    }
+
+    pub fn is_environment_ancestor(&self, ancestor: usize, candidate: usize) -> bool {
+        if ancestor == 0 || candidate == 0 || ancestor == candidate {
+            return false;
+        }
+        let chain = self.environment_chain(candidate);
+        chain.len() > 1 && chain[..chain.len() - 1].contains(&ancestor)
+    }
+
+    /// Depth-first ordering of user-defined environments (excluding index 0) as `(index, depth)`.
+    pub fn environment_tree_order(&self) -> Vec<(usize, usize)> {
+        let mut order = Vec::new();
+        let mut visited = std::collections::HashSet::new();
+        fn visit(
+            environments: &[EnvironmentEntry],
+            index: usize,
+            depth: usize,
+            visited: &mut std::collections::HashSet<usize>,
+            order: &mut Vec<(usize, usize)>,
+        ) {
+            if !visited.insert(index) {
+                return;
+            }
+            order.push((index, depth));
+            let name = environments[index].name.as_str();
+            for child in 1..environments.len() {
+                if environments[child].variables.parent.as_deref() == Some(name) {
+                    visit(environments, child, depth + 1, visited, order);
+                }
+            }
+        }
+        for index in 1..self.environments.len() {
+            let has_valid_parent = self.environments[index]
+                .variables
+                .parent
+                .as_deref()
+                .and_then(|name| self.environment_index_by_name(name))
+                .is_some_and(|parent| parent != 0 && parent != index);
+            if !has_valid_parent {
+                visit(&self.environments, index, 0, &mut visited, &mut order);
+            }
+        }
+        for index in 1..self.environments.len() {
+            if !visited.contains(&index) {
+                visit(&self.environments, index, 0, &mut visited, &mut order);
+            }
+        }
+        order
+    }
+
+    pub fn effective_environment_values(
+        &self,
+        index: usize,
+        collection: Option<&str>,
+    ) -> environment::EnvironmentValues {
+        let mut values = environment::EnvironmentValues::new(std::collections::BTreeMap::new());
+        let chain = self.environment_chain(index);
+        for &env_idx in &chain {
+            values.0.extend(self.environments[env_idx].variables.values().0);
+        }
+        if let Some(collection) = collection.and_then(|name| {
+            self.collections.iter().find(|c| c.collection == name)
+        }) {
+            for &env_idx in &chain {
+                if let Some(local) = collection.environments.get(&self.environments[env_idx].name) {
+                    values.0.extend(local.values().0);
+                }
+            }
+            values.1 = collection.file_variables.clone();
+        }
+        values
+    }
+
+    /// Merged variables visible as fallback to triggers (all ancestor + current globals,
+    /// plus ancestor collection variables, excluding current environment's own collection layer).
+    pub fn merged_trigger_global_variables(
+        &self,
+        index: usize,
+        collection: Option<&str>,
+    ) -> EnvironmentVariables {
+        let chain = self.environment_chain(index);
+        let mut merged = EnvironmentVariables::default();
+        let mut apply = |source: &EnvironmentVariables| {
+            for var in &source.variables {
+                let existing_id = merged
+                    .variables
+                    .iter()
+                    .find(|v| v.name == var.name)
+                    .map(|v| v.id);
+                if let Ok(id) = merged.save(existing_id, &var.name, &var.value, var.secret) {
+                    if let Some(entry) = merged.variables.iter_mut().find(|v| v.id == id) {
+                        entry.expires_at = var.expires_at;
+                    }
+                }
+            }
+        };
+        for &env_idx in &chain {
+            apply(&self.environments[env_idx].variables);
+        }
+        if let Some(collection) = collection.and_then(|name| {
+            self.collections.iter().find(|c| c.collection == name)
+        }) {
+            for &env_idx in &chain[..chain.len().saturating_sub(1)] {
+                if let Some(local) = collection.environments.get(&self.environments[env_idx].name) {
+                    apply(local);
+                }
+            }
+        }
+        merged
+    }
+
+    /// Variables inherited from ancestor environments (excluding `index` itself),
+    /// paired with the nearest ancestor environment name that defines each variable.
+    pub fn inherited_environment_variables(
+        &self,
+        index: usize,
+        collection: Option<&str>,
+    ) -> Vec<(String, environment::Variable)> {
+        let chain = self.environment_chain(index);
+        if chain.len() <= 1 {
+            return Vec::new();
+        }
+        let ancestors = &chain[..chain.len() - 1];
+        let mut map: IndexMap<String, (String, environment::Variable)> = IndexMap::new();
+        if let Some(collection) = collection.and_then(|name| {
+            self.collections.iter().find(|c| c.collection == name)
+        }) {
+            for &env_idx in ancestors {
+                let source = self.environments[env_idx].name.clone();
+                if let Some(local) = collection.environments.get(&source) {
+                    for var in &local.variables {
+                        map.insert(var.name.clone(), (source.clone(), var.clone()));
+                    }
+                }
+            }
+        } else {
+            for &env_idx in ancestors {
+                let source = self.environments[env_idx].name.clone();
+                for var in &self.environments[env_idx].variables.variables {
+                    map.insert(var.name.clone(), (source.clone(), var.clone()));
+                }
+            }
+        }
+        map.into_values().collect()
+    }
+
+    pub fn is_variable_secret_in_chain(&self, index: usize, name: &str) -> bool {
+        let name = name.trim();
+        self.environment_chain(index).into_iter().any(|env_idx| {
+            self.environments[env_idx]
+                .variables
+                .variables
+                .iter()
+                .any(|v| v.name == name && v.secret)
+        })
+    }
+
     pub fn environment_names(&self) -> Vec<String> {
         self.environments
             .iter()
@@ -312,6 +495,14 @@ impl ApiWorkspace {
     }
 
     pub fn create_environment(&mut self, name: &str) -> Result<usize, String> {
+        self.create_environment_with_parent(name, None)
+    }
+
+    pub fn create_environment_with_parent(
+        &mut self,
+        name: &str,
+        parent: Option<&str>,
+    ) -> Result<usize, String> {
         let name = name.trim();
         if name.is_empty() {
             return Err("名称不能为空".into());
@@ -319,12 +510,57 @@ impl ApiWorkspace {
         if self.environments.iter().any(|entry| entry.name == name) {
             return Err("环境名称已存在".into());
         }
+        let parent = match parent.map(str::trim).filter(|p| !p.is_empty()) {
+            Some(parent_name) => {
+                let Some(parent_idx) = self.environment_index_by_name(parent_name) else {
+                    return Err("父环境不存在".into());
+                };
+                if parent_idx == 0 {
+                    return Err("不能继承内置的不使用环境项".into());
+                }
+                Some(parent_name.to_owned())
+            }
+            None => None,
+        };
+        let mut variables = EnvironmentVariables::default();
+        variables.parent = parent;
         self.environments.push(EnvironmentEntry {
             name: name.into(),
-            variables: EnvironmentVariables::default(),
+            variables,
         });
         self.storage_dirty = true;
         Ok(self.environments.len() - 1)
+    }
+
+    pub fn set_environment_parent(
+        &mut self,
+        index: usize,
+        parent: Option<&str>,
+    ) -> Result<(), String> {
+        if index == 0 {
+            return Err("不能修改内置的不使用环境项".into());
+        }
+        if index >= self.environments.len() {
+            return Err("环境不存在".into());
+        }
+        let parent = match parent.map(str::trim).filter(|p| !p.is_empty()) {
+            Some(parent_name) => {
+                let Some(parent_idx) = self.environment_index_by_name(parent_name) else {
+                    return Err("父环境不存在".into());
+                };
+                if parent_idx == 0 {
+                    return Err("不能继承内置的不使用环境项".into());
+                }
+                if parent_idx == index || self.is_environment_ancestor(index, parent_idx) {
+                    return Err("环境继承关系不能形成循环引用".into());
+                }
+                Some(parent_name.to_owned())
+            }
+            None => None,
+        };
+        self.environments[index].variables.parent = parent;
+        self.storage_dirty = true;
+        Ok(())
     }
 
     pub fn rename_environment(&mut self, index: usize, name: &str) -> Result<(), String> {
@@ -354,6 +590,11 @@ impl ApiWorkspace {
                 collection.environments.insert(name.into(), variables);
             }
         }
+        for entry in &mut self.environments {
+            if entry.variables.parent.as_deref() == Some(&old) {
+                entry.variables.parent = Some(name.into());
+            }
+        }
         self.environments[index].name = name.into();
         self.storage_dirty = true;
         Ok(())
@@ -367,6 +608,12 @@ impl ApiWorkspace {
             return Err("环境不存在".into());
         }
         let entry = self.environments.remove(index);
+        let promoted_parent = entry.variables.parent.clone();
+        for remaining in &mut self.environments {
+            if remaining.variables.parent.as_deref() == Some(entry.name.as_str()) {
+                remaining.variables.parent = promoted_parent.clone();
+            }
+        }
         for collection in &mut self.collections {
             collection.environments.remove(&entry.name);
         }
@@ -912,5 +1159,143 @@ mod tests {
         assert!(!record.summary.success);
         assert!(!record.arguments.to_string().contains("private-value"));
         assert!(!record.result.to_string().contains("private-value"));
+    }
+
+    #[test]
+    fn parent_child_environments_inherit_override_validate_and_maintain_links() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut api = workspace(&directory.path().join("hierarchy.sqlite3"));
+        api.create_collection("API").unwrap();
+
+        let base = api.create_environment("Base").unwrap();
+        let staging = api
+            .create_environment_with_parent("Staging", Some("Base"))
+            .unwrap();
+        let feature = api
+            .create_environment_with_parent("Feature", Some("Staging"))
+            .unwrap();
+
+        // Globals across 3 levels
+        api.environments[base]
+            .variables
+            .save(None, "base_url", "https://base.test", false)
+            .unwrap();
+        api.environments[base]
+            .variables
+            .save(None, "shared", "from-base", false)
+            .unwrap();
+        api.environments[base]
+            .variables
+            .save(None, "api_token", "base-secret", true)
+            .unwrap();
+
+        api.environments[staging]
+            .variables
+            .save(None, "base_url", "https://staging.test", false)
+            .unwrap();
+        api.environments[staging]
+            .variables
+            .save(None, "staging_only", "s1", false)
+            .unwrap();
+
+        api.environments[feature]
+            .variables
+            .save(None, "feature_only", "f1", false)
+            .unwrap();
+
+        // Collection overrides on Base and Feature
+        api.collections[0]
+            .environments
+            .entry("Base".into())
+            .or_default()
+            .save(None, "shared", "from-base-collection", false)
+            .unwrap();
+        api.collections[0]
+            .environments
+            .entry("Base".into())
+            .or_default()
+            .save(None, "col_only", "from-base-col", false)
+            .unwrap();
+        api.collections[0]
+            .environments
+            .entry("Feature".into())
+            .or_default()
+            .save(None, "col_only", "from-feature-col", false)
+            .unwrap();
+
+        // Global-only resolution
+        let global_vals = api.effective_environment_values(feature, None);
+        assert_eq!(global_vals.0["base_url"], "https://staging.test");
+        assert_eq!(global_vals.0["shared"], "from-base");
+        assert_eq!(global_vals.0["api_token"], "base-secret");
+        assert_eq!(global_vals.0["staging_only"], "s1");
+        assert_eq!(global_vals.0["feature_only"], "f1");
+
+        // Collection resolution: ancestor global -> current global -> ancestor collection -> current collection
+        let col_vals = api.effective_environment_values(feature, Some("API"));
+        assert_eq!(col_vals.0["base_url"], "https://staging.test");
+        assert_eq!(col_vals.0["shared"], "from-base-collection");
+        assert_eq!(col_vals.0["col_only"], "from-feature-col");
+        assert_eq!(col_vals.0["feature_only"], "f1");
+
+        // Inherited list attributes nearest ancestor
+        let inherited = api.inherited_environment_variables(feature, None);
+        let base_url_entry = inherited
+            .iter()
+            .find(|(_, v)| v.name == "base_url")
+            .unwrap();
+        assert_eq!(base_url_entry.0, "Staging");
+        assert_eq!(base_url_entry.1.value, "https://staging.test");
+        let shared_entry = inherited.iter().find(|(_, v)| v.name == "shared").unwrap();
+        assert_eq!(shared_entry.0, "Base");
+
+        // Secret propagation and tree order
+        assert!(api.is_variable_secret_in_chain(feature, "api_token"));
+        assert!(!api.is_variable_secret_in_chain(feature, "shared"));
+        assert_eq!(
+            api.environment_tree_order(),
+            vec![(base, 0), (staging, 1), (feature, 2)]
+        );
+
+        // Cycle & invalid parent guards
+        assert!(api.set_environment_parent(base, Some("Base")).is_err());
+        assert!(api.set_environment_parent(base, Some("Feature")).is_err());
+        assert!(api.set_environment_parent(base, Some("不使用环境")).is_err());
+        assert!(api.set_environment_parent(base, Some("Missing")).is_err());
+        assert!(api.set_environment_parent(0, Some("Base")).is_err());
+
+        // Storage validation accepts valid hierarchy and rejects cyclic/invalid ones
+        let stored = api.to_stored(feature);
+        stored.validate().unwrap();
+        let mut cyclic = stored.clone();
+        cyclic.variables[base].parent = Some("Feature".into());
+        assert!(cyclic.validate().is_err());
+        let mut col_parent = stored.clone();
+        col_parent.collections[0]
+            .environments
+            .get_mut("Base")
+            .unwrap()
+            .parent = Some("Staging".into());
+        assert!(col_parent.validate().is_err());
+
+        // Rename parent updates child reference
+        api.rename_environment(base, "Core").unwrap();
+        assert_eq!(
+            api.environments[staging].variables.parent.as_deref(),
+            Some("Core")
+        );
+
+        // Delete middle parent promotes child to grandparent
+        api.delete_environment(staging).unwrap();
+        let new_feature = api.environment_index_by_name("Feature").unwrap();
+        assert_eq!(
+            api.environments[new_feature].variables.parent.as_deref(),
+            Some("Core")
+        );
+        let after_delete = api.effective_environment_values(new_feature, None);
+        assert_eq!(after_delete.0["base_url"], "https://base.test");
+        assert_eq!(after_delete.0["feature_only"], "f1");
+        assert!(!after_delete.0.contains_key("staging_only"));
+        api.to_stored(new_feature).validate().unwrap();
     }
 }

@@ -212,6 +212,8 @@ pub struct Variable {
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct EnvironmentVariables {
     pub variables: Vec<Variable>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
     #[serde(default)]
     pub proxy_id: Option<String>,
     #[serde(default)]
@@ -242,6 +244,7 @@ impl EnvironmentVariables {
     pub fn replace(&mut self, rows: &[(String, String, bool)]) -> Result<(), String> {
         let mut replacement = Self {
             variables: vec![],
+            parent: self.parent.clone(),
             proxy: self.proxy.clone(),
             proxy_id: self.proxy_id.clone(),
             next_id: 0,
@@ -267,6 +270,7 @@ impl EnvironmentVariables {
     pub fn new(base_url: &str) -> Self {
         let mut environment = Self {
             variables: vec![],
+            parent: None,
             proxy: ProxySettings::default(),
             proxy_id: None,
             next_id: 0,

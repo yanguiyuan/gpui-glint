@@ -128,6 +128,31 @@ impl Workspace {
         if self.variables[0].proxy.enabled || self.variables[0].proxy_id.is_some() {
             return Err("不使用环境时不能启用环境代理".into());
         }
+        if self.variables[0].parent.is_some() {
+            return Err("不使用环境时不能设置父环境".into());
+        }
+        for (index, environment) in self.variables.iter().enumerate().skip(1) {
+            if let Some(parent) = &environment.parent {
+                if parent == "不使用环境" || !names.contains(parent) {
+                    return Err("环境引用了不存在的父环境".into());
+                }
+                let mut visited = std::collections::HashSet::from([index]);
+                let mut current = Some(parent.as_str());
+                while let Some(name) = current {
+                    let Some(parent_index) = self.environments.iter().position(|e| e == name)
+                    else {
+                        return Err("环境引用了不存在的父环境".into());
+                    };
+                    if parent_index == 0 {
+                        return Err("环境引用了不存在的父环境".into());
+                    }
+                    if !visited.insert(parent_index) {
+                        return Err("环境继承关系存在循环引用".into());
+                    }
+                    current = self.variables[parent_index].parent.as_deref();
+                }
+            }
+        }
         let mut collection_names = std::collections::HashSet::new();
         let mut collection_ids = std::collections::HashSet::new();
         for collection in &self.collections {
@@ -139,6 +164,7 @@ impl Workspace {
             for (name, variables) in &collection.environments {
                 if !self.environments.contains(name)
                     || (!variables.proxy.is_unconfigured() || variables.proxy_id.is_some())
+                    || variables.parent.is_some()
                 {
                     return Err("集合环境引用了不存在的环境或包含代理设置".into());
                 }

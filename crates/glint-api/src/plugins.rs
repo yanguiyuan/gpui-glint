@@ -3745,8 +3745,26 @@ mod event_decode_tests {
             "version": "1.0.0",
             "api_version": 1,
             "entry": "main.js",
-            "capabilities": ["request.read", "session.cache", "http.request", "request.header.cookie"],
-            "hooks": ["request.before-send"]
+            "capabilities": ["request.read", "crypto", "session.cache", "http.request", "environment.read.woa_account", "request.header.cookie", "request.header.x-csrftoken"],
+            "hooks": ["request.before-send"],
+            "contributions": [
+                {
+                    "id": "auth-hook",
+                    "kind": "request.before-send",
+                    "title": "Auth Hook",
+                    "hook": "request.before-send"
+                },
+                {
+                    "id": "skip-tls-verification",
+                    "kind": "plugin.setting",
+                    "title": "Skip TLS",
+                    "data": {
+                        "default": "true",
+                        "description": "Skip TLS check",
+                        "placeholder": "true or false"
+                    }
+                }
+            ]
         }"#;
         let source = r#"
             glint.on("request.before-send", (req) => {

@@ -17,6 +17,8 @@ pub struct SelectOption {
     pub disabled: bool,
     /// 可选的 0xRRGGBB 文字色，用于选项及选中后的触发器。
     pub color: Option<u32>,
+    /// 可选的级联子选项。悬停时在右侧展开子菜单，父项与子项均可直接点击选中。
+    pub children: Vec<SelectOption>,
 }
 impl SelectOption {
     pub fn new(value: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
@@ -25,6 +27,7 @@ impl SelectOption {
             label: label.into(),
             disabled: false,
             color: None,
+            children: Vec::new(),
         }
     }
     pub fn color(mut self, color: u32) -> Self {
@@ -33,6 +36,10 @@ impl SelectOption {
     }
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+    pub fn children(mut self, children: impl IntoIterator<Item = SelectOption>) -> Self {
+        self.children = children.into_iter().collect();
         self
     }
 }
@@ -55,6 +62,7 @@ pub struct Select {
     closing_until: Option<std::time::Instant>,
     closing_task: Option<gpui::Task<()>>,
     active: Option<usize>,
+    open_path: Vec<usize>,
     scroll: ScrollHandle,
     scroll_pending: bool,
     width: f32,
@@ -99,6 +107,7 @@ impl Select {
             closing_until: None,
             closing_task: None,
             active: None,
+            open_path: Vec::new(),
             scroll: ScrollHandle::new(),
             scroll_pending: true,
             width: 220.,
@@ -177,6 +186,7 @@ impl Select {
         cx: &mut Context<Self>,
     ) {
         self.options = options.into_iter().collect();
+        self.open_path.clear();
         self.scroll_pending = true;
         self.active = self
             .visible(cx)
@@ -188,11 +198,13 @@ impl Select {
         self.disabled = disabled;
         if disabled {
             self.open = false;
+            self.open_path.clear();
         }
         cx.notify();
     }
     pub fn close(&mut self, cx: &mut Context<Self>) {
         self.open = false;
+        self.open_path.clear();
         cx.notify();
     }
     fn visible(&self, cx: &App) -> Vec<usize> {
@@ -211,10 +223,16 @@ impl Select {
         }
         self.search
             .update(cx, |search, cx| search.set_value("", cx));
+        self.open_path = self
+            .selected
+            .as_deref()
+            .and_then(|value| option_ancestor_path(&self.options, value))
+            .unwrap_or_default();
         self.active = self
             .options
             .iter()
             .position(|o| !o.disabled && Some(&o.value) == self.selected.as_ref())
+            .or_else(|| self.open_path.first().copied())
             .or_else(|| self.options.iter().position(|o| !o.disabled));
         self.open = true;
         self.scroll_pending = true;
@@ -225,14 +243,29 @@ impl Select {
         }
         cx.notify();
     }
+    fn choose_value(&mut self, value: SharedString, window: &mut Window, cx: &mut Context<Self>) {
+        self.open = false;
+        self.open_path.clear();
+        window.focus(&self.focus, cx);
+        if Some(&value) != self.selected.as_ref() {
+            cx.emit(SelectEvent::Changed(value));
+        }
+        cx.notify();
+    }
     fn choose(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(option) = self.options.get(index).filter(|o| !o.disabled) {
             let value = option.value.clone();
-            self.open = false;
-            window.focus(&self.focus, cx);
-            if Some(&value) != self.selected.as_ref() {
-                cx.emit(SelectEvent::Changed(value));
-            }
+            self.choose_value(value, window, cx);
+        }
+    }
+    fn hover_cascade(&mut self, depth: usize, index: usize, has_children: bool, cx: &mut Context<Self>) {
+        let mut next = self.open_path.clone();
+        next.truncate(depth);
+        if has_children {
+            next.push(index);
+        }
+        if next != self.open_path {
+            self.open_path = next;
             cx.notify();
         }
     }
@@ -272,6 +305,36 @@ impl Select {
         }
         true
     }
+}
+fn find_option_by_value<'a>(options: &'a [SelectOption], value: &str) -> Option<&'a SelectOption> {
+    for option in options {
+        if option.value.as_ref() == value {
+            return Some(option);
+        }
+        if let Some(found) = find_option_by_value(&option.children, value) {
+            return Some(found);
+        }
+    }
+    None
+}
+fn option_contains_value(option: &SelectOption, value: &str) -> bool {
+    option.value.as_ref() == value
+        || option
+            .children
+            .iter()
+            .any(|child| option_contains_value(child, value))
+}
+fn option_ancestor_path(options: &[SelectOption], value: &str) -> Option<Vec<usize>> {
+    for (index, option) in options.iter().enumerate() {
+        if option.value.as_ref() == value {
+            return Some(Vec::new());
+        }
+        if let Some(mut sub) = option_ancestor_path(&option.children, value) {
+            sub.insert(0, index);
+            return Some(sub);
+        }
+    }
+    None
 }
 fn matching_options(options: &[SelectOption], query: &str) -> Vec<usize> {
     let query = query.trim().to_lowercase();
@@ -324,9 +387,9 @@ impl Render for Select {
             .update(cx, |input, cx| input.set_theme(self.theme, cx));
         let p = self.theme.palette();
         let option = self
-            .options
-            .iter()
-            .find(|o| Some(&o.value) == self.selected.as_ref());
+            .selected
+            .as_deref()
+            .and_then(|value| find_option_by_value(&self.options, value));
         let label = option
             .map(|o| o.label.clone())
             .unwrap_or(self.placeholder.clone());
@@ -406,36 +469,47 @@ impl Render for Select {
             }))
             .child(trigger);
         if self.open || closing {
-            let mut menu = div()
-                .p(px(7.))
-                .rounded(px(10.))
-                .border_1()
-                .border_color(if self.theme.is_dark() {
-                    rgba(self.theme.glass_line())
-                } else {
-                    rgb(p.border)
-                })
-                .bg(
-                    if self.theme.is_dark() && !crate::desktop::reduce_transparency(cx) {
-                        rgba(self.theme.menu_material())
+            let panel_width = if self.embedded {
+                self.width.max(self.min_width).max(150.)
+            } else {
+                self.width.max(self.min_width)
+            };
+            let menu_shell = |cx: &Context<Self>| {
+                let mut shell = div()
+                    .w(px(panel_width))
+                    .flex_shrink_0()
+                    .p(px(7.))
+                    .rounded(px(10.))
+                    .border_1()
+                    .border_color(if self.theme.is_dark() {
+                        rgba(self.theme.glass_line())
                     } else {
-                        rgb(p.surface)
-                    },
-                )
-                .shadow_lg()
-                // Keep wheel events inside the popup from scrolling the page
-                // content behind it.
-                .occlude()
-                .flex()
-                .flex_col()
-                .gap(px(5.))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|_, _, _, cx| cx.stop_propagation()),
-                );
-            if self.theme.is_dark() && !crate::desktop::reduce_transparency(cx) {
-                menu = menu.backdrop_blur(px(48.));
-            }
+                        rgb(p.border)
+                    })
+                    .bg(
+                        if self.theme.is_dark() && !crate::desktop::reduce_transparency(cx) {
+                            rgba(self.theme.menu_material())
+                        } else {
+                            rgb(p.surface)
+                        },
+                    )
+                    .shadow_lg()
+                    // Keep wheel events inside the popup from scrolling the page
+                    // content behind it.
+                    .occlude()
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|_, _, _, cx| cx.stop_propagation()),
+                    );
+                if self.theme.is_dark() && !crate::desktop::reduce_transparency(cx) {
+                    shell = shell.backdrop_blur(px(48.));
+                }
+                shell
+            };
+            let mut menu = menu_shell(cx);
             if self.searchable {
                 menu = menu.child(
                     div()
@@ -476,52 +550,150 @@ impl Render for Select {
                         .child(crate::desktop::locale(cx).labels().select_empty),
                 );
             }
-            for i in visible {
-                let o = &self.options[i];
+            let render_row = |depth: usize,
+                              index: usize,
+                              o: &SelectOption,
+                              active: bool,
+                              expanded: bool,
+                              cx: &mut Context<Self>| {
                 let selected = Some(&o.value) == self.selected.as_ref();
-                list = list.child(
-                    div()
-                        .id(("select-option", i))
-                        .h(px(30.))
-                        .flex_shrink_0()
-                        .px(px(9.))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .rounded(px(5.))
-                        .text_size(px(13.))
-                        .text_color(rgb(if o.disabled {
-                            p.text_muted
+                let contains_selected = self
+                    .selected
+                    .as_deref()
+                    .is_some_and(|value| !selected && option_contains_value(o, value));
+                let has_children = !o.children.is_empty();
+                let value = o.value.clone();
+                let disabled = o.disabled;
+                let row_id = if depth == 0 {
+                    ("select-option", index)
+                } else {
+                    ("select-suboption", depth * 10_000 + index)
+                };
+                div()
+                    .id(row_id)
+                    .h(px(30.))
+                    .flex_shrink_0()
+                    .px(px(9.))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .rounded(px(5.))
+                    .text_size(px(13.))
+                    .text_color(rgb(if disabled {
+                        p.text_muted
+                    } else {
+                        o.color.unwrap_or(if selected || contains_selected {
+                            p.accent
                         } else {
-                            o.color.unwrap_or(if selected { p.accent } else { p.text })
-                        }))
-                        .when(self.active == Some(i) && !o.disabled, |el| {
-                            el.bg(rgb(p.accent)).text_color(rgb(0xffffff))
+                            p.text
                         })
-                        .when(!o.disabled, |el| {
-                            el.cursor_pointer()
-                                .hover(move |s| s.bg(rgb(p.accent)).text_color(rgb(0xffffff)))
-                        })
-                        .on_click(
-                            cx.listener(move |this, _, window, cx| this.choose(i, window, cx)),
-                        )
-                        .child(o.label.clone())
-                        .when(selected, |el| el.child("✓")),
+                    }))
+                    .when(active && !disabled, |el| {
+                        el.bg(rgb(p.accent)).text_color(rgb(0xffffff))
+                    })
+                    .when(!active && expanded && !disabled, |el| {
+                        el.bg(rgb(p.surface_subtle))
+                    })
+                    .when(!disabled, |el| {
+                        el.cursor_pointer()
+                            .hover(move |s| s.bg(rgb(p.accent)).text_color(rgb(0xffffff)))
+                            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                                if *hovered {
+                                    this.hover_cascade(depth, index, has_children, cx);
+                                }
+                            }))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.choose_value(value.clone(), window, cx);
+                            }))
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(o.label.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .when(selected, |el| el.child("✓"))
+                            .when(has_children, |el| {
+                                el.child(Icon::ChevronRight.render(12.))
+                            }),
+                    )
+            };
+            let active_root = self.active;
+            let open_root = self.open_path.first().copied();
+            let root_options: Vec<(usize, SelectOption)> = visible
+                .into_iter()
+                .map(|i| (i, self.options[i].clone()))
+                .collect();
+            for (i, o) in root_options {
+                let expanded = open_root == Some(i) && !o.children.is_empty();
+                list = list.child(render_row(
+                    0,
+                    i,
+                    &o,
+                    active_root == Some(i) && open_root.is_none(),
+                    expanded,
+                    cx,
+                ));
+            }
+
+            let mut cascade_row = div()
+                .flex()
+                .flex_row()
+                .items_start()
+                .child(menu.child(list));
+
+            // Render expanded submenu levels to the right of their parent panel.
+            let mut sub_panels: Vec<(usize, Option<usize>, Vec<SelectOption>)> = Vec::new();
+            let mut slice = self.options.as_slice();
+            for (depth, &idx) in self.open_path.iter().enumerate() {
+                let Some(parent) = slice.get(idx) else {
+                    break;
+                };
+                if parent.children.is_empty() {
+                    break;
+                }
+                let next_expanded = self.open_path.get(depth + 1).copied();
+                sub_panels.push((depth + 1, next_expanded, parent.children.clone()));
+                slice = parent.children.as_slice();
+            }
+            for (depth, expanded_idx, items) in sub_panels {
+                let mut sub_list = div()
+                    .id(("select-submenu-options", depth))
+                    .max_h(px(220.))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.));
+                for (i, item) in items.iter().enumerate() {
+                    let expanded = expanded_idx == Some(i) && !item.children.is_empty();
+                    sub_list = sub_list.child(render_row(depth, i, item, false, expanded, cx));
+                }
+                cascade_row = cascade_row.child(
+                    div()
+                        .pl(px(4.))
+                        .flex_shrink_0()
+                        .child(menu_shell(cx).child(sub_list)),
                 );
             }
+
             // Include the trigger in the outside-click bounds so it still toggles closed.
             let popup = div()
                 .absolute()
                 .top_0()
                 .left_0()
-                .w(px(if self.embedded {
-                    self.width.max(self.min_width).max(150.)
-                } else {
-                    self.width.max(self.min_width)
-                }))
                 .pt(px(36.))
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close(cx)))
-                .child(menu.child(list));
+                .child(cascade_row);
             root = root.child(
                 deferred(
                     popup.with_animation(
@@ -565,5 +737,26 @@ mod tests {
         assert_eq!(next_option(&[], None, "down"), None);
         assert_eq!(next_option(&enabled, Some(4), "home"), Some(1));
         assert_eq!(next_option(&enabled, None, "end"), Some(8));
+    }
+    #[test]
+    fn cascade_lookup_finds_nested_values_and_ancestor_paths() {
+        let options = vec![
+            SelectOption::new("0", "不使用环境"),
+            SelectOption::new("1", "Base").children([
+                SelectOption::new("2", "Staging").children([SelectOption::new("3", "Feature")]),
+                SelectOption::new("4", "QA"),
+            ]),
+        ];
+        assert_eq!(
+            find_option_by_value(&options, "3").map(|o| o.label.as_ref()),
+            Some("Feature")
+        );
+        assert_eq!(option_ancestor_path(&options, "1"), Some(vec![]));
+        assert_eq!(option_ancestor_path(&options, "2"), Some(vec![1]));
+        assert_eq!(option_ancestor_path(&options, "3"), Some(vec![1, 0]));
+        assert_eq!(option_ancestor_path(&options, "4"), Some(vec![1]));
+        assert_eq!(option_ancestor_path(&options, "99"), None);
+        assert!(option_contains_value(&options[1], "3"));
+        assert!(!option_contains_value(&options[0], "3"));
     }
 }

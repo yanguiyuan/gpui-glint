@@ -93,15 +93,9 @@ impl Workbench {
     pub(super) fn mcp_environment_options(&mut self, selected: usize, cx: &mut Context<Self>) {
         self.oauth.cancel();
         self.oauth.ready = None;
+        let options = self.environment_select_options();
         self.environment.update(cx, |select, cx| {
-            select.set_options(
-                self.workspace
-                    .environments
-                    .iter()
-                    .enumerate()
-                    .map(|(i, e)| SelectOption::new(i.to_string(), e.name.clone())),
-                cx,
-            );
+            select.set_options(options, cx);
             select.set_selected(Some(selected.to_string().into()), cx);
         });
         self.sync_reference_inputs(cx);
@@ -311,6 +305,7 @@ impl Workbench {
                     .map(|_| vec![])
                     .collect();
                 self.proxy.inputs.clear();
+                self.variables.parent_inputs.clear();
                 self.variables.editing_environment = 0;
                 self.reset_variable_rows(cx);
                 self.mcp_environment_options(selected_environment, cx);
@@ -779,12 +774,32 @@ impl Workbench {
             }
             "environment_create" => {
                 let title = name(text(&args, "name")?)?;
+                let parent = args.get("parent").and_then(Value::as_str);
                 let selected = self.selected_environment(cx);
-                self.workspace.create_environment(&title)?;
+                self.workspace.create_environment_with_parent(&title, parent)?;
                 self.variables.rows.push(vec![]);
                 self.add_proxy_input(cx);
+                self.sync_parent_binding_options(cx);
                 self.mcp_environment_options(selected, cx);
-                json!({"environment":title})
+                json!({"environment":title,"parent":parent})
+            }
+            "environment_parent_set" => {
+                let i = self.mcp_environment(&args)?;
+                if self.has_unsaved_environment(cx) {
+                    return Err("环境编辑器有未保存修改，请先 environment_draft 保存或放弃".into());
+                }
+                let parent = match args.get("parent") {
+                    Some(Value::Null) => None,
+                    Some(Value::String(s)) if s.trim().is_empty() => None,
+                    Some(Value::String(s)) => Some(s.as_str()),
+                    _ => return Err("parent 须为环境名称或 null".into()),
+                };
+                self.workspace.set_environment_parent(i, parent)?;
+                self.reset_environment_rows(i, cx);
+                self.sync_parent_binding_options(cx);
+                let selected = self.selected_environment(cx);
+                self.mcp_environment_options(selected, cx);
+                json!({"environment":self.workspace.environments[i].name,"parent":self.workspace.environments[i].variables.parent})
             }
             "environment_get" => {
                 let i = self.mcp_environment(&args)?;
@@ -804,7 +819,15 @@ impl Workbench {
                 } else {
                     self.workspace.environments[i].variables.clone()
                 };
-                json!({"name":self.workspace.environments[i].name,"collection":scope,"variables":variables.variables,"proxy_id":self.workspace.environments[i].variables.proxy_id,"proxy":self.effective_proxy(i),"available_proxies":self.workspace.proxies,"editor":if self.variables.editing_collection.as_deref()==scope { self.mcp_environment_editor(i,cx) } else { Value::Null }})
+                let inherited: Vec<Value> = self
+                    .workspace
+                    .inherited_environment_variables(i, scope)
+                    .into_iter()
+                    .map(|(source, var)| {
+                        json!({"source": source, "name": var.name, "value": var.value, "secret": var.secret, "expires_at": var.expires_at})
+                    })
+                    .collect();
+                json!({"name":self.workspace.environments[i].name,"parent":self.workspace.environments[i].variables.parent,"collection":scope,"variables":variables.variables,"inherited_variables":inherited,"proxy_id":self.workspace.environments[i].variables.proxy_id,"proxy":self.effective_proxy(i),"available_proxies":self.workspace.proxies,"editor":if self.variables.editing_collection.as_deref()==scope { self.mcp_environment_editor(i,cx) } else { Value::Null }})
             }
             "environment_select" => {
                 let i = self.mcp_environment(&args)?;
@@ -823,6 +846,10 @@ impl Workbench {
                 if operation.ends_with("rename") {
                     let title = name(text(&args, "name")?)?;
                     self.workspace.rename_environment(i, &title)?;
+                    for (idx, input) in self.variables.parent_inputs.iter_mut().enumerate() {
+                        input.parent = self.workspace.environments[idx].variables.parent.clone();
+                    }
+                    self.sync_parent_binding_options(cx);
                     self.mcp_environment_options(selected, cx);
                 } else {
                     // Running HTTP post-actions capture environment indices.
@@ -830,6 +857,13 @@ impl Workbench {
                     self.workspace.delete_environment(i)?;
                     self.variables.rows.remove(i);
                     self.proxy.inputs.remove(i);
+                    if i < self.variables.parent_inputs.len() {
+                        self.variables.parent_inputs.remove(i);
+                    }
+                    for (idx, input) in self.variables.parent_inputs.iter_mut().enumerate() {
+                        input.parent = self.workspace.environments[idx].variables.parent.clone();
+                    }
+                    self.sync_parent_binding_options(cx);
                     self.variables.editing_environment = 0;
                     self.mcp_environment_options(
                         if selected == i {

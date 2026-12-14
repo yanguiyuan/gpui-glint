@@ -457,16 +457,11 @@ impl Workbench {
                     self.workspace.create_environment(name).map(|index| {
                         self.variables.rows.push(vec![]);
                         self.add_proxy_input(cx);
+                        self.sync_parent_binding_options(cx);
                         self.variables.editing_environment = index;
+                        let options = self.environment_select_options();
                         self.environment.update(cx, |select, cx| {
-                            select.set_options(
-                                self.workspace
-                                    .environments
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(i, e)| SelectOption::new(i.to_string(), e.name.clone())),
-                                cx,
-                            )
+                            select.set_options(options, cx);
                         });
                         self.sync_variable_table(cx);
                     })

@@ -343,9 +343,17 @@ pub fn catalog_for(include_vault: bool) -> Vec<Value> {
     );
     add(
         "environment_create",
-        "Create a named global environment.",
-        json!({"name":string()}),
+        "Create a named global environment, optionally inheriting variables from a parent environment.",
+        json!({"name":string(),"parent":string()}),
         &["name"],
+        false,
+        false,
+    );
+    add(
+        "environment_parent_set",
+        "Set or clear (null) the parent environment for a global environment. Child environments inherit all parent variables.",
+        json!({"environment":string(),"parent":{"anyOf":[{"type":"string"},{"type":"null"}]}}),
+        &["environment", "parent"],
         false,
         false,
     );

@@ -12,6 +12,7 @@ pub(super) struct State {
     pub(super) file_table: Entity<DataTable>,
     pub(super) error: Option<String>,
     pub(super) rows: Vec<Vec<VariableInput>>,
+    pub(super) parent_inputs: Vec<ParentBindingInput>,
     pub(super) table: Entity<DataTable>,
     pub(super) next_row: u64,
 }
@@ -89,12 +90,19 @@ impl State {
                 file_table,
                 error: None,
                 rows: vec![vec![]; environment_count],
+                parent_inputs: Vec::new(),
                 table,
                 next_row: 0,
             },
             subscriptions,
         )
     }
+}
+
+pub(super) struct ParentBindingInput {
+    pub(super) parent: Option<String>,
+    pub(super) select: Entity<Select>,
+    _subscription: Subscription,
 }
 
 pub(super) struct ProxyBindingInput {
@@ -116,19 +124,7 @@ impl Workbench {
         index: usize,
         collection: Option<&str>,
     ) -> environment::EnvironmentValues {
-        let mut values = self.workspace.environments[index].variables.values();
-        if let Some(collection) = collection.and_then(|name| {
-            self.workspace
-                .collections
-                .iter()
-                .find(|c| c.collection == name)
-        }) {
-            if let Some(local) = collection.environments.get(self.environment_name(index)) {
-                values.0.extend(local.values().0);
-            }
-            values.1 = collection.file_variables.clone();
-        }
-        values
+        self.workspace.effective_environment_values(index, collection)
     }
     pub(super) fn active_environment_values(&self, cx: &App) -> environment::EnvironmentValues {
         self.environment_values(
@@ -153,34 +149,55 @@ impl Workbench {
     ) -> Vec<TextCompletion> {
         let index = self.selected_environment(cx);
         let mut entries = std::collections::BTreeMap::new();
-        let local = collection
-            .and_then(|name| {
-                self.workspace
-                    .collections
-                    .iter()
-                    .find(|c| c.collection == name)
-            })
-            .and_then(|c| c.environments.get(self.environment_name(index)));
-        for (variables, scope) in [
-            (
-                Some(&self.workspace.environments[index].variables),
-                "全局变量",
-            ),
-            (local, "集合变量"),
-        ] {
-            if let Some(variables) = variables {
-                for variable in &variables.variables {
-                    entries.insert(
-                        variable.name.clone(),
-                        TextCompletion::new(
-                            &variable.name,
-                            if variable.secret {
-                                format!("{scope} · 敏感")
-                            } else {
-                                scope.into()
-                            },
-                        ),
-                    );
+        let chain = self.workspace.environment_chain(index);
+        for &env_idx in &chain {
+            let env_name = self.environment_name(env_idx);
+            let scope = if env_idx == index {
+                "全局变量".to_owned()
+            } else {
+                format!("继承自 {env_name} · 全局")
+            };
+            for variable in &self.workspace.environments[env_idx].variables.variables {
+                entries.insert(
+                    variable.name.clone(),
+                    TextCompletion::new(
+                        &variable.name,
+                        if variable.secret {
+                            format!("{scope} · 敏感")
+                        } else {
+                            scope.clone()
+                        },
+                    ),
+                );
+            }
+        }
+        if let Some(collection_group) = collection.and_then(|name| {
+            self.workspace
+                .collections
+                .iter()
+                .find(|c| c.collection == name)
+        }) {
+            for &env_idx in &chain {
+                let env_name = self.environment_name(env_idx);
+                if let Some(local) = collection_group.environments.get(env_name) {
+                    let scope = if env_idx == index {
+                        "集合变量".to_owned()
+                    } else {
+                        format!("继承自 {env_name} · 集合")
+                    };
+                    for variable in &local.variables {
+                        entries.insert(
+                            variable.name.clone(),
+                            TextCompletion::new(
+                                &variable.name,
+                                if variable.secret {
+                                    format!("{scope} · 敏感")
+                                } else {
+                                    scope.clone()
+                                },
+                            ),
+                        );
+                    }
                 }
             }
         }
@@ -351,8 +368,138 @@ impl Workbench {
         while self.proxy.inputs.len() < self.workspace.environments.len() {
             self.add_proxy_input(cx);
         }
+        self.sync_parent_binding_options(cx);
         for index in 0..self.workspace.environments.len() {
             self.reset_environment_rows(index, cx);
+        }
+    }
+    pub(super) fn environment_select_options(&self) -> Vec<SelectOption> {
+        let mut options = Vec::new();
+        if let Some(first) = self.workspace.environments.first() {
+            options.push(SelectOption::new("0", first.name.clone()));
+        }
+        fn build_node(
+            environments: &[crate::workspace_service::EnvironmentEntry],
+            index: usize,
+            visited: &mut HashSet<usize>,
+        ) -> SelectOption {
+            visited.insert(index);
+            let name = environments[index].name.clone();
+            let mut children = Vec::new();
+            for child in 1..environments.len() {
+                if !visited.contains(&child)
+                    && environments[child].variables.parent.as_deref() == Some(name.as_str())
+                {
+                    children.push(build_node(environments, child, visited));
+                }
+            }
+            SelectOption::new(index.to_string(), name).children(children)
+        }
+        let mut visited = HashSet::new();
+        for index in 1..self.workspace.environments.len() {
+            let has_valid_parent = self.workspace.environments[index]
+                .variables
+                .parent
+                .as_deref()
+                .and_then(|name| self.workspace.environment_index_by_name(name))
+                .is_some_and(|parent| parent != 0 && parent != index);
+            if !has_valid_parent && !visited.contains(&index) {
+                options.push(build_node(&self.workspace.environments, index, &mut visited));
+            }
+        }
+        for index in 1..self.workspace.environments.len() {
+            if !visited.contains(&index) {
+                options.push(build_node(&self.workspace.environments, index, &mut visited));
+            }
+        }
+        options
+    }
+    pub(super) fn parent_binding_options(&self, index: usize) -> Vec<SelectOption> {
+        let mut options = vec![SelectOption::new("", "无（顶级环境）")];
+        for (candidate, depth) in self.workspace.environment_tree_order() {
+            if candidate == index || self.workspace.is_environment_ancestor(index, candidate) {
+                continue;
+            }
+            let name = &self.workspace.environments[candidate].name;
+            let label = if depth == 0 {
+                name.clone()
+            } else {
+                format!("{}↳ {name}", "  ".repeat(depth.saturating_sub(1)))
+            };
+            options.push(SelectOption::new(name.clone(), label));
+        }
+        options
+    }
+    pub(super) fn add_parent_input(&mut self, cx: &mut Context<Self>) {
+        let index = self.variables.parent_inputs.len();
+        let parent = self
+            .workspace
+            .environments
+            .get(index)
+            .and_then(|env| env.variables.parent.clone());
+        let options = self.parent_binding_options(index);
+        let theme = self.theme;
+        let select = cx.new(|cx| {
+            Select::new(options, cx)
+                .selected(parent.clone().unwrap_or_default())
+                .width(180.)
+                .theme(theme)
+        });
+        let subscription = cx.subscribe(&select, |this, select, event: &SelectEvent, cx| {
+            let SelectEvent::Changed(value) = event;
+            let Some(env_index) = this
+                .variables
+                .parent_inputs
+                .iter()
+                .position(|input| input.select == select)
+            else {
+                return;
+            };
+            let next = (!value.is_empty()).then(|| value.to_string());
+            if let Some(ref parent_name) = next {
+                let Some(parent_idx) = this.workspace.environment_index_by_name(parent_name) else {
+                    return;
+                };
+                if parent_idx == 0
+                    || parent_idx == env_index
+                    || this.workspace.is_environment_ancestor(env_index, parent_idx)
+                {
+                    return;
+                }
+            }
+            this.variables.parent_inputs[env_index].parent = next;
+            select.update(cx, |select, cx| {
+                select.set_selected(Some(value.clone()), cx)
+            });
+            this.variables.error = None;
+            cx.notify();
+        });
+        self.variables.parent_inputs.push(ParentBindingInput {
+            parent,
+            select,
+            _subscription: subscription,
+        });
+    }
+    pub(super) fn sync_parent_binding_options(&mut self, cx: &mut Context<Self>) {
+        while self.variables.parent_inputs.len() < self.workspace.environments.len() {
+            self.add_parent_input(cx);
+        }
+        self.variables
+            .parent_inputs
+            .truncate(self.workspace.environments.len());
+        for index in 0..self.variables.parent_inputs.len() {
+            let options = self.parent_binding_options(index);
+            let selected = self.variables.parent_inputs[index]
+                .parent
+                .clone()
+                .unwrap_or_default();
+            self.variables.parent_inputs[index]
+                .select
+                .update(cx, |select, cx| {
+                    select.set_options(options, cx);
+                    select.set_selected(Some(selected.into()), cx);
+                    select.close(cx);
+                });
         }
     }
     pub(super) fn add_proxy_input(&mut self, cx: &mut Context<Self>) {
@@ -398,6 +545,11 @@ impl Workbench {
             select,
             _subscription: subscription,
         });
+        while self.variables.parent_inputs.len() < self.proxy.inputs.len()
+            && self.variables.parent_inputs.len() < self.workspace.environments.len()
+        {
+            self.add_parent_input(cx);
+        }
     }
     pub(super) fn merge_extracted_variables(
         &mut self,
@@ -434,6 +586,17 @@ impl Workbench {
             select.set_selected(Some(binding.into()), cx);
             select.close(cx);
         });
+        while self.variables.parent_inputs.len() < self.workspace.environments.len() {
+            self.add_parent_input(cx);
+        }
+        if let Some(parent_input) = self.variables.parent_inputs.get_mut(index) {
+            parent_input.parent = self.workspace.environments[index].variables.parent.clone();
+            let selected = parent_input.parent.clone().unwrap_or_default();
+            parent_input.select.update(cx, |select, cx| {
+                select.set_selected(Some(selected.into()), cx);
+                select.close(cx);
+            });
+        }
         let variables = self.editor_environment(index).variables;
         self.variables.rows[index] = variables
             .iter()
@@ -460,17 +623,23 @@ impl Workbench {
             .collect()
     }
     pub(super) fn environment_dirty(&self, cx: &App) -> bool {
+        let index = self.variables.editing_environment;
         let saved: Vec<_> = self
-            .editor_environment(self.variables.editing_environment)
+            .editor_environment(index)
             .variables
             .iter()
             .map(|v| (v.name.clone(), v.value.clone(), v.secret))
             .collect();
+        let parent_dirty = self.variables.editing_collection.is_none()
+            && self
+                .variables
+                .parent_inputs
+                .get(index)
+                .is_some_and(|input| input.parent != self.workspace.environments[index].variables.parent);
         self.variable_draft(cx) != saved
-            || self.proxy.inputs[self.variables.editing_environment].binding
-                != self.workspace.environments[self.variables.editing_environment]
-                    .variables
-                    .proxy_id
+            || self.proxy.inputs[index].binding
+                != self.workspace.environments[index].variables.proxy_id
+            || parent_dirty
     }
     pub(super) fn has_unsaved_environment(&self, cx: &App) -> bool {
         self.workspace
@@ -498,7 +667,13 @@ impl Workbench {
                     .map(|v| (v.name.clone(), v.value.clone(), v.secret))
                     .collect();
                 let proxy = &self.proxy.inputs[index];
-                rows != variables || proxy.binding != saved.variables.proxy_id
+                let parent_dirty = self.variables.editing_collection.is_none()
+                    && self
+                        .variables
+                        .parent_inputs
+                        .get(index)
+                        .is_some_and(|input| input.parent != saved.variables.parent);
+                rows != variables || proxy.binding != saved.variables.proxy_id || parent_dirty
             })
     }
     pub(super) fn add_variable(&mut self, cx: &mut Context<Self>) {
@@ -530,6 +705,9 @@ impl Workbench {
                     if scope.is_none() {
                         self.validate_proxy_binding(index)?;
                         environment.proxy_id = self.proxy.inputs[index].binding.clone();
+                        if let Some(parent_input) = self.variables.parent_inputs.get(index) {
+                            environment.parent = parent_input.parent.clone();
+                        }
                     }
                     Ok(())
                 });
@@ -541,20 +719,39 @@ impl Workbench {
             Ok::<_, String>(drafts)
         })();
         self.variables.editing_environment = editing;
-        for (index, environment) in drafts?.into_iter().enumerate() {
+        let drafts = drafts?;
+        if scope.is_none() {
+            let mut preview = self.workspace.to_stored(self.selected_environment(cx));
+            for (index, environment) in drafts.iter().enumerate() {
+                preview.variables[index].parent = environment.parent.clone();
+            }
+            preview.validate()?;
+        }
+        for (index, environment) in drafts.into_iter().enumerate() {
             *self.scoped_environment_mut(index, scope.as_deref())? = environment;
         }
         self.workspace.storage_dirty = true;
         self.variables.error = None;
         self.reset_variable_rows(cx);
-        self.sync_reference_inputs(cx);
+        let selected = self.selected_environment(cx);
+        self.mcp_environment_options(selected, cx);
         Ok(())
     }
     pub(super) fn save_environment_variables(&mut self, cx: &mut Context<Self>) {
         let rows = self.variable_draft(cx);
         let index = self.variables.editing_environment;
         let scope = self.variables.editing_collection.clone();
+        let next_parent = self
+            .variables
+            .parent_inputs
+            .get(index)
+            .map(|input| input.parent.clone())
+            .unwrap_or_else(|| self.workspace.environments[index].variables.parent.clone());
         match self.validate_proxy_binding(index).and_then(|_| {
+            if scope.is_none() && index != 0 {
+                self.workspace
+                    .set_environment_parent(index, next_parent.as_deref())?;
+            }
             self.scoped_environment_mut(index, scope.as_deref())?
                 .replace(&rows)
         }) {
@@ -564,8 +761,10 @@ impl Workbench {
                         self.proxy.inputs[index].binding.clone();
                 }
                 self.workspace.storage_dirty = true;
+                self.sync_parent_binding_options(cx);
                 self.reset_environment_rows(index, cx);
-                self.sync_reference_inputs(cx);
+                let selected = self.selected_environment(cx);
+                self.mcp_environment_options(selected, cx);
                 self.ws_invalidate_titles();
                 self.ws_select_sync(cx);
                 self.notice = format!(
@@ -1281,6 +1480,9 @@ impl Workbench {
                     .text_color(rgb(p.text_muted))
                     .child("点击单元格编辑 · 使用 {{变量名}} 引用 · 敏感值点击眼睛后编辑"),
             )
+            .when_some(self.environment_inherited_section(index, cx), |body, section| {
+                body.child(section)
+            })
             .when(self.variables.editing_collection.is_some(), |body| {
                 body.child(div().flex().flex_col().gap_2()
                     .child(div().font_weight(FontWeight::SEMIBOLD).child("集合文件变量"))
@@ -1302,7 +1504,12 @@ impl Workbench {
                     .child(div().text_size(px(10.)).text_color(rgb(p.text_muted))
                         .child("用于 URL、参数、请求头、Cookie、认证和请求体；同次发送复用相同表达式，时间为 UTC。"))
             )
-            .when(self.variables.editing_collection.is_none() && index != 0, |body| body.child(self.environment_proxy_binding(cx)))
+            .when(self.variables.editing_collection.is_none() && index != 0, |body| {
+                body.when_some(self.environment_parent_binding(index), |body, row| {
+                    body.child(row)
+                })
+                .child(self.environment_proxy_binding(cx))
+            })
             .when_some(self.variables.error.clone(), |el, error| {
                 el.child(
                     div()
@@ -1414,6 +1621,172 @@ impl Workbench {
 }
 
 impl Workbench {
+    fn environment_parent_binding(&self, index: usize) -> Option<gpui::Div> {
+        let input = self.variables.parent_inputs.get(index)?;
+        Some(self.request_setting_row(
+            "父环境",
+            "子环境会继承父环境的全部变量，同名变量由当前环境覆盖；保存环境后生效。",
+            div()
+                .id("environment-parent-binding")
+                .debug_selector(|| "environment-parent-binding".into())
+                .child(input.select.clone()),
+        ))
+    }
+
+    fn environment_inherited_section(
+        &self,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Div> {
+        let inherited = self
+            .workspace
+            .inherited_environment_variables(index, self.variables.editing_collection.as_deref());
+        if inherited.is_empty() {
+            return None;
+        }
+        let p = self.theme.palette();
+        let own_names: HashSet<String> = self.variables.rows[index]
+            .iter()
+            .map(|row| row.name.read(cx).value().trim().to_owned())
+            .collect();
+        let filter = self.variables.search.read(cx).value().to_lowercase();
+        let items: Vec<_> = inherited
+            .into_iter()
+            .filter(|(_, var)| {
+                filter.is_empty() || var.name.to_lowercase().contains(&filter)
+            })
+            .collect();
+        let count = items.len();
+        let theme = self.theme;
+        Some(
+            div()
+                .debug_selector(|| "environment-inherited-variables".into())
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("继承自父环境的变量"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(10.))
+                                .text_color(rgb(p.text_muted))
+                                .child(count.to_string()),
+                        ),
+                )
+                .child(
+                    div()
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(rgb(p.border))
+                        .bg(rgb(p.surface_subtle))
+                        .overflow_hidden()
+                        .children(items.into_iter().enumerate().map(|(row_idx, (source, var))| {
+                            let overridden = own_names.contains(&var.name);
+                            let display_value = if var.secret {
+                                if var.value.is_empty() {
+                                    "（空）".to_owned()
+                                } else {
+                                    "••••••••".to_owned()
+                                }
+                            } else if var.value.is_empty() {
+                                "（空）".to_owned()
+                            } else {
+                                var.value.clone()
+                            };
+                            let var_name = var.name.clone();
+                            let var_value = if var.secret {
+                                String::new()
+                            } else {
+                                var.value.clone()
+                            };
+                            let var_secret = var.secret;
+                            div()
+                                .px_3()
+                                .py_1p5()
+                                .when(row_idx > 0, |row| {
+                                    row.border_t_1().border_color(rgb(p.border))
+                                })
+                                .flex()
+                                .items_center()
+                                .gap_3()
+                                .text_size(px(11.))
+                                .child(
+                                    div()
+                                        .w(px(160.))
+                                        .flex_shrink_0()
+                                        .font_family("Menlo")
+                                        .truncate()
+                                        .text_color(rgb(if overridden {
+                                            p.text_muted
+                                        } else {
+                                            p.text
+                                        }))
+                                        .child(var.name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .font_family("Menlo")
+                                        .truncate()
+                                        .text_color(rgb(p.text_muted))
+                                        .child(display_value),
+                                )
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .px_1p5()
+                                        .py(px(1.))
+                                        .rounded(px(4.))
+                                        .bg(rgb(p.panel))
+                                        .text_size(px(10.))
+                                        .text_color(rgb(p.text_muted))
+                                        .child(format!("来自 {source}")),
+                                )
+                                .child(if overridden {
+                                    div()
+                                        .flex_shrink_0()
+                                        .px_1p5()
+                                        .py(px(1.))
+                                        .rounded(px(4.))
+                                        .bg(rgb(p.accent_tint))
+                                        .text_size(px(10.))
+                                        .text_color(rgb(p.accent))
+                                        .child("已覆盖")
+                                        .into_any_element()
+                                } else {
+                                    Button::new("覆盖")
+                                        .kind(ButtonKind::Gray)
+                                        .size(ButtonSize::Mini)
+                                        .theme(theme)
+                                        .render()
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            let row = this.variable_input(
+                                                &var_name,
+                                                &var_value,
+                                                var_secret,
+                                                cx,
+                                            );
+                                            this.variables.rows[index].push(row);
+                                            this.sync_variable_table(cx);
+                                            cx.notify();
+                                        }))
+                                        .into_any_element()
+                                })
+                        })),
+                ),
+        )
+    }
+
     pub(super) fn environment_name(&self, index: usize) -> &str {
         self.workspace
             .environment(index)
@@ -1534,24 +1907,38 @@ impl Workbench {
                     .child("暂无环境，点击右上角 + 创建"),
             );
         }
-        for (index, env_entry) in self.workspace.environments.iter().enumerate().skip(1) {
+        for (index, depth) in self.workspace.environment_tree_order() {
+            let env_entry = &self.workspace.environments[index];
             let name = &env_entry.name;
+            let parent_name = env_entry.variables.parent.as_deref();
             let selected = self.variables.editing_environment == index;
             let scoped = self.editor_environment(index);
-            let base = scoped
-                .variables
-                .iter()
-                .find(|variable| variable.name == "base_url")
-                .map(|variable| variable.value.as_str())
+            let effective = self.environment_values(index, self.variables.editing_collection.as_deref());
+            let base = effective
+                .0
+                .get("base_url")
+                .map(String::as_str)
                 .unwrap_or("");
             let host = reqwest::Url::parse(base)
                 .ok()
                 .and_then(|url| url.host_str().map(str::to_owned))
                 .unwrap_or_else(|| "未配置服务地址".into());
-            let caption = format!("{} 个变量", scoped.variables.len());
+            let inherited_count = self
+                .workspace
+                .inherited_environment_variables(
+                    index,
+                    self.variables.editing_collection.as_deref(),
+                )
+                .len();
+            let caption = if inherited_count > 0 {
+                format!("{} 个变量 · 继承 {} 个", scoped.variables.len(), inherited_count)
+            } else {
+                format!("{} 个变量", scoped.variables.len())
+            };
             list = list.child(
                 div()
                     .id(("environment-profile", index))
+                    .ml(px((depth.min(4) * 14) as f32))
                     .px_3()
                     .py_2p5()
                     .rounded(px(8.))
@@ -1602,6 +1989,16 @@ impl Workbench {
                                 )
                             }),
                     )
+                    .when_some(parent_name, |card, parent| {
+                        card.child(
+                            div()
+                                .mt_1()
+                                .text_size(px(10.))
+                                .text_color(rgb(p.text_muted))
+                                .truncate()
+                                .child(format!("继承自 {parent}")),
+                        )
+                    })
                     .child(
                         div()
                             .mt_1p5()
@@ -1872,5 +2269,112 @@ mod scope_tests {
         legacy.as_object_mut().unwrap().remove("id");
         let legacy: RequestGroups = serde_json::from_value(legacy).unwrap();
         assert!(legacy.environments.is_empty());
+    }
+
+    #[gpui::test]
+    fn parent_child_environments_inherit_complete_redact_and_persist(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("parent-child.sqlite3");
+        let (host, window) = cx.add_window_view(|_, cx| {
+            Workbench::with_store(storage::Store::open(&path).unwrap(), cx)
+        });
+        host.update(window, |host, cx| {
+            let call = |host: &mut Workbench, op: &str, args: serde_json::Value, cx: &mut Context<Workbench>| {
+                host.mcp_call(&format!("glint_{op}"), args, cx).unwrap()
+            };
+            call(host, "environment_create", serde_json::json!({"name": "Base"}), cx);
+            call(
+                host,
+                "environment_variable_set",
+                serde_json::json!({"environment": "Base", "name": "base_url", "value": "https://base.example.com"}),
+                cx,
+            );
+            call(
+                host,
+                "environment_variable_set",
+                serde_json::json!({"environment": "Base", "name": "api_secret", "value": "top-secret", "secret": true}),
+                cx,
+            );
+            call(
+                host,
+                "environment_create",
+                serde_json::json!({"name": "Dev", "parent": "Base"}),
+                cx,
+            );
+            call(
+                host,
+                "environment_variable_set",
+                serde_json::json!({"environment": "Dev", "name": "service", "value": "im"}),
+                cx,
+            );
+            call(host, "environment_select", serde_json::json!({"environment": "Dev"}), cx);
+
+            let dev_idx = host.workspace.environment_index_by_name("Dev").unwrap();
+            let select_options = host.environment_select_options();
+            assert_eq!(select_options.len(), 2);
+            assert_eq!(select_options[0].label.as_ref(), "不使用环境");
+            assert_eq!(select_options[1].label.as_ref(), "Base");
+            assert_eq!(select_options[1].children.len(), 1);
+            assert_eq!(select_options[1].children[0].label.as_ref(), "Dev");
+            assert_eq!(
+                select_options[1].children[0].value.as_ref(),
+                dev_idx.to_string()
+            );
+            let values = host.environment_values(dev_idx, None);
+            assert_eq!(values.0["base_url"], "https://base.example.com");
+            assert_eq!(values.0["api_secret"], "top-secret");
+            assert_eq!(values.0["service"], "im");
+
+            let completions = host.environment_completions_for(cx, None);
+            assert!(
+                completions
+                    .iter()
+                    .any(|item| item.expression == "base_url"
+                        && item.description.contains("继承自 Base"))
+            );
+
+            let redacted = call(
+                host,
+                "environment_get",
+                serde_json::json!({"environment": "Dev"}),
+                cx,
+            );
+            assert_eq!(redacted["parent"], "Base");
+            let inherited = redacted["inherited_variables"].as_array().unwrap();
+            let secret_item = inherited
+                .iter()
+                .find(|item| item["name"] == "api_secret")
+                .unwrap();
+            assert_eq!(secret_item["source"], "Base");
+            assert_eq!(secret_item["value"], "[REDACTED]");
+
+            // Clearing and re-attaching parent via MCP
+            call(
+                host,
+                "environment_parent_set",
+                serde_json::json!({"environment": "Dev", "parent": null}),
+                cx,
+            );
+            assert!(!host.environment_values(dev_idx, None).0.contains_key("base_url"));
+            call(
+                host,
+                "environment_parent_set",
+                serde_json::json!({"environment": "Dev", "parent": "Base"}),
+                cx,
+            );
+            assert_eq!(
+                host.environment_values(dev_idx, None).0["base_url"],
+                "https://base.example.com"
+            );
+            host.persist(cx);
+        });
+
+        let mut store = storage::Store::open(&path).unwrap();
+        let saved = store.load().unwrap();
+        saved.validate().unwrap();
+        let dev_idx = saved.environments.iter().position(|e| e == "Dev").unwrap();
+        assert_eq!(saved.variables[dev_idx].parent.as_deref(), Some("Base"));
     }
 }

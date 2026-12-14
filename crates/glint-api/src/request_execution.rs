@@ -196,15 +196,16 @@ impl Workbench {
                     request
                 })
                 .collect();
+            let global = self
+                .workspace
+                .merged_trigger_global_variables(environment_index, Some(&collection));
             Some(triggers::TriggerContext {
                 collections: self.workspace.collections.clone(),
                 requests,
                 collection,
                 local,
                 files: variables.clone(),
-                global: self.workspace.environments[environment_index]
-                    .variables
-                    .clone(),
+                global,
                 proxy: proxy.clone(),
                 catalog: self.plugins.catalog.clone(),
                 completed: vec![],
