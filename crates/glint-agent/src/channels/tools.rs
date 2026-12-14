@@ -161,6 +161,8 @@ mod tests {
             recall: None,
             session_id: None,
             changes: Default::default(),
+            trajectory: Default::default(),
+            trajectory_depth: 0,
         }
     }
     #[tokio::test]

@@ -449,6 +449,7 @@ impl Runner {
         let (events, receiver) = async_channel::unbounded();
         let mut child = context.clone();
         child.delegation = Delegation::Child;
+        child.trajectory_depth = context.trajectory_depth.saturating_add(1);
         child.events = events;
         child.recall = None;
         child.steering = None;
@@ -600,6 +601,8 @@ mod tests {
             recall: None,
             session_id: None,
             changes: Default::default(),
+            trajectory: Default::default(),
+            trajectory_depth: 0,
         }
     }
 

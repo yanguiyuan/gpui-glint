@@ -29,6 +29,7 @@ pub(super) fn render_session_tool_preview(
         "session_search" => render_session_search(&value, scroll, scrollbar, theme)?,
         "session_read" => render_session_read(&value, scroll, scrollbar, theme)?,
         "session_changes" => render_session_changes(&value, scroll, scrollbar, theme)?,
+        "session_trajectory" => render_session_trajectory(&value, scroll, scrollbar, theme)?,
         _ => return None,
     };
 
@@ -242,6 +243,224 @@ fn render_session_search(
         theme,
         list,
     ))
+}
+
+fn trajectory_status_badge(status: &str, theme: ThemePreset) -> gpui::Div {
+    match status {
+        "success" => success_badge("成功", theme),
+        "failed" => warning_badge("失败", theme),
+        "running" => accent_badge("执行中", theme),
+        _ => subtle_badge(status.to_owned(), theme),
+    }
+}
+
+fn render_session_trajectory(
+    value: &Value,
+    scroll: &ScrollHandle,
+    scrollbar: &ScrollbarState,
+    theme: ThemePreset,
+) -> Option<AnyElement> {
+    let entries = value.get("entries")?.as_array()?;
+    let p = theme.palette();
+    let session_id = value["session_id"].as_str().unwrap_or("");
+    let title = value["title"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("会话 {}", short_id(session_id)));
+    let filter = value["status"].as_str().unwrap_or("all");
+    let total = value["total"].as_u64().unwrap_or(entries.len() as u64);
+    let all_total = value["all_total"].as_u64().unwrap_or(total);
+    let offset = value["offset"].as_u64().unwrap_or(0);
+
+    let mut badges = vec![accent_badge(format!("{total} 条轨迹"), theme)];
+    if filter != "all" {
+        let label = if filter == "success" { "仅成功" } else { "仅失败" };
+        badges.push(subtle_badge(label, theme));
+    }
+    if all_total != total {
+        badges.push(subtle_badge(format!("全部 {all_total}"), theme));
+    }
+    if offset > 0 {
+        badges.push(subtle_badge(format!("从 #{offset}"), theme));
+    }
+    if value["next"].is_object() {
+        badges.push(subtle_badge("还有更多", theme));
+    }
+
+    let root = div()
+        .debug_selector(|| "session-trajectory-preview".into())
+        .w_full()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(meta_header(Icon::Search, format!("会话轨迹 · {title}"), badges, theme));
+
+    if entries.is_empty() {
+        return Some(
+            root.child(
+                div()
+                    .w_full()
+                    .py_2()
+                    .px_3()
+                    .rounded(px(6.))
+                    .bg(rgb(p.surface))
+                    .border_1()
+                    .border_color(rgb(p.border))
+                    .text_size(px(12.))
+                    .text_color(rgb(p.text_muted))
+                    .child("没有匹配的轨迹记录"),
+            )
+            .into_any_element(),
+        );
+    }
+
+    let hidden = entries.len().saturating_sub(MAX_ITEMS_SHOWN);
+    let rows = div()
+        .w_full()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .children(entries.iter().take(MAX_ITEMS_SHOWN).map(|entry| {
+            let index = entry["index"].as_u64().unwrap_or(0);
+            let tool = entry["tool"].as_str().unwrap_or("工具").to_owned();
+            let status = entry["status"].as_str().unwrap_or("");
+            let live = entry["live"].as_bool().unwrap_or(false);
+            let message = entry["message"].as_u64();
+            let elapsed = entry["elapsed_ms"].as_u64().unwrap_or(0);
+            let depth = entry["depth"].as_u64().unwrap_or(0);
+            let call_id = entry["call_id"].as_str().unwrap_or("");
+            let arguments = entry["arguments"].as_str().unwrap_or("");
+            let result = entry["result"].as_str().unwrap_or("");
+            let (arguments_preview, arguments_omitted) = truncate_preview(arguments, 400);
+            let (result_preview, result_omitted) = truncate_preview(result, 600);
+
+            let mut header_row = div()
+                .w_full()
+                .min_w_0()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(6.))
+                .child(subtle_badge(format!("#{index}"), theme))
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(p.text))
+                        .child(tool),
+                )
+                .child(trajectory_status_badge(status, theme));
+            if live {
+                header_row = header_row.child(accent_badge("本轮实时", theme));
+            }
+            if let Some(message) = message {
+                header_row = header_row.child(subtle_badge(format!("消息 #{message}"), theme));
+            }
+            if depth > 0 {
+                header_row = header_row.child(subtle_badge(format!("层级 {depth}"), theme));
+            }
+            if elapsed > 0 {
+                header_row = header_row.child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(rgb(p.text_muted))
+                        .child(format!("{elapsed} ms")),
+                );
+            }
+
+            let mut card = div()
+                .w_full()
+                .min_w_0()
+                .px_3()
+                .py(px(8.))
+                .rounded(px(7.))
+                .bg(rgb(p.surface))
+                .border_1()
+                .border_color(rgb(p.border))
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(header_row);
+            if !call_id.is_empty() {
+                card = card.child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(rgb(p.text_muted))
+                        .child(format!("call_id · {call_id}")),
+                );
+            }
+            if !arguments_preview.is_empty() && arguments_preview != "{}" {
+                card = card.child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .text_size(px(11.))
+                        .line_height(px(16.))
+                        .text_color(rgb(p.text_muted))
+                        .child(format!(
+                            "参数：{}{}",
+                            arguments_preview,
+                            if arguments_omitted > 0 {
+                                format!(" …(+{arguments_omitted} 字)")
+                            } else {
+                                String::new()
+                            }
+                        )),
+                );
+            }
+            if !result_preview.is_empty() {
+                card = card.child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .text_size(px(11.5))
+                        .line_height(px(17.))
+                        .text_color(rgb(p.text))
+                        .child(format!(
+                            "结果：{}{}",
+                            result_preview,
+                            if result_omitted > 0 {
+                                format!(" …(+{result_omitted} 字)")
+                            } else {
+                                String::new()
+                            }
+                        )),
+                );
+            }
+            card
+        }));
+
+    let list = div()
+        .w_full()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .child(rows)
+        .when(hidden > 0, |list| {
+            list.child(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(rgb(p.text_muted))
+                    .child(format!("另有 {hidden} 条轨迹未展开")),
+            )
+        });
+
+    Some(
+        root.child(scrollable_container(
+            "session-trajectory-scroll",
+            320.,
+            scroll,
+            scrollbar,
+            theme,
+            list,
+        ))
+        .into_any_element(),
+    )
 }
 
 fn render_session_read(
@@ -1017,6 +1236,91 @@ mod tests {
         assert!(
             render_session_tool_preview(&changes_rec, &scroll, &scrollbar, ThemePreset::DarkAmber)
                 .is_some()
+        );
+
+        let trajectory_rec = sample_record(
+            "session_trajectory",
+            serde_json::json!({"status": "failed", "offset": 5, "limit": 2}),
+            serde_json::json!({
+                "session_id": "b776857b-105c-4495-9e8c-e68b7d64756e",
+                "title": "核对今日报错起始时间",
+                "status": "failed",
+                "total": 2,
+                "all_total": 9,
+                "offset": 5,
+                "limit": 2,
+                "entries": [
+                    {
+                        "index": 5,
+                        "message": 3,
+                        "live": true,
+                        "depth": 1,
+                        "call_id": "call-7",
+                        "tool": "run_command",
+                        "status": "failed",
+                        "success": false,
+                        "elapsed_ms": 1234,
+                        "arguments": "{\"program\":\"cargo\"}",
+                        "arguments_chars": 19,
+                        "arguments_truncated": false,
+                        "result": "exit: 1\nboom",
+                        "result_chars": 12,
+                        "result_truncated": false
+                    },
+                    {
+                        "index": 6,
+                        "message": 4,
+                        "live": false,
+                        "depth": 0,
+                        "call_id": "call-8",
+                        "tool": "read_file",
+                        "status": "failed",
+                        "success": false,
+                        "elapsed_ms": 12,
+                        "arguments": "{}",
+                        "arguments_chars": 2,
+                        "arguments_truncated": false,
+                        "result": "未执行：已取消",
+                        "result_chars": 8,
+                        "result_truncated": false
+                    }
+                ],
+                "next": {"offset": 7, "limit": 2, "status": "failed"}
+            }),
+        );
+        assert!(
+            render_session_tool_preview(
+                &trajectory_rec,
+                &scroll,
+                &scrollbar,
+                ThemePreset::DarkAmber
+            )
+            .is_some()
+        );
+
+        let empty_trajectory = sample_record(
+            "session_trajectory",
+            serde_json::json!({"status": "success"}),
+            serde_json::json!({
+                "session_id": "b776857b-105c-4495-9e8c-e68b7d64756e",
+                "title": "",
+                "status": "success",
+                "total": 0,
+                "all_total": 3,
+                "offset": 0,
+                "limit": 20,
+                "entries": [],
+                "next": null
+            }),
+        );
+        assert!(
+            render_session_tool_preview(
+                &empty_trajectory,
+                &scroll,
+                &scrollbar,
+                ThemePreset::DarkAmber
+            )
+            .is_some()
         );
 
         let mut broken = read_rec;

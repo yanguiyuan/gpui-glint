@@ -2760,6 +2760,8 @@ mod tests {
                     recall: None,
                     session_id: None,
                     changes: Default::default(),
+                    trajectory: Default::default(),
+                    trajectory_depth: 0,
                 };
                 let result = runtime().unwrap().block_on(complete(
                     config,
@@ -3150,6 +3152,8 @@ mod tests {
                     recall: Some(recall_receiver.clone()),
                     session_id: None,
                     changes: Default::default(),
+                    trajectory: Default::default(),
+                    trajectory_depth: 0,
                 };
                 let messages = vec![json!({"role":"user","content":"list schedules"})];
                 let key = "test-only-key".to_owned();
@@ -3771,6 +3775,8 @@ mod tests {
             recall: None,
             session_id: None,
             changes: Default::default(),
+            trajectory: Default::default(),
+            trajectory_depth: 0,
         };
         let completion = runtime()
             .unwrap()

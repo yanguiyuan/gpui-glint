@@ -31,6 +31,7 @@ fn readonly(call: &ToolCall) -> bool {
             | "session_search"
             | "session_read"
             | "session_changes"
+            | "session_trajectory"
             | "memory_read"
             | "memory_search"
             | "skill_list"
@@ -71,6 +72,7 @@ async fn nested(context: ToolContext, call: ToolCall, parent_id: String) -> Tool
     let (events, receiver) = async_channel::bounded(32);
     let mut child = context.clone();
     child.events = events;
+    child.trajectory_depth = context.trajectory_depth.saturating_add(1);
     let future = crate::tools::execute(call, &child);
     tokio::pin!(future);
     loop {

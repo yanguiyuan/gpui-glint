@@ -80,6 +80,7 @@ mod schedules;
 mod scroll_follow;
 mod session_changes;
 mod session_history;
+mod session_trajectory;
 mod side_chat;
 mod skills;
 mod skills_ui;
@@ -1810,6 +1811,8 @@ impl AgentWorkspace {
             recall: recall_enabled.then_some(recall_receiver),
             session_id: Some(id),
             changes: Default::default(),
+            trajectory: Default::default(),
+            trajectory_depth: 0,
         };
         let title_config =
             (!is_external && config.kind == provider::Kind::Compatible).then(|| config.clone());

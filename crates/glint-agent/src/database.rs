@@ -995,6 +995,8 @@ mod tests {
                                 recall: None,
                                 session_id: Some(active_id),
                                 changes: Default::default(),
+                                trajectory: Default::default(),
+                                trajectory_depth: 0,
                             };
                             for i in 0..15 {
                                 let change = crate::edits::Change::preview(

@@ -754,6 +754,17 @@ fn tool_presentation_with_body(record: &tools::ToolRecord, include_body: bool) -
             },
             args["path"].as_str().unwrap_or("当前会话").into(),
         ),
+        "session_trajectory" => (
+            Icon::Workflow,
+            if running {
+                "正在查看会话轨迹"
+            } else if success {
+                "已查看会话轨迹"
+            } else {
+                "查看会话轨迹失败"
+            },
+            args["status"].as_str().unwrap_or("all").into(),
+        ),
         "session_search" => (
             Icon::Search,
             if running {
@@ -1481,7 +1492,7 @@ impl AgentWorkspace {
             .then(|| record.clone());
             let session_record = (matches!(
                 record.call.name.as_str(),
-                "session_search" | "session_read" | "session_changes"
+                "session_search" | "session_read" | "session_changes" | "session_trajectory"
             ) && tool_succeeded(record))
             .then(|| record.clone());
             let api_record = (record.call.name.starts_with("glint_")
