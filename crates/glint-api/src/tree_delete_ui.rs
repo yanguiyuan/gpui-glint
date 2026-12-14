@@ -63,7 +63,7 @@ impl Workbench {
             .into_any_element()
     }
 
-    fn duplicate_request(&mut self, index: usize, cx: &mut Context<Self>) {
+    pub(super) fn duplicate_request(&mut self, index: usize, cx: &mut Context<Self>) {
         self.flush_request_editors(cx);
         self.capture_draft(cx);
         let Some(source) = self.workspace.request(index).cloned() else {

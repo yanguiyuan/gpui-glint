@@ -286,8 +286,27 @@ impl Workbench {
                 {
                     item = item.trailing(self.directory_menu(collection, path.clone(), cx));
                 }
+                let right_path = path.clone();
                 item.render()
                     .debug_selector(move || debug_key.clone())
+                    .on_mouse_down(
+                        gpui::MouseButton::Right,
+                        cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                            this.tab_menu = None;
+                            this.tree_menu = None;
+                            this.request_menu = None;
+                            this.show_collection_menu = false;
+                            this.tree_context_menu = Some((
+                                event.position,
+                                Some(model::TreeNode::Directory {
+                                    collection,
+                                    path: right_path.clone(),
+                                }),
+                            ));
+                            cx.stop_propagation();
+                            cx.notify();
+                        }),
+                    )
                     .on_click(
                         cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
                             if event.click_count() == 2 {
@@ -343,6 +362,19 @@ impl Workbench {
                 }
                 item.render()
                     .debug_selector(move || debug_key.clone())
+                    .on_mouse_down(
+                        gpui::MouseButton::Right,
+                        cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                            this.tab_menu = None;
+                            this.tree_menu = None;
+                            this.request_menu = None;
+                            this.show_collection_menu = false;
+                            this.tree_context_menu =
+                                Some((event.position, Some(model::TreeNode::Request(index))));
+                            cx.stop_propagation();
+                            cx.notify();
+                        }),
+                    )
                     .on_click(cx.listener(move |this, _, _, cx| this.choose(index, cx)))
             }
         }
@@ -355,6 +387,49 @@ impl Workbench {
             cx.notify();
         }))
         .into_any_element()
+    }
+
+    pub(super) fn run_directory_menu_action(
+        &mut self,
+        collection: usize,
+        path: String,
+        action: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.tree_menu = None;
+        self.tree_context_menu = None;
+        if action == 2 && path.is_empty() {
+            self.edit_collection_name(collection, window, cx);
+            return;
+        }
+        self.current_collection = collection;
+        self.current_directory = path.clone();
+        match action {
+            0 => self.add_request_to(path, cx),
+            1 => self.edit_directory(collection, path, None, window, cx),
+            2 => self.edit_directory(collection, path.clone(), Some(path), window, cx),
+            5 => {
+                let name = self.workspace.collections[collection].collection.clone();
+                match self.set_variable_scope(Some(name), cx) {
+                    Ok(()) => {
+                        self.variables.editing_environment = self.selected_environment(cx)
+                    }
+                    Err(error) => self.variables.error = Some(error),
+                }
+                self.page = crate::Page::Environments;
+                self.sync_variable_table(cx);
+                cx.notify();
+            }
+            4 => {
+                window.focus(&self.focus, cx);
+                self.open_directory_settings(collection, path, cx);
+            }
+            _ => {
+                self.tree_delete = Some(model::TreeNode::Directory { collection, path });
+                cx.notify();
+            }
+        }
     }
 
     pub(super) fn directory_menu(
@@ -455,51 +530,13 @@ impl Workbench {
                         .child(label)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
-                            this.tree_menu = None;
-                            if action == 2 && path.is_empty() {
-                                this.edit_collection_name(collection, window, cx);
-                                return;
-                            }
-                            this.current_collection = collection;
-                            this.current_directory = path.clone();
-                            match action {
-                                0 => this.add_request_to(path.clone(), cx),
-                                1 => {
-                                    this.edit_directory(collection, path.clone(), None, window, cx)
-                                }
-                                2 => this.edit_directory(
-                                    collection,
-                                    path.clone(),
-                                    Some(path.clone()),
-                                    window,
-                                    cx,
-                                ),
-                                5 => {
-                                    let name =
-                                        this.workspace.collections[collection].collection.clone();
-                                    match this.set_variable_scope(Some(name), cx) {
-                                        Ok(()) => {
-                                            this.variables.editing_environment =
-                                                this.selected_environment(cx)
-                                        }
-                                        Err(error) => this.variables.error = Some(error),
-                                    }
-                                    this.page = crate::Page::Environments;
-                                    this.sync_variable_table(cx);
-                                    cx.notify();
-                                }
-                                4 => {
-                                    window.focus(&this.focus, cx);
-                                    this.open_directory_settings(collection, path.clone(), cx);
-                                }
-                                _ => {
-                                    this.tree_delete = Some(model::TreeNode::Directory {
-                                        collection,
-                                        path: path.clone(),
-                                    });
-                                    cx.notify();
-                                }
-                            }
+                            this.run_directory_menu_action(
+                                collection,
+                                path.clone(),
+                                action,
+                                window,
+                                cx,
+                            );
                         })),
                 );
             }

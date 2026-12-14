@@ -13,11 +13,24 @@ impl Workbench {
         let p = self.theme.palette();
         let mut tree = div()
             .id("request-tree")
+            .debug_selector(|| "request-tree".into())
             .flex_1()
             .min_h_0()
             .overflow_scroll()
             .px_2()
-            .pb_3();
+            .pb_3()
+            .on_mouse_down(
+                gpui::MouseButton::Right,
+                cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                    this.tab_menu = None;
+                    this.tree_menu = None;
+                    this.request_menu = None;
+                    this.show_collection_menu = false;
+                    this.tree_context_menu = Some((event.position, None));
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            );
         if self.page == crate::Page::Environments {
             return self.environment_sidebar(cx);
         }
@@ -637,6 +650,209 @@ impl Workbench {
             )
     }
 
+    pub(super) fn collapse_all_directories(&mut self, cx: &mut Context<Self>) {
+        for (collection, group) in self.workspace.collections.iter().enumerate() {
+            self.collapsed_directories
+                .insert((collection, String::new()));
+            for path in &group.names {
+                self.collapsed_directories
+                    .insert((collection, path.clone()));
+            }
+        }
+        self.tree_context_menu = None;
+        cx.notify();
+    }
+
+    pub(super) fn expand_all_directories(&mut self, cx: &mut Context<Self>) {
+        self.collapsed_directories.clear();
+        self.tree_context_menu = None;
+        cx.notify();
+    }
+
+    fn all_directories_collapsed(&self) -> bool {
+        self.workspace
+            .collections
+            .iter()
+            .enumerate()
+            .all(|(collection, group)| {
+                self.collapsed_directories
+                    .contains(&(collection, String::new()))
+                    && group
+                        .names
+                        .iter()
+                        .all(|path| self.collapsed_directories.contains(&(collection, path.clone())))
+            })
+    }
+
+    /// 请求侧栏树右键菜单（节点操作 + 折叠全部 / 展开全部）。
+    pub(super) fn tree_context_menu_view(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let (position, target) = self.tree_context_menu.clone()?;
+        let has_collections = !self.workspace.collections.is_empty();
+        let all_collapsed = !has_collections || self.all_directories_collapsed();
+        let all_expanded = !has_collections || self.collapsed_directories.is_empty();
+        let mut menu = gpui_glint::components::context_menu_surface_with_preferences(
+            "request-tree-context-menu",
+            self.theme,
+            180.,
+            cx,
+        )
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+            if this.tree_context_menu.take().is_some() {
+                cx.notify();
+            }
+        }));
+        match target {
+            Some(model::TreeNode::Directory { collection, path }) => {
+                for (action, icon, label) in [
+                    (0, Icon::Plus, "新建请求"),
+                    (1, Icon::Folder, "新建目录"),
+                    (
+                        2,
+                        Icon::Pencil,
+                        if path.is_empty() {
+                            "重命名集合"
+                        } else {
+                            "重命名目录"
+                        },
+                    ),
+                    (3, Icon::Trash, "删除目录"),
+                    (4, Icon::Settings, "目录设置"),
+                    (5, Icon::Code, "集合变量"),
+                ] {
+                    if path.is_empty() && action == 3 || !path.is_empty() && action == 5 {
+                        continue;
+                    }
+                    let action_path = path.clone();
+                    let selector = format!("tree-context-dir-action:{collection}:{path}:{action}");
+                    let mut item = MenuItem::new(selector.clone(), label)
+                        .icon(icon)
+                        .theme(self.theme)
+                        .render()
+                        .debug_selector(move || selector.clone())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.run_directory_menu_action(
+                                collection,
+                                action_path.clone(),
+                                action,
+                                window,
+                                cx,
+                            );
+                        }));
+                    if action == 3 {
+                        item = item.text_color(rgb(self.theme.color(0xd9342b)));
+                    }
+                    menu = menu.child(item);
+                }
+            }
+            Some(model::TreeNode::Request(index)) => {
+                menu = menu
+                    .child(
+                        MenuItem::new(format!("tree-context-copy-request:{index}"), "复制请求")
+                            .icon(Icon::Copy)
+                            .theme(self.theme)
+                            .render()
+                            .debug_selector(move || format!("tree-context-copy-request:{index}").into())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.tree_context_menu = None;
+                                this.duplicate_request(index, cx);
+                            })),
+                    )
+                    .child(
+                        MenuItem::new(format!("tree-context-delete-request:{index}"), "删除请求")
+                            .icon(Icon::Trash)
+                            .theme(self.theme)
+                            .render()
+                            .text_color(rgb(self.theme.color(0xd9342b)))
+                            .debug_selector(move || format!("tree-context-delete-request:{index}").into())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.tree_context_menu = None;
+                                this.tree_delete = Some(model::TreeNode::Request(index));
+                                cx.notify();
+                            })),
+                    );
+            }
+            None => {
+                menu = menu
+                    .child(
+                        MenuItem::new("tree-context-create-collection", "创建集合")
+                            .icon(Icon::Folders)
+                            .theme(self.theme)
+                            .render()
+                            .debug_selector(|| "tree-context-create-collection".into())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.tree_context_menu = None;
+                                this.edit_collection(window, cx);
+                            })),
+                    )
+                    .child(
+                        MenuItem::new("tree-context-import-curl", "从 cURL 导入")
+                            .icon(Icon::Download)
+                            .theme(self.theme)
+                            .render()
+                            .debug_selector(|| "tree-context-import-curl".into())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.tree_context_menu = None;
+                                this.open_curl_import(cx);
+                            })),
+                    );
+                for entry in
+                    plugins::collection_importers(&self.plugins.catalog, &self.plugins.disabled)
+                {
+                    let item_id = format!("tree-context-import-{}", entry.key);
+                    let title = entry.title.clone();
+                    let action = entry.clone();
+                    menu = menu.child(
+                        MenuItem::new(item_id, title)
+                            .icon(Icon::Download)
+                            .theme(self.theme)
+                            .render()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.tree_context_menu = None;
+                                this.import_collection_with_plugin(action.clone(), cx);
+                            })),
+                    );
+                }
+            }
+        }
+        menu = menu
+            .child(gpui_glint::components::menu_separator(self.theme))
+            .child(
+                MenuItem::new("tree-collapse-all", "折叠全部")
+                    .icon(Icon::Collapse)
+                    .disabled(all_collapsed)
+                    .theme(self.theme)
+                    .render()
+                    .debug_selector(|| "tree-collapse-all".into())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.collapse_all_directories(cx);
+                    })),
+            )
+            .child(
+                MenuItem::new("tree-expand-all", "展开全部")
+                    .icon(Icon::Expand)
+                    .disabled(all_expanded)
+                    .theme(self.theme)
+                    .render()
+                    .debug_selector(|| "tree-expand-all".into())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.expand_all_directories(cx);
+                    })),
+            );
+        Some(
+            gpui::deferred(
+                gpui::anchored()
+                    .position(position)
+                    .snap_to_window_with_margin(px(8.))
+                    .child(menu),
+            )
+            .with_priority(50)
+            .into_any_element(),
+        )
+    }
+
     pub(super) fn group_dialog(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         self.group_edit.as_ref()?;
         Some(
@@ -652,5 +868,77 @@ impl Workbench {
                 }))
                 .render(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tree_context_menu_tests {
+    use super::*;
+
+    #[gpui::test]
+    fn request_tree_context_menu_collapses_and_expands_all_directories(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("tree-context.sqlite3");
+        let (host, window) = cx.add_window_view(|_, cx| {
+            let mut host = Workbench::with_store(storage::Store::open(&path).unwrap(), cx);
+            let woa = host.workspace.create_collection("WOA").unwrap();
+            host.workspace
+                .create_directory(woa, "", "应用消息")
+                .unwrap();
+            host.workspace
+                .create_directory(woa, "应用消息", "回调")
+                .unwrap();
+            let admin = host.workspace.create_collection("Admin").unwrap();
+            host.workspace.create_directory(admin, "", "权限").unwrap();
+            host
+        });
+        window.run_until_parked();
+
+        let tree_bounds = window
+            .debug_bounds("request-tree")
+            .expect("request-tree should be rendered");
+        window.simulate_mouse_down(
+            tree_bounds.center(),
+            gpui::MouseButton::Right,
+            gpui::Modifiers::default(),
+        );
+        window.run_until_parked();
+        assert!(window.debug_bounds("tree-collapse-all").is_some());
+        assert!(window.debug_bounds("tree-expand-all").is_some());
+
+        // Right-clicking a directory shows directory actions alongside collapse/expand all.
+        let dir_bounds = window
+            .debug_bounds("dir:0:应用消息")
+            .expect("directory row should be rendered");
+        window.simulate_mouse_down(
+            dir_bounds.center(),
+            gpui::MouseButton::Right,
+            gpui::Modifiers::default(),
+        );
+        window.run_until_parked();
+        assert!(window.debug_bounds("tree-context-dir-action:0:应用消息:0").is_some());
+        assert!(window.debug_bounds("tree-context-dir-action:0:应用消息:3").is_some());
+        assert!(window.debug_bounds("tree-collapse-all").is_some());
+
+        host.update(window, |host, cx| {
+            assert!(host.tree_context_menu.is_some());
+            host.collapse_all_directories(cx);
+            assert!(host.tree_context_menu.is_none());
+            assert!(host.collapsed_directories.contains(&(0, String::new())));
+            assert!(host.collapsed_directories.contains(&(0, "应用消息".into())));
+            assert!(
+                host.collapsed_directories
+                    .contains(&(0, "应用消息/回调".into()))
+            );
+            assert!(host.collapsed_directories.contains(&(1, String::new())));
+            assert!(host.collapsed_directories.contains(&(1, "权限".into())));
+            assert!(host.all_directories_collapsed());
+
+            host.expand_all_directories(cx);
+            assert!(host.collapsed_directories.is_empty());
+            assert!(!host.all_directories_collapsed());
+        });
     }
 }

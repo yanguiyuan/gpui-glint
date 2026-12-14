@@ -123,6 +123,7 @@ pub enum Section {
     LanguageTools,
     Layout,
     Storage,
+    Vault,
     Shortcuts,
     Memory,
     Skills,
@@ -140,6 +141,7 @@ impl Section {
             Self::LanguageTools => "语言服务与格式化",
             Self::Layout => "布局",
             Self::Storage => "存储",
+            Self::Vault => "密码箱",
             Self::Shortcuts => "键盘快捷键",
             Self::Memory => "记忆",
             Self::Skills => "技能",
@@ -2006,6 +2008,7 @@ impl AgentWorkspace {
             (Section::LanguageTools, Icon::Code),
             (Section::Layout, Icon::Sidebar),
             (Section::Storage, Icon::Folder),
+            (Section::Vault, Icon::Key),
             (Section::Memory, Icon::Database),
             (Section::Skills, Icon::Sparkles),
             (Section::Mcp, Icon::Workflow),
@@ -2691,6 +2694,133 @@ impl AgentWorkspace {
                         "密钥以明文保存在本机 SQLite 独立表中。".into(),
                         "本地 SQLite".into(),
                     ));
+                page = page.child(card);
+            }
+            Section::Vault => {
+                let vault_state = self.vault.read(cx);
+                let unlocked = vault_state.is_unlocked();
+                let initialized = vault_state.is_initialized();
+                let no_master = vault_state.no_master_password_enabled();
+                let status_label = if unlocked {
+                    "已解锁"
+                } else if initialized {
+                    "已锁定"
+                } else {
+                    "未创建"
+                };
+                let vault_entity = self.vault.clone();
+                let vault_toggle = self.vault.clone();
+                let workspace_weak = cx.entity().downgrade();
+                page = page.child(div().mt_4().font_weight(FontWeight::SEMIBOLD).child("密码箱"));
+                card = card
+                    .child(
+                        div()
+                            .py_4()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child("当前状态")
+                                    .child(
+                                        div()
+                                            .text_size(px(12.))
+                                            .text_color(rgb(p.text_muted))
+                                            .child(if unlocked {
+                                                "凭据已解锁，已配置环境变量标识的条目会注入新启动的本地终端与命令。"
+                                            } else if initialized {
+                                                "密码箱已锁定，解锁后可查看账号与注入环境变量。"
+                                            } else {
+                                                "尚未初始化密码箱。"
+                                            }),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(rgb(p.text_muted))
+                                    .child(status_label),
+                            )
+                            .child(
+                                Button::new(if unlocked {
+                                    "立即锁定"
+                                } else if no_master {
+                                    "立即解锁"
+                                } else {
+                                    "打开密码箱"
+                                })
+                                .kind(ButtonKind::Plain)
+                                .size(ButtonSize::Small)
+                                .theme(self.theme)
+                                .render()
+                                .debug_selector(|| "settings-vault-action".into())
+                                .on_click(move |_, _, cx| {
+                                    vault_entity.update(cx, |vault, cx| {
+                                        if vault.is_unlocked() {
+                                            vault.lock(cx);
+                                        } else if vault.no_master_password_enabled() {
+                                            vault.unlock_passwordless_now(cx);
+                                        } else {
+                                            vault.request_navigation(cx);
+                                        }
+                                    });
+                                }),
+                            ),
+                    )
+                    .child(div().border_t_1().border_color(rgb(p.border)))
+                    .child(
+                        div()
+                            .py_4()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child("无需主密码")
+                                    .child(
+                                        div()
+                                            .text_size(px(12.))
+                                            .text_color(rgb(p.text_muted))
+                                            .child("开启后启动应用时自动解锁密码箱，并自动注入已配置的环境变量；关闭后需输入主密码解锁。"),
+                                    ),
+                            )
+                            .child(
+                                Switch::new("启用")
+                                    .checked(no_master)
+                                    .theme(self.theme)
+                                    .on_change(move |enabled, _, cx| {
+                                        let needs_vault_page = vault_toggle.update(cx, |vault, cx| {
+                                            vault.set_no_master_password(enabled, cx);
+                                            let needs_nav = (enabled && !vault.is_unlocked())
+                                                || (!enabled && vault.is_unlocked());
+                                            if needs_nav {
+                                                vault.request_navigation(cx);
+                                            }
+                                            needs_nav
+                                        });
+                                        if needs_vault_page {
+                                            let _ = workspace_weak.update(cx, |this, cx| {
+                                                if !this.host_owns_vault {
+                                                    this.page = crate::Page::Vault;
+                                                }
+                                                cx.notify();
+                                            });
+                                        }
+                                    })
+                                    .render()
+                                    .debug_selector(|| "settings-vault-no-master-password".into()),
+                            ),
+                    );
                 page = page.child(card);
             }
             Section::Shortcuts => {

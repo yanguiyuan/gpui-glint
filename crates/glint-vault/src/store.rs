@@ -5,6 +5,7 @@ use aes_gcm::{
 use argon2::{Algorithm, Argon2, Params, Version};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
@@ -112,12 +113,15 @@ impl VaultStore {
         Ok(connection)
     }
     pub fn browser_auto_approve(&self) -> Result<bool, String> {
-        self.browser_setting("browser_auto_approve")
+        self.bool_setting("browser_auto_approve")
     }
     pub fn browser_match_website(&self) -> Result<bool, String> {
-        self.browser_setting("browser_match_website")
+        self.bool_setting("browser_match_website")
     }
-    fn browser_setting(&self, key: &str) -> Result<bool, String> {
+    pub fn no_master_password(&self) -> Result<bool, String> {
+        self.bool_setting("no_master_password")
+    }
+    fn bool_setting(&self, key: &str) -> Result<bool, String> {
         if !self.path.exists() {
             return Ok(false);
         }
@@ -129,19 +133,22 @@ impl VaultStore {
             )
             .optional()
             .map(|value| value.unwrap_or(false))
-            .map_err(|_| "无法读取浏览器确认设置".into())
+            .map_err(|_| "无法读取密码箱设置".into())
     }
     pub fn set_browser_auto_approve(&self, enabled: bool) -> Result<(), String> {
-        self.set_browser_setting("browser_auto_approve", enabled)
+        self.set_bool_setting("browser_auto_approve", enabled)
     }
     pub fn set_browser_match_website(&self, enabled: bool) -> Result<(), String> {
-        self.set_browser_setting("browser_match_website", enabled)
+        self.set_bool_setting("browser_match_website", enabled)
     }
-    fn set_browser_setting(&self, key: &str, enabled: bool) -> Result<(), String> {
+    pub fn set_no_master_password(&self, enabled: bool) -> Result<(), String> {
+        self.set_bool_setting("no_master_password", enabled)
+    }
+    fn set_bool_setting(&self, key: &str, enabled: bool) -> Result<(), String> {
         self.connection()?.execute(
             "INSERT INTO vault_settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
             params![key, enabled],
-        ).map(|_| ()).map_err(|_| "无法保存浏览器确认设置".into())
+        ).map(|_| ()).map_err(|_| "无法保存密码箱设置".into())
     }
     pub fn initialized(&self) -> Result<bool, String> {
         if !self.path.exists() {
@@ -157,6 +164,22 @@ impl VaultStore {
         }
         let salt = random::<16>()?;
         let key = derive(password, &salt)?;
+        let vault = self.create_with_key(salt, key)?;
+        self.set_no_master_password(false)?;
+        Ok(vault)
+    }
+    pub fn create_passwordless(&self) -> Result<Vault, String> {
+        let salt = random::<16>()?;
+        let key = passwordless_key(&salt);
+        let vault = self.create_with_key(salt, key)?;
+        self.set_no_master_password(true)?;
+        Ok(vault)
+    }
+    fn create_with_key(
+        &self,
+        salt: [u8; 16],
+        key: Zeroizing<[u8; 32]>,
+    ) -> Result<Vault, String> {
         let mut vault = Vault {
             store: self.clone(),
             key,
@@ -176,10 +199,25 @@ impl VaultStore {
         Ok(vault)
     }
     pub fn unlock(&self, password: &str) -> Result<Vault, String> {
-        type StoredVaultRow = (i64, i64, Vec<u8>, Vec<u8>, Vec<u8>);
         if password.len() > 1024 {
             return Err("主密码过长".into());
         }
+        self.unlock_with(
+            |salt| derive(password, salt),
+            "主密码错误，或密码箱内容已损坏",
+        )
+    }
+    pub fn unlock_passwordless(&self) -> Result<Vault, String> {
+        self.unlock_with(
+            |salt| Ok(passwordless_key(salt)),
+            "密码箱仍受主密码保护，请先输入主密码解锁",
+        )
+    }
+    fn unlock_with<F>(&self, derive_key: F, decrypt_error: &str) -> Result<Vault, String>
+    where
+        F: FnOnce(&[u8; 16]) -> Result<Zeroizing<[u8; 32]>, String>,
+    {
+        type StoredVaultRow = (i64, i64, Vec<u8>, Vec<u8>, Vec<u8>);
         let connection = self.connection()?;
         let row: Option<StoredVaultRow> = connection
             .query_row(
@@ -207,7 +245,7 @@ impl VaultStore {
             return Err("密码箱格式无效或版本不兼容".into());
         }
         let salt: [u8; 16] = salt.try_into().map_err(|_| "盐长度无效")?;
-        let key = derive(password, &salt)?;
+        let key = derive_key(&salt)?;
         let cipher = Aes256Gcm::new_from_slice(key.as_ref()).map_err(|_| "密钥格式无效")?;
         let plaintext = Zeroizing::new(
             cipher
@@ -218,7 +256,7 @@ impl VaultStore {
                         aad: &aad(&salt, revision),
                     },
                 )
-                .map_err(|_| "主密码错误，或密码箱内容已损坏")?,
+                .map_err(|_| decrypt_error.to_owned())?,
         );
         let entries: Vec<Entry> =
             serde_json::from_slice(&plaintext).map_err(|_| "密码箱内容格式无效")?;
@@ -248,24 +286,90 @@ impl Vault {
     pub fn entries(&self) -> &[Entry] {
         &self.entries
     }
-    fn encrypt(&self, entries: &[Entry], revision: i64) -> Result<([u8; 12], Vec<u8>), String> {
+    fn encrypt_with(
+        key: &Zeroizing<[u8; 32]>,
+        salt: &[u8; 16],
+        entries: &[Entry],
+        revision: i64,
+    ) -> Result<([u8; 12], Vec<u8>), String> {
         let plaintext =
             Zeroizing::new(serde_json::to_vec(entries).map_err(|_| "无法序列化密码箱")?);
         if plaintext.len() > MAX_BYTES {
             return Err("密码箱超过 8MB，请减少条目内容".into());
         }
         let nonce = random::<12>()?;
-        let cipher = Aes256Gcm::new_from_slice(self.key.as_ref()).map_err(|_| "密钥格式无效")?;
+        let cipher = Aes256Gcm::new_from_slice(key.as_ref()).map_err(|_| "密钥格式无效")?;
         let ciphertext = cipher
             .encrypt(
                 Nonce::from_slice(&nonce),
                 Payload {
                     msg: &plaintext,
-                    aad: &aad(&self.salt, revision),
+                    aad: &aad(salt, revision),
                 },
             )
             .map_err(|_| "密码箱加密失败")?;
         Ok((nonce, ciphertext))
+    }
+    fn encrypt(&self, entries: &[Entry], revision: i64) -> Result<([u8; 12], Vec<u8>), String> {
+        Self::encrypt_with(&self.key, &self.salt, entries, revision)
+    }
+    fn rekey(
+        &mut self,
+        new_salt: [u8; 16],
+        new_key: Zeroizing<[u8; 32]>,
+        passwordless: bool,
+    ) -> Result<(), String> {
+        let revision = self
+            .revision
+            .checked_add(1)
+            .ok_or("密码箱版本计数超出范围")?;
+        let (nonce, ciphertext) = Self::encrypt_with(&new_key, &new_salt, &self.entries, revision)?;
+        let mut database = self.store.connection()?;
+        let tx = database
+            .transaction()
+            .map_err(|_| "无法保存密码箱设置")?;
+        let updated = tx
+            .execute(
+                "UPDATE vault SET revision=?1,salt=?2,nonce=?3,ciphertext=?4 WHERE singleton=1 AND revision=?5 AND salt=?6",
+                params![
+                    revision,
+                    new_salt.as_slice(),
+                    nonce.as_slice(),
+                    ciphertext,
+                    self.revision,
+                    self.salt.as_slice()
+                ],
+            )
+            .map_err(|_| "无法保存密码箱，请检查磁盘空间和权限")?;
+        if updated != 1 {
+            return Err(
+                "密码箱已在其他窗口修改。当前修改尚未保存，请先保留需要的内容，再锁定并重新解锁。"
+                    .into(),
+            );
+        }
+        tx.execute(
+            "INSERT INTO vault_settings(key,value) VALUES('no_master_password',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            params![passwordless],
+        )
+        .map_err(|_| "无法保存密码箱设置")?;
+        tx.commit().map_err(|_| "无法提交密码箱设置")?;
+        self.key = new_key;
+        self.salt = new_salt;
+        self.revision = revision;
+        Ok(())
+    }
+    pub fn disable_master_password(&mut self) -> Result<(), String> {
+        let salt = random::<16>()?;
+        let key = passwordless_key(&salt);
+        self.rekey(salt, key, true)
+    }
+    pub fn enable_master_password(&mut self, password: &str) -> Result<(), String> {
+        if password.chars().count() < 12 || password.len() > 1024 {
+            return Err("主密码至少 12 个字符，最多 1024 字节".into());
+        }
+        let salt = random::<16>()?;
+        let key = derive(password, &salt)?;
+        self.rekey(salt, key, false)
     }
     fn persist(&mut self, entries: Vec<Entry>) -> Result<(), String> {
         let revision = self
@@ -399,6 +503,12 @@ fn derive(password: &str, salt: &[u8; 16]) -> Result<Zeroizing<[u8; 32]>, String
         .hash_password_into(password.as_bytes(), salt, key.as_mut())
         .map_err(|_| "无法派生密码箱密钥")?;
     Ok(key)
+}
+fn passwordless_key(salt: &[u8; 16]) -> Zeroizing<[u8; 32]> {
+    let mut hasher = Sha256::new();
+    hasher.update(b"glint-vault:passwordless:v1");
+    hasher.update(salt);
+    Zeroizing::new(hasher.finalize().into())
 }
 fn random<const N: usize>() -> Result<[u8; N], String> {
     let mut bytes = [0; N];
@@ -587,5 +697,41 @@ mod tests {
         }
         assert!(generate_password(8).is_err());
         assert!(generate_password(129).is_err());
+    }
+
+    #[test]
+    fn passwordless_mode_round_trip_and_master_password_toggle_preserve_entries() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = VaultStore::new(directory.path().join("vault.sqlite3"));
+        assert!(!store.no_master_password().unwrap());
+
+        let mut vault = store.create_passwordless().unwrap();
+        assert!(store.no_master_password().unwrap());
+        let id = vault
+            .upsert(entry("Passwordless Item", "secret-123"))
+            .unwrap();
+        drop(vault);
+
+        let mut unlocked = store.unlock_passwordless().unwrap();
+        assert_eq!(unlocked.entries()[0].id, id);
+        assert_eq!(unlocked.entries()[0].password, "secret-123");
+
+        // Enable master password protection
+        assert!(unlocked.enable_master_password("short").is_err());
+        unlocked.enable_master_password(MASTER).unwrap();
+        assert!(!store.no_master_password().unwrap());
+        assert!(store.unlock_passwordless().is_err());
+        drop(unlocked);
+
+        let mut locked_again = store.unlock(MASTER).unwrap();
+        assert_eq!(locked_again.entries()[0].password, "secret-123");
+
+        // Disable master password protection
+        locked_again.disable_master_password().unwrap();
+        assert!(store.no_master_password().unwrap());
+        drop(locked_again);
+
+        let auto_unlocked = store.unlock_passwordless().unwrap();
+        assert_eq!(auto_unlocked.entries()[0].password, "secret-123");
     }
 }

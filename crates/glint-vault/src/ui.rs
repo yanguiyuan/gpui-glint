@@ -37,12 +37,17 @@ pub struct VaultPage {
     theme: ThemePreset,
     master: Entity<TextEntry>,
     confirmation: Entity<TextEntry>,
+    new_master: Entity<TextEntry>,
+    new_master_confirm: Entity<TextEntry>,
     search: Entity<TextEntry>,
     fields: Vec<Entity<TextEntry>>,
     selected: Option<String>,
     editing: bool,
     revealed: bool,
     deleting: bool,
+    enabling_master: bool,
+    pending_disable_master: bool,
+    no_master_password: bool,
     notice: Option<String>,
     clipboard: Option<([u8; 32], Instant)>,
     bridge: Option<Bridge>,
@@ -65,6 +70,118 @@ impl VaultPage {
         self.vault.as_ref().map(|vault| vault.entries().to_vec())
     }
 
+    pub fn is_unlocked(&self) -> bool {
+        self.vault.is_some()
+    }
+
+    pub fn is_initialized(&self) -> bool {
+        self.initialized
+    }
+
+    pub fn no_master_password_enabled(&self) -> bool {
+        self.no_master_password
+    }
+
+    pub fn request_navigation(&mut self, cx: &mut Context<Self>) {
+        cx.emit(VaultEvent::BrowserFillRequested);
+    }
+
+    pub fn unlock_passwordless_now(&mut self, cx: &mut Context<Self>) {
+        if self.vault.is_some() || !self.storage_ok {
+            return;
+        }
+        let result = if !self.initialized {
+            self.store.create_passwordless()
+        } else {
+            self.store.unlock_passwordless()
+        };
+        match result {
+            Ok(vault) => {
+                self.vault = Some(vault);
+                self.initialized = true;
+                self.no_master_password = true;
+                self.pending_disable_master = false;
+                self.sync_environment();
+                self.notice = None;
+            }
+            Err(error) => {
+                self.pending_disable_master = self.initialized;
+                self.notice = Some(error);
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn set_no_master_password(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if enabled {
+            if let Some(vault) = self.vault.as_mut() {
+                match vault.disable_master_password() {
+                    Ok(()) => {
+                        self.no_master_password = true;
+                        self.pending_disable_master = false;
+                        self.notice = None;
+                        self.toasts.update(cx, |host, cx| {
+                            host.push(
+                                Toast::new("已开启无需主密码")
+                                    .description("下次打开将自动解锁密码箱")
+                                    .kind(ToastKind::Success)
+                                    .duration(Some(Duration::from_secs(3))),
+                                cx,
+                            )
+                        });
+                    }
+                    Err(error) => self.notice = Some(error),
+                }
+            } else if !self.initialized {
+                match self.store.create_passwordless() {
+                    Ok(vault) => {
+                        self.vault = Some(vault);
+                        self.initialized = true;
+                        self.no_master_password = true;
+                        self.pending_disable_master = false;
+                        self.sync_environment();
+                        self.notice = None;
+                        self.toasts.update(cx, |host, cx| {
+                            host.push(
+                                Toast::new("已开启无需主密码")
+                                    .description("已创建并自动解锁密码箱")
+                                    .kind(ToastKind::Success)
+                                    .duration(Some(Duration::from_secs(3))),
+                                cx,
+                            )
+                        });
+                    }
+                    Err(error) => self.notice = Some(error),
+                }
+            } else {
+                self.pending_disable_master = true;
+                self.notice = Some("验证一次当前主密码后将关闭主密码保护。".into());
+            }
+        } else if self.vault.is_some() {
+            self.enabling_master = true;
+            self.new_master.update(cx, |entry, cx| entry.set_value("", cx));
+            self.new_master_confirm
+                .update(cx, |entry, cx| entry.set_value("", cx));
+            self.notice = None;
+        } else {
+            if self.initialized {
+                match self.store.set_no_master_password(false) {
+                    Ok(()) => {
+                        self.no_master_password = false;
+                        self.pending_disable_master = false;
+                        self.notice = None;
+                    }
+                    Err(error) => self.notice = Some(error),
+                }
+            } else {
+                self.no_master_password = false;
+                self.pending_disable_master = false;
+                self.notice = None;
+            }
+        }
+        cx.notify();
+    }
+
     fn sync_environment(&self) {
         self.environment
             .replace(self.vault.as_ref().map(Vault::entries).unwrap_or(&[]));
@@ -75,8 +192,33 @@ impl VaultPage {
         let initialized = store.initialized();
         let browser_auto_approve = store.browser_auto_approve().unwrap_or(false);
         let browser_match_website = store.browser_match_website().unwrap_or(true);
+        let no_master_password = store.no_master_password().unwrap_or(false);
+        let mut initial_vault = None;
+        let mut initial_initialized = initialized.as_ref().copied().unwrap_or(false);
+        let mut initial_notice = initialized.err();
+        let mut pending_disable_master = false;
+        if initial_notice.is_none() && no_master_password {
+            let result = if initial_initialized {
+                store.unlock_passwordless()
+            } else {
+                store.create_passwordless()
+            };
+            match result {
+                Ok(vault) => {
+                    initial_vault = Some(vault);
+                    initial_initialized = true;
+                }
+                Err(error) => {
+                    pending_disable_master = initial_initialized;
+                    initial_notice = Some(error);
+                }
+            }
+        }
         let master = cx.new(|cx| TextEntry::new(cx, "主密码", "").masked(true));
         let confirmation = cx.new(|cx| TextEntry::new(cx, "再次输入主密码", "").masked(true));
+        let new_master = cx.new(|cx| TextEntry::new(cx, "设置新主密码", "").masked(true));
+        let new_master_confirm =
+            cx.new(|cx| TextEntry::new(cx, "再次输入新主密码", "").masked(true));
         let search = cx.new(|cx| TextEntry::new(cx, "搜索名称、账号或网站", ""));
         let fields: Vec<_> = [
             "例如：工作邮箱",
@@ -93,7 +235,13 @@ impl VaultPage {
         })
         .collect();
         let mut subscriptions = Vec::new();
-        for field in fields.iter().chain([&master, &confirmation, &search]) {
+        for field in fields.iter().chain([
+            &master,
+            &confirmation,
+            &new_master,
+            &new_master_confirm,
+            &search,
+        ]) {
             subscriptions.push(cx.observe(field, |_, _, cx| cx.notify()));
         }
         subscriptions.push(cx.on_release(|this, cx| {
@@ -132,21 +280,26 @@ impl VaultPage {
             environment: crate::Environment::default(),
             toasts: cx.new(|_| ToastHost::new().theme(theme)),
             store,
-            vault: None,
-            initialized: initialized.as_ref().copied().unwrap_or(false),
-            storage_ok: initialized.is_ok(),
+            vault: initial_vault,
+            initialized: initial_initialized,
+            storage_ok: initial_notice.is_none() || initial_initialized,
             visible: true,
             browser_focus: cx.focus_handle(),
             theme,
             master,
             confirmation,
+            new_master,
+            new_master_confirm,
             search,
             fields,
             selected: None,
             editing: false,
             revealed: false,
             deleting: false,
-            notice: initialized.err(),
+            enabling_master: false,
+            pending_disable_master,
+            no_master_password,
+            notice: initial_notice,
             clipboard: None,
             bridge: None,
             browser_pending: None,
@@ -157,6 +310,7 @@ impl VaultPage {
             _timer: timer,
             _subscriptions: subscriptions,
         };
+        page.sync_environment();
         page.apply_theme(cx);
         page
     }
@@ -191,11 +345,13 @@ impl VaultPage {
     fn apply_theme(&mut self, cx: &mut Context<Self>) {
         self.toasts
             .update(cx, |host, cx| host.set_theme(self.theme, cx));
-        for field in self
-            .fields
-            .iter()
-            .chain([&self.master, &self.confirmation, &self.search])
-        {
+        for field in self.fields.iter().chain([
+            &self.master,
+            &self.confirmation,
+            &self.new_master,
+            &self.new_master_confirm,
+            &self.search,
+        ]) {
             field.update(cx, |field, cx| field.set_theme(self.theme, cx));
         }
     }
@@ -221,12 +377,16 @@ impl VaultPage {
         self.editing = false;
         self.revealed = false;
         self.deleting = false;
+        self.enabling_master = false;
+        self.pending_disable_master = false;
         self.notice = None;
-        for field in self
-            .fields
-            .iter()
-            .chain([&self.master, &self.confirmation, &self.search])
-        {
+        for field in self.fields.iter().chain([
+            &self.master,
+            &self.confirmation,
+            &self.new_master,
+            &self.new_master_confirm,
+            &self.search,
+        ]) {
             field.update(cx, |field, cx| field.set_value("", cx));
         }
         self.fields[2].update(cx, |field, cx| field.set_masked(true, cx));
@@ -238,7 +398,10 @@ impl VaultPage {
         }
         let password = Zeroizing::new(self.master.read(cx).value().to_string());
         let create = !self.initialized;
-        if create && password.as_str() != self.confirmation.read(cx).value() {
+        let create_passwordless = create && self.no_master_password;
+        let disable_after_unlock = self.initialized && self.pending_disable_master;
+        if create && !create_passwordless && password.as_str() != self.confirmation.read(cx).value()
+        {
             self.notice = Some("两次输入的主密码不一致".into());
             cx.notify();
             return;
@@ -248,10 +411,17 @@ impl VaultPage {
         self.confirmation
             .update(cx, |entry, cx| entry.set_value("", cx));
         let work = cx.background_executor().spawn(async move {
-            if create {
+            if create_passwordless {
+                store.create_passwordless()
+            } else if create {
                 store.create(&password)
             } else {
-                store.unlock(&password)
+                store.unlock(&password).and_then(|mut vault| {
+                    if disable_after_unlock {
+                        vault.disable_master_password()?;
+                    }
+                    Ok(vault)
+                })
             }
         });
         self.unlock_task = Some(cx.spawn(async move |weak, cx| {
@@ -265,6 +435,10 @@ impl VaultPage {
                         this.vault = Some(vault);
                         this.sync_environment();
                         this.notice = None;
+                        if create_passwordless || disable_after_unlock {
+                            this.no_master_password = true;
+                            this.pending_disable_master = false;
+                        }
                         match Bridge::start(this.store.path()) {
                             Ok(bridge) => this.bridge = Some(bridge),
                             Err(error) => this.notice = Some(error),
@@ -421,6 +595,11 @@ impl VaultPage {
             self.browser_auto_approve = browser_auto_approve;
             cx.notify();
         }
+        let no_master_password = self.store.no_master_password().unwrap_or(false);
+        if self.no_master_password != no_master_password {
+            self.no_master_password = no_master_password;
+            cx.notify();
+        }
         let result = self.vault.as_mut().map(Vault::refresh);
         match result {
             Some(Ok(true)) => {
@@ -444,8 +623,12 @@ impl VaultPage {
             }
             Some(Err(error)) => {
                 self.lock(cx);
-                self.notice = Some(error);
-                cx.notify();
+                if no_master_password {
+                    self.unlock_passwordless_now(cx);
+                } else {
+                    self.notice = Some(error);
+                    cx.notify();
+                }
             }
             _ => {}
         }
@@ -531,11 +714,24 @@ impl VaultPage {
     fn browser_settings(&self, cx: &mut Context<Self>) -> gpui::Div {
         let weak = cx.entity().downgrade();
         let match_owner = weak.clone();
+        let master_owner = weak.clone();
         div()
             .flex()
             .flex_shrink_0()
             .items_center()
             .gap_3()
+            .child(
+                Switch::new("无需主密码")
+                    .checked(self.no_master_password)
+                    .theme(self.theme)
+                    .on_change(move |enabled, _, cx| {
+                        let _ = master_owner.update(cx, |this, cx| {
+                            this.set_no_master_password(enabled, cx);
+                        });
+                    })
+                    .render()
+                    .debug_selector(|| "vault-no-master-password".into()),
+            )
             .child(
                 Switch::new("浏览器操作免二次确认")
                     .checked(self.browser_auto_approve)
@@ -672,6 +868,130 @@ impl VaultPage {
         )
     }
 
+    fn enable_master_dialog(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        if !self.enabling_master {
+            return None;
+        }
+        let weak = cx.entity().downgrade();
+        Some(
+            Dialog::new(
+                "vault-enable-master-dialog",
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .child(
+                        div()
+                            .text_size(px(18.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("开启主密码保护"),
+                    )
+                    .child(
+                        div()
+                            .text_color(rgb(self.theme.palette().text_muted))
+                            .child("开启后下次启动应用需输入主密码解锁。请妥善保管主密码，遗忘后无法恢复。"),
+                    )
+                    .child(
+                        InputField::new("")
+                            .label("新主密码 · 至少 12 个字符")
+                            .control(self.new_master.clone())
+                            .theme(self.theme)
+                            .render()
+                            .w_full(),
+                    )
+                    .child(
+                        InputField::new("")
+                            .label("确认新主密码")
+                            .control(self.new_master_confirm.clone())
+                            .theme(self.theme)
+                            .render()
+                            .w_full(),
+                    )
+                    .when_some(self.notice.clone(), |dialog, notice| {
+                        dialog.child(
+                            div()
+                                .text_color(rgb(self.theme.color(0xd9342b)))
+                                .child(notice),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .gap_3()
+                            .child(
+                                Button::new("确认开启")
+                                    .theme(self.theme)
+                                    .render()
+                                    .debug_selector(|| "vault-confirm-enable-master".into())
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let pwd = Zeroizing::new(
+                                            this.new_master.read(cx).value().to_string(),
+                                        );
+                                        if pwd.as_str()
+                                            != this.new_master_confirm.read(cx).value()
+                                        {
+                                            this.notice = Some("两次输入的主密码不一致".into());
+                                            cx.notify();
+                                            return;
+                                        }
+                                        if let Some(vault) = this.vault.as_mut() {
+                                            match vault.enable_master_password(&pwd) {
+                                                Ok(()) => {
+                                                    this.no_master_password = false;
+                                                    this.enabling_master = false;
+                                                    this.notice = None;
+                                                    this.new_master.update(cx, |e, cx| {
+                                                        e.set_value("", cx)
+                                                    });
+                                                    this.new_master_confirm.update(cx, |e, cx| {
+                                                        e.set_value("", cx)
+                                                    });
+                                                    this.toasts.update(cx, |host, cx| {
+                                                        host.push(
+                                                            Toast::new("已开启主密码保护")
+                                                                .kind(ToastKind::Success)
+                                                                .duration(Some(
+                                                                    Duration::from_secs(3),
+                                                                )),
+                                                            cx,
+                                                        )
+                                                    });
+                                                }
+                                                Err(error) => this.notice = Some(error),
+                                            }
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("取消")
+                                    .kind(ButtonKind::Gray)
+                                    .theme(self.theme)
+                                    .render()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.enabling_master = false;
+                                        this.notice = None;
+                                        this.new_master
+                                            .update(cx, |e, cx| e.set_value("", cx));
+                                        this.new_master_confirm
+                                            .update(cx, |e, cx| e.set_value("", cx));
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            )
+            .theme(self.theme)
+            .on_close(move |_, _, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    this.enabling_master = false;
+                    this.notice = None;
+                    cx.notify();
+                });
+            })
+            .render(),
+        )
+    }
+
     fn field(&self, index: usize, label: &str) -> gpui::Div {
         InputField::new("")
             .label(SharedString::from(label.to_owned()))
@@ -683,6 +1003,8 @@ impl VaultPage {
     fn locked_page(&self, cx: &mut Context<Self>) -> gpui::Div {
         let p = self.theme.palette();
         let busy = self.unlock_task.is_some();
+        let passwordless_create = !self.initialized && self.no_master_password;
+        let weak = cx.entity().downgrade();
         div()
             .size_full()
             .flex()
@@ -710,33 +1032,74 @@ impl VaultPage {
                     .child(
                         div()
                             .text_color(rgb(p.text_muted))
-                            .child(if self.initialized {
+                            .child(if passwordless_create {
+                                "无需设置主密码，直接创建并在打开应用时自动解锁。"
+                            } else if self.initialized && self.pending_disable_master {
+                                "验证一次当前主密码以关闭主密码保护，之后打开将自动解锁。"
+                            } else if self.initialized {
                                 "输入主密码，查看保存在本机的账号。"
                             } else {
                                 "请妥善保管主密码，遗忘后无法恢复。"
                             }),
                     )
                     .child(
-                        InputField::new("")
-                            .label(if self.initialized {
-                                "主密码"
-                            } else {
-                                "主密码 · 至少 12 个字符"
-                            })
-                            .control(self.master.clone())
-                            .theme(self.theme)
-                            .render()
-                            .w_full(),
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .py_1()
+                            .child(
+                                Switch::new("无需主密码")
+                                    .checked(
+                                        self.no_master_password || self.pending_disable_master,
+                                    )
+                                    .theme(self.theme)
+                                    .on_change(move |enabled, _, cx| {
+                                        let _ = weak.update(cx, |this, cx| {
+                                            if this.initialized {
+                                                this.pending_disable_master = enabled;
+                                                if !enabled && this.no_master_password {
+                                                    let _ = this.store.set_no_master_password(false);
+                                                    this.no_master_password = false;
+                                                }
+                                                this.notice = enabled.then(|| {
+                                                    "验证一次当前主密码后将关闭主密码保护。"
+                                                        .into()
+                                                });
+                                            } else {
+                                                this.no_master_password = enabled;
+                                                this.notice = None;
+                                            }
+                                            cx.notify();
+                                        });
+                                    })
+                                    .render()
+                                    .debug_selector(|| "vault-no-master-password-locked".into()),
+                            ),
                     )
-                    .when(!self.initialized, |page| {
+                    .when(!passwordless_create, |page| {
                         page.child(
                             InputField::new("")
-                                .label("确认主密码")
-                                .control(self.confirmation.clone())
+                                .label(if self.initialized {
+                                    "主密码"
+                                } else {
+                                    "主密码 · 至少 12 个字符"
+                                })
+                                .control(self.master.clone())
                                 .theme(self.theme)
                                 .render()
                                 .w_full(),
                         )
+                        .when(!self.initialized, |page| {
+                            page.child(
+                                InputField::new("")
+                                    .label("确认主密码")
+                                    .control(self.confirmation.clone())
+                                    .theme(self.theme)
+                                    .render()
+                                    .w_full(),
+                            )
+                        })
                     })
                     .when_some(self.notice.clone(), |page, notice| {
                         page.child(div().text_color(rgb(p.text_muted)).child(notice))
@@ -744,6 +1107,10 @@ impl VaultPage {
                     .child(
                         Button::new(if busy {
                             "正在解锁…"
+                        } else if passwordless_create {
+                            "创建并进入密码箱"
+                        } else if self.initialized && self.pending_disable_master {
+                            "解锁并关闭主密码"
                         } else if self.initialized {
                             "解锁"
                         } else {
@@ -1105,6 +1472,7 @@ impl Render for VaultPage {
             .child(content)
             .child(self.toasts.clone())
             .children(self.browser_dialog(cx))
+            .children(self.enable_master_dialog(cx))
     }
 }
 
@@ -1470,6 +1838,55 @@ mod tests {
                     .unwrap_or_default(),
                 ""
             );
+        });
+    }
+
+    #[gpui::test]
+    fn passwordless_vault_auto_unlocks_on_startup_and_toggles_master_password(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("vault.sqlite3");
+        let store = VaultStore::new(path.clone());
+        let mut vault = store.create("a safe test master password").unwrap();
+        let mut item = Entry::default();
+        item.title = "Prod API".into();
+        item.password = "prod-secret".into();
+        item.env_identifier = "PROD_API".into();
+        vault.upsert(item).unwrap();
+        drop(vault);
+
+        let (page, window) =
+            cx.add_window_view(|_, cx| VaultPage::new(path.clone(), ThemePreset::Moonstone, cx));
+        page.update(window, |this, cx| {
+            assert!(!this.is_unlocked());
+            assert!(!this.no_master_password_enabled());
+            // Request disabling master password while locked -> requires verifying current password once.
+            this.set_no_master_password(true, cx);
+            assert!(this.pending_disable_master);
+            this.master
+                .update(cx, |e, cx| e.set_value("a safe test master password", cx));
+            this.unlock(cx);
+        });
+        window.run_until_parked();
+        page.update(window, |this, _| {
+            assert!(this.is_unlocked());
+            assert!(this.no_master_password_enabled());
+            assert_eq!(this.environment().snapshot()[0].0, "GLINT_PROD_API_PWD");
+            assert_eq!(this.environment().snapshot()[0].1, "prod-secret");
+        });
+
+        // Reopening a new VaultPage automatically unlocks without prompting for a master password.
+        let (reopened, reopened_window) =
+            cx.add_window_view(|_, cx| VaultPage::new(path, ThemePreset::Moonstone, cx));
+        reopened.update(reopened_window, |this, cx| {
+            assert!(this.is_unlocked());
+            assert!(this.no_master_password_enabled());
+            assert_eq!(this.environment().snapshot()[0].1, "prod-secret");
+
+            // Turning off no_master_password opens the set-master-password dialog.
+            this.set_no_master_password(false, cx);
+            assert!(this.enabling_master);
         });
     }
 }

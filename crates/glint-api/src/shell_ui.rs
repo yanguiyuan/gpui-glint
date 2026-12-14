@@ -1028,6 +1028,12 @@ impl Render for Workbench {
                     cx.notify();
                     return;
                 }
+                if event.keystroke.key == "escape" && this.tree_context_menu.is_some() {
+                    this.tree_context_menu = None;
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
                 if this.show_collection_menu {
                     match event.keystroke.key.as_str() {
                         "escape" => {
@@ -1047,6 +1053,7 @@ impl Render for Workbench {
             .child(self.toasts.clone())
             .children(overlay)
             .children(self.tab_context_menu(cx))
+            .children(self.tree_context_menu_view(cx))
             .children(self.registry_dialog(cx))
             .children(self.curl_import_dialog(cx))
             .children(self.workspace_dialog(cx))
