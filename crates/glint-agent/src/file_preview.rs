@@ -606,6 +606,10 @@ impl State {
             FilePreviewEvent::RevealInProject { path } => {
                 this.reveal_preview_in_project(path.clone(), cx);
             }
+            FilePreviewEvent::ContentWidthChanged(width) => {
+                this.project_files
+                    .update(cx, |files, cx| files.set_md_content_width(*width, cx));
+            }
         })
         .detach();
         Self {

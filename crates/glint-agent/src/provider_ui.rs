@@ -165,6 +165,9 @@ pub struct Settings {
     pub shortcut_message: Option<String>,
     pub compaction_threshold: Entity<TextEntry>,
     compaction_message: Option<String>,
+    pub max_calls_per_turn: Entity<TextEntry>,
+    pub max_rounds_per_turn: Entity<TextEntry>,
+    tool_budget_message: Option<String>,
     /// Optional override for the commit-message system prompt.
     pub commit_prompt: Entity<PromptEditor>,
     pub discovered: Vec<discovery::DiscoveredProvider>,
@@ -256,6 +259,25 @@ impl Settings {
             shortcut_message: None,
             compaction_threshold: entry("1–99，例如 75", "75"),
             compaction_message: None,
+            max_calls_per_turn: entry(
+                &format!(
+                    "{}–{}，默认 {}",
+                    model::MIN_MAX_CALLS_PER_TURN,
+                    model::MAX_MAX_CALLS_PER_TURN,
+                    model::DEFAULT_MAX_CALLS_PER_TURN
+                ),
+                &model::DEFAULT_MAX_CALLS_PER_TURN.to_string(),
+            ),
+            max_rounds_per_turn: entry(
+                &format!(
+                    "{}–{}，默认 {}",
+                    model::MIN_MAX_ROUNDS_PER_TURN,
+                    model::MAX_MAX_ROUNDS_PER_TURN,
+                    model::DEFAULT_MAX_ROUNDS_PER_TURN
+                ),
+                &model::DEFAULT_MAX_ROUNDS_PER_TURN.to_string(),
+            ),
+            tool_budget_message: None,
             commit_prompt,
             selected,
             discovered,
@@ -2453,6 +2475,63 @@ impl AgentWorkspace {
                         .child("原始消息保留在本机。压缩会调用当前模型，产生额外用量；上下文占用未知时不会自动压缩，可在会话顶部手动压缩。"))
                     .when_some(self.provider_settings.compaction_message.clone(), |card, message| {
                         card.child(div().pb_4().text_size(px(12.)).child(message))
+                    })
+                    .child(div().border_t_1().border_color(rgb(p.border)))
+                    .child(div().py_4().flex().items_center().gap_3()
+                        .child(div().flex_1().flex().flex_col().gap_1()
+                            .child("单轮最大工具调用次数")
+                            .child(div().text_size(px(12.)).text_color(rgb(p.text_muted))
+                                .child(format!("单次用户提问最多可执行的工具调用次数（{}-{}，默认 {}）。达到上限后超出的调用标记为未执行。", model::MIN_MAX_CALLS_PER_TURN, model::MAX_MAX_CALLS_PER_TURN, model::DEFAULT_MAX_CALLS_PER_TURN))))
+                        .child(div().w(px(110.)).child(self.provider_settings.max_calls_per_turn.clone()))
+                        .child("次"))
+                    .child(div().py_4().flex().items_center().gap_3()
+                        .child(div().flex_1().flex().flex_col().gap_1()
+                            .child("单轮最大调用轮次")
+                            .child(div().text_size(px(12.)).text_color(rgb(p.text_muted))
+                                .child(format!("单次用户提问最多与模型交互的工具轮次（{}-{}，默认 {}）。", model::MIN_MAX_ROUNDS_PER_TURN, model::MAX_MAX_ROUNDS_PER_TURN, model::DEFAULT_MAX_ROUNDS_PER_TURN))))
+                        .child(div().w(px(110.)).child(self.provider_settings.max_rounds_per_turn.clone()))
+                        .child("轮"))
+                    .child(div().pb_4().flex().items_center().gap_2()
+                        .child(Button::new("保存额度").size(ButtonSize::Small).theme(self.theme).render()
+                            .debug_selector(|| "save-tool-budget-settings".into())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let calls_raw = this.provider_settings.max_calls_per_turn.read(cx).value().to_owned();
+                                let rounds_raw = this.provider_settings.max_rounds_per_turn.read(cx).value().to_owned();
+                                match (
+                                    model::parse_max_calls_per_turn(&calls_raw),
+                                    model::parse_max_rounds_per_turn(&rounds_raw),
+                                ) {
+                                    (Ok(max_calls), Ok(max_rounds)) => {
+                                        this.history.tool_budget = model::ToolBudgetSettings {
+                                            max_calls_per_turn: max_calls,
+                                            max_rounds_per_turn: max_rounds,
+                                        };
+                                        this.provider_settings.tool_budget_message = Some("工具调用额度已保存".into());
+                                        this.save(cx);
+                                    }
+                                    (Err(err), _) | (_, Err(err)) => {
+                                        this.provider_settings.tool_budget_message = Some(err);
+                                    }
+                                }
+                                cx.notify();
+                            })))
+                        .child(Button::new("恢复默认").kind(ButtonKind::Plain).size(ButtonSize::Small).theme(self.theme).render()
+                            .debug_selector(|| "reset-tool-budget-settings".into())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let defaults = model::ToolBudgetSettings::default();
+                                this.history.tool_budget = defaults;
+                                this.provider_settings.max_calls_per_turn.update(cx, |e, cx| {
+                                    e.set_value(defaults.max_calls_per_turn.to_string(), cx);
+                                });
+                                this.provider_settings.max_rounds_per_turn.update(cx, |e, cx| {
+                                    e.set_value(defaults.max_rounds_per_turn.to_string(), cx);
+                                });
+                                this.provider_settings.tool_budget_message = Some("已恢复默认额度（80 次 / 60 轮）".into());
+                                this.save(cx);
+                                cx.notify();
+                            }))))
+                    .when_some(self.provider_settings.tool_budget_message.clone(), |card, message| {
+                        card.child(div().pb_4().text_size(px(12.)).child(message))
                     });
                 page = page.child(card);
                 page = page
@@ -2614,6 +2693,7 @@ impl AgentWorkspace {
                                 };
                                 let _ = weak.update(cx, |this, cx| {
                                     this.history.toc_style = style;
+                                    this.apply_toc_style(cx);
                                     this.save(cx);
                                     cx.notify();
                                 });

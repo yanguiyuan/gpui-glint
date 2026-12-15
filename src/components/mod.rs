@@ -120,8 +120,8 @@ mod document;
 mod document_markdown;
 #[cfg(feature = "markdown")]
 pub use document::{
-    DocumentBlock, DocumentBlockKind, DocumentEditor, DocumentEvent, DocumentTocStyle,
-    bind_document_editor_keys,
+    DocumentBlock, DocumentBlockKind, DocumentContentWidth, DocumentEditor, DocumentEvent,
+    DocumentTocStyle, bind_document_editor_keys,
 };
 
 mod toast;

@@ -435,6 +435,7 @@ impl MarkdownWorkspace {
                             cx.open_url(url);
                         }
                     }
+                    DocumentEvent::ContentWidthChanged(_) => {}
                 });
             let source_subscription = cx.subscribe(&source, move |this, _, event, cx| {
                 if let CodeCardEvent::Changed(content) = event {

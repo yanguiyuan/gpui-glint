@@ -44,8 +44,39 @@ pub enum DocumentEvent {
     /// User edits to the document title, which is separate from Markdown and blocks.
     TitleChanged(SharedString),
     LinkActivated(SharedString),
+    ContentWidthChanged(DocumentContentWidth),
     #[cfg(feature = "mermaid")]
     Mermaid(MermaidEvent),
+}
+
+/// Reading width preset for rendered Markdown content.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DocumentContentWidth {
+    #[default]
+    Standard,
+    Wide,
+    Full,
+}
+
+impl DocumentContentWidth {
+    pub const ALL: &'static [Self] = &[Self::Standard, Self::Wide, Self::Full];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Standard => "标准",
+            Self::Wide => "较宽",
+            Self::Full => "铺满",
+        }
+    }
+
+    pub fn max_width(self) -> Option<f32> {
+        match self {
+            Self::Standard => Some(820.),
+            Self::Wide => Some(1120.),
+            Self::Full => None,
+        }
+    }
 }
 
 /// Presentation mode of the document table of contents.
@@ -313,6 +344,8 @@ pub struct DocumentEditor {
     status_message: Option<SharedString>,
     toc_collapsed: bool,
     toc_style: DocumentTocStyle,
+    content_width: DocumentContentWidth,
+    context_menu: Option<(gpui::Point<gpui::Pixels>, bool)>,
     toc_hovered: bool,
     toc_pinned: bool,
     toc_anim_version: u64,
@@ -421,6 +454,8 @@ impl DocumentEditor {
             status_message: None,
             toc_collapsed: false,
             toc_style: DocumentTocStyle::Classic,
+            content_width: DocumentContentWidth::Standard,
+            context_menu: None,
             toc_hovered: false,
             toc_pinned: false,
             toc_anim_version: 0,
@@ -618,6 +653,25 @@ impl DocumentEditor {
     /// Returns the active presentation mode of the document table of contents.
     pub fn toc_style_mode(&self) -> DocumentTocStyle {
         self.toc_style
+    }
+    /// Sets the maximum reading width preset for document content.
+    pub fn content_width(mut self, width: DocumentContentWidth) -> Self {
+        self.content_width = width;
+        self
+    }
+    /// Updates the maximum reading width preset for document content.
+    pub fn set_content_width(&mut self, width: DocumentContentWidth, cx: &mut Context<Self>) {
+        if self.content_width != width {
+            self.content_width = width;
+            if let Some(list) = &self.file_preview_list {
+                list.clone().with_uniform_item_height(px(52.));
+            }
+            cx.notify();
+        }
+    }
+    /// Returns the active maximum reading width preset.
+    pub fn content_width_mode(&self) -> DocumentContentWidth {
+        self.content_width
     }
     /// Controls the block-count and keyboard-hint bar below the document.
     pub fn status_bar_visible(mut self, visible: bool) -> Self {
@@ -3414,6 +3468,23 @@ impl DocumentEditor {
         let selected_blocks = self
             .ordered_selection()
             .and_then(|(start, end)| Some((self.index(start.block)?, self.index(end.block)?)));
+        let mut toc_items = Vec::new();
+        let mut first_heading = None;
+        for (index, block) in self.blocks.iter().enumerate() {
+            if let DocumentBlockKind::Heading(level) = block.kind() {
+                if first_heading.is_none() {
+                    first_heading = Some(block.id);
+                }
+                if let Some(rendered) = self.render_blocks.get(&block.id) {
+                    toc_items.push((block.id, level, index, rendered.label.clone()));
+                }
+            }
+        }
+        let has_headings = !toc_items.is_empty();
+        let active_heading = self
+            .reveal_block
+            .filter(|id| toc_items.iter().any(|(hid, _, _, _)| hid == id))
+            .or(first_heading);
         let viewport = list.clone();
         let document = entity.clone();
         let rows = gpui::list(list, move |index, _, cx| {
@@ -3429,7 +3500,7 @@ impl DocumentEditor {
             })
         })
         .size_full();
-        div()
+        let scroll_pane = div()
             .on_children_prepainted(move |_, _, cx| {
                 let width = viewport.viewport_bounds().size.width;
                 document.update(cx, |this, cx| {
@@ -3445,14 +3516,291 @@ impl DocumentEditor {
             })
             .id("glass-document-scroll-preview")
             .debug_selector(|| "glass-document-scroll-preview".into())
-            .size_full()
+            .flex_1()
+            .h_full()
             .min_w_0()
             .min_h_0()
             .text_size(px(14.))
             .line_height(px(24.))
             .text_color(rgb(theme.tokens().text))
-            .child(rows)
+            .child(rows);
+        div()
+            .relative()
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .on_mouse_down(
+                gpui::MouseButton::Right,
+                cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                    this.context_menu = Some((event.position, false));
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
+            .when(
+                self.toc_style == DocumentTocStyle::Floating && self.toc_pinned && has_headings,
+                |row| row.child(self.render_floating_toc_docked(&toc_items, active_heading, cx)),
+            )
+            .child(scroll_pane)
+            .when(
+                self.toc_style == DocumentTocStyle::Floating && !self.toc_pinned && has_headings,
+                |row| row.child(self.render_floating_toc(&toc_items, active_heading, cx)),
+            )
+            .children(self.render_preview_context_menu(cx))
             .into_any_element()
+    }
+
+    fn copy_selection_or_all(&self, cx: &mut Context<Self>) {
+        if let Some((start, end)) = self.ordered_selection() {
+            let editors = self.text_editors();
+            if let (Some(first), Some(last)) = (
+                editors.iter().position(|e| e.matches(start)),
+                editors.iter().position(|e| e.matches(end)),
+            ) {
+                let text = editors[first..=last]
+                    .iter()
+                    .enumerate()
+                    .map(|(index, target)| {
+                        let content = target.editor.read(cx).content();
+                        let a = if index == 0 { start.offset } else { 0 };
+                        let b = if index == last - first {
+                            end.offset
+                        } else {
+                            content.len()
+                        };
+                        content.get(a..b).unwrap_or("").to_owned()
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if !text.is_empty() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    return;
+                }
+            }
+        }
+        let all = self.markdown();
+        if !all.is_empty() {
+            cx.write_to_clipboard(ClipboardItem::new_string(all));
+        }
+    }
+
+    fn select_all_blocks(&mut self, cx: &mut Context<Self>) {
+        let editors = self.text_editors();
+        if let (Some(first), Some(last)) = (editors.first(), editors.last()) {
+            let end_offset = last.editor.read(cx).content().len();
+            self.selection = Some(DocumentSelection {
+                anchor: TextPoint {
+                    block: first.block,
+                    part: first.part,
+                    offset: 0,
+                },
+                head: TextPoint {
+                    block: last.block,
+                    part: last.part,
+                    offset: end_offset,
+                },
+                dragging: false,
+            });
+            cx.notify();
+        }
+    }
+
+    fn render_preview_context_menu(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let (position, submenu_open) = self.context_menu?;
+        let p = self.theme.palette();
+        let current_width = self.content_width;
+        let mut width_row = div()
+            .id("document-context-width-trigger")
+            .debug_selector(|| "document-context-width-trigger".into())
+            .relative()
+            .h(px(30.))
+            .px(px(10.))
+            .rounded(px(6.))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .text_size(px(12.))
+            .cursor_pointer()
+            .when(submenu_open, |el| el.bg(rgb(p.accent)).text_color(rgb(0xffffff)))
+            .when(!submenu_open, |el| {
+                el.text_color(rgb(p.text))
+                    .hover(|s| s.bg(rgb(p.surface_subtle)))
+            })
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if *hovered
+                    && let Some((pos, open)) = this.context_menu
+                    && !open
+                {
+                    this.context_menu = Some((pos, true));
+                    cx.notify();
+                }
+            }))
+            .on_click(cx.listener(|this, _, _, cx| {
+                if let Some((pos, open)) = this.context_menu {
+                    this.context_menu = Some((pos, !open));
+                    cx.notify();
+                }
+            }))
+            .child("正文宽度")
+            .child(Icon::ChevronRight.render(12.));
+
+        if submenu_open {
+            let mut submenu = super::context_menu_surface_with_preferences(
+                "document-context-width-submenu",
+                self.theme,
+                132.,
+                cx,
+            )
+            .flex()
+            .flex_col()
+            .gap(px(2.));
+            for preset in DocumentContentWidth::ALL.iter().copied() {
+                let checked = current_width == preset;
+                let id_str = format!("document-width-{preset:?}").to_lowercase();
+                let debug_id = id_str.clone();
+                submenu = submenu.child(
+                    div()
+                        .id(SharedString::from(id_str))
+                        .debug_selector(move || debug_id.clone())
+                        .h(px(28.))
+                        .px(px(8.))
+                        .rounded(px(5.))
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_size(px(12.))
+                        .text_color(rgb(p.text))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgb(p.surface_subtle)))
+                        .child(div().w(px(14.)).flex().items_center().justify_center().when(
+                            checked,
+                            |slot| slot.child(Icon::Check.render(12.).text_color(rgb(p.accent))),
+                        ))
+                        .child(preset.label())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.context_menu = None;
+                            this.set_content_width(preset, cx);
+                            cx.emit(DocumentEvent::ContentWidthChanged(preset));
+                        })),
+                );
+            }
+            width_row = width_row.child(
+                div()
+                    .absolute()
+                    .top(px(-4.))
+                    .left_full()
+                    .pl(px(4.))
+                    .child(submenu),
+            );
+        }
+
+        let copy_shortcut = if cfg!(target_os = "macos") {
+            "⌘C"
+        } else {
+            "Ctrl+C"
+        };
+        let select_all_shortcut = if cfg!(target_os = "macos") {
+            "⌘A"
+        } else {
+            "Ctrl+A"
+        };
+
+        let menu = super::context_menu_surface_with_preferences(
+            "document-preview-context-menu",
+            self.theme,
+            168.,
+            cx,
+        )
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+            if this.context_menu.take().is_some() {
+                cx.notify();
+            }
+        }))
+        .child(
+            div()
+                .id("document-context-copy")
+                .h(px(30.))
+                .px(px(10.))
+                .rounded(px(6.))
+                .flex()
+                .items_center()
+                .justify_between()
+                .text_size(px(12.))
+                .text_color(rgb(p.text))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(p.surface_subtle)))
+                .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                    if *hovered
+                        && let Some((pos, true)) = this.context_menu
+                    {
+                        this.context_menu = Some((pos, false));
+                        cx.notify();
+                    }
+                }))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.context_menu = None;
+                    this.copy_selection_or_all(cx);
+                    cx.notify();
+                }))
+                .child("复制")
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(rgb(p.text_muted))
+                        .child(copy_shortcut),
+                ),
+        )
+        .child(
+            div()
+                .id("document-context-select-all")
+                .h(px(30.))
+                .px(px(10.))
+                .rounded(px(6.))
+                .flex()
+                .items_center()
+                .justify_between()
+                .text_size(px(12.))
+                .text_color(rgb(p.text))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(p.surface_subtle)))
+                .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                    if *hovered
+                        && let Some((pos, true)) = this.context_menu
+                    {
+                        this.context_menu = Some((pos, false));
+                        cx.notify();
+                    }
+                }))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.context_menu = None;
+                    this.select_all_blocks(cx);
+                }))
+                .child("全选")
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(rgb(p.text_muted))
+                        .child(select_all_shortcut),
+                ),
+        )
+        .child(super::menu_separator(self.theme))
+        .child(width_row);
+
+        Some(
+            gpui::deferred(
+                gpui::anchored()
+                    .position(position)
+                    .snap_to_window_with_margin(px(8.))
+                    .child(menu),
+            )
+            .with_priority(60)
+            .into_any_element(),
+        )
     }
 
     fn render_block(
@@ -3607,7 +3955,7 @@ impl DocumentEditor {
                 rgba(0xffffff00)
             })
             .w_full()
-            .max_w(px(820.))
+            .when_some(self.content_width.max_width(), |row, w| row.max_w(px(w)))
             .flex_shrink_0()
             .mx_auto()
             .when(!self.embedded_preview, |row| row.px_5())
@@ -3698,8 +4046,12 @@ impl DocumentEditor {
                     .hover(|s| s.bg(rgb(p.surface_subtle)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.reveal_block = Some(id);
-                        this.scroll
-                            .scroll_to_top_of_item(index + usize::from(this.title.is_some()));
+                        if let Some(list) = &this.file_preview_list {
+                            list.scroll_to_reveal_item(index);
+                        } else {
+                            this.scroll
+                                .scroll_to_top_of_item(index + usize::from(this.title.is_some()));
+                        }
                         cx.notify();
                     }))
                     .child(
@@ -4055,7 +4407,7 @@ impl DocumentEditor {
         if let Some(title) = &self.title {
             let mut heading = div()
                 .w_full()
-                .max_w(px(820.))
+                .when_some(self.content_width.max_width(), |h, w| h.max_w(px(w)))
                 .mx_auto()
                 .when(!self.embedded_preview, |h| h.pl(px(54.)).pr_5())
                 .mb_4()
@@ -4175,7 +4527,7 @@ impl DocumentEditor {
             paper.child(
                 div()
                     .id("append-document-block")
-                    .max_w(px(820.))
+                    .when_some(self.content_width.max_width(), |el, w| el.max_w(px(w)))
                     .w_full()
                     .mx_auto()
                     .pl(px(54.))

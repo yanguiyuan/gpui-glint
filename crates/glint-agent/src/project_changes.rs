@@ -48,6 +48,10 @@ impl ChangeSnapshot {
         })
     }
 
+    pub fn has_changes(&self) -> bool {
+        !self.sources.is_empty() || !self.conflicts.is_empty()
+    }
+
     pub fn conflict_label(&self, path: &str) -> Option<&str> {
         let target = Path::new(path);
         self.conflicts

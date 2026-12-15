@@ -378,6 +378,16 @@ impl AgentWorkspace {
         cx.notify();
     }
 
+    pub(crate) fn apply_toc_style(&mut self, cx: &mut Context<Self>) {
+        let style = self.history.toc_style;
+        self.project_files
+            .update(cx, |files, cx| files.set_toc_style(style, cx));
+        self.file_preview
+            .view
+            .update(cx, |view, cx| view.set_toc_style(style, cx));
+        cx.notify();
+    }
+
     fn new(cx: &mut Context<Self>) -> Self {
         Self::with_path(history_path(), cx)
     }
@@ -441,6 +451,16 @@ impl AgentWorkspace {
                     history.compaction_settings.threshold_percent.to_string(),
                     cx,
                 );
+            });
+        provider_settings
+            .max_calls_per_turn
+            .update(cx, |entry, cx| {
+                entry.set_value(history.tool_budget.max_calls_per_turn.to_string(), cx);
+            });
+        provider_settings
+            .max_rounds_per_turn
+            .update(cx, |entry, cx| {
+                entry.set_value(history.tool_budget.max_rounds_per_turn.to_string(), cx);
             });
         let commit_prompt = history.commit_message.prompt().to_owned();
         provider_settings
@@ -851,6 +871,7 @@ impl AgentWorkspace {
             project_files: {
                 let owner = cx.entity().downgrade();
                 let diff_style = history.diff_style;
+                let toc_style = history.toc_style;
                 let commit_state = git_commit.clone();
                 cx.new(|cx| {
                     let mut files = project_files::ProjectFiles::new(cx);
@@ -858,6 +879,7 @@ impl AgentWorkspace {
                     files.set_owner(owner, cx);
                     files.set_commit_state(commit_state, cx);
                     files.set_diff_style(diff_style, cx);
+                    files.set_toc_style(toc_style, cx);
                     files
                 })
             },
@@ -1907,6 +1929,7 @@ impl AgentWorkspace {
                     messages,
                     self.session_thinking(id),
                     Some(tool_context),
+                    self.history.tool_budget,
                 )
             })();
             result?

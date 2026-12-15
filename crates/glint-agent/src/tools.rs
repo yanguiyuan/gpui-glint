@@ -222,9 +222,28 @@ pub fn definitions(anthropic: bool) -> Value {
         ),
         definition(
             "replace_in_file",
-            "Atomically replace one exact occurrence, with a durable write-ahead snapshot and commit-time conflict check. Pass expected_sha256 from read_file when available; returns new_sha256 on success (or current_sha256 on mismatch) for chained edits. Normalizes CRLF/LF differences while preserving the file's original line endings. Fails with match count and line numbers if old text is missing or ambiguous. Subject to selected access mode.",
-            json!({"path":string(),"old":string(),"new":string(),"expected_sha256":string()}),
-            &["path", "old", "new"],
+            "Atomically replace one occurrence (old/new) or a sequential batch of occurrences (edits: [{old, new}, ...], all-or-nothing) in a file, with a durable write-ahead snapshot and commit-time conflict check. Pass expected_sha256 from read_file when available; returns new_sha256 on success (or current_sha256 on mismatch) for chained edits. Normalizes CRLF/LF differences while preserving the file's original line endings. Fails with match count and line numbers if old text is missing or ambiguous. Subject to selected access mode.",
+            json!({
+                "path": string(),
+                "old": string(),
+                "new": string(),
+                "edits": {
+                    "type": "array",
+                    "description": "Batch sequential replacements applied atomically (all-or-nothing). Do not combine with top-level old/new.",
+                    "minItems": 1,
+                    "maxItems": 64,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "old": string(),
+                            "new": string()
+                        },
+                        "required": ["old", "new"]
+                    }
+                },
+                "expected_sha256": string()
+            }),
+            &["path"],
         ),
         definition(
             "code_mode",

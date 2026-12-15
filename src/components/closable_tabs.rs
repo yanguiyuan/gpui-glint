@@ -23,6 +23,7 @@ pub struct ClosableTab {
     pub id: u64,
     pub label: SharedString,
     pub icon: Option<Icon>,
+    pub icon_color: Option<u32>,
     pub status_dot: Option<u32>,
     pub badge: Option<SharedString>,
     pub modified: bool,
@@ -34,6 +35,7 @@ impl ClosableTab {
             id,
             label: label.into(),
             icon: None,
+            icon_color: None,
             status_dot: None,
             badge: None,
             modified: false,
@@ -48,6 +50,11 @@ impl ClosableTab {
 
     pub fn icon(mut self, icon: Icon) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    pub fn icon_color(mut self, color: u32) -> Self {
+        self.icon_color = Some(color);
         self
     }
 
@@ -259,7 +266,13 @@ impl ClosableTabs {
                         .bg(rgb(dot_color)),
                 );
             } else if let Some(icon) = tab.icon {
-                label = label.child(icon.render(14.).flex_shrink_0());
+                let svg = icon.render(14.).flex_shrink_0();
+                let svg = if let Some(color) = tab.icon_color {
+                    svg.text_color(rgb(color))
+                } else {
+                    svg
+                };
+                label = label.child(svg);
             }
             label = label.child(div().min_w_0().truncate().child(tab.label));
             if let Some(badge) = tab.badge {

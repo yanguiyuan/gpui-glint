@@ -304,6 +304,8 @@ pub enum FilePreviewEvent {
         path: String,
         content: String,
     },
+    #[cfg(feature = "markdown")]
+    ContentWidthChanged(super::document::DocumentContentWidth),
 }
 enum Page {
     Loading,
@@ -380,6 +382,10 @@ pub struct FilePreview {
     #[cfg(feature = "markdown")]
     markdown: Option<Entity<DocumentEditor>>,
     markdown_preview: bool,
+    #[cfg(feature = "markdown")]
+    toc_style: super::document::DocumentTocStyle,
+    #[cfg(feature = "markdown")]
+    content_width: super::document::DocumentContentWidth,
     scroll: gpui::ScrollHandle,
     search: Entity<TextEntry>,
     search_match: Option<(usize, usize)>,
@@ -449,6 +455,10 @@ impl FilePreview {
             #[cfg(feature = "markdown")]
             markdown: None,
             markdown_preview: false,
+            #[cfg(feature = "markdown")]
+            toc_style: super::document::DocumentTocStyle::default(),
+            #[cfg(feature = "markdown")]
+            content_width: super::document::DocumentContentWidth::default(),
             scroll: Default::default(),
             search,
             search_match: None,
@@ -615,6 +625,36 @@ impl FilePreview {
             cx.notify();
         }
     }
+    #[cfg(feature = "markdown")]
+    pub fn set_toc_style(
+        &mut self,
+        style: super::document::DocumentTocStyle,
+        cx: &mut Context<Self>,
+    ) {
+        if self.toc_style != style {
+            self.toc_style = style;
+            if let Some(markdown) = &self.markdown {
+                markdown.update(cx, |view, cx| view.set_toc_style(style, cx));
+            }
+            cx.notify();
+        }
+    }
+
+    #[cfg(feature = "markdown")]
+    pub fn set_content_width(
+        &mut self,
+        width: super::document::DocumentContentWidth,
+        cx: &mut Context<Self>,
+    ) {
+        if self.content_width != width {
+            self.content_width = width;
+            if let Some(markdown) = &self.markdown {
+                markdown.update(cx, |view, cx| view.set_content_width(width, cx));
+            }
+            cx.notify();
+        }
+    }
+
     pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
         if self.theme != theme {
             self.theme = theme;
@@ -1185,10 +1225,27 @@ impl FilePreview {
                         if let Some(task) = this.markdown_task.take() {
                             task.detach();
                         }
-                        this.markdown =
-                            Some(cx.new(|cx| {
-                                DocumentEditor::file_preview(cx, parsed).theme(this.theme)
-                            }));
+                        let toc_style = this.toc_style;
+                        let content_width = this.content_width;
+                        let editor = cx.new(|cx| {
+                            DocumentEditor::file_preview(cx, parsed)
+                                .toc_style(toc_style)
+                                .content_width(content_width)
+                                .theme(this.theme)
+                        });
+                        let sub = cx.subscribe(
+                            &editor,
+                            |this, _, event: &super::document::DocumentEvent, cx| {
+                                if let super::document::DocumentEvent::ContentWidthChanged(width) =
+                                    event
+                                {
+                                    this.content_width = *width;
+                                    cx.emit(FilePreviewEvent::ContentWidthChanged(*width));
+                                }
+                            },
+                        );
+                        this.subscriptions.push(sub);
+                        this.markdown = Some(editor);
                         cx.notify();
                     });
                 }));

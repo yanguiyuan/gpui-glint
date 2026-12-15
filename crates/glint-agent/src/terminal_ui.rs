@@ -1190,6 +1190,7 @@ impl TerminalView {
         session.resize(cols, rows, self.cell_width);
         let term = session.term.lock();
         let content = term.renderable_content();
+        let mut glyphs: Vec<(gpui::Point<gpui::Pixels>, u32, bool, String)> = Vec::new();
         for cell in content.display_iter {
             let row = cell.point.line.0 + content.display_offset as i32;
             if row < 0 || row >= rows as i32 || cell.point.column.0 >= cols {
@@ -1238,8 +1239,13 @@ impl TerminalView {
             if let Some(chars) = cell.zerowidth() {
                 text.extend(chars);
             }
+            glyphs.push((origin, fg, cell.flags.contains(Flags::BOLD), text));
+        }
+        // Paint glyphs in a second pass so background quads on WIDE_CHAR_SPACER
+        // cells (such as selection highlights) never clip the right half of CJK glyphs.
+        for (origin, fg, bold, text) in glyphs {
             let mut font = self.font.clone();
-            if cell.flags.contains(Flags::BOLD) {
+            if bold {
                 font.weight = FontWeight::BOLD;
             }
             let run = TextRun {

@@ -542,6 +542,127 @@ pub async fn commit_and_push_staged(
     sync_branch(root).await
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitStashEntry {
+    pub reference: String,
+    pub message: String,
+    pub branch: String,
+    pub date_label: String,
+}
+
+fn format_stash_date(timestamp_secs: i64) -> String {
+    use chrono::{Local, TimeZone};
+    let Some(dt) = Local.timestamp_opt(timestamp_secs, 0).single() else {
+        return String::new();
+    };
+    let now = Local::now();
+    if dt.date_naive() == now.date_naive() {
+        dt.format("%H:%M").to_string()
+    } else if dt.format("%Y").to_string() == now.format("%Y").to_string() {
+        format!("{}月{}日", dt.format("%-m"), dt.format("%-d"))
+    } else {
+        format!(
+            "{}年{}月{}日",
+            dt.format("%Y"),
+            dt.format("%-m"),
+            dt.format("%-d")
+        )
+    }
+}
+
+fn parse_stash_subject(subject: &str) -> (String, String) {
+    let trimmed = subject.trim();
+    for prefix in ["On ", "WIP on "] {
+        if let Some(rest) = trimmed.strip_prefix(prefix)
+            && let Some((branch, msg)) = rest.split_once(':')
+        {
+            let branch = branch.trim().to_owned();
+            let msg = msg.trim();
+            let message = if msg.is_empty() {
+                trimmed.to_owned()
+            } else {
+                msg.to_owned()
+            };
+            return (branch, message);
+        }
+    }
+    (String::new(), trimmed.to_owned())
+}
+
+fn parse_stash_list(output: &str) -> Vec<GitStashEntry> {
+    output
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.splitn(3, '\x1f');
+            let reference = parts.next()?.trim();
+            let timestamp: i64 = parts.next()?.trim().parse().ok().unwrap_or(0);
+            let subject = parts.next()?.trim();
+            if reference.is_empty() {
+                return None;
+            }
+            let (branch, message) = parse_stash_subject(subject);
+            Some(GitStashEntry {
+                reference: reference.to_owned(),
+                message,
+                branch,
+                date_label: format_stash_date(timestamp),
+            })
+        })
+        .collect()
+}
+
+pub async fn list_stashes(root: &Path) -> Result<Vec<GitStashEntry>, String> {
+    let repo = repository(root).await?;
+    let Some(repo) = repo else {
+        return Ok(Vec::new());
+    };
+    let out = run(
+        &repo.worktree,
+        &["stash", "list", "--format=%gd%x1f%ct%x1f%gs"],
+    )
+    .await?;
+    if !out.status.success() {
+        return Ok(Vec::new());
+    }
+    Ok(parse_stash_list(&String::from_utf8_lossy(&out.stdout)))
+}
+
+pub async fn stash_push(
+    root: &Path,
+    message: Option<&str>,
+    include_untracked: bool,
+) -> Result<String, String> {
+    let repo = repository(root).await?.ok_or("当前项目不是 Git 工作区")?;
+    let mut args = vec!["stash", "push"];
+    if include_untracked {
+        args.push("-u");
+    }
+    if let Some(msg) = message.map(str::trim).filter(|m| !m.is_empty()) {
+        args.push("-m");
+        args.push(msg);
+    }
+    let out = run(&repo.worktree, &args).await?;
+    text(out)
+}
+
+pub async fn stash_apply(root: &Path, reference: &str) -> Result<String, String> {
+    let repo = repository(root).await?.ok_or("当前项目不是 Git 工作区")?;
+    let out = run(&repo.worktree, &["stash", "apply", reference]).await?;
+    text(out)
+}
+
+pub async fn stash_pop(root: &Path, reference: &str) -> Result<String, String> {
+    let repo = repository(root).await?.ok_or("当前项目不是 Git 工作区")?;
+    let out = run(&repo.worktree, &["stash", "pop", reference]).await?;
+    text(out)
+}
+
+pub async fn stash_drop(root: &Path, reference: &str) -> Result<String, String> {
+    let repo = repository(root).await?.ok_or("当前项目不是 Git 工作区")?;
+    let out = run(&repo.worktree, &["stash", "drop", reference]).await?;
+    text(out)
+}
+
 const FORMAT: &str = "--format=%H%x1f%P%x1f%an%x1f%ad%x1f%s%x1f%D";
 const FILE_HISTORY_FORMAT: &str = "--format=%x1e%H%x1f%P%x1f%an%x1f%ad%x1f%s%x1f%D%x1e";
 fn parse_commit_header(line: &str) -> Option<GitCommit> {

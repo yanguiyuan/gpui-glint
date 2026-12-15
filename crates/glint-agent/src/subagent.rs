@@ -227,6 +227,7 @@ pub struct Runner {
     config: provider::Config,
     key: String,
     thinking: provider::Thinking,
+    budget_settings: crate::model::ToolBudgetSettings,
     instructions: Vec<serde_json::Value>,
     calls: AtomicUsize,
 }
@@ -237,11 +238,13 @@ impl Runner {
         key: String,
         thinking: provider::Thinking,
         messages: &[serde_json::Value],
+        budget_settings: crate::model::ToolBudgetSettings,
     ) -> Arc<Self> {
         Arc::new(Self {
             config,
             key,
             thinking,
+            budget_settings,
             instructions: messages
                 .iter()
                 .filter(|message| message["role"] == "system")
@@ -481,6 +484,7 @@ impl Runner {
             messages,
             self.thinking,
             Some(child),
+            self.budget_settings,
         )?;
         let response = request.response();
         relay_child_events(
@@ -751,6 +755,7 @@ mod tests {
                 ],
                 provider::Thinking::Default,
                 Some(context),
+                crate::model::ToolBudgetSettings::default(),
             )
             .unwrap();
             let approvals = async {
@@ -923,6 +928,7 @@ mod tests {
             "test-only-key".into(),
             provider::Thinking::Default,
             &[],
+            crate::model::ToolBudgetSettings::default(),
         );
         let (events, _receiver) = async_channel::unbounded();
         let context = context(directory.path(), events);
@@ -951,6 +957,7 @@ mod tests {
             "k".into(),
             provider::Thinking::Default,
             &[],
+            crate::model::ToolBudgetSettings::default(),
         );
         let (events, _rx) = async_channel::unbounded();
         let mut ctx = context(directory.path(), events);
@@ -1097,7 +1104,13 @@ mod tests {
         let (events, _rx) = async_channel::unbounded();
         let mut ctx = context(directory.path(), events);
         ctx.root = Some(repo_dir.clone());
-        let runner = Runner::new(config, "k".into(), provider::Thinking::Default, &[]);
+        let runner = Runner::new(
+            config,
+            "k".into(),
+            provider::Thinking::Default,
+            &[],
+            crate::model::ToolBudgetSettings::default(),
+        );
         let reply = runner
             .run(
                 &ToolCall {

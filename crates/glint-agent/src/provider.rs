@@ -729,7 +729,14 @@ impl Request {
         messages: Vec<Value>,
         thinking: Thinking,
     ) -> Result<Self, String> {
-        Self::start_with_tools(config, key, messages, thinking, None)
+        Self::start_with_tools(
+            config,
+            key,
+            messages,
+            thinking,
+            None,
+            crate::model::ToolBudgetSettings::default(),
+        )
     }
 
     pub fn from_future<F>(future: F) -> Result<Self, String>
@@ -751,12 +758,19 @@ impl Request {
         mut messages: Vec<Value>,
         thinking: Thinking,
         mut context: Option<crate::tools::ToolContext>,
+        budget_settings: crate::model::ToolBudgetSettings,
     ) -> Result<Self, String> {
         config.validate()?;
         if let Some(context) = &mut context {
             if !matches!(context.delegation, crate::subagent::Delegation::Child) {
                 context.delegation = crate::subagent::Delegation::Root(
-                    crate::subagent::Runner::new(config.clone(), key.clone(), thinking, &messages),
+                    crate::subagent::Runner::new(
+                        config.clone(),
+                        key.clone(),
+                        thinking,
+                        &messages,
+                        budget_settings,
+                    ),
                 );
             }
         }
@@ -775,7 +789,7 @@ impl Request {
                     messages.insert(0, json!({"role":"system","content":format!("本次外部 MCP 连接失败，外部 MCP 工具不可用，可通过配置工具修复；已注册的内置工作台工具仍可使用：{error}")}));
                 }
             }
-            complete(config, key, messages, thinking, context).await
+            complete(config, key, messages, thinking, context, budget_settings).await
         })
     }
 
@@ -802,6 +816,32 @@ struct ToolLoopBudget {
     fold_head_chars: usize,
 }
 
+impl ToolLoopBudget {
+    fn from_settings(settings: crate::model::ToolBudgetSettings) -> Self {
+        let hard_round = settings.max_rounds_per_turn.clamp(
+            crate::model::MIN_MAX_ROUNDS_PER_TURN,
+            crate::model::MAX_MAX_ROUNDS_PER_TURN,
+        );
+        let hard_calls = settings.max_calls_per_turn.clamp(
+            crate::model::MIN_MAX_CALLS_PER_TURN,
+            crate::model::MAX_MAX_CALLS_PER_TURN,
+        );
+        let soft_round_1 = ((hard_round * 20) / 60).max(1).min(hard_round);
+        let soft_calls_1 = ((hard_calls * 30) / 80).max(1).min(hard_calls);
+        let soft_round_2 = ((hard_round * 40) / 60).max(soft_round_1).min(hard_round);
+        let soft_calls_2 = ((hard_calls * 60) / 80).max(soft_calls_1).min(hard_calls);
+        Self {
+            soft_round_1,
+            soft_calls_1,
+            soft_round_2,
+            soft_calls_2,
+            hard_round,
+            hard_calls,
+            ..Self::default()
+        }
+    }
+}
+
 impl Default for ToolLoopBudget {
     fn default() -> Self {
         Self {
@@ -809,8 +849,8 @@ impl Default for ToolLoopBudget {
             soft_calls_1: 30,
             soft_round_2: 40,
             soft_calls_2: 60,
-            hard_round: 60,
-            hard_calls: 80,
+            hard_round: crate::model::DEFAULT_MAX_ROUNDS_PER_TURN,
+            hard_calls: crate::model::DEFAULT_MAX_CALLS_PER_TURN,
             fold_context_percent: 75,
             fold_payload_chars: 120_000,
             keep_recent_results: 6,
@@ -968,6 +1008,7 @@ async fn complete(
     messages: Vec<Value>,
     thinking: Thinking,
     context: Option<crate::tools::ToolContext>,
+    budget_settings: crate::model::ToolBudgetSettings,
 ) -> Result<crate::generation::Completion, String> {
     complete_with_budget(
         config,
@@ -975,7 +1016,7 @@ async fn complete(
         messages,
         thinking,
         context,
-        ToolLoopBudget::default(),
+        ToolLoopBudget::from_settings(budget_settings),
     )
     .await
 }
@@ -2774,6 +2815,7 @@ mod tests {
                     vec![json!({"role":"user","content":"test"})],
                     Thinking::Off,
                     Some(context.clone()),
+                    crate::model::ToolBudgetSettings::default(),
                 ));
                 if keep_failing {
                     assert!(result.unwrap_err().contains("自动修正两次"));
@@ -3187,6 +3229,7 @@ mod tests {
                         messages,
                         Thinking::Default,
                         Some(context),
+                        crate::model::ToolBudgetSettings::default(),
                     )
                     .unwrap();
                     runtime().unwrap().block_on(request.response()).unwrap()

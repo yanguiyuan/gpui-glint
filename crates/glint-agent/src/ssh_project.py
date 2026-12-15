@@ -203,28 +203,45 @@ def run(q):
         elif kind == 'write_file': after = args['content']
         else:
             if before is None: raise ValueError('目标文件不存在')
-            old = args['old']
-            if not old: raise ValueError('待替换内容 old 不能为空，未修改文件')
-            count = before.count(old)
-            if count == 1:
-                after = before.replace(old, args['new'], 1)
-            elif count > 1:
-                raise ValueError(f'待替换内容不唯一：在文件中匹配到 {count} 次，请补充更多上下文使其唯一，未修改文件')
-            else:
-                norm_before = before.replace('\r\n', '\n')
+            def apply_one(text, old, new):
+                if not old: raise ValueError('待替换内容 old 不能为空，未修改文件')
+                count = text.count(old)
+                if count == 1:
+                    return text.replace(old, new, 1)
+                if count > 1:
+                    raise ValueError(f'待替换内容不唯一：在文件中匹配到 {count} 次，请补充更多上下文使其唯一，未修改文件')
+                norm_text = text.replace('\r\n', '\n')
                 norm_old = old.replace('\r\n', '\n')
-                norm_count = norm_before.count(norm_old)
+                norm_count = norm_text.count(norm_old)
                 if norm_count == 1:
-                    norm_new = args['new'].replace('\r\n', '\n')
-                    if '\r\n' in before:
+                    norm_new = new.replace('\r\n', '\n')
+                    if '\r\n' in text:
                         norm_new = norm_new.replace('\n', '\r\n')
-                    after = norm_before.replace(norm_old, norm_new, 1)
-                    if '\r\n' in before:
-                        after = after.replace('\r\n', '\n').replace('\n', '\r\n')
-                elif norm_count > 1:
+                    updated = norm_text.replace(norm_old, norm_new, 1)
+                    if '\r\n' in text:
+                        updated = updated.replace('\r\n', '\n').replace('\n', '\r\n')
+                    return updated
+                if norm_count > 1:
                     raise ValueError(f'待替换内容不唯一：在文件中匹配到 {norm_count} 次，请补充更多上下文使其唯一，未修改文件')
-                else:
-                    raise ValueError('待替换内容不存在（匹配 0 次），未修改文件')
+                raise ValueError('待替换内容不存在（匹配 0 次），未修改文件')
+            if 'edits' in args and args['edits'] is not None:
+                if 'old' in args or 'new' in args:
+                    raise ValueError('批量替换参数 edits 不能与 old/new 同时传入')
+                edits = args['edits']
+                if not isinstance(edits, list) or len(edits) == 0:
+                    raise ValueError('edits 必须为非空数组')
+                if len(edits) > 64:
+                    raise ValueError('单次批量替换最多支持 64 项 edits')
+                after = before
+                for idx, item in enumerate(edits, 1):
+                    if not isinstance(item, dict) or not isinstance(item.get('old'), str) or not isinstance(item.get('new'), str):
+                        raise ValueError(f'edits 第 {idx}/{len(edits)} 项缺少字符串参数 old/new')
+                    try:
+                        after = apply_one(after, item['old'], item['new'])
+                    except ValueError as err:
+                        raise ValueError(f'edits 第 {idx}/{len(edits)} 项替换失败（整批已取消，文件未修改）：{err}')
+            else:
+                after = apply_one(before, args['old'], args['new'])
         if not isinstance(after, str) or len(after.encode('utf-8')) > LIMIT: raise ValueError('单次写入超过 2MB 或内容不是字符串')
         if op == 'prepare_edit': return {'before':before,'after':after,'path':path,'sha256':digest(before)}
         if before != after:

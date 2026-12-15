@@ -214,15 +214,61 @@ fn extract_line_col(message: &str) -> Option<(usize, Option<usize>)> {
     None
 }
 
+fn fallback_syntax_location(raw: &str, source: &str) -> Option<(usize, Option<usize>)> {
+    if !raw.contains("SyntaxError") {
+        return None;
+    }
+    for (idx, line) in source.lines().enumerate() {
+        if let Some(col) = line.find("'''").or_else(|| line.find("\"\"\"")) {
+            return Some((idx + 1, Some(line[..col].chars().count() + 1)));
+        }
+    }
+    if raw.contains("unterminated string literal") {
+        let mut in_template = false;
+        for (idx, line) in source.lines().enumerate() {
+            let mut quote: Option<(char, usize)> = None;
+            let mut escaped = false;
+            for (char_idx, ch) in line.chars().enumerate() {
+                if escaped {
+                    escaped = false;
+                    continue;
+                }
+                if ch == '\\' {
+                    escaped = true;
+                    continue;
+                }
+                if let Some((q, _)) = quote {
+                    if ch == q {
+                        quote = None;
+                    }
+                } else if ch == '`' {
+                    in_template = !in_template;
+                } else if !in_template && (ch == '\'' || ch == '"') {
+                    quote = Some((ch, char_idx + 1));
+                }
+            }
+            if let Some((_, col)) = quote {
+                return Some((idx + 1, Some(col)));
+            }
+        }
+    }
+    None
+}
+
 fn format_js_error(error: &boa_engine::JsError, source: &str) -> String {
     let raw = error.to_string();
     let lines: Vec<&str> = source.lines().collect();
     let mut out = raw.clone();
-    if let Some((raw_line, col)) = extract_line_col(&raw)
+    let located = extract_line_col(&raw)
+        .map(|(raw_line, col)| {
+            // `script` wraps `source` with 1 header line: `(async function(){'use strict';\n`.
+            (raw_line.saturating_sub(1).clamp(1, lines.len().max(1)), col)
+        })
+        .or_else(|| fallback_syntax_location(&raw, source));
+    if let Some((user_line, col)) = located
         && !lines.is_empty()
     {
-        // `script` wraps `source` with 1 header line: `(async function(){'use strict';\n`.
-        let user_line = raw_line.saturating_sub(1).clamp(1, lines.len());
+        let user_line = user_line.clamp(1, lines.len());
         let location = match col {
             Some(c) => format!("第 {user_line} 行，第 {c} 列"),
             None => format!("第 {user_line} 行"),

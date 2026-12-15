@@ -120,12 +120,42 @@ pub fn apply(call: &ToolCall, context: &ToolContext) -> Result<(String, Option<C
             ));
         }
     }
-    let after = if call.name == "write_file" {
-        argument("content")?.to_owned()
+    let (after, applied_edits) = if call.name == "write_file" {
+        (argument("content")?.to_owned(), 0usize)
     } else {
         let current = before.as_ref().ok_or("目标文件不存在")?;
-        let old = argument("old")?;
-        replace_exact_or_normalized_eol(current, old, argument("new")?)?
+        if let Some(edits_val) = call.arguments.get("edits") {
+            if call.arguments.get("old").is_some() || call.arguments.get("new").is_some() {
+                return Err("批量替换参数 edits 不能与 old/new 同时传入".into());
+            }
+            let items = edits_val
+                .as_array()
+                .ok_or("edits 必须为包含 {old, new} 对象的数组")?;
+            if items.is_empty() {
+                return Err("edits 不能为空数组".into());
+            }
+            if items.len() > 64 {
+                return Err("单次批量替换最多支持 64 项 edits".into());
+            }
+            let mut working = current.clone();
+            let total = items.len();
+            for (idx, item) in items.iter().enumerate() {
+                let old = item
+                    .get("old")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| format!("edits 第 {}/{total} 项缺少字符串参数 old", idx + 1))?;
+                let new = item
+                    .get("new")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| format!("edits 第 {}/{total} 项缺少字符串参数 new", idx + 1))?;
+                working = replace_exact_or_normalized_eol(&working, old, new)
+                    .map_err(|err| format!("edits 第 {}/{total} 项替换失败（整批已取消，文件未修改）：{err}", idx + 1))?;
+            }
+            (working, total)
+        } else {
+            let old = argument("old")?;
+            (replace_exact_or_normalized_eol(current, old, argument("new")?)?, 1usize)
+        }
     };
     if after.len() > 2 * 1024 * 1024 {
         return Err("单次写入超过 2MB".into());
@@ -159,9 +189,14 @@ pub fn apply(call: &ToolCall, context: &ToolContext) -> Result<(String, Option<C
     }
     let journal_error =
         crate::edit_journal::finish(&context.memory.anchor, change.id, "committed", None).err();
+    let batch_note = if applied_edits > 1 {
+        format!("（完成 {applied_edits} 处替换）")
+    } else {
+        String::new()
+    };
     Ok((
         format!(
-            "文件已更新，+{} -{} 行（new_sha256: {new_sha}）{}",
+            "文件已更新{batch_note}，+{} -{} 行（new_sha256: {new_sha}）{}",
             change.added,
             change.removed,
             journal_error
@@ -501,8 +536,8 @@ pub(crate) mod tests {
             name: "replace_in_file".into(),
             arguments: json!({
                 "path": "crlf.rs",
-                "old": "fn alpha() {\n    let x = 1;\n}",
-                "new": "fn alpha() {\n    let x = 10;\n}"
+                "old": "fn alpha() {",
+                "new": "fn beta() {"
             }),
         };
         let dup_err = apply(&dup_call, &context).unwrap_err();
@@ -553,6 +588,38 @@ pub(crate) mod tests {
             msg.contains(&crate::atomic_file::digest(expected_after)),
             "expected new_sha256 in success message: {msg}"
         );
+
+        // Batch edits: atomic all-or-nothing rollback on failure, then sequential multi-edit success.
+        let bad_batch = ToolCall {
+            id: "bad-batch".into(),
+            name: "replace_in_file".into(),
+            arguments: json!({
+                "path": "crlf.rs",
+                "edits": [
+                    {"old": "let x = 1;", "new": "let x = 111;"},
+                    {"old": "nonexistent_second_item", "new": "nope"}
+                ]
+            }),
+        };
+        let batch_err = apply(&bad_batch, &context).unwrap_err();
+        assert!(batch_err.contains("第 2/2 项"), "unexpected batch err: {batch_err}");
+        assert_eq!(std::fs::read_to_string(&crlf_path).unwrap(), expected_after);
+
+        let good_batch = ToolCall {
+            id: "good-batch".into(),
+            name: "replace_in_file".into(),
+            arguments: json!({
+                "path": "crlf.rs",
+                "edits": [
+                    {"old": "let x = 1;", "new": "let x = 111;"},
+                    {"old": "let x = 200;", "new": "let x = 222;"}
+                ]
+            }),
+        };
+        let (batch_msg, batch_change) = apply(&good_batch, &context).unwrap();
+        assert!(batch_msg.contains("完成 2 处替换"), "unexpected batch msg: {batch_msg}");
+        let final_expected = "fn alpha() {\r\n    let x = 111;\r\n}\r\n\r\nfn alpha() {\r\n    let x = 222;\r\n}\r\n";
+        assert_eq!(batch_change.unwrap().after.as_ref(), final_expected);
 
         let mut history = crate::model::History::default();
         history

@@ -138,6 +138,13 @@ pub(super) struct ProjectFiles {
     graph_task: Option<Task<()>>,
     changes_task: Option<Task<()>>,
     changes_by_root: std::collections::HashMap<PathBuf, ProjectChanges>,
+    stashes: Vec<git_project::GitStashEntry>,
+    stashes_expanded: bool,
+    stashes_task: Option<Task<()>>,
+    stash_action_task: Option<Task<()>>,
+    hovered_stash: Option<String>,
+    stash_menu: Option<(String, gpui::Point<gpui::Pixels>)>,
+    stash_error: Option<String>,
     commit_state: Entity<GitCommitState>,
     _commit_subscriptions: Vec<gpui::Subscription>,
     /// Git Graph commit-details loads. Kept apart from commit state so a
@@ -174,6 +181,8 @@ pub(super) struct ProjectFiles {
     directories: std::collections::HashMap<u64, Task<()>>,
     pub(super) theme: ThemePreset,
     diff_style: gpui_glint::components::DiffStyle,
+    toc_style: gpui_glint::components::DocumentTocStyle,
+    md_content_width: gpui_glint::components::DocumentContentWidth,
     visible: bool,
     git_log_bottom: bool,
     git_log_closing_until: Option<std::time::Instant>,
@@ -303,6 +312,13 @@ impl ProjectFiles {
             graph_task: None,
             changes_task: None,
             changes_by_root: Default::default(),
+            stashes: Vec::new(),
+            stashes_expanded: true,
+            stashes_task: None,
+            stash_action_task: None,
+            hovered_stash: None,
+            stash_menu: None,
+            stash_error: None,
             commit_state: commit_state.clone(),
             _commit_subscriptions: Vec::new(),
             details_task: None,
@@ -335,6 +351,8 @@ impl ProjectFiles {
             directories: Default::default(),
             theme: ThemePreset::Moonstone,
             diff_style: gpui_glint::components::DiffStyle::default(),
+            toc_style: gpui_glint::components::DocumentTocStyle::default(),
+            md_content_width: gpui_glint::components::DocumentContentWidth::default(),
             visible: true,
             git_log_bottom: false,
             git_log_closing_until: None,
@@ -798,6 +816,7 @@ impl ProjectFiles {
 
     pub(super) fn refresh_changes(&mut self, cx: &mut Context<Self>) {
         self.refresh_tree_git_status(cx);
+        self.refresh_stashes(cx);
         if let Some(root) = self.root.clone() {
             self.commit_state.update(cx, |state, cx| {
                 state.refresh_summary(root, cx);
@@ -1527,6 +1546,385 @@ impl ProjectFiles {
         }
     }
 
+    pub(super) fn refresh_stashes(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else {
+            self.stashes.clear();
+            self.stashes_task = None;
+            return;
+        };
+        if ssh_project::is_remote(&root) {
+            self.stashes.clear();
+            self.stashes_task = None;
+            return;
+        }
+        let work_root = root.clone();
+        let job = match provider::Job::start(async move {
+            git_project::list_stashes(&work_root).await
+        }) {
+            Ok(job) => job,
+            Err(_) => return,
+        };
+        self.stashes_task = Some(cx.spawn(async move |weak, cx| {
+            let result = job.result().await;
+            let _ = weak.update(cx, |this, cx| {
+                this.stashes_task = None;
+                if this.root.as_ref() != Some(&root) {
+                    return;
+                }
+                if let Ok(entries) = result {
+                    this.stashes = entries;
+                    if let Some((ref_name, _)) = &this.stash_menu
+                        && !this.stashes.iter().any(|s| &s.reference == ref_name)
+                    {
+                        this.stash_menu = None;
+                    }
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    fn run_stash_action(
+        &mut self,
+        action: &'static str,
+        reference: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.stash_action_task.is_some() {
+            return;
+        }
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        if ssh_project::is_remote(&root) {
+            return;
+        }
+        self.stash_menu = None;
+        self.stash_error = None;
+        let work_root = root.clone();
+        let job = match provider::Job::start(async move {
+            match action {
+                "push" => git_project::stash_push(&work_root, None, true).await,
+                "apply" => {
+                    git_project::stash_apply(&work_root, reference.as_deref().unwrap_or("stash@{0}"))
+                        .await
+                }
+                "pop" => {
+                    git_project::stash_pop(&work_root, reference.as_deref().unwrap_or("stash@{0}"))
+                        .await
+                }
+                "drop" => {
+                    git_project::stash_drop(&work_root, reference.as_deref().unwrap_or("stash@{0}"))
+                        .await
+                }
+                _ => Ok(String::new()),
+            }
+        }) {
+            Ok(job) => job,
+            Err(error) => {
+                self.stash_error = Some(error);
+                cx.notify();
+                return;
+            }
+        };
+        self.stash_action_task = Some(cx.spawn(async move |weak, cx| {
+            let result = job.result().await;
+            let _ = weak.update(cx, |this, cx| {
+                this.stash_action_task = None;
+                match result {
+                    Ok(_) => {
+                        this.stash_error = None;
+                        this.refresh_changes(cx);
+                    }
+                    Err(error) => {
+                        this.stash_error = Some(error);
+                        this.refresh_stashes(cx);
+                    }
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn stash_section(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let root = self.root.as_ref()?;
+        if ssh_project::is_remote(root) {
+            return None;
+        }
+        let has_changes = self
+            .changes_by_root
+            .get(root)
+            .and_then(|state| state.snapshot.as_ref())
+            .is_some_and(|snapshot| snapshot.has_changes());
+        if self.stashes.is_empty() && !has_changes && self.stash_error.is_none() {
+            return None;
+        }
+        let p = self.theme.palette();
+        let expanded = self.stashes_expanded;
+        let busy = self.stash_action_task.is_some();
+        let mut section = div()
+            .debug_selector(|| "project-stash-section".into())
+            .flex_shrink_0()
+            .border_t_1()
+            .border_color(rgb(p.border))
+            .px_2()
+            .py_1p5()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .id("project-stash-header")
+                    .h(px(26.))
+                    .px_1p5()
+                    .rounded(px(6.))
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(p.surface_subtle)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.stashes_expanded = !this.stashes_expanded;
+                        cx.notify();
+                    }))
+                    .child(
+                        Icon::disclosure(11., expanded)
+                            .text_color(rgb(p.text_muted)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(p.text_muted))
+                            .child("储藏"),
+                    )
+                    .when(has_changes, |row| {
+                        row.child(
+                            IconButton::new(Icon::Plus, "储藏当前更改")
+                                .plain()
+                                .theme(self.theme)
+                                .render()
+                                .size(px(20.))
+                                .debug_selector(|| "project-stash-push".into())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.run_stash_action("push", None, cx);
+                                })),
+                        )
+                    })
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(rgb(p.text_muted))
+                            .child(self.stashes.len().to_string()),
+                    ),
+            );
+
+        if let Some(error) = &self.stash_error {
+            section = section.child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .text_size(px(11.))
+                    .text_color(rgb(self.theme.color(0xd9342b)))
+                    .child(error.clone()),
+            );
+        }
+
+        if expanded && !self.stashes.is_empty() {
+            let mut list = div()
+                .id("project-stash-list")
+                .max_h(px(150.))
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .gap_0p5();
+            for (idx, entry) in self.stashes.iter().enumerate() {
+                let ref_hover = entry.reference.clone();
+                let ref_apply = entry.reference.clone();
+                let ref_more = entry.reference.clone();
+                let ref_right = entry.reference.clone();
+                let hovered = self.hovered_stash.as_deref() == Some(entry.reference.as_str())
+                    || self
+                        .stash_menu
+                        .as_ref()
+                        .is_some_and(|(r, _)| r == &entry.reference);
+                let meta = match (entry.branch.is_empty(), entry.date_label.is_empty()) {
+                    (false, false) => format!("{} · {}", entry.branch, entry.date_label),
+                    (false, true) => entry.branch.clone(),
+                    (true, false) => entry.date_label.clone(),
+                    (true, true) => entry.reference.clone(),
+                };
+                list = list.child(
+                    div()
+                        .id(("project-stash-row", idx))
+                        .debug_selector(move || format!("project-stash-row:{idx}"))
+                        .h(px(28.))
+                        .px_2()
+                        .rounded(px(6.))
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .when(hovered, |row| row.bg(rgb(p.accent_tint)))
+                        .on_hover(cx.listener(move |this, is_hovered: &bool, _, cx| {
+                            if *is_hovered {
+                                this.hovered_stash = Some(ref_hover.clone());
+                            } else if this.hovered_stash.as_deref() == Some(ref_hover.as_str()) {
+                                this.hovered_stash = None;
+                            }
+                            cx.notify();
+                        }))
+                        .on_mouse_down(
+                            gpui::MouseButton::Right,
+                            cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                                this.stash_menu = Some((ref_right.clone(), event.position));
+                                cx.stop_propagation();
+                                cx.notify();
+                            }),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(12.))
+                                .text_color(rgb(p.text))
+                                .child(entry.message.clone()),
+                        )
+                        .when(!hovered, |row| {
+                            row.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .max_w(px(130.))
+                                    .truncate()
+                                    .text_size(px(11.))
+                                    .text_color(rgb(p.text_muted))
+                                    .child(meta),
+                            )
+                        })
+                        .when(hovered, |row| {
+                            row.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .id(("project-stash-apply", idx))
+                                            .px_1p5()
+                                            .py(px(2.))
+                                            .rounded(px(4.))
+                                            .text_size(px(11.))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(rgb(p.accent))
+                                            .when(!busy, |btn| {
+                                                btn.cursor_pointer()
+                                                    .hover(|s| s.bg(rgb(p.surface_subtle)))
+                                            })
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.run_stash_action(
+                                                    "apply",
+                                                    Some(ref_apply.clone()),
+                                                    cx,
+                                                );
+                                            }))
+                                            .child("应用"),
+                                    )
+                                    .child(
+                                        IconButton::new(Icon::More, "储藏操作")
+                                            .plain()
+                                            .theme(self.theme)
+                                            .render()
+                                            .size(px(20.))
+                                            .on_mouse_down(
+                                                gpui::MouseButton::Left,
+                                                cx.listener(
+                                                    move |this,
+                                                          event: &gpui::MouseDownEvent,
+                                                          _,
+                                                          cx| {
+                                                        cx.stop_propagation();
+                                                        this.stash_menu = Some((
+                                                            ref_more.clone(),
+                                                            event.position,
+                                                        ));
+                                                        cx.notify();
+                                                    },
+                                                ),
+                                            ),
+                                    ),
+                            )
+                        }),
+                );
+            }
+            section = section.child(list);
+        }
+        Some(section.into_any_element())
+    }
+
+    fn stash_context_menu(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let (reference, position) = self.stash_menu.clone()?;
+        let ref_apply = reference.clone();
+        let ref_pop = reference.clone();
+        let ref_drop = reference;
+        let menu = gpui_glint::components::context_menu_surface_with_preferences(
+            "project-stash-context-menu",
+            self.theme,
+            168.,
+            cx,
+        )
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+            if this.stash_menu.take().is_some() {
+                cx.notify();
+            }
+        }))
+        .child(
+            gpui_glint::components::MenuItem::new("stash-apply", "应用（保留储藏）")
+                .theme(self.theme)
+                .render()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.run_stash_action("apply", Some(ref_apply.clone()), cx);
+                })),
+        )
+        .child(
+            gpui_glint::components::MenuItem::new("stash-pop", "弹出（应用并删除）")
+                .theme(self.theme)
+                .render()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.run_stash_action("pop", Some(ref_pop.clone()), cx);
+                })),
+        )
+        .child(gpui_glint::components::menu_separator(self.theme))
+        .child(
+            gpui_glint::components::MenuItem::new("stash-drop", "删除储藏")
+                .icon(Icon::Trash)
+                .theme(self.theme)
+                .render()
+                .text_color(rgb(self.theme.color(0xd9342b)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.run_stash_action("drop", Some(ref_drop.clone()), cx);
+                })),
+        );
+        Some(
+            gpui::deferred(
+                gpui::anchored()
+                    .position(position)
+                    .snap_to_window_with_margin(px(8.))
+                    .child(menu),
+            )
+            .with_priority(60)
+            .into_any_element(),
+        )
+    }
+
     pub(super) fn set_diff_style(
         &mut self,
         style: gpui_glint::components::DiffStyle,
@@ -1539,6 +1937,38 @@ impl ProjectFiles {
                     && let Some(card) = &diff.card
                 {
                     card.update(cx, |card, cx| card.set_diff_style(style, cx));
+                }
+            }
+            cx.notify();
+        }
+    }
+
+    pub(super) fn set_toc_style(
+        &mut self,
+        style: gpui_glint::components::DocumentTocStyle,
+        cx: &mut Context<Self>,
+    ) {
+        if self.toc_style != style {
+            self.toc_style = style;
+            for document in &self.documents {
+                if let DocumentView::File(view) = &document.view {
+                    view.update(cx, |view, cx| view.set_toc_style(style, cx));
+                }
+            }
+            cx.notify();
+        }
+    }
+
+    pub(super) fn set_md_content_width(
+        &mut self,
+        width: gpui_glint::components::DocumentContentWidth,
+        cx: &mut Context<Self>,
+    ) {
+        if self.md_content_width != width {
+            self.md_content_width = width;
+            for document in &self.documents {
+                if let DocumentView::File(view) = &document.view {
+                    view.update(cx, |view, cx| view.set_content_width(width, cx));
                 }
             }
             cx.notify();
@@ -1881,6 +2311,9 @@ impl ProjectFiles {
                     })
                     .detach();
                 }
+                FilePreviewEvent::ContentWidthChanged(width) => {
+                    this.set_md_content_width(*width, cx);
+                }
                 _ => {}
             }
         })
@@ -1888,6 +2321,8 @@ impl ProjectFiles {
         view.update(cx, |view, cx| {
             view.set_external_formatter(self.external_formatter(&path), cx);
             view.set_theme(self.theme, cx);
+            view.set_toc_style(self.toc_style, cx);
+            view.set_content_width(self.md_content_width, cx);
             view.set_loading(path.clone(), cx);
             view.set_standalone(true, cx);
             view.set_content_only(true, cx);
@@ -2382,16 +2817,22 @@ impl Render for ProjectFiles {
                     .to_string_lossy()
                     .into_owned();
                 let file_icon = Icon::for_file_name(&name);
+                let file_color = Icon::color_for_file_name(&name);
                 match &document.view {
                     DocumentView::File(view) => {
                         let dirty = view.read(cx).is_dirty(cx);
-                        gpui_glint::components::ClosableTab::new(document.id, name)
+                        let mut tab = gpui_glint::components::ClosableTab::new(document.id, name)
                             .icon(file_icon)
-                            .modified(dirty)
+                            .modified(dirty);
+                        if let Some(color) = file_color {
+                            tab = tab.icon_color(color);
+                        }
+                        tab
                     }
                     DocumentView::Conflict { .. } => {
                         gpui_glint::components::ClosableTab::new(document.id, name)
                             .icon(Icon::GitConflict)
+                            .icon_color(self.theme.color(0xd9342b))
                             .badge("冲突")
                     }
                     DocumentView::Diff(diff) => {
@@ -2404,9 +2845,13 @@ impl Render for ProjectFiles {
                         } else {
                             diff.commit.chars().take(7).collect()
                         };
-                        gpui_glint::components::ClosableTab::new(document.id, name)
+                        let mut tab = gpui_glint::components::ClosableTab::new(document.id, name)
                             .icon(file_icon)
-                            .badge(badge)
+                            .badge(badge);
+                        if let Some(color) = file_color {
+                            tab = tab.icon_color(color);
+                        }
+                        tab
                     }
                 }
             }))
@@ -2757,7 +3202,9 @@ impl Render for ProjectFiles {
                             )
                             .child(div().flex_1().min_h_0().children(navigation))
                             .when(self.mode == ExplorerMode::Changes, |column| {
-                                column.children(self.commit_footer(cx))
+                                column
+                                    .children(self.stash_section(cx))
+                                    .children(self.commit_footer(cx))
                             }),
                     )
                     .child(
@@ -2825,6 +3272,7 @@ impl Render for ProjectFiles {
             )
             .children(self.tab_context_menu(window, cx))
             .children(self.change_context_menu(window, cx))
+            .children(self.stash_context_menu(cx))
             .children(self.change_action_dialog(cx))
     }
 }
