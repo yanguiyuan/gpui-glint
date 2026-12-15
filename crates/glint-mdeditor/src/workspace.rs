@@ -436,6 +436,9 @@ impl MarkdownWorkspace {
                         }
                     }
                     DocumentEvent::ContentWidthChanged(_) => {}
+                    DocumentEvent::TocStyleChanged(style) => {
+                        this.set_host_toc_style(*style, cx);
+                    }
                 });
             let source_subscription = cx.subscribe(&source, move |this, _, event, cx| {
                 if let CodeCardEvent::Changed(content) = event {

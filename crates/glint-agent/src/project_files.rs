@@ -2314,6 +2314,19 @@ impl ProjectFiles {
                 FilePreviewEvent::ContentWidthChanged(width) => {
                     this.set_md_content_width(*width, cx);
                 }
+                FilePreviewEvent::TocStyleChanged(style) => {
+                    let style = *style;
+                    this.set_toc_style(style, cx);
+                    if let Some(owner) = this.owner.clone() {
+                        cx.defer(move |cx| {
+                            let _ = owner.update(cx, |workspace, cx| {
+                                workspace.history.toc_style = style;
+                                workspace.apply_toc_style(cx);
+                                workspace.save(cx);
+                            });
+                        });
+                    }
+                }
                 _ => {}
             }
         })

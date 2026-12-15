@@ -45,6 +45,7 @@ pub enum DocumentEvent {
     TitleChanged(SharedString),
     LinkActivated(SharedString),
     ContentWidthChanged(DocumentContentWidth),
+    TocStyleChanged(DocumentTocStyle),
     #[cfg(feature = "mermaid")]
     Mermaid(MermaidEvent),
 }
@@ -86,6 +87,23 @@ pub enum DocumentTocStyle {
     #[default]
     Classic,
     Floating,
+}
+
+impl DocumentTocStyle {
+    pub const ALL: &'static [Self] = &[Self::Classic, Self::Floating];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Classic => "经典",
+            Self::Floating => "悬浮",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PreviewSubmenu {
+    ContentWidth,
+    TocStyle,
 }
 #[derive(Clone, Copy)]
 enum Command {
@@ -345,7 +363,7 @@ pub struct DocumentEditor {
     toc_collapsed: bool,
     toc_style: DocumentTocStyle,
     content_width: DocumentContentWidth,
-    context_menu: Option<(gpui::Point<gpui::Pixels>, bool)>,
+    context_menu: Option<(gpui::Point<gpui::Pixels>, Option<PreviewSubmenu>)>,
     toc_hovered: bool,
     toc_pinned: bool,
     toc_anim_version: u64,
@@ -382,15 +400,27 @@ impl DocumentEditor {
         list.set_scroll_handler(move |event, _, cx| {
             let start = event.visible_range.start.saturating_sub(32).min(count);
             let end = event.visible_range.end.saturating_add(32).min(count);
+            let top_index = event.visible_range.start;
             let weak = weak.clone();
             cx.defer(move |cx| {
-                let _ = weak.update(cx, |this, _| {
+                let _ = weak.update(cx, |this, cx| {
                     let keep = &this.blocks[start..end];
                     this.views.retain(|id, _| {
                         keep.first()
                             .zip(keep.last())
                             .is_some_and(|(first, last)| (first.id..=last.id).contains(id))
                     });
+                    let scrolled_heading = this
+                        .blocks
+                        .iter()
+                        .take(top_index.saturating_add(1).min(this.blocks.len()))
+                        .rev()
+                        .find(|b| matches!(b.kind(), DocumentBlockKind::Heading(_)))
+                        .map(|b| b.id);
+                    if this.reveal_block != scrolled_heading {
+                        this.reveal_block = scrolled_heading;
+                        cx.notify();
+                    }
                 });
             });
         });
@@ -3481,9 +3511,16 @@ impl DocumentEditor {
             }
         }
         let has_headings = !toc_items.is_empty();
+        let top_index = list.logical_scroll_top().item_ix;
+        let scrolled_heading = toc_items
+            .iter()
+            .rev()
+            .find(|(_, _, idx, _)| *idx <= top_index)
+            .map(|(hid, _, _, _)| *hid);
         let active_heading = self
             .reveal_block
             .filter(|id| toc_items.iter().any(|(hid, _, _, _)| hid == id))
+            .or(scrolled_heading)
             .or(first_heading);
         let viewport = list.clone();
         let document = entity.clone();
@@ -3533,10 +3570,14 @@ impl DocumentEditor {
             .on_mouse_down(
                 gpui::MouseButton::Right,
                 cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
-                    this.context_menu = Some((event.position, false));
+                    this.context_menu = Some((event.position, None));
                     cx.stop_propagation();
                     cx.notify();
                 }),
+            )
+            .when(
+                self.toc_style == DocumentTocStyle::Classic && !self.toc_collapsed && has_headings,
+                |row| row.child(self.render_classic_toc_panel(&toc_items, cx)),
             )
             .when(
                 self.toc_style == DocumentTocStyle::Floating && self.toc_pinned && has_headings,
@@ -3544,11 +3585,139 @@ impl DocumentEditor {
             )
             .child(scroll_pane)
             .when(
+                self.toc_style == DocumentTocStyle::Classic && self.toc_collapsed && has_headings,
+                |row| row.child(self.render_classic_toc_expand_button(cx)),
+            )
+            .when(
                 self.toc_style == DocumentTocStyle::Floating && !self.toc_pinned && has_headings,
                 |row| row.child(self.render_floating_toc(&toc_items, active_heading, cx)),
             )
             .children(self.render_preview_context_menu(cx))
             .into_any_element()
+    }
+
+    fn render_classic_toc_panel(
+        &self,
+        toc_items: &[(u64, u8, usize, SharedString)],
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let theme = self.theme;
+        let classic_items = toc_items.to_vec();
+        let toc = div()
+            .w(px(185.))
+            .flex_shrink_0()
+            .overflow_hidden()
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .text_size(px(11.))
+            .text_color(rgb(theme.tokens().text_muted))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .mb_2()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child("目录"))
+                    .child(
+                        div()
+                            .id("document-collapse-toc")
+                            .debug_selector(|| "document-collapse-toc".into())
+                            .size(px(24.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(4.))
+                            .text_size(px(16.))
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(rgba(0x78788012)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toc_collapsed = true;
+                                this.toc_anim_version = this.toc_anim_version.wrapping_add(1);
+                                cx.notify();
+                            }))
+                            .child("«"),
+                    ),
+            )
+            .child(
+                gpui::uniform_list(
+                    "document-toc-items",
+                    classic_items.len(),
+                    cx.processor(move |_, range: Range<usize>, _, cx| {
+                        range
+                            .map(|item| {
+                                let (id, level, index, label) = &classic_items[item];
+                                let (id, level, index) = (*id, *level, *index);
+                                div()
+                                    .id(("toc", id as usize))
+                                    .h(px(24.))
+                                    .pl(px((level.saturating_sub(1) as f32) * 10.))
+                                    .rounded(px(4.))
+                                    .text_ellipsis()
+                                    .cursor_pointer()
+                                    .hover(move |s| s.bg(rgba(0x78788010)))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.reveal_block = Some(id);
+                                        if let Some(list) = &this.file_preview_list {
+                                            list.scroll_to_reveal_item(index);
+                                        } else {
+                                            this.scroll.scroll_to_top_of_item(
+                                                index + usize::from(this.title.is_some()),
+                                            );
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child(label.clone())
+                            })
+                            .collect::<Vec<_>>()
+                    }),
+                )
+                .flex_1()
+                .min_h_0(),
+            );
+        if self.toc_anim_version > 0 && !cx.reduce_motion() {
+            toc.with_animation(
+                SharedString::from(format!("document-toc-classic:{}", self.toc_anim_version)),
+                Animation::new(Duration::from_millis(200))
+                    .with_easing(|delta| 1. - (1. - delta).powi(3)),
+                |el, delta| {
+                    el.w(px(145. + 40. * delta))
+                        .ml(px(-10. * (1. - delta)))
+                        .opacity(0.35 + 0.65 * delta)
+                },
+            )
+            .into_any_element()
+        } else {
+            toc.into_any_element()
+        }
+    }
+
+    fn render_classic_toc_expand_button(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let theme = self.theme;
+        div()
+            .id("document-expand-toc")
+            .debug_selector(|| "document-expand-toc".into())
+            .absolute()
+            .top(px(8.))
+            .left(px(8.))
+            .px_2()
+            .py_1()
+            .rounded(px(5.))
+            .bg(rgb(self.theme.palette().canvas))
+            .text_size(px(11.))
+            .text_color(rgb(theme.tokens().text_muted))
+            .cursor_pointer()
+            .hover(move |s| s.bg(rgba(0x78788012)))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.toc_collapsed = false;
+                this.toc_anim_version = this.toc_anim_version.wrapping_add(1);
+                cx.notify();
+            }))
+            .child("» 目录")
     }
 
     fn copy_selection_or_all(&self, cx: &mut Context<Self>) {
@@ -3607,13 +3776,16 @@ impl DocumentEditor {
     }
 
     fn render_preview_context_menu(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        let (position, submenu_open) = self.context_menu?;
+        let (position, active_submenu) = self.context_menu?;
         let p = self.theme.palette();
         let current_width = self.content_width;
-        let mut width_row = div()
+        let current_toc_style = self.toc_style;
+        let width_open = active_submenu == Some(PreviewSubmenu::ContentWidth);
+        let toc_open = active_submenu == Some(PreviewSubmenu::TocStyle);
+
+        let width_row = div()
             .id("document-context-width-trigger")
             .debug_selector(|| "document-context-width-trigger".into())
-            .relative()
             .h(px(30.))
             .px(px(10.))
             .rounded(px(6.))
@@ -3623,78 +3795,175 @@ impl DocumentEditor {
             .gap_2()
             .text_size(px(12.))
             .cursor_pointer()
-            .when(submenu_open, |el| el.bg(rgb(p.accent)).text_color(rgb(0xffffff)))
-            .when(!submenu_open, |el| {
+            .when(width_open, |el| {
+                el.bg(rgb(p.accent)).text_color(rgb(0xffffff))
+            })
+            .when(!width_open, |el| {
                 el.text_color(rgb(p.text))
                     .hover(|s| s.bg(rgb(p.surface_subtle)))
             })
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 if *hovered
                     && let Some((pos, open)) = this.context_menu
-                    && !open
+                    && open != Some(PreviewSubmenu::ContentWidth)
                 {
-                    this.context_menu = Some((pos, true));
+                    this.context_menu = Some((pos, Some(PreviewSubmenu::ContentWidth)));
                     cx.notify();
                 }
             }))
             .on_click(cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
                 if let Some((pos, open)) = this.context_menu {
-                    this.context_menu = Some((pos, !open));
+                    let next = if open == Some(PreviewSubmenu::ContentWidth) {
+                        None
+                    } else {
+                        Some(PreviewSubmenu::ContentWidth)
+                    };
+                    this.context_menu = Some((pos, next));
                     cx.notify();
                 }
             }))
             .child("正文宽度")
             .child(Icon::ChevronRight.render(12.));
 
-        if submenu_open {
-            let mut submenu = super::context_menu_surface_with_preferences(
-                "document-context-width-submenu",
-                self.theme,
-                132.,
-                cx,
-            )
+        let toc_row = div()
+            .id("document-context-toc-trigger")
+            .debug_selector(|| "document-context-toc-trigger".into())
+            .h(px(30.))
+            .px(px(10.))
+            .rounded(px(6.))
             .flex()
-            .flex_col()
-            .gap(px(2.));
-            for preset in DocumentContentWidth::ALL.iter().copied() {
-                let checked = current_width == preset;
-                let id_str = format!("document-width-{preset:?}").to_lowercase();
-                let debug_id = id_str.clone();
-                submenu = submenu.child(
-                    div()
-                        .id(SharedString::from(id_str))
-                        .debug_selector(move || debug_id.clone())
-                        .h(px(28.))
-                        .px(px(8.))
-                        .rounded(px(5.))
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .text_size(px(12.))
-                        .text_color(rgb(p.text))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(rgb(p.surface_subtle)))
-                        .child(div().w(px(14.)).flex().items_center().justify_center().when(
-                            checked,
-                            |slot| slot.child(Icon::Check.render(12.).text_color(rgb(p.accent))),
-                        ))
-                        .child(preset.label())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.context_menu = None;
-                            this.set_content_width(preset, cx);
-                            cx.emit(DocumentEvent::ContentWidthChanged(preset));
-                        })),
-                );
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .text_size(px(12.))
+            .cursor_pointer()
+            .when(toc_open, |el| {
+                el.bg(rgb(p.accent)).text_color(rgb(0xffffff))
+            })
+            .when(!toc_open, |el| {
+                el.text_color(rgb(p.text))
+                    .hover(|s| s.bg(rgb(p.surface_subtle)))
+            })
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if *hovered
+                    && let Some((pos, open)) = this.context_menu
+                    && open != Some(PreviewSubmenu::TocStyle)
+                {
+                    this.context_menu = Some((pos, Some(PreviewSubmenu::TocStyle)));
+                    cx.notify();
+                }
+            }))
+            .on_click(cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                if let Some((pos, open)) = this.context_menu {
+                    let next = if open == Some(PreviewSubmenu::TocStyle) {
+                        None
+                    } else {
+                        Some(PreviewSubmenu::TocStyle)
+                    };
+                    this.context_menu = Some((pos, next));
+                    cx.notify();
+                }
+            }))
+            .child("目录形态")
+            .child(Icon::ChevronRight.render(12.));
+
+        let submenu = match active_submenu {
+            Some(PreviewSubmenu::ContentWidth) => {
+                let mut panel = super::context_menu_surface_with_preferences(
+                    "document-context-width-submenu",
+                    self.theme,
+                    132.,
+                    cx,
+                )
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation());
+                for preset in DocumentContentWidth::ALL.iter().copied() {
+                    let checked = current_width == preset;
+                    let id_str = format!("document-width-{preset:?}").to_lowercase();
+                    let debug_id = id_str.clone();
+                    panel = panel.child(
+                        div()
+                            .id(SharedString::from(id_str))
+                            .debug_selector(move || debug_id.clone())
+                            .h(px(28.))
+                            .px(px(8.))
+                            .rounded(px(5.))
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .text_size(px(12.))
+                            .text_color(rgb(p.text))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(p.surface_subtle)))
+                            .child(div().w(px(14.)).flex().items_center().justify_center().when(
+                                checked,
+                                |slot| {
+                                    slot.child(Icon::Check.render(12.).text_color(rgb(p.accent)))
+                                },
+                            ))
+                            .child(preset.label())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.context_menu = None;
+                                this.set_content_width(preset, cx);
+                                cx.emit(DocumentEvent::ContentWidthChanged(preset));
+                            })),
+                    );
+                }
+                Some(div().mt(px(72.)).child(panel))
             }
-            width_row = width_row.child(
-                div()
-                    .absolute()
-                    .top(px(-4.))
-                    .left_full()
-                    .pl(px(4.))
-                    .child(submenu),
-            );
-        }
+            Some(PreviewSubmenu::TocStyle) => {
+                let mut panel = super::context_menu_surface_with_preferences(
+                    "document-context-toc-submenu",
+                    self.theme,
+                    132.,
+                    cx,
+                )
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation());
+                for style in DocumentTocStyle::ALL.iter().copied() {
+                    let checked = current_toc_style == style;
+                    let id_str = format!("document-toc-style-{style:?}").to_lowercase();
+                    let debug_id = id_str.clone();
+                    panel = panel.child(
+                        div()
+                            .id(SharedString::from(id_str))
+                            .debug_selector(move || debug_id.clone())
+                            .h(px(28.))
+                            .px(px(8.))
+                            .rounded(px(5.))
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .text_size(px(12.))
+                            .text_color(rgb(p.text))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(p.surface_subtle)))
+                            .child(div().w(px(14.)).flex().items_center().justify_center().when(
+                                checked,
+                                |slot| {
+                                    slot.child(Icon::Check.render(12.).text_color(rgb(p.accent)))
+                                },
+                            ))
+                            .child(style.label())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.context_menu = None;
+                                this.set_toc_style(style, cx);
+                                cx.emit(DocumentEvent::TocStyleChanged(style));
+                            })),
+                    );
+                }
+                Some(div().mt(px(104.)).child(panel))
+            }
+            None => None,
+        };
 
         let copy_shortcut = if cfg!(target_os = "macos") {
             "⌘C"
@@ -3716,11 +3985,7 @@ impl DocumentEditor {
         .flex()
         .flex_col()
         .gap(px(2.))
-        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-            if this.context_menu.take().is_some() {
-                cx.notify();
-            }
-        }))
+        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(
             div()
                 .id("document-context-copy")
@@ -3736,13 +4001,14 @@ impl DocumentEditor {
                 .hover(|s| s.bg(rgb(p.surface_subtle)))
                 .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                     if *hovered
-                        && let Some((pos, true)) = this.context_menu
+                        && let Some((pos, Some(_))) = this.context_menu
                     {
-                        this.context_menu = Some((pos, false));
+                        this.context_menu = Some((pos, None));
                         cx.notify();
                     }
                 }))
                 .on_click(cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
                     this.context_menu = None;
                     this.copy_selection_or_all(cx);
                     cx.notify();
@@ -3770,13 +4036,14 @@ impl DocumentEditor {
                 .hover(|s| s.bg(rgb(p.surface_subtle)))
                 .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                     if *hovered
-                        && let Some((pos, true)) = this.context_menu
+                        && let Some((pos, Some(_))) = this.context_menu
                     {
-                        this.context_menu = Some((pos, false));
+                        this.context_menu = Some((pos, None));
                         cx.notify();
                     }
                 }))
                 .on_click(cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
                     this.context_menu = None;
                     this.select_all_blocks(cx);
                 }))
@@ -3789,14 +4056,27 @@ impl DocumentEditor {
                 ),
         )
         .child(super::menu_separator(self.theme))
-        .child(width_row);
+        .child(width_row)
+        .child(toc_row);
+
+        let container = div()
+            .flex()
+            .items_start()
+            .gap(px(4.))
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                if this.context_menu.take().is_some() {
+                    cx.notify();
+                }
+            }))
+            .child(menu)
+            .children(submenu);
 
         Some(
             gpui::deferred(
                 gpui::anchored()
                     .position(position)
                     .snap_to_window_with_margin(px(8.))
-                    .child(menu),
+                    .child(container),
             )
             .with_priority(60)
             .into_any_element(),
@@ -4594,6 +4874,14 @@ impl DocumentEditor {
                     }
                 }),
             )
+            .on_mouse_down(
+                gpui::MouseButton::Right,
+                cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                    this.context_menu = Some((event.position, None));
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
             .on_mouse_move(cx.listener(Self::selection_move))
             .on_mouse_up(gpui::MouseButton::Left, cx.listener(Self::selection_up))
             .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(Self::selection_up))
@@ -4714,6 +5002,7 @@ impl DocumentEditor {
                         .child(format!("{} 字符 · UTF-8 · Markdown", self.character_count)),
                 )
             })
+            .children(self.render_preview_context_menu(cx))
     }
 }
 
@@ -5875,6 +6164,108 @@ mod tests {
             window
                 .debug_bounds("document-floating-toc-docked")
                 .is_none()
+        );
+    }
+
+    #[gpui::test]
+    fn preview_context_menu_switches_content_width_from_submenu(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+        let parsed = super::PreparedFilePreview::parse("# Title\n\nBody paragraph text.");
+        let (doc, window) =
+            cx.add_window_view(|_, cx| super::DocumentEditor::file_preview(cx, parsed));
+        let changed_widths = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let changed_tocs = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let recorded_widths = changed_widths.clone();
+        let recorded_tocs = changed_tocs.clone();
+        let _observer = window.new(|cx: &mut gpui::Context<()>| {
+            cx.subscribe(&doc, move |_, _, event: &super::DocumentEvent, _| match event {
+                super::DocumentEvent::ContentWidthChanged(width) => {
+                    recorded_widths.borrow_mut().push(*width);
+                }
+                super::DocumentEvent::TocStyleChanged(style) => {
+                    recorded_tocs.borrow_mut().push(*style);
+                }
+                _ => {}
+            })
+            .detach();
+        });
+        window.simulate_resize(gpui::size(gpui::px(1400.), gpui::px(800.)));
+        window.run_until_parked();
+
+        // Default Classic TOC starts collapsed with the expand button in file preview mode.
+        let expand_toc = window
+            .debug_bounds("document-expand-toc")
+            .expect("classic TOC expand button should render by default in markdown file preview");
+        window.simulate_click(expand_toc.center(), gpui::Modifiers::default());
+        window.run_until_parked();
+        assert!(
+            window.debug_bounds("document-collapse-toc").is_some(),
+            "classic TOC panel should expand on click"
+        );
+
+        let preview_bounds = window
+            .debug_bounds("glass-document-scroll-preview")
+            .expect("preview should render");
+        window.simulate_mouse_down(
+            preview_bounds.center(),
+            gpui::MouseButton::Right,
+            gpui::Modifiers::default(),
+        );
+        window.run_until_parked();
+
+        let trigger = window
+            .debug_bounds("document-context-width-trigger")
+            .expect("width trigger should render");
+        window.simulate_click(trigger.center(), gpui::Modifiers::default());
+        window.run_until_parked();
+
+        let wide_item = window
+            .debug_bounds("document-width-wide")
+            .expect("wide submenu item should render");
+        window.simulate_click(wide_item.center(), gpui::Modifiers::default());
+        window.run_until_parked();
+
+        doc.read_with(window, |doc, _| {
+            assert_eq!(doc.content_width_mode(), super::DocumentContentWidth::Wide);
+        });
+        assert_eq!(
+            *changed_widths.borrow(),
+            vec![super::DocumentContentWidth::Wide]
+        );
+
+        // Switch TOC style to Floating via right-click context menu.
+        let preview_bounds = window
+            .debug_bounds("glass-document-scroll-preview")
+            .expect("preview should render");
+        window.simulate_mouse_down(
+            preview_bounds.center(),
+            gpui::MouseButton::Right,
+            gpui::Modifiers::default(),
+        );
+        window.run_until_parked();
+
+        let toc_trigger = window
+            .debug_bounds("document-context-toc-trigger")
+            .expect("toc style trigger should render");
+        window.simulate_click(toc_trigger.center(), gpui::Modifiers::default());
+        window.run_until_parked();
+
+        let floating_item = window
+            .debug_bounds("document-toc-style-floating")
+            .expect("floating toc submenu item should render");
+        window.simulate_click(floating_item.center(), gpui::Modifiers::default());
+        window.run_until_parked();
+
+        doc.read_with(window, |doc, _| {
+            assert_eq!(doc.toc_style_mode(), super::DocumentTocStyle::Floating);
+        });
+        assert!(
+            window.debug_bounds("document-floating-toc-rail").is_some(),
+            "floating TOC outline rail should render after switching to Floating"
+        );
+        assert_eq!(
+            *changed_tocs.borrow(),
+            vec![super::DocumentTocStyle::Floating]
         );
     }
 }

@@ -610,6 +610,11 @@ impl State {
                 this.project_files
                     .update(cx, |files, cx| files.set_md_content_width(*width, cx));
             }
+            FilePreviewEvent::TocStyleChanged(style) => {
+                this.history.toc_style = *style;
+                this.apply_toc_style(cx);
+                this.save(cx);
+            }
         })
         .detach();
         Self {

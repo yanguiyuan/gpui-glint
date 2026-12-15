@@ -306,6 +306,8 @@ pub enum FilePreviewEvent {
     },
     #[cfg(feature = "markdown")]
     ContentWidthChanged(super::document::DocumentContentWidth),
+    #[cfg(feature = "markdown")]
+    TocStyleChanged(super::document::DocumentTocStyle),
 }
 enum Page {
     Loading,
@@ -1235,13 +1237,16 @@ impl FilePreview {
                         });
                         let sub = cx.subscribe(
                             &editor,
-                            |this, _, event: &super::document::DocumentEvent, cx| {
-                                if let super::document::DocumentEvent::ContentWidthChanged(width) =
-                                    event
-                                {
+                            |this, _, event: &super::document::DocumentEvent, cx| match event {
+                                super::document::DocumentEvent::ContentWidthChanged(width) => {
                                     this.content_width = *width;
                                     cx.emit(FilePreviewEvent::ContentWidthChanged(*width));
                                 }
+                                super::document::DocumentEvent::TocStyleChanged(style) => {
+                                    this.toc_style = *style;
+                                    cx.emit(FilePreviewEvent::TocStyleChanged(*style));
+                                }
+                                _ => {}
                             },
                         );
                         this.subscriptions.push(sub);
