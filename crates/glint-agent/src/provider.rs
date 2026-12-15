@@ -911,11 +911,12 @@ impl TurnProgress {
         &mut self,
         records: &[crate::tools::ToolRecord],
         batch: &[crate::tools::ToolRecord],
+        executed_calls: usize,
         same: bool,
         skipped: bool,
     ) {
         self.rounds += 1;
-        self.calls += batch.len();
+        self.calls += executed_calls;
         if self.argument_repairs > 0 || batch.iter().any(|r| r.success) {
             self.failed_batch_len = 0;
             self.identical_failures = 0;
@@ -1323,18 +1324,21 @@ async fn complete_with_budget(
             && reply.tool_calls.iter().all(|call| {
                 call.name == "subagent" && !reply.argument_errors.contains_key(&call.id)
             });
-        let executed_records = if parallel_subagents {
-            futures_util::future::join_all(
+        let (executed_records, executed_calls) = if parallel_subagents {
+            let count = reply.tool_calls.len();
+            let list = futures_util::future::join_all(
                 reply
                     .tool_calls
                     .into_iter()
                     .map(|call| crate::tools::execute(call, context)),
             )
-            .await
+            .await;
+            (list, count)
         } else {
             let mut out = Vec::with_capacity(reply.tool_calls.len());
+            let mut executed_count = 0usize;
             for call in reply.tool_calls {
-                let over_limit = out.len() >= remaining;
+                let over_limit = executed_count >= remaining;
                 let rejected = over_limit
                     || skipped
                     || repair_limit
@@ -1355,6 +1359,7 @@ async fn complete_with_budget(
                 } else if let Some(error) = reply.argument_errors.remove(&call.id) {
                     crate::tools::rejected(call, error)
                 } else {
+                    executed_count += 1;
                     crate::tools::execute(call, context).await
                 };
                 if rejected {
@@ -1364,9 +1369,9 @@ async fn complete_with_budget(
                 }
                 out.push(record);
             }
-            out
+            (out, executed_count)
         };
-        progress.record_batch(&records, &executed_records, same, skipped);
+        progress.record_batch(&records, &executed_records, executed_calls, same, skipped);
         progress.calls = progress.calls.min(budget.hard_calls);
         for record in executed_records {
             if config.protocol == Protocol::Anthropic {
@@ -3616,12 +3621,12 @@ mod tests {
         let mut progress = TurnProgress::default();
         let first = [failed("a", 1, "test failed")];
         let second = [failed("b", 3, "test failed")];
-        progress.record_batch(&[], &first, false, false);
+        progress.record_batch(&[], &first, 1, false, false);
         assert!(progress.same_batch(&first, &[second[0].call.clone()]));
-        progress.record_batch(&first, &second, true, false);
+        progress.record_batch(&first, &second, 1, true, false);
         assert_eq!(progress.identical_failures, 2);
         let third = [failed("c", 5, "compile failed")];
-        progress.record_batch(&second, &third, true, false);
+        progress.record_batch(&second, &third, 1, true, false);
         assert_eq!(progress.identical_failures, 1);
         let mut changed = third[0].call.clone();
         changed.arguments = json!({"program":"cargo","args":["check"]});

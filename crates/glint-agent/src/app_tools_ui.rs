@@ -401,7 +401,10 @@ pub(super) fn tool_succeeded(record: &tools::ToolRecord) -> bool {
                 .result
                 .strip_prefix("exit: ")
                 .and_then(|result| result.lines().next())
-                .is_some_and(|status| status.trim() != "0"))
+                .is_some_and(|status| {
+                    let status = status.trim();
+                    status != "0" && !status.starts_with("1 (no_match)")
+                }))
 }
 
 fn tool_presentation_with_body(record: &tools::ToolRecord, include_body: bool) -> ToolPresentation {
@@ -619,21 +622,20 @@ fn tool_presentation_with_body(record: &tools::ToolRecord, include_body: bool) -
         "run_command" => {
             let target =
                 command_description(&record.call).unwrap_or_else(|| command_summary(&record.call));
+            let parsed_status = serde_json::from_str::<serde_json::Value>(&record.result)
+                .ok()
+                .and_then(|value| value["status"].as_str().map(str::to_owned));
             (
                 Icon::Shell,
                 if running {
                     "正在运行"
-                } else if serde_json::from_str::<serde_json::Value>(&record.result)
-                    .ok()
-                    .is_some_and(|v| v["status"] == "running")
-                {
+                } else if parsed_status.as_deref() == Some("running") {
                     "已启动后台命令"
+                } else if parsed_status.as_deref() == Some("no_match") {
+                    "已搜索（无匹配）"
                 } else if success {
                     "已运行"
-                } else if serde_json::from_str::<serde_json::Value>(&record.result)
-                    .ok()
-                    .is_some_and(|value| value["status"] == "cancelled")
-                {
+                } else if parsed_status.as_deref() == Some("cancelled") {
                     "命令已终止"
                 } else {
                     "命令失败"

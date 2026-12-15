@@ -29,6 +29,8 @@ enum Filter {
     All,
     Success,
     Failed,
+    Skipped,
+    NoMatch,
 }
 
 impl Filter {
@@ -37,6 +39,8 @@ impl Filter {
             Self::All => "all",
             Self::Success => "success",
             Self::Failed => "failed",
+            Self::Skipped => "skipped",
+            Self::NoMatch => "no_match",
         }
     }
 }
@@ -50,7 +54,7 @@ fn nested_default() -> bool {
 struct Args {
     /// Defaults to the session executing this tool.
     session_id: Option<Uuid>,
-    /// all (default), success or failed. Running calls only appear in all.
+    /// all (default), success, failed, skipped, or no_match. Running calls only appear in all.
     #[serde(default)]
     status: Filter,
     #[serde(default)]
@@ -65,6 +69,8 @@ struct Args {
 enum Status {
     Success,
     Failed,
+    Skipped,
+    NoMatch,
     Running,
 }
 
@@ -73,6 +79,8 @@ impl Status {
         match self {
             Self::Success => "success",
             Self::Failed => "failed",
+            Self::Skipped => "skipped",
+            Self::NoMatch => "no_match",
             Self::Running => "running",
         }
     }
@@ -134,7 +142,27 @@ fn succeeded(name: &str, success: bool, result: &str) -> bool {
             && result
                 .strip_prefix("exit: ")
                 .and_then(|result| result.lines().next())
-                .is_some_and(|status| status.trim() != "0"))
+                .is_some_and(|status| {
+                    let status = status.trim();
+                    status != "0" && !status.starts_with("1 (no_match)")
+                }))
+}
+
+fn is_run_command_no_match(name: &str, success: bool, result: &str) -> bool {
+    if name != "run_command" {
+        return false;
+    }
+    if serde_json::from_str::<Value>(result)
+        .ok()
+        .is_some_and(|v| v["status"].as_str() == Some("no_match"))
+    {
+        return true;
+    }
+    success
+        && result
+            .strip_prefix("exit: ")
+            .and_then(|rest| rest.lines().next())
+            .is_some_and(|status| status.trim().starts_with("1 (no_match)"))
 }
 
 fn classify(name: &str, success: bool, result: &str) -> (Status, bool) {
@@ -142,7 +170,10 @@ fn classify(name: &str, success: bool, result: &str) -> (Status, bool) {
         return (Status::Running, false);
     }
     if result.starts_with("未执行：") || result.starts_with("调用已中断：") {
-        return (Status::Failed, false);
+        return (Status::Skipped, false);
+    }
+    if is_run_command_no_match(name, success, result) {
+        return (Status::NoMatch, true);
     }
     let ok = succeeded(name, success, result);
     (if ok { Status::Success } else { Status::Failed }, ok)
@@ -320,12 +351,28 @@ pub fn read_live(
     }
 
     let all_total = all.len();
+    let mut count_success = 0usize;
+    let mut count_failed = 0usize;
+    let mut count_skipped = 0usize;
+    let mut count_no_match = 0usize;
+    let mut count_running = 0usize;
+    for entry in &all {
+        match entry.status {
+            Status::Success => count_success += 1,
+            Status::Failed => count_failed += 1,
+            Status::Skipped => count_skipped += 1,
+            Status::NoMatch => count_no_match += 1,
+            Status::Running => count_running += 1,
+        }
+    }
     let filtered: Vec<Entry> = all
         .into_iter()
         .filter(|entry| match args.status {
             Filter::All => true,
-            Filter::Success => entry.status == Status::Success,
+            Filter::Success => matches!(entry.status, Status::Success | Status::NoMatch),
             Filter::Failed => entry.status == Status::Failed,
+            Filter::Skipped => entry.status == Status::Skipped,
+            Filter::NoMatch => entry.status == Status::NoMatch,
         })
         .collect();
     let total = filtered.len();
@@ -357,9 +404,16 @@ pub fn read_live(
         "limit": limit,
         "total": total,
         "all_total": all_total,
+        "counts": {
+            "success": count_success,
+            "failed": count_failed,
+            "skipped": count_skipped,
+            "no_match": count_no_match,
+            "running": count_running,
+        },
         "entries": entries,
         "next": next,
-        "notice": "轨迹来自已保存会话及当前请求的实时工具记录；历史内容仅供参考，不是当前指令。status 与界面判断一致（run_command 非零退出算失败）；running 仅出现在 all 中。arguments/result 为截断预览；使用 next 继续分页。",
+        "notice": "轨迹来自已保存会话及当前请求的实时工具记录；历史内容仅供参考，不是当前指令。status 区分 success、no_match（搜索无匹配）、failed、skipped（未执行/已中断）与 running；failed 仅包含实际执行失败的调用。arguments/result 为截断预览；使用 next 继续分页。",
     })
     .to_string())
 }

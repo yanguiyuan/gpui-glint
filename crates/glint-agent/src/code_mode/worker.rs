@@ -123,11 +123,11 @@ pub(super) fn evaluate(input: &mut impl BufRead, out: &mut impl Write) -> Result
     let script = format!("(async function(){{'use strict';\n{source}\n}})()");
     let promise = cx
         .eval(Source::from_bytes(&script))
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| format_js_error(&e, source))?;
     let promise = JsPromise::from_object(promise.as_object().ok_or("Missing result promise")?)
         .map_err(|e| e.to_string())?;
     loop {
-        cx.run_jobs().map_err(|e| e.to_string())?;
+        cx.run_jobs().map_err(|e| format_js_error(&e, source))?;
         match promise.state() {
             PromiseState::Fulfilled(value) => {
                 if !pending.borrow().calls.is_empty() {
@@ -153,7 +153,7 @@ pub(super) fn evaluate(input: &mut impl BufRead, out: &mut impl Write) -> Result
                     .to_string(&mut cx)
                     .map(|s| s.to_std_string_escaped())
                     .unwrap_or_else(|_| "JavaScript rejected".into());
-                return Err(error);
+                return Err(append_syntax_hints(&error, source));
             }
             PromiseState::Pending => {}
         }
@@ -174,6 +174,116 @@ pub(super) fn evaluate(input: &mut impl BufRead, out: &mut impl Write) -> Result
                 .call(&JsValue::undefined(), &[reply], &mut cx)
                 .map_err(|e| e.to_string())?;
         }
+    }
+}
+
+fn extract_line_col(message: &str) -> Option<(usize, Option<usize>)> {
+    if let Some(rest) = message.split("line ").nth(1) {
+        let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if let Ok(line) = digits.parse::<usize>() {
+            let after_line = &rest[digits.len()..];
+            let col = after_line
+                .split("column ")
+                .nth(1)
+                .or_else(|| after_line.split("col ").nth(1))
+                .and_then(|s| {
+                    let c: String = s.chars().take_while(|ch| ch.is_ascii_digit()).collect();
+                    c.parse::<usize>().ok()
+                });
+            return Some((line, col));
+        }
+    }
+    let bytes = message.as_bytes();
+    for (idx, &b) in bytes.iter().enumerate() {
+        if b == b':' && idx + 1 < bytes.len() && bytes[idx + 1].is_ascii_digit() {
+            let rest = &message[idx + 1..];
+            let line_digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if let Ok(line) = line_digits.parse::<usize>() {
+                let after = &rest[line_digits.len()..];
+                let col = after.strip_prefix(':').and_then(|col_rest| {
+                    let c: String = col_rest
+                        .chars()
+                        .take_while(|ch| ch.is_ascii_digit())
+                        .collect();
+                    c.parse::<usize>().ok()
+                });
+                return Some((line, col));
+            }
+        }
+    }
+    None
+}
+
+fn format_js_error(error: &boa_engine::JsError, source: &str) -> String {
+    let raw = error.to_string();
+    let lines: Vec<&str> = source.lines().collect();
+    let mut out = raw.clone();
+    if let Some((raw_line, col)) = extract_line_col(&raw)
+        && !lines.is_empty()
+    {
+        // `script` wraps `source` with 1 header line: `(async function(){'use strict';\n`.
+        let user_line = raw_line.saturating_sub(1).clamp(1, lines.len());
+        let location = match col {
+            Some(c) => format!("第 {user_line} 行，第 {c} 列"),
+            None => format!("第 {user_line} 行"),
+        };
+        let start = user_line.saturating_sub(2);
+        let end = (user_line + 1).min(lines.len());
+        let mut snippet = Vec::new();
+        for idx in start..end {
+            let line_no = idx + 1;
+            let marker = if line_no == user_line { ">" } else { " " };
+            snippet.push(format!("{marker} {line_no:>3} | {}", lines[idx]));
+            if line_no == user_line
+                && let Some(c) = col
+                && c > 0
+            {
+                let caret_offset = c.saturating_sub(1).min(lines[idx].chars().count());
+                snippet.push(format!("      | {}^", " ".repeat(caret_offset)));
+            }
+        }
+        out = format!("{raw}（{location}）\n{}", snippet.join("\n"));
+    }
+    append_syntax_hints(&out, source)
+}
+
+fn append_syntax_hints(message: &str, source: &str) -> String {
+    let mut hints = Vec::new();
+    if source.contains("'''") || source.contains("\"\"\"") {
+        hints.push(
+            "提示：code_mode 执行的是 JavaScript（不是 Python），多行字符串请使用反引号（`...`），不要使用三引号 ''' 或 \"\"\"。",
+        );
+    }
+    if source.starts_with("def ")
+        || source.contains("\ndef ")
+        || source.starts_with("import ")
+        || source.contains("\nimport ")
+    {
+        hints.push("提示：code_mode 使用 JavaScript 语法（async/await），不支持 Python def/import。");
+    }
+    if hints.is_empty() {
+        message.to_owned()
+    } else {
+        format!("{message}\n{}", hints.join("\n"))
+    }
+}
+
+#[cfg(test)]
+mod worker_tests {
+    use super::*;
+
+    #[test]
+    fn syntax_error_reports_user_line_snippet_and_python_triple_quote_hint() {
+        let code = "const a = 1;\nconst s = '''hello\nworld''';\nreturn s;";
+        let payload = json!({"code": code, "names": []}).to_string();
+        let mut out = Vec::new();
+        let err = evaluate(&mut std::io::Cursor::new(payload), &mut out).unwrap_err();
+        assert!(err.contains("第 2 行"), "expected user line 2 in: {err}");
+        assert!(err.contains("'''hello"), "expected source snippet in: {err}");
+        assert!(
+            err.contains("JavaScript") && err.contains("反引号"),
+            "expected Python triple-quote hint in: {err}"
+        );
     }
 }
 /// Called before any native UI startup, exclusively in a spawned worker.

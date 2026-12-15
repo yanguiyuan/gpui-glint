@@ -110,12 +110,14 @@ pub fn apply(call: &ToolCall, context: &ToolContext) -> Result<(String, Option<C
             .as_str()
             .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
             .ok_or("expected_sha256 必须为 64 位 SHA-256 字符串")?;
-        if !before
+        let actual = before
             .as_deref()
             .map(crate::atomic_file::digest)
-            .is_some_and(|actual| actual.eq_ignore_ascii_case(expected))
-        {
-            return Err("文件版本不匹配，请重新读取后重试".into());
+            .ok_or_else(|| format!("目标文件不存在，无法校验 expected_sha256（期望: {expected}）"))?;
+        if !actual.eq_ignore_ascii_case(expected) {
+            return Err(format!(
+                "文件版本不匹配（current_sha256: {actual}，期望: {expected}），请基于最新内容确认后重试"
+            ));
         }
     }
     let after = if call.name == "write_file" {
@@ -123,17 +125,19 @@ pub fn apply(call: &ToolCall, context: &ToolContext) -> Result<(String, Option<C
     } else {
         let current = before.as_ref().ok_or("目标文件不存在")?;
         let old = argument("old")?;
-        if old.is_empty() || current.matches(old).count() != 1 {
-            return Err("待替换内容不存在或不唯一，未修改文件".into());
-        }
-        current.replacen(old, argument("new")?, 1)
+        replace_exact_or_normalized_eol(current, old, argument("new")?)?
     };
     if after.len() > 2 * 1024 * 1024 {
         return Err("单次写入超过 2MB".into());
     }
     if before.as_deref() == Some(after.as_str()) {
-        return Ok(("文件内容未变化".into(), None));
+        let current_sha = crate::atomic_file::digest(&after);
+        return Ok((
+            format!("文件内容未变化（sha256: {current_sha}）"),
+            None,
+        ));
     }
+    let new_sha = crate::atomic_file::digest(&after);
     let mut change = Change {
         id: uuid::Uuid::new_v4(),
         path,
@@ -157,7 +161,7 @@ pub fn apply(call: &ToolCall, context: &ToolContext) -> Result<(String, Option<C
         crate::edit_journal::finish(&context.memory.anchor, change.id, "committed", None).err();
     Ok((
         format!(
-            "文件已更新，+{} -{} 行{}",
+            "文件已更新，+{} -{} 行（new_sha256: {new_sha}）{}",
             change.added,
             change.removed,
             journal_error
@@ -165,6 +169,134 @@ pub fn apply(call: &ToolCall, context: &ToolContext) -> Result<(String, Option<C
                 .unwrap_or_default()
         ),
         Some(change),
+    ))
+}
+
+fn line_number_at_byte(text: &str, byte_offset: usize) -> usize {
+    text[..byte_offset.min(text.len())]
+        .bytes()
+        .filter(|&b| b == b'\n')
+        .count()
+        + 1
+}
+
+fn format_match_lines(text: &str, matches: &[(usize, &str)]) -> String {
+    let lines: Vec<String> = matches
+        .iter()
+        .take(8)
+        .map(|(offset, _)| line_number_at_byte(text, *offset).to_string())
+        .collect();
+    if matches.len() > 8 {
+        format!("{} 等", lines.join("、"))
+    } else {
+        lines.join("、")
+    }
+}
+
+fn closest_match_hint(current: &str, old: &str) -> Option<String> {
+    let needle = old
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())?;
+    let mut candidates: Vec<(usize, String)> = Vec::new();
+    for (idx, line) in current.lines().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed == needle || trimmed.contains(needle) || needle.contains(trimmed) {
+            let preview: String = trimmed.chars().take(72).collect();
+            candidates.push((idx + 1, preview));
+            if candidates.len() >= 3 {
+                break;
+            }
+        }
+    }
+    if candidates.is_empty() {
+        return None;
+    }
+    let locations: Vec<String> = candidates
+        .iter()
+        .map(|(line_no, preview)| format!("第 {line_no} 行 `{preview}`"))
+        .collect();
+    Some(format!("；最接近的内容位于 {}", locations.join("、")))
+}
+
+/// Maps a byte range in LF-normalized text back to the corresponding byte range in `original`.
+fn map_lf_span_to_original(original: &str, lf_start: usize, lf_end: usize) -> (usize, usize) {
+    let bytes = original.as_bytes();
+    let mut orig_pos = 0usize;
+    let mut lf_pos = 0usize;
+    let mut mapped_start = None;
+    while orig_pos < bytes.len() {
+        if lf_pos == lf_start && mapped_start.is_none() {
+            mapped_start = Some(orig_pos);
+        }
+        if lf_pos == lf_end {
+            return (mapped_start.unwrap_or(orig_pos), orig_pos);
+        }
+        if bytes[orig_pos] == b'\r' && orig_pos + 1 < bytes.len() && bytes[orig_pos + 1] == b'\n' {
+            orig_pos += 2;
+            lf_pos += 1;
+        } else {
+            orig_pos += 1;
+            lf_pos += 1;
+        }
+    }
+    (mapped_start.unwrap_or(bytes.len()), bytes.len())
+}
+
+fn replace_exact_or_normalized_eol(current: &str, old: &str, new: &str) -> Result<String, String> {
+    if old.is_empty() {
+        return Err("待替换内容 old 不能为空，未修改文件".into());
+    }
+    let exact: Vec<(usize, &str)> = current.match_indices(old).collect();
+    if exact.len() == 1 {
+        return Ok(current.replacen(old, new, 1));
+    }
+    if exact.len() > 1 {
+        return Err(format!(
+            "待替换内容不唯一：在文件中匹配到 {} 次（分别位于第 {} 行），请补充更多上下文使其唯一，未修改文件",
+            exact.len(),
+            format_match_lines(current, &exact)
+        ));
+    }
+
+    let norm_current = current.replace("\r\n", "\n");
+    let norm_old = old.replace("\r\n", "\n");
+    if norm_current != current || norm_old != old {
+        let norm_matches: Vec<(usize, &str)> = norm_current.match_indices(&norm_old).collect();
+        if norm_matches.len() == 1 {
+            let lf_start = norm_matches[0].0;
+            let lf_end = lf_start + norm_old.len();
+            let (orig_start, orig_end) = map_lf_span_to_original(current, lf_start, lf_end);
+            let uses_crlf = current.contains("\r\n");
+            let normalized_new = new.replace("\r\n", "\n");
+            let formatted_new = if uses_crlf {
+                normalized_new.replace('\n', "\r\n")
+            } else {
+                normalized_new
+            };
+            let mut result = String::with_capacity(
+                current.len().saturating_sub(orig_end - orig_start) + formatted_new.len(),
+            );
+            result.push_str(&current[..orig_start]);
+            result.push_str(&formatted_new);
+            result.push_str(&current[orig_end..]);
+            return Ok(result);
+        }
+        if norm_matches.len() > 1 {
+            return Err(format!(
+                "待替换内容不唯一：在文件中匹配到 {} 次（分别位于第 {} 行），请补充更多上下文使其唯一，未修改文件",
+                norm_matches.len(),
+                format_match_lines(&norm_current, &norm_matches)
+            ));
+        }
+    }
+
+    let hint = closest_match_hint(&norm_current, &norm_old).unwrap_or_default();
+    Err(format!(
+        "待替换内容不存在（匹配 0 次），未修改文件{hint}"
     ))
 }
 
@@ -356,6 +488,72 @@ pub(crate) mod tests {
         assert!(net[0].before.is_none());
         assert_eq!(net[0].after.as_ref(), "更新 😀\n第二行\n");
         assert_eq!((net[0].added, net[0].removed), (2, 0));
+
+        // 1) replace_in_file returns new_sha256, current_sha256 on mismatch,
+        // distinguishes duplicate vs missing matches, and preserves CRLF line endings.
+        let crlf_path = directory.path().join("crlf.rs");
+        let initial_crlf = "fn alpha() {\r\n    let x = 1;\r\n}\r\n\r\nfn alpha() {\r\n    let x = 2;\r\n}\r\n";
+        std::fs::write(&crlf_path, initial_crlf).unwrap();
+        let initial_hash = crate::atomic_file::digest(initial_crlf);
+
+        let dup_call = ToolCall {
+            id: "dup".into(),
+            name: "replace_in_file".into(),
+            arguments: json!({
+                "path": "crlf.rs",
+                "old": "fn alpha() {\n    let x = 1;\n}",
+                "new": "fn alpha() {\n    let x = 10;\n}"
+            }),
+        };
+        let dup_err = apply(&dup_call, &context).unwrap_err();
+        assert!(dup_err.contains("匹配到 2 次"), "unexpected dup error: {dup_err}");
+
+        let stale_call = ToolCall {
+            id: "stale".into(),
+            name: "replace_in_file".into(),
+            arguments: json!({
+                "path": "crlf.rs",
+                "old": "let x = 2;",
+                "new": "let x = 20;",
+                "expected_sha256": "0".repeat(64)
+            }),
+        };
+        let stale_err = apply(&stale_call, &context).unwrap_err();
+        assert!(
+            stale_err.contains(&initial_hash),
+            "expected current_sha256 in error: {stale_err}"
+        );
+
+        let missing_call = ToolCall {
+            id: "missing".into(),
+            name: "replace_in_file".into(),
+            arguments: json!({
+                "path": "crlf.rs",
+                "old": "fn does_not_exist_anywhere() {\n    let z = 99;\n}",
+                "new": "fn replaced() {}"
+            }),
+        };
+        let missing_err = apply(&missing_call, &context).unwrap_err();
+        assert!(missing_err.contains("匹配 0 次"), "unexpected missing error: {missing_err}");
+
+        let ok_replace = ToolCall {
+            id: "ok-crlf".into(),
+            name: "replace_in_file".into(),
+            arguments: json!({
+                "path": "crlf.rs",
+                "old": "fn alpha() {\n    let x = 2;\n}",
+                "new": "fn alpha() {\n    let x = 200;\n}"
+            }),
+        };
+        let (msg, change) = apply(&ok_replace, &context).unwrap();
+        let change = change.unwrap();
+        let expected_after = "fn alpha() {\r\n    let x = 1;\r\n}\r\n\r\nfn alpha() {\r\n    let x = 200;\r\n}\r\n";
+        assert_eq!(change.after.as_ref(), expected_after);
+        assert!(
+            msg.contains(&crate::atomic_file::digest(expected_after)),
+            "expected new_sha256 in success message: {msg}"
+        );
+
         let mut history = crate::model::History::default();
         history
             .active_mut()
@@ -849,8 +1047,12 @@ pub async fn apply_remote(
     })
     .await;
     result?;
+    let new_sha = crate::atomic_file::digest(&change.after);
     Ok((
-        format!("远程文件已更新，+{} -{} 行", change.added, change.removed),
+        format!(
+            "远程文件已更新，+{} -{} 行（new_sha256: {new_sha}）",
+            change.added, change.removed
+        ),
         Some(change),
     ))
 }

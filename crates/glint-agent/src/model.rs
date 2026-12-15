@@ -388,6 +388,63 @@ impl Session {
     }
 }
 
+pub const DEFAULT_MAX_CALLS_PER_TURN: usize = 80;
+pub const MIN_MAX_CALLS_PER_TURN: usize = 10;
+pub const MAX_MAX_CALLS_PER_TURN: usize = 500;
+
+pub const DEFAULT_MAX_ROUNDS_PER_TURN: usize = 60;
+pub const MIN_MAX_ROUNDS_PER_TURN: usize = 5;
+pub const MAX_MAX_ROUNDS_PER_TURN: usize = 300;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolBudgetSettings {
+    #[serde(default = "default_max_calls_per_turn")]
+    pub max_calls_per_turn: usize,
+    #[serde(default = "default_max_rounds_per_turn")]
+    pub max_rounds_per_turn: usize,
+}
+
+fn default_max_calls_per_turn() -> usize {
+    DEFAULT_MAX_CALLS_PER_TURN
+}
+
+fn default_max_rounds_per_turn() -> usize {
+    DEFAULT_MAX_ROUNDS_PER_TURN
+}
+
+impl Default for ToolBudgetSettings {
+    fn default() -> Self {
+        Self {
+            max_calls_per_turn: DEFAULT_MAX_CALLS_PER_TURN,
+            max_rounds_per_turn: DEFAULT_MAX_ROUNDS_PER_TURN,
+        }
+    }
+}
+
+pub fn parse_max_calls_per_turn(raw: &str) -> Result<usize, String> {
+    raw.trim()
+        .parse::<usize>()
+        .ok()
+        .filter(|v| (MIN_MAX_CALLS_PER_TURN..=MAX_MAX_CALLS_PER_TURN).contains(v))
+        .ok_or_else(|| {
+            format!(
+                "单轮最大工具调用次数须为 {MIN_MAX_CALLS_PER_TURN}–{MAX_MAX_CALLS_PER_TURN} 的整数"
+            )
+        })
+}
+
+pub fn parse_max_rounds_per_turn(raw: &str) -> Result<usize, String> {
+    raw.trim()
+        .parse::<usize>()
+        .ok()
+        .filter(|v| (MIN_MAX_ROUNDS_PER_TURN..=MAX_MAX_ROUNDS_PER_TURN).contains(v))
+        .ok_or_else(|| {
+            format!(
+                "单轮最大调用轮次须为 {MIN_MAX_ROUNDS_PER_TURN}–{MAX_MAX_ROUNDS_PER_TURN} 的整数"
+            )
+        })
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct History {
     #[serde(default)]
@@ -420,6 +477,8 @@ pub struct History {
     pub partner_models: std::collections::HashMap<Uuid, crate::partner_model::Selection>,
     #[serde(default)]
     pub compaction_settings: crate::compaction::Settings,
+    #[serde(default)]
+    pub tool_budget: ToolBudgetSettings,
     #[serde(default)]
     pub commit_message: crate::commit_message::Settings,
     #[serde(default)]
@@ -466,6 +525,7 @@ impl Default for History {
             partner_models: Default::default(),
             quick_replies_enabled: false,
             compaction_settings: Default::default(),
+            tool_budget: Default::default(),
             commit_message: Default::default(),
             preferred_partner: None,
             active_external_agent: None,

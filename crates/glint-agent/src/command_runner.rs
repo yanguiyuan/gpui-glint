@@ -616,6 +616,12 @@ async fn worker(
             .unwrap_or(
                 if status.as_ref().is_some_and(|s| s.success()) && error.is_none() {
                     "completed"
+                } else if state.result.exit_code == Some(1)
+                    && error.is_none()
+                    && state.buffers[1].text().trim().is_empty()
+                    && is_standalone_search_command(&program, &args)
+                {
+                    "no_match"
                 } else {
                     "failed"
                 },
@@ -1056,7 +1062,11 @@ pub async fn run(
         } else {
             let path = crate::tools::resolve_file(context, &cwd, false)?;
             if !path.is_dir() {
-                return Err("cwd 必须为目录".into());
+                return Err(format!(
+                    "cwd 必须为目录：{}（传入：{cwd}，项目根目录：{}）",
+                    path.display(),
+                    root.display()
+                ));
             }
             path.canonicalize().map_err(|e| e.to_string())?
         }
@@ -1074,6 +1084,74 @@ pub async fn run(
     )
     .await?;
     serde_json::to_string(&result).map_err(|e| e.to_string())
+}
+
+fn search_binary_name(token: &str) -> Option<&'static str> {
+    let trimmed = token.trim_matches('"').trim_matches('\'');
+    let file_name = trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed);
+    let stem = file_name
+        .strip_suffix(".exe")
+        .or_else(|| file_name.strip_suffix(".EXE"))
+        .unwrap_or(file_name);
+    match stem.to_ascii_lowercase().as_str() {
+        "rg" => Some("rg"),
+        "findstr" => Some("findstr"),
+        "grep" => Some("grep"),
+        "ag" => Some("ag"),
+        "ack" => Some("ack"),
+        _ => None,
+    }
+}
+
+fn is_standalone_search_command(program: &str, args: &[String]) -> bool {
+    if search_binary_name(program).is_some() {
+        return true;
+    }
+    let Some(shell_bin) = program.rsplit(['/', '\\']).next().map(|s| {
+        s.strip_suffix(".exe")
+            .or_else(|| s.strip_suffix(".EXE"))
+            .unwrap_or(s)
+            .to_ascii_lowercase()
+    }) else {
+        return false;
+    };
+    let script = match shell_bin.as_str() {
+        "sh" | "bash" | "zsh" | "dash" => match args {
+            [flag, cmd] if flag == "-c" => Some(cmd.as_str()),
+            _ => None,
+        },
+        "cmd" => args
+            .iter()
+            .position(|a| a.eq_ignore_ascii_case("/c"))
+            .and_then(|idx| (idx + 2 == args.len()).then(|| args[idx + 1].as_str())),
+        "powershell" | "pwsh" => args
+            .iter()
+            .position(|a| {
+                a.eq_ignore_ascii_case("-command") || a.eq_ignore_ascii_case("-c")
+            })
+            .and_then(|idx| (idx + 2 == args.len()).then(|| args[idx + 1].as_str())),
+        _ => None,
+    };
+    let Some(script) = script else {
+        return false;
+    };
+    let trimmed = script.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('\n')
+        || trimmed.contains('\r')
+        || trimmed.contains("&&")
+        || trimmed.contains("||")
+        || trimmed.contains(';')
+        || trimmed.contains('|')
+        || trimmed.contains('>')
+        || trimmed.contains('<')
+        || trimmed.contains('`')
+        || trimmed.contains("$(")
+    {
+        return false;
+    }
+    let first_token = trimmed.split_whitespace().next().unwrap_or("");
+    search_binary_name(first_token).is_some()
 }
 /// Search/legacy tests need no session registry. Keep this path managed too.
 pub async fn internal(

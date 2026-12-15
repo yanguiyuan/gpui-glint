@@ -173,7 +173,7 @@ def run(q):
         return {'restored': restored, 'error': None}
 
     if op == 'resolve_directory':
-        if not os.path.isdir(path): raise ValueError('cwd 必须为目录')
+        if not os.path.isdir(path): raise ValueError(f'cwd 必须为目录：{path}（项目根目录：{root}）')
         return path
     if op == 'read_file':
         content = read(path)
@@ -193,18 +193,38 @@ def run(q):
         digest = lambda value: hashlib.sha256(value.encode('utf-8')).hexdigest() if value is not None else None
         expected = args.get('expected_sha256')
         if args.get('create_only') and before is not None: raise ValueError('文件已存在，未覆盖')
-        if expected is not None and digest(before) != expected: raise ValueError('文件版本不匹配，请重新读取')
+        actual = digest(before)
+        if expected is not None and actual != expected: raise ValueError(f'文件版本不匹配（current_sha256: {actual}，期望: {expected}），请基于最新内容确认后重试')
         kind = args.get('kind', op)
         if op == 'commit_edit':
             if path != args.get('canonical_path'): raise ValueError('父目录路径发生变化，未写入')
-            if (before is None) != bool(args.get('expected_absent')) or digest(before) != expected: raise ValueError('文件已被其他操作修改，未写入')
+            if (before is None) != bool(args.get('expected_absent')) or actual != expected: raise ValueError('文件已被其他操作修改，未写入')
             after = args['content']
         elif kind == 'write_file': after = args['content']
         else:
             if before is None: raise ValueError('目标文件不存在')
             old = args['old']
-            if not old or before.count(old) != 1: raise ValueError('待替换内容不存在或不唯一，未修改文件')
-            after = before.replace(old, args['new'], 1)
+            if not old: raise ValueError('待替换内容 old 不能为空，未修改文件')
+            count = before.count(old)
+            if count == 1:
+                after = before.replace(old, args['new'], 1)
+            elif count > 1:
+                raise ValueError(f'待替换内容不唯一：在文件中匹配到 {count} 次，请补充更多上下文使其唯一，未修改文件')
+            else:
+                norm_before = before.replace('\r\n', '\n')
+                norm_old = old.replace('\r\n', '\n')
+                norm_count = norm_before.count(norm_old)
+                if norm_count == 1:
+                    norm_new = args['new'].replace('\r\n', '\n')
+                    if '\r\n' in before:
+                        norm_new = norm_new.replace('\n', '\r\n')
+                    after = norm_before.replace(norm_old, norm_new, 1)
+                    if '\r\n' in before:
+                        after = after.replace('\r\n', '\n').replace('\n', '\r\n')
+                elif norm_count > 1:
+                    raise ValueError(f'待替换内容不唯一：在文件中匹配到 {norm_count} 次，请补充更多上下文使其唯一，未修改文件')
+                else:
+                    raise ValueError('待替换内容不存在（匹配 0 次），未修改文件')
         if not isinstance(after, str) or len(after.encode('utf-8')) > LIMIT: raise ValueError('单次写入超过 2MB 或内容不是字符串')
         if op == 'prepare_edit': return {'before':before,'after':after,'path':path,'sha256':digest(before)}
         if before != after:

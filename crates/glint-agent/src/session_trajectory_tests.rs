@@ -139,6 +139,42 @@ fn filters_pages_merges_live_records_and_enforces_visibility() {
     assert_eq!(failed_ids, ["exit-fail", "nested-fail", "live-fail"]);
     assert!(failed["entries"][0]["success"] == false);
 
+    // Unexecuted calls are classified as `skipped` and excluded from `failed`.
+    let mut live_with_skipped = live.clone();
+    live_with_skipped.push(LiveToolRecord {
+        depth: 0,
+        record: crate::tools::rejected(
+            ToolCall {
+                id: "skipped-budget".into(),
+                name: "read_file".into(),
+                arguments: json!({"path": "Cargo.toml"}),
+            },
+            "未执行：本轮工具调用额度已用完。".into(),
+        ),
+    });
+    let skipped_view = parse(read_live(
+        &anchor,
+        Some(owner),
+        Some(id),
+        &json!({"status": "skipped", "limit": 10}),
+        &live_with_skipped,
+        Some("self"),
+    ));
+    assert_eq!(skipped_view["total"], 1);
+    assert_eq!(skipped_view["entries"][0]["call_id"], "skipped-budget");
+    assert_eq!(skipped_view["entries"][0]["status"], "skipped");
+    let failed_after_skip = parse(read_live(
+        &anchor,
+        Some(owner),
+        Some(id),
+        &json!({"status": "failed", "limit": 10}),
+        &live_with_skipped,
+        Some("self"),
+    ));
+    assert_eq!(failed_after_skip["total"], 3);
+    assert_eq!(failed_after_skip["counts"]["skipped"], 1);
+    assert_eq!(failed_after_skip["counts"]["failed"], 3);
+
     let success = read(json!({"status": "success", "limit": 10}));
     assert_eq!(success["total"], 4);
     assert!(success["entries"]
