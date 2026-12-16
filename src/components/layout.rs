@@ -1,8 +1,8 @@
 use crate::theme::ThemePreset;
 use gpui::{
     AnimationExt as _, AnyElement, App, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, RenderOnce, SharedString, Styled, Window, WindowControlArea, div,
-    prelude::FluentBuilder, px, rgb, rgba,
+    ParentElement, PathBuilder, RenderOnce, SharedString, Styled, Window, WindowControlArea,
+    canvas, div, point, prelude::FluentBuilder, px, rgb, rgba,
 };
 
 /// A flexible titlebar spacer with native Windows dragging and double-click maximize.
@@ -244,6 +244,7 @@ impl AppLayout {
             .h_full()
             .flex_shrink_0()
             .overflow_hidden()
+            .rounded_tl(px(15.))
             .border_r_1()
             .border_color(if self.theme.is_dark() {
                 rgba(0xffffff14)
@@ -313,6 +314,44 @@ impl AppLayout {
             .overflow_hidden()
             .child(self.content);
 
+        // GPUI's overflow_hidden clips to a rectangle rather than border_radius.
+        // Paint the outer top-left spandrel in the canvas color so square child
+        // backgrounds (such as sidebars with `p.panel`) cannot bleed outside the
+        // 16px rounded corner on any page.
+        let top_left_corner_mask =
+            (!self.theme.is_dark() || self.theme == ThemePreset::DarkMidnight).then(|| {
+                let fill = rgb(palette.canvas);
+                canvas(
+                    |_, _, _| {},
+                    move |bounds, _, window, _| {
+                        let r = f32::from(bounds.size.width).min(f32::from(bounds.size.height));
+                        if r <= 0. {
+                            return;
+                        }
+                        let x0 = f32::from(bounds.origin.x);
+                        let y0 = f32::from(bounds.origin.y);
+                        let k = 0.552_284_8 * r;
+                        let mut path = PathBuilder::fill();
+                        path.move_to(point(px(x0), px(y0)));
+                        path.line_to(point(px(x0 + r), px(y0)));
+                        path.cubic_bezier_to(
+                            point(px(x0), px(y0 + r)),
+                            point(px(x0 + r - k), px(y0)),
+                            point(px(x0), px(y0 + r - k)),
+                        );
+                        path.close();
+                        if let Ok(built) = path.build() {
+                            window.paint_path(built, fill);
+                        }
+                    },
+                )
+                .absolute()
+                .top(px(-1.))
+                .left(px(-1.))
+                .w(px(16.))
+                .h(px(16.))
+            });
+
         let workspace = div()
             .relative()
             .flex_1()
@@ -332,7 +371,8 @@ impl AppLayout {
             .children(inline_sidebar)
             .children(space)
             .child(content)
-            .children(overlay);
+            .children(overlay)
+            .children(top_left_corner_mask);
 
         let mut body = div()
             .flex_1()

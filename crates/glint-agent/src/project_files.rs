@@ -137,6 +137,10 @@ pub(super) struct ProjectFiles {
     history_file_paths: std::collections::HashMap<String, String>,
     graph_task: Option<Task<()>>,
     changes_task: Option<Task<()>>,
+    changes_watcher: Option<crate::changes_watcher::ChangesWatcher>,
+    changes_watch_task: Option<Task<()>>,
+    changes_watch_cooldown_until: Option<std::time::Instant>,
+    changes_watch_pending: bool,
     changes_by_root: std::collections::HashMap<PathBuf, ProjectChanges>,
     stashes: Vec<git_project::GitStashEntry>,
     stashes_expanded: bool,
@@ -164,6 +168,7 @@ pub(super) struct ProjectFiles {
     back: Vec<Location>,
     forward: Vec<Location>,
     active: Option<usize>,
+    pending_diff_reveal: Option<(u64, String)>,
     tab_menu: Option<DocumentTabMenu>,
     change_menu: Option<ChangeContextMenu>,
     change_action: Option<GitChangeFileAction>,
@@ -311,6 +316,10 @@ impl ProjectFiles {
             history_file_paths: Default::default(),
             graph_task: None,
             changes_task: None,
+            changes_watcher: None,
+            changes_watch_task: None,
+            changes_watch_cooldown_until: None,
+            changes_watch_pending: false,
             changes_by_root: Default::default(),
             stashes: Vec::new(),
             stashes_expanded: true,
@@ -334,6 +343,7 @@ impl ProjectFiles {
             back: Vec::new(),
             forward: Vec::new(),
             active: None,
+            pending_diff_reveal: None,
             tab_menu: None,
             change_menu: None,
             change_action: None,
@@ -476,6 +486,10 @@ impl ProjectFiles {
         self.changes = None;
         self.graph_task = None;
         self.changes_task = None;
+        self.changes_watcher = None;
+        self.changes_watch_task = None;
+        self.changes_watch_cooldown_until = None;
+        self.changes_watch_pending = false;
         self.tree_git_task = None;
         self.tree_git_debounce = None;
         self.has_git_changes = false;
@@ -516,6 +530,7 @@ impl ProjectFiles {
             }
             ExplorerMode::Tree => {}
         }
+        self.sync_changes_watcher(cx);
     }
 
     fn ensure_git_graph(&mut self, cx: &mut Context<Self>) {
@@ -547,13 +562,7 @@ impl ProjectFiles {
                     this.open_diff(CommitDiff::against_worktree(base.clone(), path.clone()), cx)
                 }
                 GitGraphEvent::OpenFilePreview { path } => {
-                    let full = match this.root.as_ref() {
-                        Some(root) if !ssh_project::is_remote(root) => {
-                            root.join(path).to_string_lossy().into_owned()
-                        }
-                        _ => path.clone(),
-                    };
-                    this.open(full, cx);
+                    this.open_from_diff(path, cx);
                 }
                 GitGraphEvent::RefreshFiles => this.load_graph(false, cx),
                 GitGraphEvent::Refresh => this.refresh_graph(cx),
@@ -724,14 +733,7 @@ impl ProjectFiles {
                         }
                     }
                     ChangeNavigationEvent::Open { path } => {
-                        let full = match this.root.as_ref() {
-                            Some(root) if !ssh_project::is_remote(root) => root
-                                .join(path)
-                                .to_string_lossy()
-                                .into_owned(),
-                            _ => path.clone(),
-                        };
-                        this.open(full, cx);
+                        this.open_from_diff(path, cx);
                     }
                     ChangeNavigationEvent::Menu { path, position } => {
                         this.open_change_file_menu(PathBuf::from(path), *position, cx);
@@ -754,6 +756,7 @@ impl ProjectFiles {
         }
         // Re-read on every switch: the worktree changes while the page stays open.
         self.refresh_changes(cx);
+        self.sync_changes_watcher(cx);
         cx.notify();
     }
 
@@ -814,7 +817,119 @@ impl ProjectFiles {
         }));
     }
 
+    fn sync_changes_watcher(&mut self, cx: &mut Context<Self>) {
+        let target = self
+            .visible
+            .then(|| self.root.clone())
+            .flatten()
+            .filter(|root| !ssh_project::is_remote(root));
+        let Some(root) = target else {
+            self.changes_watcher = None;
+            self.changes_watch_task = None;
+            self.changes_watch_pending = false;
+            return;
+        };
+        if self
+            .changes_watcher
+            .as_ref()
+            .is_some_and(|watcher| watcher.root == root)
+            && self.changes_watch_task.is_some()
+        {
+            return;
+        }
+        self.changes_watcher = None;
+        self.changes_watch_task = None;
+        self.changes_watch_pending = false;
+        let Ok((watcher, wake_rx)) = crate::changes_watcher::ChangesWatcher::start(root.clone())
+        else {
+            return;
+        };
+        let signal = watcher.signal.clone();
+        self.changes_watcher = Some(watcher);
+        self.changes_watch_task = Some(cx.spawn(async move |weak, cx| {
+            loop {
+                if wake_rx.recv().await.is_err() {
+                    break;
+                }
+                let mut total_events = 0usize;
+                let mut bulk_touched = false;
+                loop {
+                    let (count, bulk) = signal.take();
+                    total_events = total_events.saturating_add(count);
+                    bulk_touched |= bulk;
+                    let delay =
+                        crate::changes_watcher::debounce_for_batch(total_events, bulk_touched);
+                    cx.background_executor().timer(delay).await;
+                    if !signal.has_pending() {
+                        break;
+                    }
+                }
+                let wait = weak
+                    .update(cx, |this, _| {
+                        this.changes_watch_cooldown_until.and_then(|until| {
+                            until.checked_duration_since(std::time::Instant::now())
+                        })
+                    })
+                    .ok()
+                    .flatten();
+                if let Some(remaining) = wait {
+                    cx.background_executor().timer(remaining).await;
+                }
+                if signal.has_pending() {
+                    let (count, bulk) = signal.take();
+                    if bulk || count >= crate::changes_watcher::BURST_EVENT_THRESHOLD {
+                        cx.background_executor()
+                            .timer(crate::changes_watcher::BULK_DEBOUNCE)
+                            .await;
+                        let _ = signal.take();
+                    }
+                }
+                let keep_going = weak
+                    .update(cx, |this, cx| {
+                        if !this.visible || this.root.as_ref() != Some(&root) {
+                            return false;
+                        }
+                        this.handle_watched_fs_change(cx);
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        }));
+    }
+
+    fn handle_watched_fs_change(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        if self.mode == ExplorerMode::Changes {
+            let state_busy = self
+                .changes_by_root
+                .get(&root)
+                .is_some_and(|state| state.busy());
+            if self.changes_task.is_some()
+                || state_busy
+                || self.stash_action_task.is_some()
+                || self.change_action_task.is_some()
+                || self.commit_state.read(cx).is_committing()
+            {
+                self.changes_watch_pending = true;
+                return;
+            }
+            self.changes_watch_pending = false;
+            self.refresh_changes_inner(true, cx);
+        } else if self.tree_git_task.is_none() {
+            self.refresh_tree_git_status(cx);
+        }
+    }
+
     pub(super) fn refresh_changes(&mut self, cx: &mut Context<Self>) {
+        self.refresh_changes_inner(false, cx);
+    }
+
+    fn refresh_changes_inner(&mut self, silent: bool, cx: &mut Context<Self>) {
         self.refresh_tree_git_status(cx);
         self.refresh_stashes(cx);
         if let Some(root) = self.root.clone() {
@@ -840,7 +955,10 @@ impl ProjectFiles {
             return;
         }
         state.staging.refresh_pending = false;
-        changes.update(cx, |changes, cx| changes.set_loading(cx));
+        if !silent {
+            changes.update(cx, |changes, cx| changes.set_loading(cx));
+        }
+        let started = std::time::Instant::now();
         let work_root = root.clone();
         let work = cx
             .background_executor()
@@ -851,6 +969,8 @@ impl ProjectFiles {
                 if let Some(task) = this.changes_task.take() {
                     task.detach();
                 }
+                let cooldown = crate::changes_watcher::cooldown_for_refresh(started.elapsed());
+                this.changes_watch_cooldown_until = Some(std::time::Instant::now() + cooldown);
                 match result {
                     Ok(snapshot) => {
                         this.changes_by_root
@@ -860,6 +980,12 @@ impl ProjectFiles {
                         this.publish_changes(&root, true, cx);
                     }
                     Err(error) => changes.update(cx, |changes, cx| changes.set_error(error, cx)),
+                }
+                if this.changes_watch_pending {
+                    this.changes_watch_pending = false;
+                    if let Some(watcher) = &this.changes_watcher {
+                        watcher.wake();
+                    }
                 }
                 cx.notify();
             });
@@ -1124,19 +1250,28 @@ impl ProjectFiles {
             },
             |index| self.documents[index].id,
         );
+        if let Some(index) = existing
+            && let DocumentView::Diff(previous) = &self.documents[index].view
+        {
+            diff.card = previous.card.clone();
+        }
         let task = match diff.load(root) {
             Ok(job) => Some(cx.spawn(async move |weak, cx| {
                 let result = job.result().await;
                 let _ = weak.update(cx, |this, cx| {
-                    let Some(document) =
+                    let mut revealed_line = None;
+                    if let Some(document) =
                         this.documents.iter_mut().find(|document| document.id == id)
-                    else {
-                        return;
-                    };
-                    if let DocumentView::Diff(diff) = &mut document.view {
+                        && let DocumentView::Diff(diff) = &mut document.view
+                    {
                         diff.set_result(result, this.theme, this.diff_style, true, cx);
-                        cx.notify();
+                        revealed_line = diff
+                            .card
+                            .as_ref()
+                            .and_then(|card| card.read(cx).primary_changed_line());
                     }
+                    this.apply_pending_diff_reveal(id, revealed_line, cx);
+                    cx.notify();
                 });
             })),
             Err(error) => {
@@ -1193,15 +1328,19 @@ impl ProjectFiles {
             Ok(job) => Some(cx.spawn(async move |weak, cx| {
                 let result = job.result().await;
                 let _ = weak.update(cx, |this, cx| {
-                    let Some(document) =
+                    let mut revealed_line = None;
+                    if let Some(document) =
                         this.documents.iter_mut().find(|document| document.id == id)
-                    else {
-                        return;
-                    };
-                    if let DocumentView::Diff(diff) = &mut document.view {
+                        && let DocumentView::Diff(diff) = &mut document.view
+                    {
                         diff.set_result(result, this.theme, this.diff_style, true, cx);
-                        cx.notify();
+                        revealed_line = diff
+                            .card
+                            .as_ref()
+                            .and_then(|card| card.read(cx).primary_changed_line());
                     }
+                    this.apply_pending_diff_reveal(id, revealed_line, cx);
+                    cx.notify();
                 });
             })),
             Err(error) => {
@@ -1216,6 +1355,70 @@ impl ProjectFiles {
             _task: task,
         });
         self.activate(self.documents.len() - 1, cx);
+    }
+
+    fn resolve_preview_path(&self, path: &str) -> String {
+        match self.root.as_ref() {
+            Some(root) if !ssh_project::is_remote(root) => {
+                root.join(path).to_string_lossy().into_owned()
+            }
+            _ => path.to_owned(),
+        }
+    }
+
+    fn open_from_diff(&mut self, path: &str, cx: &mut Context<Self>) {
+        let full = self.resolve_preview_path(path);
+        let matches_diff = |doc: &Document| {
+            let DocumentView::Diff(diff) = &doc.view else {
+                return false;
+            };
+            diff.path == path || self.resolve_preview_path(&diff.path) == full
+        };
+        let active_diff = self
+            .active
+            .and_then(|index| self.documents.get(index))
+            .filter(|doc| matches_diff(doc));
+        let matching_diff = active_diff.or_else(|| self.documents.iter().rev().find(|d| matches_diff(d)));
+        if let Some(doc) = matching_diff
+            && let DocumentView::Diff(diff) = &doc.view
+        {
+            if let Some(card) = &diff.card {
+                let line = card.read(cx).primary_changed_line();
+                self.pending_diff_reveal = None;
+                self.open_at(full, line, cx);
+                return;
+            }
+            self.pending_diff_reveal = Some((doc.id, full.clone()));
+            self.open_at(full, None, cx);
+            return;
+        }
+        self.pending_diff_reveal = None;
+        self.open(full, cx);
+    }
+
+    fn apply_pending_diff_reveal(
+        &mut self,
+        diff_doc_id: u64,
+        line: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((pending_id, target_path)) = self.pending_diff_reveal.as_ref() else {
+            return;
+        };
+        if *pending_id != diff_doc_id {
+            return;
+        }
+        let target_path = target_path.clone();
+        self.pending_diff_reveal = None;
+        let Some(line) = line else {
+            return;
+        };
+        if let Some(doc) = self.documents.iter().find(|doc| {
+            doc.path == target_path && matches!(doc.view, DocumentView::File(_))
+        }) && let DocumentView::File(view) = &doc.view
+        {
+            view.update(cx, |view, cx| view.reveal_line(line, cx));
+        }
     }
 
     fn open_conflict(&mut self, path: String, label: String, cx: &mut Context<Self>) {
@@ -2767,8 +2970,13 @@ impl ProjectFiles {
             self.definition_error = None;
         }
         self.update_active_previews(cx);
+        self.sync_changes_watcher(cx);
         if visible {
-            self.refresh_tree_git_status(cx);
+            if self.mode == ExplorerMode::Changes {
+                self.refresh_changes_inner(true, cx);
+            } else {
+                self.refresh_tree_git_status(cx);
+            }
         }
     }
 
@@ -3175,6 +3383,7 @@ impl Render for ProjectFiles {
                             .flex_shrink_0()
                             .flex()
                             .flex_col()
+                            .rounded_tl(px(15.))
                             .bg(rgb(p.panel))
                             .child(
                                 div()
@@ -4789,6 +4998,78 @@ mod tests {
                 file_canon.to_string_lossy().into_owned()
             );
             let _ = files.tree.read(cx);
+        });
+    }
+
+    #[gpui::test]
+    fn open_from_diff_reveals_primary_changed_line_in_file_preview(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let file = root.join("sample.go");
+        let lines: Vec<String> = (1..=30)
+            .map(|i| {
+                if i == 22 {
+                    "    return updatedRule()".to_owned()
+                } else {
+                    format!("    line{i}()")
+                }
+            })
+            .collect();
+        std::fs::write(&file, lines.join("\n") + "\n").unwrap();
+
+        let (view, window) = cx.add_window_view(|_, cx| {
+            let mut files = ProjectFiles::new(cx);
+            files.root = Some(root.clone());
+            let mut diff = CommitDiff::against_worktree("base".into(), "sample.go".into());
+            let diff_lines = vec![
+                gpui_glint::components::DiffLine {
+                    kind: gpui_glint::components::DiffLineKind::Context,
+                    old_number: Some(21),
+                    new_number: Some(21),
+                    text: "    line21()".into(),
+                },
+                gpui_glint::components::DiffLine {
+                    kind: gpui_glint::components::DiffLineKind::Deleted,
+                    old_number: Some(22),
+                    new_number: None,
+                    text: "    return oldRule()".into(),
+                },
+                gpui_glint::components::DiffLine {
+                    kind: gpui_glint::components::DiffLineKind::Added,
+                    old_number: None,
+                    new_number: Some(22),
+                    text: "    return updatedRule()".into(),
+                },
+            ];
+            diff.set_result(
+                Ok(diff_lines),
+                ThemePreset::Moonstone,
+                gpui_glint::components::DiffStyle::Classic,
+                true,
+                cx,
+            );
+            files.documents.push(Document {
+                id: 1,
+                path: "sample.go".into(),
+                view: DocumentView::Diff(diff),
+                _task: None,
+            });
+            files.active = Some(0);
+            files
+        });
+
+        view.update(window, |files, cx| {
+            files.open_from_diff("sample.go", cx);
+        });
+        window.run_until_parked();
+
+        view.read_with(window, |files, cx| {
+            let active = files.active.expect("file tab should be active");
+            let DocumentView::File(preview) = &files.documents[active].view else {
+                panic!("expected DocumentView::File after open_from_diff");
+            };
+            let (line, _) = preview.read(cx).navigation_position(cx);
+            assert_eq!(line, 22, "file preview should jump to the changed line");
         });
     }
 }

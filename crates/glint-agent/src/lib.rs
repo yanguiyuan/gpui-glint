@@ -10,6 +10,7 @@ mod agentspace;
 mod app_icon;
 mod app_tools_ui;
 mod atomic_file;
+mod changes_watcher;
 mod channels;
 mod chatgpt;
 mod child_process;
@@ -265,6 +266,7 @@ pub struct AgentWorkspace {
     composer: Entity<Composer>,
     message_edit: Option<message_retry::Edit>,
     search: Entity<TextEntry>,
+    project_picker_search: Entity<TextEntry>,
     _subscriptions: Vec<Subscription>,
     workspace_picker: Option<project_ui::WorkspacePicker>,
     browser_project: Option<PathBuf>,
@@ -535,6 +537,7 @@ impl AgentWorkspace {
         });
         composer.update(cx, |editor, cx| editor.set_value(draft, cx));
         let search = cx.new(|cx| TextEntry::new(cx, "搜索会话…", "").theme(theme));
+        let project_picker_search = cx.new(|cx| TextEntry::new(cx, "搜索项目…", "").theme(theme));
         let outline = cx.new(|_| outline::ConversationOutline::new(theme));
         let titles = cx.new(|_| titles::TitleGenerator::new());
         let recall_runner = cx.new(|_| memory_recall::RecallRunner::default());
@@ -843,6 +846,7 @@ impl AgentWorkspace {
                 },
             ),
             cx.observe(&search, |_, _, cx| cx.notify()),
+            cx.observe(&project_picker_search, |_, _, cx| cx.notify()),
             cx.observe(&provider_settings.search, |_, _, cx| cx.notify()),
         ];
         // The session restored on launch opens at its newest message too.
@@ -955,6 +959,7 @@ impl AgentWorkspace {
             theme,
             composer,
             search,
+            project_picker_search,
             _subscriptions: subscriptions,
             workspace_picker: None,
             browser_project: None,
@@ -2534,6 +2539,8 @@ impl AgentWorkspace {
                             .update(cx, |editor, cx| editor.set_theme(this.theme, cx));
                         this.search
                             .update(cx, |editor, cx| editor.set_theme(this.theme, cx));
+                        this.project_picker_search
+                            .update(cx, |editor, cx| editor.set_theme(this.theme, cx));
                         this.provider_settings.set_theme(this.theme, cx);
                         this.partners_ui.set_theme(this.theme, cx);
                         this.skills_ui.set_theme(this.theme, cx);
@@ -2620,6 +2627,7 @@ impl AgentWorkspace {
             .size_full()
             .flex()
             .flex_col()
+            .rounded_tl(px(15.))
             .bg(rgb(p.panel))
             .child(
                 div()
@@ -3298,19 +3306,25 @@ impl AgentWorkspace {
                 ))
                 .pr(px(content_px))
                 .pt_6()
-                // The todo panel floats above the composer. Keep enough scrollable
-                // space for its expanded height so the final message stays visible.
-                .pb(px(if !session.todos.is_empty() {
-                    300.
-                } else if self
-                    .active_run()
-                    .questions
-                    .iter()
-                    .any(|question| !question.request.respond.is_closed())
-                {
-                    16.
-                } else {
-                    96.
+                // Keep enough scrollable breathing room below the newest block so it
+                // sits comfortably centered above the composer rather than hugging it,
+                // and leaves space for the floating todo panel when present.
+                .pb(px({
+                    let viewport_h = f32::from(viewport.size.height);
+                    if !session.todos.is_empty() {
+                        (viewport_h * 0.35).max(300.)
+                    } else if self
+                        .active_run()
+                        .questions
+                        .iter()
+                        .any(|question| !question.request.respond.is_closed())
+                    {
+                        16.
+                    } else if viewport_h > 0. {
+                        (viewport_h * 0.35).clamp(160., 360.)
+                    } else {
+                        220.
+                    }
                 }))
                 .gap_6()
                 .on_scroll_wheel(cx.listener(|this, _, _, cx| {
@@ -3775,7 +3789,8 @@ impl AgentWorkspace {
                         .flex()
                         .items_center()
                         .gap_2()
-                        .px_1()
+                        .mt_1()
+                        .px_2()
                         .py_2()
                         .child(
                             Icon::Spinner

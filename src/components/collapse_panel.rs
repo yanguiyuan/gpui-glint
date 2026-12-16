@@ -345,21 +345,21 @@ impl Render for CollapsePanel {
                 // hanging it off a hairline.
                 body.pl(px(10.))
             };
+            let measure = self.body_height.clone();
+            let inner = body
+                .relative()
+                .child(
+                    canvas(
+                        move |bounds, _, _| measure.set(f32::from(bounds.size.height)),
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .size_full(),
+                )
+                .child(content(window, cx));
             if animating {
                 let height = self.body_height.clone();
-                let measure = self.body_height.clone();
                 let opening = self.expanded;
-                let inner = body
-                    .relative()
-                    .child(
-                        canvas(
-                            move |bounds, _, _| measure.set(f32::from(bounds.size.height)),
-                            |_, _, _, _| {},
-                        )
-                        .absolute()
-                        .size_full(),
-                    )
-                    .child(content(window, cx));
                 root = root.child(
                     div()
                         .w_full()
@@ -371,13 +371,18 @@ impl Render for CollapsePanel {
                             SharedString::from(format!("collapse-body-{}", self.toggle_generation)),
                             Animation::new(TOGGLE_DURATION).with_easing(gpui::ease_in_out),
                             move |wrapper, delta| {
-                                let t = if opening { delta } else { 1. - delta };
-                                wrapper.max_h(px((height.get() * t).max(0.)))
+                                let measured = height.get();
+                                if opening && measured <= 0. {
+                                    wrapper
+                                } else {
+                                    let t = if opening { delta } else { 1. - delta };
+                                    wrapper.max_h(px((measured * t).max(0.)))
+                                }
                             },
                         ),
                 );
             } else {
-                root = root.child(body.child(content(window, cx)));
+                root = root.child(inner);
             }
         }
         root

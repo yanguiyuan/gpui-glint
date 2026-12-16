@@ -329,6 +329,7 @@ pub struct GitGraph {
     loading: bool,
     tab: GraphTab,
     branch_files: Entity<ChangeNavigation>,
+    branch_file_tree_collapsed: std::collections::HashSet<String>,
     header_visible: bool,
     background_visible: bool,
     horizontal: bool,
@@ -433,6 +434,12 @@ impl GitGraph {
                 ChangeNavigationEvent::Open { path } => {
                     cx.emit(GitGraphEvent::OpenFilePreview { path: path.clone() });
                 }
+                ChangeNavigationEvent::ToggleDirectory { path, .. } => {
+                    if !this.branch_file_tree_collapsed.remove(path) {
+                        this.branch_file_tree_collapsed.insert(path.clone());
+                    }
+                    this.sync_branch_file_rows(cx);
+                }
                 _ => {}
             },
         );
@@ -464,6 +471,7 @@ impl GitGraph {
             loading: false,
             tab: GraphTab::History,
             branch_files,
+            branch_file_tree_collapsed: std::collections::HashSet::new(),
             header_visible: true,
             background_visible: true,
             horizontal: false,
@@ -551,39 +559,26 @@ impl GitGraph {
         if data.compare_branch.is_empty() || data.file_filter.is_some() {
             self.tab = GraphTab::History;
         }
-        if let Some(Ok(files)) = data
-            .comparison
-            .as_ref()
-            .and_then(|comparison| comparison.file_changes.as_ref())
-        {
-            self.branch_files.update(cx, |navigation, cx| {
-                navigation.set_rows(
-                    files
-                        .files
-                        .iter()
-                        .map(|file| {
-                            let untracked = files.untracked.contains(&file.path);
-                            ChangeRow::File {
-                                path: file.path.clone(),
-                                label: crate::paths::display_path(&file.path),
-                                depth: 0,
-                                status: untracked.then_some(super::ChangeStatus::Untracked),
-                                staged: false,
-                                additions: file.additions,
-                                deletions: file.deletions,
-                                binary: !untracked && file.additions.is_none(),
-                            }
-                        })
-                        .collect(),
-                    cx,
-                );
-            });
-        }
         self.data = data;
+        self.sync_branch_file_rows(cx);
         self.error = None;
         self.loading = false;
         self.copied_commit = None;
         cx.notify();
+    }
+
+    fn sync_branch_file_rows(&mut self, cx: &mut Context<Self>) {
+        if let Some(Ok(files)) = self
+            .data
+            .comparison
+            .as_ref()
+            .and_then(|comparison| comparison.file_changes.as_ref())
+        {
+            let rows = build_branch_file_tree_rows(files, &self.branch_file_tree_collapsed);
+            self.branch_files.update(cx, |navigation, cx| {
+                navigation.set_rows(rows, cx);
+            });
+        }
     }
     /// Clear previous-project state before an asynchronous reload.
     pub fn reset(&mut self, cx: &mut Context<Self>) {
@@ -604,6 +599,7 @@ impl GitGraph {
         self.error = None;
         self.loading = true;
         self.scroll = ScrollHandle::new();
+        self.branch_file_tree_collapsed.clear();
         self.branch_files.update(cx, |files, cx| files.reset(cx));
         cx.notify();
     }
@@ -2218,6 +2214,105 @@ impl GitGraph {
     }
 }
 
+#[derive(Default)]
+struct BranchFileTreeNode {
+    directories: std::collections::BTreeMap<String, BranchFileTreeNode>,
+    files: std::collections::BTreeMap<String, Vec<usize>>,
+    count: usize,
+}
+
+fn build_branch_file_tree_rows(
+    files: &GitBranchFiles,
+    collapsed: &std::collections::HashSet<String>,
+) -> Vec<ChangeRow> {
+    let mut root = BranchFileTreeNode::default();
+    let display_paths: Vec<String> = files
+        .files
+        .iter()
+        .map(|file| crate::paths::display_path(&file.path).replace('\\', "/"))
+        .collect();
+    for (index, display) in display_paths.iter().enumerate() {
+        let mut parts = display.split('/').filter(|p| !p.is_empty()).peekable();
+        let mut node = &mut root;
+        node.count += 1;
+        let mut inserted = false;
+        while let Some(part) = parts.next() {
+            if parts.peek().is_none() {
+                node.files.entry(part.to_owned()).or_default().push(index);
+                inserted = true;
+            } else {
+                node = node.directories.entry(part.to_owned()).or_default();
+                node.count += 1;
+            }
+        }
+        if !inserted {
+            node.files.entry(display.clone()).or_default().push(index);
+        }
+    }
+
+    fn flatten(
+        node: &BranchFileTreeNode,
+        prefix: &str,
+        depth: usize,
+        files: &GitBranchFiles,
+        collapsed: &std::collections::HashSet<String>,
+        rows: &mut Vec<ChangeRow>,
+    ) {
+        for (dir_name, child) in &node.directories {
+            let mut path = if prefix.is_empty() {
+                dir_name.clone()
+            } else {
+                format!("{prefix}/{dir_name}")
+            };
+            let mut label = dir_name.clone();
+            let mut child = child;
+            while child.files.is_empty()
+                && child.directories.len() == 1
+                && !collapsed.contains(&path)
+            {
+                let (next_label, next) = child.directories.first_key_value().unwrap();
+                path.push('/');
+                path.push_str(next_label);
+                label.push('/');
+                label.push_str(next_label);
+                child = next;
+            }
+            let is_collapsed = collapsed.contains(&path);
+            rows.push(ChangeRow::Directory {
+                path: path.clone(),
+                label,
+                depth,
+                count: child.count,
+                collapsed: is_collapsed,
+                staged: None,
+            });
+            if !is_collapsed {
+                flatten(child, &path, depth + 1, files, collapsed, rows);
+            }
+        }
+        for (file_name, indices) in &node.files {
+            for &index in indices {
+                let file = &files.files[index];
+                let untracked = files.untracked.contains(&file.path);
+                rows.push(ChangeRow::File {
+                    path: file.path.clone(),
+                    label: file_name.clone(),
+                    depth,
+                    status: untracked.then_some(super::ChangeStatus::Untracked),
+                    staged: false,
+                    additions: file.additions,
+                    deletions: file.deletions,
+                    binary: !untracked && file.additions.is_none(),
+                });
+            }
+        }
+    }
+
+    let mut rows = Vec::with_capacity(files.files.len());
+    flatten(&root, "", 0, files, collapsed, &mut rows);
+    rows
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2689,5 +2784,90 @@ mod tests {
         window.simulate_click(clear.center(), Default::default());
         window.run_until_parked();
         assert_eq!(*events.borrow(), vec![GitGraphEvent::ClearFileFilter]);
+    }
+
+    #[gpui::test]
+    fn branch_files_render_as_collapsible_tree_with_compacted_folders(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (graph, window) = cx.add_window_view(|_, cx| {
+            let mut graph = GitGraph::new(cx);
+            graph.set_data(
+                GitGraphData {
+                    current_branch: "feat/tree".into(),
+                    branches: vec!["master".into(), "feat/tree".into()],
+                    compare_branch: "master".into(),
+                    comparison: Some(GitComparison {
+                        file_changes: Some(Ok(GitBranchFiles {
+                            base: "base-sha".into(),
+                            files: vec![
+                                GitCommitFile {
+                                    path: "go.mod".into(),
+                                    additions: Some(1),
+                                    deletions: Some(1),
+                                },
+                                GitCommitFile {
+                                    path: "internal/imlogic/app/chat_rule.go".into(),
+                                    additions: Some(32),
+                                    deletions: Some(0),
+                                },
+                                GitCommitFile {
+                                    path: "internal/imlogic/app/model/chat_rule.go".into(),
+                                    additions: Some(24),
+                                    deletions: Some(0),
+                                },
+                            ],
+                            ..Default::default()
+                        })),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                cx,
+            );
+            graph
+        });
+        window.simulate_resize(gpui::size(px(420.), px(600.)));
+        window.run_until_parked();
+
+        let files_tab = window.debug_bounds("git-tab-files").unwrap().center();
+        window.simulate_click(files_tab, Default::default());
+        window.run_until_parked();
+
+        // Single-child chain `internal -> imlogic -> app` is compacted into one folder row.
+        let dir_bounds = window
+            .debug_bounds("change-directory:internal/imlogic/app")
+            .expect("compacted directory row should render");
+        assert!(
+            window
+                .debug_bounds("change-file:internal/imlogic/app/chat_rule.go:false")
+                .is_some()
+        );
+        assert!(window.debug_bounds("change-file:go.mod:false").is_some());
+
+        // Clicking the directory collapses its children while keeping root files visible.
+        window.simulate_click(dir_bounds.center(), Default::default());
+        window.run_until_parked();
+        assert!(
+            window
+                .debug_bounds("change-file:internal/imlogic/app/chat_rule.go:false")
+                .is_none(),
+            "children should hide when directory is collapsed"
+        );
+        assert!(window.debug_bounds("change-file:go.mod:false").is_some());
+
+        // Clicking again expands the directory back.
+        let dir_bounds = window
+            .debug_bounds("change-directory:internal/imlogic/app")
+            .unwrap();
+        window.simulate_click(dir_bounds.center(), Default::default());
+        window.run_until_parked();
+        assert!(
+            window
+                .debug_bounds("change-file:internal/imlogic/app/chat_rule.go:false")
+                .is_some(),
+            "children should reappear when directory is expanded"
+        );
+        let _ = graph;
     }
 }

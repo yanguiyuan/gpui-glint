@@ -1,8 +1,8 @@
 use std::{path::PathBuf, rc::Rc};
 
-use gpui::{App, ElementId, SharedString, Window, div, prelude::*, px, rgb};
+use gpui::{App, ElementId, Entity, SharedString, Window, div, prelude::*, px, rgb};
 
-use super::{Icon, Popover, PopupMenuAction, PopupMenuEntry};
+use super::{Icon, Popover, PopupMenuAction, PopupMenuEntry, SearchInput, TextEntry};
 use crate::theme::ThemePreset;
 
 pub struct ProjectOption {
@@ -22,6 +22,8 @@ pub struct ProjectSelector {
     icon: Icon,
     open: bool,
     projects: Vec<ProjectOption>,
+    search: Option<Entity<TextEntry>>,
+    empty_label: SharedString,
     theme: ThemePreset,
 }
 
@@ -41,12 +43,24 @@ impl ProjectSelector {
             icon,
             open: false,
             projects,
+            search: None,
+            empty_label: "暂无项目".into(),
             theme,
         }
     }
 
     pub fn open(mut self, open: bool) -> Self {
         self.open = open;
+        self
+    }
+
+    pub fn search(mut self, entry: Entity<TextEntry>) -> Self {
+        self.search = Some(entry);
+        self
+    }
+
+    pub fn empty_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.empty_label = label.into();
         self
     }
 
@@ -117,6 +131,7 @@ impl ProjectSelector {
             .child(div().max_w(px(168.)).truncate().child(self.label))
             .child(Icon::disclosure(12., self.open).text_color(rgb(p.text_muted)));
         let on_select = Rc::new(on_select);
+        let empty_label = self.empty_label;
         let list = div()
             .id("project-picker-list")
             .max_h(px(220.))
@@ -130,7 +145,7 @@ impl ProjectSelector {
                         .px_2()
                         .py_2()
                         .text_color(rgb(p.text_muted))
-                        .child("暂无项目"),
+                        .child(empty_label),
                 )
             })
             .children(self.projects.into_iter().map(|project| {
@@ -202,6 +217,21 @@ impl ProjectSelector {
                     .text_color(rgb(p.text_muted))
                     .child("切换项目"),
             )
+            .when_some(self.search, |col, entry| {
+                col.child(
+                    div()
+                        .debug_selector(|| "project-picker-search".into())
+                        .px_1()
+                        .pb_1p5()
+                        .child(
+                            SearchInput::new("搜索项目…")
+                                .theme(self.theme)
+                                .full_width()
+                                .control(entry)
+                                .render(),
+                        ),
+                )
+            })
             .child(list)
             .child(div().h(px(1.)).mx_2().my_1().bg(rgb(p.border)))
             .child(actions);

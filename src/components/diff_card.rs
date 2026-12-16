@@ -605,6 +605,79 @@ impl DiffCard {
         self.totals
     }
 
+    /// Returns the 1-based new-file line number of the active, visible, or first
+    /// changed hunk so hosts jumping from a diff to file preview land directly
+    /// on a modification instead of line 1.
+    pub fn primary_changed_line(&self) -> Option<usize> {
+        let mut groups: Vec<(usize, usize, usize)> = Vec::new();
+        let mut index = 0;
+        while index < self.lines.len() {
+            if self.lines[index].kind == DiffLineKind::Context {
+                index += 1;
+                continue;
+            }
+            let start = index;
+            while index < self.lines.len() && self.lines[index].kind != DiffLineKind::Context {
+                index += 1;
+            }
+            let end = index;
+            let target = self.lines[start..end]
+                .iter()
+                .find_map(|line| {
+                    (line.kind == DiffLineKind::Added)
+                        .then_some(line.new_number)
+                        .flatten()
+                })
+                .or_else(|| self.lines[end..].iter().find_map(|line| line.new_number))
+                .or_else(|| {
+                    self.lines[..start]
+                        .iter()
+                        .rev()
+                        .find_map(|line| line.new_number)
+                })
+                .unwrap_or(1);
+            groups.push((start, end, target));
+        }
+        if groups.is_empty() {
+            return None;
+        }
+        if self.active_change > 0
+            && let Some(&(_, _, target)) = groups.get(self.active_change)
+        {
+            return Some(target);
+        }
+        if f32::from(self.scroll.offset().y) < -1.
+            && let Some(rows) = self.rows.as_ref()
+            && !self.rendered_rows.is_empty()
+        {
+            let top = (-f32::from(self.scroll.offset().y)).max(0.);
+            let first_visible = if self.row_offsets.len() == rows.len() + 1 {
+                self.row_offsets
+                    .partition_point(|offset| *offset < top)
+                    .min(rows.len())
+            } else {
+                self.rendered_rows.start.min(rows.len())
+            };
+            let end_visible = self.rendered_rows.end.min(rows.len());
+            for row in &rows[first_visible..end_visible] {
+                let line_idx = match *row {
+                    Row::Line(i) if self.lines[i].kind != DiffLineKind::Context => Some(i),
+                    Row::Pair(old, new) => new
+                        .filter(|&i| self.lines[i].kind != DiffLineKind::Context)
+                        .or_else(|| old.filter(|&i| self.lines[i].kind != DiffLineKind::Context)),
+                    _ => None,
+                };
+                if let Some(i) = line_idx
+                    && let Some(&(_, _, target)) =
+                        groups.iter().find(|&&(s, e, _)| (s..e).contains(&i))
+                {
+                    return Some(target);
+                }
+            }
+        }
+        Some(groups[0].2)
+    }
+
     fn hunk_count(&self) -> usize {
         self.hunks()
             .iter()
@@ -3003,6 +3076,45 @@ mod tests {
             assert!(right_total > bridge.right_rows.len() as f32 * LINE_HEIGHT);
             assert_eq!(bridge.blocks.last().unwrap().left_y.end, left_total);
             assert_eq!(bridge.blocks.last().unwrap().right_y.end, right_total);
+        });
+    }
+
+    #[gpui::test]
+    fn primary_changed_line_resolves_added_deleted_and_active_hunks(cx: &mut gpui::TestAppContext) {
+        let old = (1..=30)
+            .map(|i| format!("line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let new = (1..=30)
+            .map(|i| match i {
+                10 => "line 10 modified".to_owned(),
+                25 => "line 25 modified".to_owned(),
+                _ => format!("line {i}"),
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let (card, window) = cx.add_window_view(|_, cx| DiffCard::new(cx, "rs", old, new));
+        window.run_until_parked();
+
+        // Defaults to the first changed hunk (line 10).
+        card.read_with(window, |card, _| {
+            assert_eq!(card.primary_changed_line(), Some(10));
+        });
+
+        // Stepping to the second change hunk targets line 25.
+        card.update(window, |card, _| {
+            card.active_change = 1;
+        });
+        card.read_with(window, |card, _| {
+            assert_eq!(card.primary_changed_line(), Some(25));
+        });
+
+        // Pure deletion maps to the adjacent new-file line.
+        card.update(window, |card, cx| {
+            card.set_diff("a\nb\nc\nd\n", "a\nc\nd\n", cx);
+        });
+        card.read_with(window, |card, _| {
+            assert_eq!(card.primary_changed_line(), Some(2));
         });
     }
 }

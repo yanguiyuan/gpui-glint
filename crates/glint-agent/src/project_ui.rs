@@ -99,6 +99,37 @@ impl AgentWorkspace {
             .render()
     }
 
+    pub(super) fn prune_missing_local_projects(&mut self, cx: &mut Context<Self>) -> bool {
+        let missing: Vec<PathBuf> = self
+            .history
+            .projects
+            .iter()
+            .filter(|path| !ssh_project::is_remote(path) && !path.is_dir())
+            .cloned()
+            .collect();
+        if missing.is_empty() {
+            return false;
+        }
+        self.history
+            .projects
+            .retain(|path| !missing.contains(path));
+        for path in &missing {
+            self.history.removed_projects.insert(path.clone());
+            if self.history.agentspace.as_ref() == Some(path) {
+                self.history.agentspace = None;
+            }
+        }
+        if self
+            .browser_project
+            .as_ref()
+            .is_some_and(|path| missing.contains(path))
+        {
+            self.browser_project = self.history.projects.first().cloned();
+        }
+        self.save(cx);
+        true
+    }
+
     pub(super) fn remove_project(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         if !self.history.projects.contains(&path) {
             return;
@@ -230,16 +261,35 @@ impl AgentWorkspace {
             }
             WorkspacePicker::ChatSession => unreachable!("session picker uses its own list"),
         };
+        let query = if self.workspace_picker == Some(picker) {
+            self.project_picker_search
+                .read(cx)
+                .value()
+                .trim()
+                .to_ascii_lowercase()
+        } else {
+            String::new()
+        };
         let projects = if cfg!(target_os = "macos") || self.workspace_picker == Some(picker) {
             self.history
                 .projects
                 .iter()
-                .map(|path| ProjectOption {
-                    path: path.clone(),
-                    label: project_grouping::project_label(&self.history, path),
-                    icon: project_grouping::project_icon(&self.history, path),
-                    selected: selected_project == Some(path),
-                    default_space: self.history.agentspace.as_ref() == Some(path),
+                .filter_map(|path| {
+                    let label = project_grouping::project_label(&self.history, path);
+                    if !query.is_empty() {
+                        let display = gpui_glint::paths::display_path(path).to_ascii_lowercase();
+                        if !label.to_ascii_lowercase().contains(&query) && !display.contains(&query)
+                        {
+                            return None;
+                        }
+                    }
+                    Some(ProjectOption {
+                        path: path.clone(),
+                        label,
+                        icon: project_grouping::project_icon(&self.history, path),
+                        selected: selected_project == Some(path),
+                        default_space: self.history.agentspace.as_ref() == Some(path),
+                    })
                 })
                 .collect()
         } else {
@@ -320,8 +370,15 @@ impl AgentWorkspace {
             ));
         }
         let weak = cx.entity().downgrade();
+        let empty_label = if query.is_empty() {
+            "暂无项目"
+        } else {
+            "未找到匹配项目"
+        };
         let popover = ProjectSelector::new(id, trigger_selector, label, icon, projects, self.theme)
             .open(self.workspace_picker == Some(picker))
+            .search(self.project_picker_search.clone())
+            .empty_label(empty_label)
             .menu(actions, move |path, _, cx| {
                 let _ = weak.update(cx, |this, cx| {
                     if picker == WorkspacePicker::ChatProject {
@@ -459,12 +516,28 @@ impl AgentWorkspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let weak = cx.entity().downgrade();
-        let popover = popover.on_open_change(move |open, _, cx| {
+        let is_project_picker = matches!(
+            picker,
+            WorkspacePicker::ChatProject
+                | WorkspacePicker::BrowserProject
+                | WorkspacePicker::ComposerProject
+        );
+        let popover = popover.on_open_change(move |open, window, cx| {
             let _ = weak.update(cx, |this, cx| {
                 if open {
+                    if is_project_picker {
+                        this.prune_missing_local_projects(cx);
+                        this.project_picker_search
+                            .update(cx, |entry, cx| entry.set_value("", cx));
+                        window.focus(&this.project_picker_search.focus_handle(cx), cx);
+                    }
                     this.workspace_picker = Some(picker);
                     this.git_ui.picker_open = false;
                 } else if this.workspace_picker == Some(picker) {
+                    if is_project_picker {
+                        this.project_picker_search
+                            .update(cx, |entry, cx| entry.set_value("", cx));
+                    }
                     this.workspace_picker = None;
                 }
                 cx.notify();

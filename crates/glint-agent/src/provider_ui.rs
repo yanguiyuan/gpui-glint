@@ -2217,6 +2217,7 @@ impl AgentWorkspace {
             .size_full()
             .flex()
             .flex_col()
+            .rounded_tl(px(15.))
             .bg(rgb(p.panel))
             .child(
                 div()
@@ -2590,6 +2591,8 @@ impl AgentWorkspace {
                                     this.composer
                                         .update(cx, |composer, cx| composer.set_theme(theme, cx));
                                     this.search
+                                        .update(cx, |entry, cx| entry.set_theme(theme, cx));
+                                    this.project_picker_search
                                         .update(cx, |entry, cx| entry.set_theme(theme, cx));
                                     this.provider_settings.set_theme(theme, cx);
                                     this.skills_ui.set_theme(theme, cx);

@@ -62,8 +62,11 @@ impl Render for HistoryRows {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let width = window.viewport_size().width;
         let scroll_width = self.scroll.bounds().size.width;
-        let can_clip =
-            self.measured.len() == self.rows.len() && self.scroll.bounds().size.height > px(0.);
+        let width_unchanged =
+            self.viewport_width == width && self.scroll_width == scroll_width;
+        let can_clip = width_unchanged
+            && self.measured.len() == self.rows.len()
+            && self.scroll.bounds().size.height > px(0.);
         let mut mounted = Vec::with_capacity(self.rows.len());
         let mut body = div()
             .w_full()
@@ -73,8 +76,12 @@ impl Render for HistoryRows {
             .flex_col()
             .gap_2();
         self.mounted = 0;
+        let len = self.rows.len();
         for (index, row) in self.rows.iter().enumerate() {
-            let visible = !can_clip || Self::visible(self.measured[index], &self.scroll);
+            // Keep the newest tail rows mounted so streaming text or tool cards
+            // never get replaced by stale-height spacers while growing.
+            let is_tail = index + 2 >= len;
+            let visible = !can_clip || is_tail || Self::visible(self.measured[index], &self.scroll);
             mounted.push(visible);
             if visible {
                 self.mounted += 1;
@@ -107,11 +114,23 @@ impl Render for HistoryRows {
                 for row in &mut bounds {
                     row.origin.y -= offset;
                 }
+                let height_changed = this.measured.len() == bounds.len()
+                    && this
+                        .measured
+                        .iter()
+                        .zip(&bounds)
+                        .any(|(prev, next)| (prev.size.height - next.size.height).abs() > px(0.5));
                 let needs_refresh = !can_clip
+                    || height_changed
                     || bounds
                         .iter()
                         .zip(&mounted)
-                        .any(|(bounds, mounted)| Self::visible(*bounds, &this.scroll) != *mounted);
+                        .enumerate()
+                        .any(|(index, (bounds, mounted))| {
+                            let expected =
+                                index + 2 >= len || Self::visible(*bounds, &this.scroll);
+                            expected != *mounted
+                        });
                 this.measured = bounds;
                 this.viewport_width = width;
                 this.scroll_width = scroll_width;

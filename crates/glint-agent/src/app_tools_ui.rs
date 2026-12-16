@@ -6167,6 +6167,84 @@ mod tests {
             "last row should not be occluded below viewport: last_row={last_row:?}, viewport={viewport:?}, live_bounds={live_bounds:?}, offset_y={offset_y:?}, max_y={max_y:?}"
         );
     }
+
+    #[gpui::test]
+    fn reply_pending_never_overlaps_live_response_and_keeps_bottom_breathing_room(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(
+            directory.path().join("providers.json"),
+            r#"{"providers":[],"active":null,"active_model":""}"#,
+        )
+        .unwrap();
+        let (host, window) = cx.add_window_view(|_, cx| {
+            let mut host = AgentWorkspace::with_path(directory.path().join("sessions.json"), cx);
+            let session = host.history.active;
+            host.history
+                .active_mut()
+                .push_message(Role::User, "排查创建群聊接口的 type 分支".into(), vec![]);
+            let task = cx.spawn(async move |_, _| std::future::pending::<()>().await);
+            let run = host.run_mut(session);
+            run.pending = Some((session, task));
+            run.transcript = (0..12)
+                .flat_map(|i| {
+                    let call = tools::ToolCall {
+                        id: format!("read-{i}"),
+                        name: "read_file".into(),
+                        arguments: serde_json::json!({
+                            "path": format!("woa-im-api/handle_v1_chat_{i}.go"),
+                            "start_line": 270,
+                            "lines": 140
+                        }),
+                    };
+                    vec![
+                        generation::ContentBlock::Thinking(format!("思考步骤 {i}")),
+                        generation::ContentBlock::Text(format!(
+                            "接下来我会读取 woa-im-api 的 handle_v1_chat_{i}.go 第 270 行起的创建群聊处理逻辑，确认接口层对 type 字段的解析与分支走向。"
+                        )),
+                        generation::ContentBlock::ToolResult(tools::ToolRecord {
+                            call,
+                            result: "ok".into(),
+                            success: true,
+                            elapsed_ms: 18,
+                            change: None,
+                            subagent: None,
+                            live_output: None,
+                            nested_tools: Default::default(),
+                        }),
+                    ]
+                })
+                .collect();
+            host
+        });
+        window.simulate_resize(size(px(1100.), px(760.)));
+        window.run_until_parked();
+        host.update(window, |host, cx| {
+            host.layout.scroll.scroll_to_bottom();
+            cx.notify();
+        });
+        window.run_until_parked();
+
+        let live = window
+            .debug_bounds("live-response")
+            .expect("live-response should render");
+        let pending = window
+            .debug_bounds("reply-pending")
+            .expect("reply-pending should render");
+        let composer = window
+            .debug_bounds("agent-composer-panel")
+            .expect("composer should render");
+
+        assert!(
+            pending.top() >= live.bottom(),
+            "reply-pending must sit strictly below live-response without overlap: live={live:?}, pending={pending:?}"
+        );
+        assert!(
+            composer.top() - pending.bottom() >= px(120.),
+            "latest streaming block should keep generous breathing room above composer: pending={pending:?}, composer={composer:?}"
+        );
+    }
 }
 
 #[cfg(test)]
