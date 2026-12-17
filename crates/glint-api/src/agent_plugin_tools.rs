@@ -53,6 +53,50 @@ impl Workbench {
             .collect()
     }
 
+    /// Returns enabled plugins declaring `requirements.provider` with their resolved `plugin.setting` values.
+    pub fn requirements_provider_plugins(
+        &self,
+    ) -> Vec<(Plugin, std::collections::BTreeMap<String, String>)> {
+        self.plugins
+            .catalog
+            .iter()
+            .filter(|plugin| self.plugin_enabled(plugin))
+            .filter(|plugin| {
+                plugin
+                    .manifest
+                    .contributions
+                    .iter()
+                    .any(|c| c.kind == plugins::REQUIREMENTS_PROVIDER)
+            })
+            .map(|plugin| {
+                let settings =
+                    plugins::resolved_plugin_settings(plugin, &self.plugins.action_settings);
+                (plugin.clone(), settings)
+            })
+            .collect()
+    }
+
+    /// Returns enabled plugins declaring `requirements.enricher` with their resolved `plugin.setting` values and hook name.
+    pub fn requirements_enricher_plugins(
+        &self,
+    ) -> Vec<(Plugin, std::collections::BTreeMap<String, String>, String)> {
+        self.plugins
+            .catalog
+            .iter()
+            .filter(|plugin| self.plugin_enabled(plugin))
+            .filter_map(|plugin| {
+                let contrib = plugin
+                    .manifest
+                    .contributions
+                    .iter()
+                    .find(|c| c.kind == plugins::REQUIREMENTS_ENRICHER)?;
+                let settings =
+                    plugins::resolved_plugin_settings(plugin, &self.plugins.action_settings);
+                Some((plugin.clone(), settings, contrib.hook.clone()))
+            })
+            .collect()
+    }
+
     /// Resolve against current permissions on the UI thread, then run the owned job off-thread.
     pub fn prepare_agent_plugin_tool(
         &self,

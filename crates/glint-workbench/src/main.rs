@@ -41,6 +41,7 @@ struct Workbench {
     agent: Entity<glint_agent::AgentWorkspace>,
     db: Option<Entity<glint_db::DbWorkspace>>,
     markdown: Option<Entity<glint_mdeditor::MarkdownWorkspace>>,
+    req: Option<Entity<glint_req::ReqWorkspace>>,
     navigation: Entity<Navigation>,
     route: Route,
     theme: ThemePreset,
@@ -152,6 +153,15 @@ impl Workbench {
                 },
             ),
             cx.observe(&api, |this, _, cx| {
+                if let Some(req) = &this.req {
+                    let api_ref = this.api.read(cx);
+                    let providers = api_ref.requirements_provider_plugins();
+                    let enrichers = api_ref.requirements_enricher_plugins();
+                    req.update(cx, |req, cx| {
+                        req.sync_managed_plugins(providers, cx);
+                        req.sync_managed_enrichers(enrichers, cx);
+                    });
+                }
                 let route = if matches!(this.route, Route::Api(_)) {
                     Route::Api(this.api.read(cx).page())
                 } else {
@@ -204,6 +214,7 @@ impl Workbench {
             agent,
             db: None,
             markdown: None,
+            req: None,
             navigation,
             route: Route::Agent(glint_agent::Page::Chat),
             theme: ThemePreset::Moonstone,
@@ -282,6 +293,60 @@ impl Workbench {
         markdown
     }
 
+    fn ensure_req(&mut self, cx: &mut Context<Self>) -> Entity<glint_req::ReqWorkspace> {
+        if let Some(req) = &self.req {
+            return req.clone();
+        }
+        let workbench = cx.entity().downgrade();
+        let workbench_for_plugins = workbench.clone();
+        let agent_handle = self.agent.clone();
+        let theme = self.theme;
+        let api_ref = self.api.read(cx);
+        let providers = api_ref.requirements_provider_plugins();
+        let enrichers = api_ref.requirements_enricher_plugins();
+        let req = cx.new(|cx| {
+            let mut req = glint_req::ReqWorkspace::hosted(self.shell.clone(), cx);
+            req.set_host_theme(theme, cx);
+            req.set_send_to_agent(std::rc::Rc::new(move |title, content, window, cx| {
+                let _ = workbench.update(cx, |this, cx| {
+                    this.dispatch(
+                        Action::Navigate(Route::Agent(glint_agent::Page::Chat)),
+                        window,
+                        cx,
+                    );
+                });
+                agent_handle.update(cx, |agent, cx| {
+                    agent.attach_document_context(&title, &content, window, cx);
+                });
+            }));
+            req.set_open_plugins(std::rc::Rc::new(move |window, cx| {
+                let _ = workbench_for_plugins.update(cx, |this, cx| {
+                    this.dispatch(
+                        Action::Navigate(Route::Api(glint_api::Page::Plugins)),
+                        window,
+                        cx,
+                    );
+                });
+            }));
+            req.sync_managed_plugins(providers, cx);
+            req.sync_managed_enrichers(enrichers, cx);
+            req
+        });
+        let sub = cx.observe(&req, |this, _, cx| {
+            if let Some(req) = &this.req {
+                let theme = req.read(cx).host_theme();
+                if theme != this.theme {
+                    this.sync_theme(theme, cx);
+                    this.sync_navigation(cx);
+                    cx.notify();
+                }
+            }
+        });
+        self._subscriptions.push(sub);
+        self.req = Some(req.clone());
+        req
+    }
+
     fn dispatch(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
         match action {
             Action::Navigate(Route::Api(page)) => {
@@ -311,6 +376,13 @@ impl Workbench {
                 self.route = Route::Markdown;
                 let focus = self.ensure_markdown(cx).read(cx).focus.clone();
                 window.focus(&focus, cx);
+            }
+            Action::Navigate(Route::Requirements) => {
+                if matches!(self.route, Route::Api(_)) {
+                    self.api.update(cx, |api, cx| api.deactivate(window, cx));
+                }
+                self.ensure_req(cx);
+                self.route = Route::Requirements;
             }
             Action::NewSession => {
                 self.dispatch(
@@ -399,6 +471,13 @@ impl Workbench {
                 }
             });
         }
+        if let Some(req) = &self.req {
+            req.update(cx, |req, cx| {
+                if req.host_theme() != theme {
+                    req.set_host_theme(theme, cx);
+                }
+            });
+        }
     }
 }
 
@@ -410,6 +489,7 @@ impl Render for Workbench {
             Route::Api(_) => 1,
             Route::Db => 2,
             Route::Markdown => 3,
+            Route::Requirements => 4,
         };
         div()
             .size_full()
@@ -418,6 +498,7 @@ impl Render for Workbench {
                 Route::Api(_) => self.api.clone().into_any_element(),
                 Route::Db => self.ensure_db(cx).into_any_element(),
                 Route::Markdown => self.ensure_markdown(cx).into_any_element(),
+                Route::Requirements => self.ensure_req(cx).into_any_element(),
             })
             .with_animation(
                 ("workbench-route-enter", route_key),

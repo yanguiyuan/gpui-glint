@@ -7,6 +7,7 @@ pub enum Route {
     Agent(glint_agent::Page),
     Db,
     Markdown,
+    Requirements,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,6 +119,7 @@ impl Render for Navigation {
             ),
             ("nav-db", Icon::Database, "数据库管理", Route::Db),
             ("nav-markdown", Icon::Text, "Markdown 文档", Route::Markdown),
+            ("nav-req", Icon::List, "需求管理", Route::Requirements),
             ("nav-vault", Icon::Key, "密码箱", Route::Api(Api::Vault)),
             (
                 "nav-settings",
@@ -137,13 +139,13 @@ impl Render for Navigation {
             Icon::Plus,
         ));
         agent.push(item(&routes[3]));
-        let tools: Vec<_> = routes[8..13].iter().map(item).collect();
+        let tools: Vec<_> = routes[8..14].iter().map(item).collect();
         let terminal_item = NavigationItem::new("nav-terminal", "项目终端", Icon::Shell)
             .active(self.terminal_open)
             .status_dot(self.terminal_running.then_some(self.theme.tokens().success));
         let footer = vec![
             terminal_item,
-            item(&routes[13]),
+            item(&routes[14]),
             NavigationItem::new("nav-theme", "切换明暗主题", Icon::HalfCircle),
         ];
         let selected = if self.route == Route::Agent(Agent::Projects) {

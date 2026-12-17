@@ -1275,7 +1275,7 @@ impl CodeCard {
         )
     }
 
-    pub(super) fn navigation_position(&self) -> (usize, usize) {
+    pub fn navigation_position(&self) -> (usize, usize) {
         let offset = self
             .navigation_anchor
             .unwrap_or_else(|| self.cursor_offset())

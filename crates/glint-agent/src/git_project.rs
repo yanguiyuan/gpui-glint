@@ -550,6 +550,14 @@ pub struct GitStashEntry {
     pub date_label: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitStashFile {
+    pub path: String,
+    pub additions: Option<usize>,
+    pub deletions: Option<usize>,
+    pub untracked: bool,
+}
+
 fn format_stash_date(timestamp_secs: i64) -> String {
     use chrono::{Local, TimeZone};
     let Some(dt) = Local.timestamp_opt(timestamp_secs, 0).single() else {
@@ -661,6 +669,95 @@ pub async fn stash_drop(root: &Path, reference: &str) -> Result<String, String> 
     let repo = repository(root).await?.ok_or("当前项目不是 Git 工作区")?;
     let out = run(&repo.worktree, &["stash", "drop", reference]).await?;
     text(out)
+}
+
+pub async fn stash_files(root: &Path, reference: &str) -> Result<Vec<GitStashFile>, String> {
+    if reference.is_empty() || reference.starts_with('-') {
+        return Err("无效的储藏引用".into());
+    }
+    let repo = repository(root).await?.ok_or("当前项目不是 Git 工作区")?;
+    let work_root = &repo.worktree;
+    let parent = format!("{reference}^1");
+    let tracked_out = run(
+        work_root,
+        &[
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            "--numstat",
+            "-z",
+            &parent,
+            reference,
+            "--",
+        ],
+    )
+    .await?;
+    let mut files: std::collections::BTreeMap<String, GitStashFile> = diff_stats(tracked_out)?
+        .into_iter()
+        .map(|file| {
+            let path = file.path;
+            (
+                path.clone(),
+                GitStashFile {
+                    path,
+                    additions: file.additions,
+                    deletions: file.deletions,
+                    untracked: false,
+                },
+            )
+        })
+        .collect();
+
+    let untracked_ref = format!("{reference}^3");
+    let has_untracked = run(
+        work_root,
+        &["rev-parse", "--verify", "--quiet", &format!("{untracked_ref}^{{tree}}")],
+    )
+    .await?;
+    if has_untracked.status.success() {
+        let tree_out = run(
+            work_root,
+            &["ls-tree", "-r", "-z", "--name-only", &untracked_ref],
+        )
+        .await?;
+        if tree_out.status.success() {
+            let listing = String::from_utf8_lossy(&tree_out.stdout);
+            for path in listing.split('\0').filter(|p| !p.is_empty()) {
+                files.entry(path.to_owned()).or_insert_with(|| GitStashFile {
+                    path: path.to_owned(),
+                    additions: None,
+                    deletions: None,
+                    untracked: true,
+                });
+            }
+        }
+    }
+
+    Ok(files.into_values().collect())
+}
+
+pub async fn stash_file_diff(
+    root: &Path,
+    reference: &str,
+    path: &str,
+    untracked: bool,
+) -> Result<Vec<DiffLine>, String> {
+    if reference.is_empty() || reference.starts_with('-') {
+        return Err("无效的储藏引用".into());
+    }
+    let repo = repository(root).await?.ok_or("当前项目不是 Git 工作区")?;
+    let work_root = &repo.worktree;
+    if untracked {
+        let untracked_ref = format!("{reference}^3");
+        let new = blob(work_root, Some(&untracked_ref), path).await?;
+        Ok(diff_lines("", &new))
+    } else {
+        let parent = format!("{reference}^1");
+        let old = blob(work_root, Some(&parent), path).await?;
+        let new = blob(work_root, Some(reference), path).await?;
+        Ok(diff_lines(&old, &new))
+    }
 }
 
 const FORMAT: &str = "--format=%H%x1f%P%x1f%an%x1f%ad%x1f%s%x1f%D";
@@ -1739,5 +1836,60 @@ mod tests {
         .await
         .unwrap();
         assert!(diff.iter().any(|line| line.text.as_ref() == "v1"));
+    }
+
+    #[tokio::test]
+    async fn stash_files_and_diff_cover_tracked_and_untracked_changes() {
+        let dir = init();
+        let root = dir.path();
+        std::fs::write(root.join("tracked.txt"), "line1\nline2\n").unwrap();
+        git(root, &["add", "tracked.txt"]);
+        commit(root, "initial tracked");
+
+        std::fs::write(root.join("tracked.txt"), "line1\nline2 updated\n").unwrap();
+        std::fs::write(root.join("new_file.txt"), "brand new\n").unwrap();
+
+        stash_push(root, Some("demo stash"), true).await.unwrap();
+
+        let stashes = list_stashes(root).await.unwrap();
+        assert_eq!(stashes.len(), 1);
+        assert_eq!(stashes[0].reference, "stash@{0}");
+        assert_eq!(stashes[0].message, "demo stash");
+
+        let files = stash_files(root, "stash@{0}").await.unwrap();
+        assert_eq!(files.len(), 2);
+        let tracked = files
+            .iter()
+            .find(|file| file.path == "tracked.txt")
+            .expect("tracked file should be listed in stash");
+        assert!(!tracked.untracked);
+        assert_eq!(tracked.additions, Some(1));
+        assert_eq!(tracked.deletions, Some(1));
+
+        let untracked = files
+            .iter()
+            .find(|file| file.path == "new_file.txt")
+            .expect("untracked file should be listed in stash");
+        assert!(untracked.untracked);
+
+        let tracked_diff = stash_file_diff(root, "stash@{0}", "tracked.txt", false)
+            .await
+            .unwrap();
+        assert!(tracked_diff.iter().any(|line| {
+            line.kind == gpui_glint::components::DiffLineKind::Deleted
+                && line.text.as_ref() == "line2"
+        }));
+        assert!(tracked_diff.iter().any(|line| {
+            line.kind == gpui_glint::components::DiffLineKind::Added
+                && line.text.as_ref() == "line2 updated"
+        }));
+
+        let untracked_diff = stash_file_diff(root, "stash@{0}", "new_file.txt", true)
+            .await
+            .unwrap();
+        assert!(untracked_diff.iter().any(|line| {
+            line.kind == gpui_glint::components::DiffLineKind::Added
+                && line.text.as_ref() == "brand new"
+        }));
     }
 }

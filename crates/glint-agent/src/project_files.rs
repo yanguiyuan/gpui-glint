@@ -48,9 +48,22 @@ struct Document {
     _task: Option<Task<()>>,
 }
 
+struct StashDocument {
+    entry: git_project::GitStashEntry,
+    files: Vec<git_project::GitStashFile>,
+    selected_path: Option<String>,
+    cards: std::collections::HashMap<String, Entity<gpui_glint::components::DiffCard>>,
+    loading_files: bool,
+    loading_diff: bool,
+    diff_task: Option<Task<()>>,
+    error: Option<String>,
+    diff_error: Option<String>,
+}
+
 enum DocumentView {
     File(Entity<FilePreview>),
     Diff(CommitDiff),
+    Stash(StashDocument),
     Conflict {
         editor: Option<Entity<ConflictView>>,
         error: Option<String>,
@@ -1804,6 +1817,7 @@ impl ProjectFiles {
         }
         self.stash_menu = None;
         self.stash_error = None;
+        let action_ref = reference.clone();
         let work_root = root.clone();
         let job = match provider::Job::start(async move {
             match action {
@@ -1837,6 +1851,17 @@ impl ProjectFiles {
                 match result {
                     Ok(_) => {
                         this.stash_error = None;
+                        if matches!(action, "pop" | "drop")
+                            && let Some(target_ref) = action_ref.as_deref()
+                            && let Some(index) = this.documents.iter().position(|doc| {
+                                matches!(
+                                    &doc.view,
+                                    DocumentView::Stash(stash) if stash.entry.reference == target_ref
+                                )
+                            })
+                        {
+                            this.close(index, cx);
+                        }
                         this.refresh_changes(cx);
                     }
                     Err(error) => {
@@ -1848,6 +1873,208 @@ impl ProjectFiles {
             });
         }));
         cx.notify();
+    }
+
+    fn open_stash(&mut self, entry: git_project::GitStashEntry, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        if ssh_project::is_remote(&root) {
+            return;
+        }
+        if let Some(index) = self.documents.iter().position(|doc| {
+            matches!(
+                &doc.view,
+                DocumentView::Stash(stash) if stash.entry.reference == entry.reference
+            )
+        }) {
+            self.activate(index, cx);
+            return;
+        }
+        self.next_document_id += 1;
+        let id = self.next_document_id;
+        let reference = entry.reference.clone();
+        let path = reference.clone();
+        let mut stash = StashDocument {
+            entry,
+            files: Vec::new(),
+            selected_path: None,
+            cards: std::collections::HashMap::new(),
+            loading_files: true,
+            loading_diff: false,
+            diff_task: None,
+            error: None,
+            diff_error: None,
+        };
+        let task = match provider::Job::start(async move {
+            git_project::stash_files(&root, &reference).await
+        }) {
+            Ok(job) => Some(cx.spawn(async move |weak, cx| {
+                let result = job.result().await;
+                let _ = weak.update(cx, |this, cx| {
+                    let first_file = {
+                        let Some(doc) = this.documents.iter_mut().find(|d| d.id == id) else {
+                            return;
+                        };
+                        let DocumentView::Stash(stash) = &mut doc.view else {
+                            return;
+                        };
+                        stash.loading_files = false;
+                        match result {
+                            Ok(files) => {
+                                let first = files
+                                    .first()
+                                    .map(|f| (f.path.clone(), f.untracked));
+                                stash.files = files;
+                                stash.error = None;
+                                first
+                            }
+                            Err(err) => {
+                                stash.error = Some(err);
+                                None
+                            }
+                        }
+                    };
+                    if let Some((file_path, untracked)) = first_file {
+                        this.load_stash_file_diff(id, file_path, untracked, cx);
+                    }
+                    cx.notify();
+                });
+            })),
+            Err(error) => {
+                stash.loading_files = false;
+                stash.error = Some(error);
+                None
+            }
+        };
+        self.documents.push(Document {
+            id,
+            path,
+            view: DocumentView::Stash(stash),
+            _task: task,
+        });
+        self.activate(self.documents.len() - 1, cx);
+    }
+
+    fn load_stash_file_diff(
+        &mut self,
+        doc_id: u64,
+        file_path: String,
+        untracked: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        let reference = {
+            let Some(doc) = self.documents.iter_mut().find(|d| d.id == doc_id) else {
+                return;
+            };
+            let DocumentView::Stash(stash) = &mut doc.view else {
+                return;
+            };
+            stash.selected_path = Some(file_path.clone());
+            stash.diff_error = None;
+            if stash.cards.contains_key(&file_path) {
+                stash.loading_diff = false;
+                stash.diff_task = None;
+                cx.notify();
+                return;
+            }
+            stash.loading_diff = true;
+            stash.entry.reference.clone()
+        };
+        let ref_for_job = reference.clone();
+        let path_for_job = file_path.clone();
+        let job = match provider::Job::start(async move {
+            git_project::stash_file_diff(&root, &ref_for_job, &path_for_job, untracked).await
+        }) {
+            Ok(job) => job,
+            Err(err) => {
+                if let Some(doc) = self.documents.iter_mut().find(|d| d.id == doc_id)
+                    && let DocumentView::Stash(stash) = &mut doc.view
+                {
+                    stash.loading_diff = false;
+                    stash.diff_error = Some(err);
+                }
+                cx.notify();
+                return;
+            }
+        };
+        let task = cx.spawn(async move |weak, cx| {
+            let result = job.result().await;
+            let _ = weak.update(cx, |this, cx| {
+                let theme = this.theme;
+                let diff_style = this.diff_style;
+                let mut revealed_line = None;
+                let mut updated = false;
+                if let Some(doc) = this.documents.iter_mut().find(|d| d.id == doc_id)
+                    && let DocumentView::Stash(stash) = &mut doc.view
+                    && stash.selected_path.as_deref() == Some(file_path.as_str())
+                {
+                    updated = true;
+                    stash.loading_diff = false;
+                    stash.diff_task = None;
+                    match result {
+                        Ok(lines) => {
+                            let language = crate::edits::language(Path::new(&file_path));
+                            let left_title = if untracked {
+                                "新建文件".to_owned()
+                            } else {
+                                format!("{reference}^1")
+                            };
+                            let right_title = reference.clone();
+                            let card = cx.new(|cx| {
+                                gpui_glint::components::DiffCard::from_lines(cx, language, lines)
+                                    .path(file_path.clone())
+                                    .left_title(left_title)
+                                    .right_title(right_title)
+                                    .diff_style(diff_style)
+                                    .header_visible(false)
+                                    .fill_height(true)
+                                    .theme(theme)
+                            });
+                            revealed_line = card.read(cx).primary_changed_line();
+                            stash.cards.insert(file_path, card);
+                            stash.diff_error = None;
+                        }
+                        Err(err) => {
+                            stash.diff_error = Some(err);
+                        }
+                    }
+                }
+                if updated {
+                    this.apply_pending_diff_reveal(doc_id, revealed_line, cx);
+                    cx.notify();
+                }
+            });
+        });
+        if let Some(doc) = self.documents.iter_mut().find(|d| d.id == doc_id)
+            && let DocumentView::Stash(stash) = &mut doc.view
+        {
+            stash.diff_task = Some(task);
+        }
+        cx.notify();
+    }
+
+    fn open_from_stash(&mut self, doc_id: u64, file_path: &str, cx: &mut Context<Self>) {
+        let full = self.resolve_preview_path(file_path);
+        let loaded_card = self
+            .documents
+            .iter()
+            .find(|doc| doc.id == doc_id)
+            .and_then(|doc| match &doc.view {
+                DocumentView::Stash(stash) => stash.cards.get(file_path).cloned(),
+                _ => None,
+            });
+        if let Some(card) = loaded_card {
+            let line = card.read(cx).primary_changed_line();
+            self.pending_diff_reveal = None;
+            self.open_at(full, line, cx);
+            return;
+        }
+        self.pending_diff_reveal = Some((doc_id, full.clone()));
+        self.open_at(full, None, cx);
     }
 
     fn stash_section(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
@@ -1946,10 +2173,20 @@ impl ProjectFiles {
                 .flex_col()
                 .gap_0p5();
             for (idx, entry) in self.stashes.iter().enumerate() {
+                let entry_click = entry.clone();
                 let ref_hover = entry.reference.clone();
                 let ref_apply = entry.reference.clone();
                 let ref_more = entry.reference.clone();
                 let ref_right = entry.reference.clone();
+                let active_stash = self
+                    .active
+                    .and_then(|i| self.documents.get(i))
+                    .is_some_and(|doc| {
+                        matches!(
+                            &doc.view,
+                            DocumentView::Stash(stash) if stash.entry.reference == entry.reference
+                        )
+                    });
                 let hovered = self.hovered_stash.as_deref() == Some(entry.reference.as_str())
                     || self
                         .stash_menu
@@ -1971,7 +2208,11 @@ impl ProjectFiles {
                         .flex()
                         .items_center()
                         .gap_2()
-                        .when(hovered, |row| row.bg(rgb(p.accent_tint)))
+                        .cursor_pointer()
+                        .when(hovered || active_stash, |row| row.bg(rgb(p.accent_tint)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_stash(entry_click.clone(), cx);
+                        }))
                         .on_hover(cx.listener(move |this, is_hovered: &bool, _, cx| {
                             if *is_hovered {
                                 this.hovered_stash = Some(ref_hover.clone());
@@ -2044,6 +2285,7 @@ impl ProjectFiles {
                                             .theme(self.theme)
                                             .render()
                                             .size(px(20.))
+                                            .on_click(|_, _, cx| cx.stop_propagation())
                                             .on_mouse_down(
                                                 gpui::MouseButton::Left,
                                                 cx.listener(
@@ -2136,10 +2378,18 @@ impl ProjectFiles {
         if self.diff_style != style {
             self.diff_style = style;
             for document in &self.documents {
-                if let DocumentView::Diff(diff) = &document.view
-                    && let Some(card) = &diff.card
-                {
-                    card.update(cx, |card, cx| card.set_diff_style(style, cx));
+                match &document.view {
+                    DocumentView::Diff(diff) => {
+                        if let Some(card) = &diff.card {
+                            card.update(cx, |card, cx| card.set_diff_style(style, cx));
+                        }
+                    }
+                    DocumentView::Stash(stash) => {
+                        for card in stash.cards.values() {
+                            card.update(cx, |card, cx| card.set_diff_style(style, cx));
+                        }
+                    }
+                    _ => {}
                 }
             }
             cx.notify();
@@ -3013,6 +3263,11 @@ impl ProjectFiles {
                         card.update(cx, |card, cx| card.set_theme(theme, cx));
                     }
                 }
+                DocumentView::Stash(stash) => {
+                    for card in stash.cards.values() {
+                        card.update(cx, |card, cx| card.set_theme(theme, cx));
+                    }
+                }
                 DocumentView::Conflict { editor, .. } => {
                     if let Some(editor) = editor {
                         editor.update(cx, |editor, cx| editor.set_theme(theme, cx));
@@ -3073,6 +3328,12 @@ impl Render for ProjectFiles {
                             tab = tab.icon_color(color);
                         }
                         tab
+                    }
+                    DocumentView::Stash(stash) => {
+                        let title: String = stash.entry.message.chars().take(24).collect();
+                        gpui_glint::components::ClosableTab::new(document.id, title)
+                            .icon(Icon::Box)
+                            .badge(stash.entry.reference.clone())
                     }
                 }
             }))
@@ -3252,6 +3513,254 @@ impl Render for ProjectFiles {
                                 ),
                             )
                         });
+                    tabs.content(document.id, content).render()
+                }
+                DocumentView::Stash(stash) => {
+                    let doc_id = document.id;
+                    let ref_apply = stash.entry.reference.clone();
+                    let ref_pop = stash.entry.reference.clone();
+                    let ref_drop = stash.entry.reference.clone();
+                    let busy = self.stash_action_task.is_some();
+                    let diff_colors = self.theme.diff_colors();
+                    let meta = match (
+                        stash.entry.branch.is_empty(),
+                        stash.entry.date_label.is_empty(),
+                    ) {
+                        (false, false) => {
+                            format!("{} · {}", stash.entry.branch, stash.entry.date_label)
+                        }
+                        (false, true) => stash.entry.branch.clone(),
+                        (true, false) => stash.entry.date_label.clone(),
+                        (true, true) => String::new(),
+                    };
+                    let header = div()
+                        .debug_selector(|| "project-stash-diff-header".into())
+                        .flex_shrink_0()
+                        .px_3()
+                        .py_2()
+                        .border_b_1()
+                        .border_color(rgb(p.border))
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .px_1p5()
+                                .py(px(1.))
+                                .rounded(px(4.))
+                                .bg(rgb(p.accent_tint))
+                                .text_size(px(11.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(p.accent))
+                                .child(stash.entry.reference.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(p.text))
+                                .child(stash.entry.message.clone()),
+                        )
+                        .when(!meta.is_empty(), |row| {
+                            row.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(px(11.))
+                                    .text_color(rgb(p.text_muted))
+                                    .child(meta),
+                            )
+                        })
+                        .child(
+                            Button::new("应用")
+                                .size(ButtonSize::Small)
+                                .kind(ButtonKind::Tinted)
+                                .theme(self.theme)
+                                .when(busy, |btn| btn.disabled())
+                                .render()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.run_stash_action("apply", Some(ref_apply.clone()), cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("弹出")
+                                .size(ButtonSize::Small)
+                                .kind(ButtonKind::Plain)
+                                .theme(self.theme)
+                                .when(busy, |btn| btn.disabled())
+                                .render()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.run_stash_action("pop", Some(ref_pop.clone()), cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("删除")
+                                .size(ButtonSize::Small)
+                                .kind(ButtonKind::Plain)
+                                .theme(self.theme)
+                                .when(busy, |btn| btn.disabled())
+                                .render()
+                                .text_color(rgb(self.theme.color(0xd9342b)))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.run_stash_action("drop", Some(ref_drop.clone()), cx);
+                                })),
+                        );
+
+                    let file_bar = (!stash.files.is_empty()).then(|| {
+                        div()
+                            .id(("project-stash-files-bar", doc_id))
+                            .debug_selector(|| "project-stash-files-bar".into())
+                            .flex_shrink_0()
+                            .px_3()
+                            .py_1p5()
+                            .border_b_1()
+                            .border_color(rgb(p.border))
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_1p5()
+                            .children(stash.files.iter().enumerate().map(|(file_idx, file)| {
+                                let selected =
+                                    stash.selected_path.as_deref() == Some(file.path.as_str());
+                                let file_path = file.path.clone();
+                                let untracked = file.untracked;
+                                let display_name = file
+                                    .path
+                                    .rsplit(['/', '\\'])
+                                    .next()
+                                    .unwrap_or(&file.path)
+                                    .to_owned();
+                                let icon = Icon::for_file_name(&display_name);
+                                let icon_color = Icon::color_for_file_name(&display_name);
+                                div()
+                                    .id(("project-stash-file-chip", file_idx))
+                                    .debug_selector(move || {
+                                        format!("project-stash-file-chip:{file_idx}")
+                                    })
+                                    .px_2()
+                                    .py(px(3.))
+                                    .rounded(px(6.))
+                                    .border_1()
+                                    .border_color(rgb(if selected {
+                                        p.accent
+                                    } else {
+                                        p.border
+                                    }))
+                                    .bg(rgb(if selected {
+                                        p.accent_tint
+                                    } else {
+                                        p.surface_subtle
+                                    }))
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(rgb(p.accent_tint)))
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .text_size(px(11.5))
+                                    .child(icon.render(12.).text_color(rgb(
+                                        icon_color.unwrap_or(p.text_muted),
+                                    )))
+                                    .child(
+                                        div()
+                                            .max_w(px(220.))
+                                            .truncate()
+                                            .text_color(rgb(p.text))
+                                            .child(display_name),
+                                    )
+                                    .when(untracked, |chip| {
+                                        chip.child(
+                                            div()
+                                                .text_size(px(10.5))
+                                                .text_color(rgb(diff_colors.added_marker))
+                                                .child("新增"),
+                                        )
+                                    })
+                                    .when_some(file.additions, |chip, add| {
+                                        chip.child(
+                                            div()
+                                                .text_size(px(10.5))
+                                                .text_color(rgb(diff_colors.added_marker))
+                                                .child(format!("+{add}")),
+                                        )
+                                    })
+                                    .when_some(file.deletions, |chip, del| {
+                                        chip.child(
+                                            div()
+                                                .text_size(px(10.5))
+                                                .text_color(rgb(diff_colors.deleted_marker))
+                                                .child(format!("-{del}")),
+                                        )
+                                    })
+                                    .on_click(cx.listener(
+                                        move |this, event: &gpui::ClickEvent, _, cx| {
+                                            if event.click_count() >= 2 {
+                                                this.open_from_stash(doc_id, &file_path, cx);
+                                            } else {
+                                                this.load_stash_file_diff(
+                                                    doc_id,
+                                                    file_path.clone(),
+                                                    untracked,
+                                                    cx,
+                                                );
+                                            }
+                                        },
+                                    ))
+                            }))
+                    });
+
+                    let active_card = stash
+                        .selected_path
+                        .as_ref()
+                        .and_then(|path| stash.cards.get(path))
+                        .cloned();
+                    let content = div()
+                        .size_full()
+                        .min_h_0()
+                        .flex()
+                        .flex_col()
+                        .child(header)
+                        .children(file_bar)
+                        .when_some(stash.error.clone(), |body, error| {
+                            body.child(div().p_3().text_color(rgb(self.theme.color(0xd9342b))).child(error))
+                        })
+                        .when_some(stash.diff_error.clone(), |body, error| {
+                            body.child(div().p_3().text_color(rgb(self.theme.color(0xd9342b))).child(error))
+                        })
+                        .when_some(active_card.clone(), |body, card| {
+                            body.child(div().flex_1().min_h_0().child(card))
+                        })
+                        .when(
+                            (stash.loading_files || stash.loading_diff)
+                                && active_card.is_none()
+                                && stash.error.is_none()
+                                && stash.diff_error.is_none(),
+                            |body| {
+                                body.child(
+                                    div().p_4().child(
+                                        Skeleton::new("project-stash-diff-loading")
+                                            .lines(12)
+                                            .height(12.)
+                                            .gap(14.)
+                                            .theme(self.theme),
+                                    ),
+                                )
+                            },
+                        )
+                        .when(
+                            !stash.loading_files
+                                && stash.files.is_empty()
+                                && stash.error.is_none(),
+                            |body| {
+                                body.child(
+                                    div()
+                                        .p_4()
+                                        .text_color(rgb(p.text_muted))
+                                        .child("该储藏没有可展示的文件改动"),
+                                )
+                            },
+                        );
                     tabs.content(document.id, content).render()
                 }
             }
@@ -5070,6 +5579,120 @@ mod tests {
             };
             let (line, _) = preview.read(cx).navigation_position(cx);
             assert_eq!(line, 22, "file preview should jump to the changed line");
+        });
+    }
+
+    #[gpui::test]
+    fn stash_file_chip_double_click_opens_workspace_file_at_changed_line(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let file = root.join("stashed.go");
+        let lines: Vec<String> = (1..=30)
+            .map(|i| {
+                if i == 18 {
+                    "    return stashedChange()".to_owned()
+                } else {
+                    format!("    line{i}()")
+                }
+            })
+            .collect();
+        std::fs::write(&file, lines.join("\n") + "\n").unwrap();
+
+        let (view, window) = cx.add_window_view(|_, cx| {
+            let mut files = ProjectFiles::new(cx);
+            files.root = Some(root.clone());
+            let card = cx.new(|cx| {
+                gpui_glint::components::DiffCard::from_lines(
+                    cx,
+                    "go",
+                    vec![
+                        gpui_glint::components::DiffLine {
+                            kind: gpui_glint::components::DiffLineKind::Context,
+                            old_number: Some(17),
+                            new_number: Some(17),
+                            text: "    line17()".into(),
+                        },
+                        gpui_glint::components::DiffLine {
+                            kind: gpui_glint::components::DiffLineKind::Deleted,
+                            old_number: Some(18),
+                            new_number: None,
+                            text: "    return oldChange()".into(),
+                        },
+                        gpui_glint::components::DiffLine {
+                            kind: gpui_glint::components::DiffLineKind::Added,
+                            old_number: None,
+                            new_number: Some(18),
+                            text: "    return stashedChange()".into(),
+                        },
+                    ],
+                )
+            });
+            let mut cards = std::collections::HashMap::new();
+            cards.insert("stashed.go".to_owned(), card);
+            let stash = StashDocument {
+                entry: git_project::GitStashEntry {
+                    reference: "stash@{0}".into(),
+                    message: "test stash".into(),
+                    branch: "main".into(),
+                    date_label: "今天".into(),
+                },
+                files: vec![git_project::GitStashFile {
+                    path: "stashed.go".into(),
+                    additions: Some(1),
+                    deletions: Some(1),
+                    untracked: false,
+                }],
+                selected_path: Some("stashed.go".into()),
+                cards,
+                loading_files: false,
+                loading_diff: false,
+                diff_task: None,
+                error: None,
+                diff_error: None,
+            };
+            files.documents.push(Document {
+                id: 1,
+                path: "stash@{0}".into(),
+                view: DocumentView::Stash(stash),
+                _task: None,
+            });
+            files.active = Some(0);
+            files
+        });
+        window.simulate_resize(size(px(1200.), px(800.)));
+        window.run_until_parked();
+
+        let chip = window
+            .debug_bounds("project-stash-file-chip:0")
+            .expect("stash file chip should render");
+        let pos = chip.center();
+        window.simulate_event(gpui::MouseDownEvent {
+            button: gpui::MouseButton::Left,
+            position: pos,
+            click_count: 2,
+            ..Default::default()
+        });
+        window.simulate_event(gpui::MouseUpEvent {
+            button: gpui::MouseButton::Left,
+            position: pos,
+            click_count: 2,
+            ..Default::default()
+        });
+        window.run_until_parked();
+
+        view.read_with(window, |files, cx| {
+            let active = files.active.expect("workspace file tab should be active");
+            let DocumentView::File(preview) = &files.documents[active].view else {
+                panic!("expected DocumentView::File after double-clicking stash file chip");
+            };
+            assert_eq!(
+                files.documents[active].path,
+                file.to_string_lossy().as_ref()
+            );
+            let (line, _) = preview.read(cx).navigation_position(cx);
+            assert_eq!(line, 18, "file preview should jump to the stashed changed line");
         });
     }
 }

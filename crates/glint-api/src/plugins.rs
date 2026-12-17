@@ -22,6 +22,10 @@ pub const HEADER_READ: &str = "response.read";
 pub const PRESIGNED_UPLOAD: &str = "request.presigned-upload";
 /// Sandboxed collection importer plugin (e.g. Postman v2.x -> Glint collection).
 pub const COLLECTION_IMPORT: &str = "collection.import";
+/// Universal requirements management data source provider (consumed by glint-req).
+pub const REQUIREMENTS_PROVIDER: &str = "requirements.provider";
+/// Requirements item enricher plugin (appends external links / fields on item detail).
+pub const REQUIREMENTS_ENRICHER: &str = "requirements.enricher";
 /// Declarative plugin-level setting: manifest supplies defaults, plugin detail page edits overrides.
 pub const PLUGIN_SETTING: &str = "plugin.setting";
 const SETTING_IPC_PREFIX: &str = "\0glint-setting::";
@@ -738,6 +742,14 @@ pub fn validate_manifest(manifest: &gpui_glint::plugins::Manifest) -> Result<(),
         .contributions
         .iter()
         .any(|c| c.kind == COLLECTION_IMPORT);
+    let req_providers = manifest
+        .contributions
+        .iter()
+        .any(|c| c.kind == REQUIREMENTS_PROVIDER);
+    let req_enrichers = manifest
+        .contributions
+        .iter()
+        .any(|c| c.kind == REQUIREMENTS_ENRICHER);
     if (events && !manifest.capabilities.contains("event.read"))
         || (actions && !manifest.capabilities.contains("request.read"))
         || (header_actions && !manifest.capabilities.contains(HEADER_READ))
@@ -747,6 +759,8 @@ pub fn validate_manifest(manifest: &gpui_glint::plugins::Manifest) -> Result<(),
             && !events
             && !header_actions
             && !collection_imports
+            && !req_providers
+            && !req_enrichers
             && ((!agent_tools && !manifest.hooks.is_empty()) || !manifest.capabilities.is_empty()))
     {
         return Err(PluginError("Unsupported API plugin extension".into()));
@@ -782,6 +796,7 @@ pub fn validate_manifest(manifest: &gpui_glint::plugins::Manifest) -> Result<(),
             PLUGIN_SETTING => {
                 PluginSettingSpec::parse(contribution)?;
             }
+            REQUIREMENTS_PROVIDER | REQUIREMENTS_ENRICHER if !contribution.hook.is_empty() => {}
             _ => return Err(PluginError("Unsupported API plugin contribution".into())),
         }
     }

@@ -18,6 +18,7 @@ glint-api = { workspace = true, default-features = false }
 glint-agent.workspace = true
 glint-db.workspace = true
 glint-mdeditor.workspace = true
+glint-req.workspace = true
 gpui-glint.workspace = true
 async-channel.workspace = true
 serde_json.workspace = true

@@ -3842,17 +3842,81 @@ impl ConflictView {
         self.detail_scroll = Some(scroll);
         if self.reveal_revision != Some(revision) {
             self.reveal_revision = Some(revision);
-            self.reveal_pending.set(true);
             self.expanded = true;
-            cx.notify();
+            if self.standalone {
+                self.reveal_pending.set(false);
+                self.reveal_editor_conflict(true, cx);
+            } else {
+                self.reveal_pending.set(true);
+                cx.notify();
+            }
         }
     }
 
     pub(super) fn reveal_now(&mut self, scroll: gpui::ScrollHandle, cx: &mut Context<Self>) {
         self.detail_scroll = Some(scroll);
-        self.reveal_hunk.set(0);
-        self.reveal_pending.set(true);
         self.expanded = true;
+        if self.standalone {
+            self.reveal_pending.set(false);
+            self.reveal_editor_conflict(true, cx);
+        } else {
+            self.reveal_hunk.set(0);
+            self.reveal_pending.set(true);
+            cx.notify();
+        }
+    }
+
+    fn reveal_editor_conflict(&mut self, nearest: bool, cx: &mut Context<Self>) {
+        let (text, current_line) = {
+            let editor = self.editor.read(cx);
+            (editor.content().to_owned(), editor.navigation_position().0)
+        };
+        if let Ok(hunks) = crate::merge_conflicts::hunks(&text)
+            && !hunks.is_empty()
+        {
+            let line_of = |offset: usize| {
+                text[..offset.min(text.len())]
+                    .bytes()
+                    .filter(|b| *b == b'\n')
+                    .count()
+                    + 1
+            };
+            let target_index = if nearest {
+                hunks
+                    .iter()
+                    .enumerate()
+                    .min_by_key(|(_, hunk)| line_of(hunk.range.start).abs_diff(current_line))
+                    .map(|(index, _)| index)
+                    .unwrap_or(0)
+            } else {
+                self.reveal_hunk.get().min(hunks.len() - 1)
+            };
+            self.reveal_hunk.set(target_index);
+            let line = line_of(hunks[target_index].range.start);
+            self.editor
+                .update(cx, |editor, cx| editor.reveal_line_range(line, line, cx));
+            cx.notify();
+            return;
+        }
+        // Fallback when conflict markers are malformed/unmatched: jump to the nearest marker line.
+        let marker_lines: Vec<usize> = text
+            .lines()
+            .enumerate()
+            .filter_map(|(idx, line)| {
+                (line.starts_with("<<<<<<<")
+                    || line.starts_with("=======")
+                    || line.starts_with("|||||||")
+                    || line.starts_with(">>>>>>>"))
+                .then_some(idx + 1)
+            })
+            .collect();
+        if let Some(&line) = marker_lines
+            .iter()
+            .min_by_key(|&&line| line.abs_diff(current_line))
+        {
+            self.editor
+                .update(cx, |editor, cx| editor.reveal_line_range(line, line, cx));
+        }
         cx.notify();
     }
 
@@ -3863,20 +3927,13 @@ impl ConflictView {
         let current = self.reveal_hunk.get().min(total - 1) as isize;
         let next = (current + delta).rem_euclid(total as isize) as usize;
         self.reveal_hunk.set(next);
-        self.reveal_pending.set(true);
-        let text = self.editor.read(cx).content().to_owned();
-        if let Ok(hunks) = crate::merge_conflicts::hunks(&text)
-            && let Some(hunk) = hunks.get(next)
-        {
-            let line = text[..hunk.range.start]
-                .bytes()
-                .filter(|b| *b == b'\n')
-                .count()
-                + 1;
-            self.editor
-                .update(cx, |editor, cx| editor.reveal_line_range(line, line, cx));
+        if self.standalone {
+            self.reveal_pending.set(false);
+            self.reveal_editor_conflict(false, cx);
+        } else {
+            self.reveal_pending.set(true);
+            self.reveal_editor_conflict(false, cx);
         }
-        cx.notify();
     }
 
     fn resolve_all_hunks(&mut self, side: usize, cx: &mut Context<Self>) {
