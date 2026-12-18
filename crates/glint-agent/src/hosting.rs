@@ -102,6 +102,19 @@ impl AgentWorkspace {
         self.terminal_ui.open
     }
 
+    pub fn toggle_project_git_log(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page != crate::Page::Projects {
+            self.navigate(crate::Page::Projects, window, cx);
+        }
+        self.project_files
+            .update(cx, |files, cx| files.toggle_git_log_bottom(cx));
+        cx.notify();
+    }
+
+    pub fn project_git_log_open(&self, cx: &App) -> bool {
+        self.project_files.read(cx).is_git_log_bottom_open()
+    }
+
     pub fn set_host_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
         self.theme = theme;
         self.set_git_theme(theme, cx);

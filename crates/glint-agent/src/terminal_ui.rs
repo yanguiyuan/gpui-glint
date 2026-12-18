@@ -1403,9 +1403,14 @@ impl Render for TerminalView {
                     this.clear_path_hover();
                     this.dragging = true;
                     let point = this.grid_point(event.position);
+                    let selection_type = match event.click_count {
+                        0 | 1 => SelectionType::Simple,
+                        2 => SelectionType::Semantic,
+                        _ => SelectionType::Lines,
+                    };
                     if let Some(session) = &this.session {
                         session.term.lock().selection =
-                            Some(Selection::new(SelectionType::Simple, point, Side::Left));
+                            Some(Selection::new(selection_type, point, Side::Left));
                     }
                     cx.stop_propagation();
                     cx.notify();

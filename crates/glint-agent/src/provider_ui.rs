@@ -3487,6 +3487,7 @@ mod context_tests {
                 commit: "abc12345".into(),
                 base: None,
                 path: "src/lib.rs".into(),
+                stash_untracked: None,
                 card: Some(card),
                 error: None,
             });

@@ -217,6 +217,8 @@ pub struct AgentWorkspace {
     file_preview: file_preview::State,
     git_commit: Entity<git_changes_ui::GitCommitState>,
     project_files: Entity<project_files::ProjectFiles>,
+    project_workspaces: Vec<projects_page::ProjectWorkspaceTab>,
+    project_workspace_seq: u64,
     terminal_ui: terminal_ui::State,
     background_tasks: background_tasks_ui::State,
     project_actions: project_actions::State,
@@ -362,8 +364,9 @@ impl PinnedEnd {
 impl AgentWorkspace {
     pub(crate) fn apply_diff_style(&mut self, cx: &mut Context<Self>) {
         let style = self.history.diff_style;
-        self.project_files
-            .update(cx, |files, cx| files.set_diff_style(style, cx));
+        self.for_each_project_files(|files, cx| {
+            files.update(cx, |files, cx| files.set_diff_style(style, cx));
+        }, cx);
         if let Some(card) = self.git_ui.diff.as_ref().and_then(|d| d.card.as_ref()) {
             card.update(cx, |card, cx| card.set_diff_style(style, cx));
         }
@@ -382,8 +385,9 @@ impl AgentWorkspace {
 
     pub(crate) fn apply_toc_style(&mut self, cx: &mut Context<Self>) {
         let style = self.history.toc_style;
-        self.project_files
-            .update(cx, |files, cx| files.set_toc_style(style, cx));
+        self.for_each_project_files(|files, cx| {
+            files.update(cx, |files, cx| files.set_toc_style(style, cx));
+        }, cx);
         self.file_preview
             .view
             .update(cx, |view, cx| view.set_toc_style(style, cx));
@@ -887,6 +891,17 @@ impl AgentWorkspace {
                     files
                 })
             },
+            project_workspaces: history
+                .open_project_workspaces
+                .iter()
+                .filter(|path| {
+                    !history.removed_projects.contains(*path)
+                        && (ssh_project::is_remote(path) || path.is_dir())
+                })
+                .cloned()
+                .map(projects_page::ProjectWorkspaceTab::deferred)
+                .collect(),
+            project_workspace_seq: 0,
             terminal_ui: terminal_ui::State::new(history.terminal_default_position),
             background_tasks: Default::default(),
             project_actions: project_actions::State::new(&path, cx),
@@ -2410,6 +2425,7 @@ impl AgentWorkspace {
         let p = self.theme.palette();
         let terminal_open = self.project_terminal_open();
         let terminal_running = self.project_terminal_running(cx);
+        let git_log_open = self.project_git_log_open(cx);
         div()
             .size_full()
             .flex()
@@ -2491,6 +2507,19 @@ impl AgentWorkspace {
                     })),
             )
             .child(div().flex_1())
+            .child(
+                IconButton::new(Icon::Workflow, "底部 Git 日志")
+                    .plain()
+                    .theme(self.theme)
+                    .render()
+                    .debug_selector(|| "project-rail-git-log".into())
+                    .when(git_log_open, |s| {
+                        s.bg(rgb(p.surface_subtle)).text_color(rgb(p.accent))
+                    })
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.toggle_project_git_log(window, cx);
+                    })),
+            )
             .child(
                 IconButton::new(Icon::Shell, "项目终端")
                     .plain()

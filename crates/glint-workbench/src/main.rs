@@ -46,6 +46,7 @@ struct Workbench {
     route: Route,
     theme: ThemePreset,
     toc_style: gpui_glint::components::DocumentTocStyle,
+    git_log_open: bool,
     terminal_open: bool,
     terminal_running: bool,
     _subscriptions: Vec<Subscription>,
@@ -183,15 +184,18 @@ impl Workbench {
                 };
                 let theme = this.agent.read(cx).host_theme();
                 let toc_style = this.agent.read(cx).host_toc_style();
+                let git_log_open = this.agent.read(cx).project_git_log_open(cx);
                 let terminal_open = this.agent.read(cx).project_terminal_open();
                 let terminal_running = this.agent.read(cx).project_terminal_running(cx);
                 if route != this.route
                     || theme != this.theme
                     || toc_style != this.toc_style
+                    || git_log_open != this.git_log_open
                     || terminal_open != this.terminal_open
                     || terminal_running != this.terminal_running
                 {
                     this.route = route;
+                    this.git_log_open = git_log_open;
                     this.terminal_open = terminal_open;
                     this.terminal_running = terminal_running;
                     if toc_style != this.toc_style {
@@ -219,6 +223,7 @@ impl Workbench {
             route: Route::Agent(glint_agent::Page::Chat),
             theme: ThemePreset::Moonstone,
             toc_style,
+            git_log_open: false,
             terminal_open: false,
             terminal_running: false,
             _subscriptions: subscriptions,
@@ -393,6 +398,14 @@ impl Workbench {
                 self.agent
                     .update(cx, |agent, cx| agent.create_session(window, cx));
             }
+            Action::ToggleGitLog => {
+                if matches!(self.route, Route::Api(_)) {
+                    self.api.update(cx, |api, cx| api.deactivate(window, cx));
+                }
+                self.route = Route::Agent(glint_agent::Page::Projects);
+                self.agent
+                    .update(cx, |agent, cx| agent.toggle_project_git_log(window, cx));
+            }
             Action::ToggleTerminal => {
                 if !matches!(
                     self.route,
@@ -433,10 +446,12 @@ impl Workbench {
                 cx,
             );
         });
+        let git_log_open = self.agent.read(cx).project_git_log_open(cx);
         let terminal_open = self.agent.read(cx).project_terminal_open();
         let terminal_running = self.agent.read(cx).project_terminal_running(cx);
         self.navigation.update(cx, |navigation, cx| {
             navigation.set_state(self.route, self.theme, cx);
+            navigation.set_git_log_open(git_log_open, cx);
             navigation.set_terminal_state(terminal_open, terminal_running, cx);
         });
     }

@@ -494,6 +494,8 @@ pub struct History {
     #[serde(default)]
     pub projects: Vec<std::path::PathBuf>,
     #[serde(default)]
+    pub open_project_workspaces: Vec<std::path::PathBuf>,
+    #[serde(default)]
     pub project_metadata:
         std::collections::HashMap<std::path::PathBuf, crate::project_grouping::Metadata>,
     /// An empty override explicitly disables automatic worktree grouping.
@@ -534,6 +536,7 @@ impl Default for History {
             disabled_tools: Default::default(),
             agentspace: None,
             projects: vec![],
+            open_project_workspaces: vec![],
             project_metadata: Default::default(),
             project_group_overrides: Default::default(),
             group_by_project: true,
@@ -568,6 +571,9 @@ impl History {
         }
         history
             .projects
+            .retain(|path| !history.removed_projects.contains(path));
+        history
+            .open_project_workspaces
             .retain(|path| !history.removed_projects.contains(path));
         for session in &history.sessions {
             if let Some(project) = &session.project {

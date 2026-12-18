@@ -1,6 +1,27 @@
 //! Project browsing shares the persisted catalog with chat, but never selects a session.
 use super::*;
 use gpui_glint::components::{Select, SelectEvent, SelectOption};
+use std::path::Path;
+
+const MAX_LIVE_PROJECT_WORKSPACES: usize = 8;
+
+pub(super) struct ProjectWorkspaceTab {
+    pub(super) root: PathBuf,
+    pub(super) files: Option<Entity<project_files::ProjectFiles>>,
+    pub(super) _subscription: Option<Subscription>,
+    pub(super) last_used: u64,
+}
+
+impl ProjectWorkspaceTab {
+    pub(super) fn deferred(root: PathBuf) -> Self {
+        Self {
+            root,
+            files: None,
+            _subscription: None,
+            last_used: 0,
+        }
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Repositories {
@@ -139,9 +160,263 @@ impl AgentWorkspace {
         }));
     }
 
+    pub(super) fn for_each_project_files(
+        &self,
+        mut f: impl FnMut(&Entity<project_files::ProjectFiles>, &mut Context<Self>),
+        cx: &mut Context<Self>,
+    ) {
+        let active_id = self.project_files.entity_id();
+        f(&self.project_files, cx);
+        for tab in &self.project_workspaces {
+            if let Some(files) = &tab.files
+                && files.entity_id() != active_id
+            {
+                f(files, cx);
+            }
+        }
+    }
+
+    fn spawn_project_files(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> (Entity<project_files::ProjectFiles>, Subscription) {
+        let owner = cx.entity().downgrade();
+        let diff_style = self.history.diff_style;
+        let toc_style = self.history.toc_style;
+        let definition_modifier = self.history.definition_modifier;
+        let commit_state = self.git_commit.clone();
+        let theme = self.theme;
+        let (tools, md_width) = {
+            let current = self.project_files.read(cx);
+            (current.language_tools().clone(), current.md_content_width())
+        };
+        let entity = cx.new(|cx| {
+            let mut files = project_files::ProjectFiles::new(cx);
+            files.set_language_tools(tools, cx);
+            files.set_owner(owner, cx);
+            files.set_commit_state(commit_state, cx);
+            files.set_diff_style(diff_style, cx);
+            files.set_toc_style(toc_style, cx);
+            files.set_md_content_width(md_width, cx);
+            files.set_definition_modifier(definition_modifier, cx);
+            files.set_theme(theme, cx);
+            files
+        });
+        let sub = cx.subscribe(
+            &entity,
+            |this, _, excerpt: &project_files::ProjectExcerpt, cx| {
+                this.quote_project_excerpt(excerpt, cx);
+            },
+        );
+        (entity, sub)
+    }
+
+    fn sync_open_project_workspaces_history(&mut self, cx: &mut Context<Self>) {
+        let open: Vec<PathBuf> = self
+            .project_workspaces
+            .iter()
+            .map(|tab| tab.root.clone())
+            .collect();
+        if self.history.open_project_workspaces != open {
+            self.history.open_project_workspaces = open;
+            self.save(cx);
+        }
+    }
+
+    fn evict_idle_project_workspaces(&mut self, active_root: &Path, cx: &mut Context<Self>) {
+        loop {
+            let live_count = self
+                .project_workspaces
+                .iter()
+                .filter(|tab| tab.files.is_some())
+                .count();
+            if live_count <= MAX_LIVE_PROJECT_WORKSPACES {
+                break;
+            }
+            let victim = self
+                .project_workspaces
+                .iter()
+                .enumerate()
+                .filter(|(_, tab)| {
+                    tab.root != active_root
+                        && tab
+                            .files
+                            .as_ref()
+                            .is_some_and(|files| !files.read(cx).has_unsaved_files(cx))
+                })
+                .min_by_key(|(_, tab)| tab.last_used)
+                .map(|(index, _)| index);
+            let Some(index) = victim else {
+                break;
+            };
+            if let Some(files) = self.project_workspaces[index].files.take() {
+                files.update(cx, |files, cx| files.set_visible(false, cx));
+            }
+            self.project_workspaces[index]._subscription = None;
+        }
+    }
+
+    fn activate_project_workspace(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+        self.project_workspace_seq = self.project_workspace_seq.wrapping_add(1);
+        let seq = self.project_workspace_seq;
+        let visible = self.page == crate::Page::Projects;
+
+        let current_root = self.project_files.read(cx).root().map(PathBuf::from);
+        if current_root.as_ref() == Some(&root) {
+            if let Some(tab) = self
+                .project_workspaces
+                .iter_mut()
+                .find(|tab| tab.root == root)
+            {
+                tab.files = Some(self.project_files.clone());
+                tab.last_used = seq;
+            } else {
+                self.project_workspaces.push(ProjectWorkspaceTab {
+                    root: root.clone(),
+                    files: Some(self.project_files.clone()),
+                    _subscription: None,
+                    last_used: seq,
+                });
+            }
+            self.project_files.update(cx, |files, cx| {
+                files.set_definition_modifier(self.history.definition_modifier, cx);
+                files.set_theme(self.theme, cx);
+                files.set_visible(visible, cx);
+            });
+            self.sync_open_project_workspaces_history(cx);
+            return;
+        }
+
+        if let Some(prev_root) = current_root {
+            self.project_files
+                .update(cx, |files, cx| files.set_visible(false, cx));
+            if let Some(tab) = self
+                .project_workspaces
+                .iter_mut()
+                .find(|tab| tab.root == prev_root)
+            {
+                tab.files = Some(self.project_files.clone());
+            } else {
+                self.project_workspaces.push(ProjectWorkspaceTab {
+                    root: prev_root,
+                    files: Some(self.project_files.clone()),
+                    _subscription: None,
+                    last_used: seq.saturating_sub(1),
+                });
+            }
+        }
+
+        let reuse_empty = self.project_files.read(cx).root().is_none();
+        if let Some(index) = self
+            .project_workspaces
+            .iter()
+            .position(|tab| tab.root == root)
+        {
+            if let Some(existing) = self.project_workspaces[index].files.clone() {
+                self.project_files = existing;
+            } else if reuse_empty {
+                self.project_files
+                    .update(cx, |files, cx| files.set_root(root.clone(), cx));
+                self.project_workspaces[index].files = Some(self.project_files.clone());
+            } else {
+                let (entity, sub) = self.spawn_project_files(cx);
+                entity.update(cx, |files, cx| files.set_root(root.clone(), cx));
+                self.project_files = entity.clone();
+                self.project_workspaces[index].files = Some(entity);
+                self.project_workspaces[index]._subscription = Some(sub);
+            }
+            self.project_workspaces[index].last_used = seq;
+        } else if reuse_empty {
+            self.project_files
+                .update(cx, |files, cx| files.set_root(root.clone(), cx));
+            self.project_workspaces.push(ProjectWorkspaceTab {
+                root: root.clone(),
+                files: Some(self.project_files.clone()),
+                _subscription: None,
+                last_used: seq,
+            });
+        } else {
+            let (entity, sub) = self.spawn_project_files(cx);
+            entity.update(cx, |files, cx| files.set_root(root.clone(), cx));
+            self.project_files = entity.clone();
+            self.project_workspaces.push(ProjectWorkspaceTab {
+                root: root.clone(),
+                files: Some(entity),
+                _subscription: Some(sub),
+                last_used: seq,
+            });
+        }
+
+        self.project_files.update(cx, |files, cx| {
+            files.set_definition_modifier(self.history.definition_modifier, cx);
+            files.set_theme(self.theme, cx);
+            files.set_visible(visible, cx);
+        });
+        self.evict_idle_project_workspaces(&root, cx);
+        self.sync_open_project_workspaces_history(cx);
+    }
+
+    pub(super) fn switch_project_workspace(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+        if self.select_browser_repository(&root, cx) {
+            self.open_browser_directory(root, cx);
+        } else {
+            if !self.history.projects.contains(&root) {
+                self.history.projects.push(root.clone());
+            }
+            self.browser_project = Some(root);
+            self.open_browser_project(cx);
+        }
+    }
+
+    pub(super) fn close_project_workspace(&mut self, root: &Path, cx: &mut Context<Self>) {
+        let Some(index) = self
+            .project_workspaces
+            .iter()
+            .position(|tab| tab.root == root)
+        else {
+            return;
+        };
+        let removed = self.project_workspaces.remove(index);
+        let was_active = self.project_files.read(cx).root() == Some(root)
+            || self.browser_project.as_deref() == Some(root);
+        if let Some(files) = removed.files {
+            files.update(cx, |files, cx| files.set_visible(false, cx));
+        }
+        if was_active {
+            let next_index = self
+                .project_workspaces
+                .iter()
+                .enumerate()
+                .max_by_key(|(_, tab)| tab.last_used)
+                .map(|(idx, _)| idx);
+            if let Some(next_index) = next_index {
+                let next_root = self.project_workspaces[next_index].root.clone();
+                if let Some(existing) = self.project_workspaces[next_index].files.clone() {
+                    self.project_files = existing;
+                } else {
+                    let (entity, sub) = self.spawn_project_files(cx);
+                    self.project_files = entity;
+                    self.project_workspaces[next_index]._subscription = Some(sub);
+                }
+                self.switch_project_workspace(next_root, cx);
+            } else {
+                self.browser_project = None;
+                self.browser_repositories = Repositories::default();
+                let (entity, sub) = self.spawn_project_files(cx);
+                entity.update(cx, |files, cx| files.set_visible(false, cx));
+                self.project_files = entity;
+                self._subscriptions.push(sub);
+                self.sync_open_project_workspaces_history(cx);
+                cx.notify();
+            }
+        } else {
+            self.sync_open_project_workspaces_history(cx);
+            cx.notify();
+        }
+    }
+
     pub(super) fn open_browser_directory(&mut self, root: PathBuf, cx: &mut Context<Self>) {
-        self.project_files
-            .update(cx, |files, cx| files.set_root(root, cx));
+        self.activate_project_workspace(root, cx);
         self.refresh_git_repository(true, cx);
         cx.notify();
     }
@@ -229,6 +504,125 @@ impl AgentWorkspace {
                     )
             })
             .children(self.git_branch_selector(cx))
+            .when(self.project_workspaces.len() > 1, |bar| {
+                let active_root = self.project_files.read(cx).root().map(PathBuf::from);
+                bar.child(div().w(px(1.)).h(px(14.)).flex_shrink_0().bg(rgb(p.border)))
+                    .child(
+                        div()
+                            .id("project-workspace-tabs")
+                            .debug_selector(|| "project-workspace-tabs".into())
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .min_w_0()
+                            .overflow_x_scroll()
+                            .children(self.project_workspaces.iter().enumerate().map(
+                                |(idx, tab)| {
+                                    let is_active = active_root.as_ref() == Some(&tab.root);
+                                    let label =
+                                        project_grouping::project_label(&self.history, &tab.root);
+                                    let icon =
+                                        project_grouping::project_icon(&self.history, &tab.root);
+                                    let (unsaved, has_changes) = tab
+                                        .files
+                                        .as_ref()
+                                        .map(|files| {
+                                            let f = files.read(cx);
+                                            (f.has_unsaved_files(cx), f.has_git_changes())
+                                        })
+                                        .unwrap_or((false, false));
+                                    let switch_root = tab.root.clone();
+                                    let close_root = tab.root.clone();
+                                    div()
+                                        .id(("project-workspace-tab", idx))
+                                        .debug_selector(move || {
+                                            format!("project-workspace-tab:{idx}")
+                                        })
+                                        .h(px(24.))
+                                        .px_2()
+                                        .rounded(px(6.))
+                                        .border_1()
+                                        .border_color(if is_active {
+                                            rgb(p.border)
+                                        } else {
+                                            gpui::rgba(0x00000000)
+                                        })
+                                        .bg(if is_active {
+                                            rgb(p.surface_subtle)
+                                        } else {
+                                            gpui::rgba(0x00000000)
+                                        })
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(rgb(p.surface_subtle)))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.switch_project_workspace(switch_root.clone(), cx);
+                                        }))
+                                        .child(
+                                            icon.render(12.).flex_shrink_0().text_color(rgb(
+                                                if is_active { p.text } else { p.text_muted },
+                                            )),
+                                        )
+                                        .child(
+                                            div()
+                                                .max_w(px(120.))
+                                                .truncate()
+                                                .text_size(px(11.5))
+                                                .when(is_active, |d| {
+                                                    d.font_weight(FontWeight::MEDIUM)
+                                                        .text_color(rgb(p.text))
+                                                })
+                                                .when(!is_active, |d| {
+                                                    d.text_color(rgb(p.text_muted))
+                                                })
+                                                .child(label),
+                                        )
+                                        .when(unsaved || has_changes, |row| {
+                                            row.child(
+                                                div()
+                                                    .size(px(5.))
+                                                    .rounded_full()
+                                                    .flex_shrink_0()
+                                                    .bg(rgb(if unsaved {
+                                                        self.theme.color(0xd97706)
+                                                    } else {
+                                                        p.accent
+                                                    })),
+                                            )
+                                        })
+                                        .child(
+                                            div()
+                                                .id(("project-workspace-tab-close", idx))
+                                                .debug_selector(move || {
+                                                    format!("project-workspace-tab-close:{idx}")
+                                                })
+                                                .size(px(16.))
+                                                .flex_shrink_0()
+                                                .rounded(px(4.))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .text_color(rgb(p.text_muted))
+                                                .hover(|s| {
+                                                    s.bg(rgb(p.border)).text_color(rgb(p.text))
+                                                })
+                                                .on_mouse_down(
+                                                    gpui::MouseButton::Left,
+                                                    |_, _, cx| cx.stop_propagation(),
+                                                )
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    this.close_project_workspace(&close_root, cx);
+                                                }))
+                                                .child(Icon::Close.render(10.)),
+                                        )
+                                },
+                            )),
+                    )
+            })
             .when_some(self.browser_repositories.error.clone(), |bar, error| {
                 bar.child(div().truncate().text_color(rgb(p.text_muted)).child(error))
             })
@@ -238,19 +632,6 @@ impl AgentWorkspace {
                 "project-topbar-search",
                 cx,
             ))
-            .child({
-                let git_log_open = self.project_files.read(cx).is_git_log_bottom_open();
-                IconButton::new(Icon::Workflow, "底部 Git 日志")
-                    .plain()
-                    .theme(self.theme)
-                    .render()
-                    .debug_selector(|| "project-topbar-git-log".into())
-                    .when(git_log_open, |button| button.text_color(rgb(p.accent)))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.project_files
-                            .update(cx, |files, cx| files.toggle_git_log_bottom(cx));
-                    }))
-            })
             .child(
                 IconButton::new(Icon::Refresh, "刷新项目")
                     .plain()
@@ -487,6 +868,93 @@ path = "../repo"
             assert_eq!(host.browser_project.as_ref(), Some(&worktree_canon));
             assert_eq!(host.history.active, chat_session);
             assert_eq!(host.history.active().project.as_ref(), Some(&repo_canon));
+        });
+    }
+
+    #[gpui::test]
+    fn switching_project_workspaces_preserves_open_tabs_and_renders_topbar_tabs(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("providers.json"),
+            r#"{"providers":[],"active":null,"active_model":""}"#,
+        )
+        .unwrap();
+        let first = dir.path().join("alpha");
+        let second = dir.path().join("beta");
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        let first_file = first.join("a.rs");
+        let second_file = second.join("b.rs");
+        std::fs::write(&first_file, "fn alpha() {}\n").unwrap();
+        std::fs::write(&second_file, "fn beta() {}\n").unwrap();
+
+        let (host, window) = cx.add_window_view(|_, cx| {
+            AgentWorkspace::with_path(dir.path().join("sessions.json"), cx)
+        });
+        window.simulate_resize(size(px(1400.), px(800.)));
+
+        let first_files_id = host.update_in(window, |host, window, cx| {
+            host.choose_project(first.clone(), cx);
+            host.navigate(crate::Page::Projects, window, cx);
+            host.project_files.update(cx, |files, cx| {
+                files.open_at(first_file.to_string_lossy().into_owned(), None, cx);
+            });
+            host.project_files.entity_id()
+        });
+        window.run_until_parked();
+
+        let second_files_id = host.update(window, |host, cx| {
+            host.choose_project(second.clone(), cx);
+            host.project_files.update(cx, |files, cx| {
+                files.open_at(second_file.to_string_lossy().into_owned(), None, cx);
+            });
+            host.project_files.entity_id()
+        });
+        window.run_until_parked();
+
+        assert_ne!(
+            first_files_id, second_files_id,
+            "each opened project should own an isolated ProjectFiles instance"
+        );
+        assert!(
+            window.debug_bounds("project-workspace-tabs").is_some(),
+            "topbar project workspace tabs should appear when 2+ projects are open"
+        );
+
+        // Click first project tab in the topbar to switch back.
+        let tab0 = window
+            .debug_bounds("project-workspace-tab:0")
+            .expect("first project tab should render");
+        window.simulate_click(tab0.center(), Default::default());
+        window.run_until_parked();
+
+        host.read_with(window, |host, cx| {
+            assert_eq!(host.browser_project.as_ref(), Some(&first));
+            assert_eq!(
+                host.project_files.entity_id(),
+                first_files_id,
+                "switching back should reuse the preserved ProjectFiles entity"
+            );
+            assert_eq!(
+                host.project_files.read(cx).root(),
+                Some(first.as_path())
+            );
+        });
+
+        // Close the first project tab; should fall back to the second project.
+        let close0 = window
+            .debug_bounds("project-workspace-tab-close:0")
+            .expect("close button should render");
+        window.simulate_click(close0.center(), Default::default());
+        window.run_until_parked();
+
+        host.read_with(window, |host, _| {
+            assert_eq!(host.project_workspaces.len(), 1);
+            assert_eq!(host.browser_project.as_ref(), Some(&second));
+            assert_eq!(host.project_files.entity_id(), second_files_id);
         });
     }
 }

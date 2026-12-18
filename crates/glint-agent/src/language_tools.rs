@@ -16,7 +16,7 @@ const DEFAULTS: &str = r#"{
   }
 }"#;
 
-#[derive(serde::Deserialize, Default)]
+#[derive(Clone, serde::Deserialize, Default)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Entry {
     language_id: Option<String>,
@@ -24,6 +24,7 @@ struct Entry {
     formatter: Option<Vec<String>>,
 }
 
+#[derive(Clone)]
 pub(super) struct Tools(BTreeMap<String, Entry>);
 
 impl Default for Tools {
@@ -220,7 +221,9 @@ impl AgentWorkspace {
                 .child(Button::new("保存并应用").theme(self.theme).render().id("save-language-tools").debug_selector(|| "save-language-tools".into()).on_click(cx.listener(|this, _, _, cx| {
                     this.language_tools.notice = Some(match this.language_tools.save(&this.path, cx) {
                         Ok(tools) => {
-                            this.project_files.update(cx, |files, cx| files.set_language_tools(tools, cx));
+                            this.for_each_project_files(|files, cx| {
+                                files.update(cx, |files, cx| files.set_language_tools(tools.clone(), cx));
+                            }, cx);
                             "已应用到本地项目".into()
                         }
                         Err(error) => format!("保存失败：{error}"),

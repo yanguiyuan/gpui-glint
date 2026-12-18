@@ -881,6 +881,15 @@ pub async fn graph(root: &Path, target: String) -> Result<GitGraphData, String> 
     graph_window(root, target, DEFAULT_HISTORY_LIMIT).await
 }
 
+async fn current_user_name(root: &Path) -> Option<String> {
+    let output = run(root, &["config", "--get", "user.name"]).await.ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let name = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    (!name.is_empty()).then_some(name)
+}
+
 pub async fn graph_window(
     root: &Path,
     target: String,
@@ -890,10 +899,12 @@ pub async fn graph_window(
         .await?
         .ok_or("当前项目尚未初始化 Git 仓库")?;
     let head = run(root, &["rev-parse", "--verify", "HEAD^{commit}"]).await?;
+    let current_user = current_user_name(root).await;
     let mut data = GitGraphData {
         current_branch: repo.current,
         branches: repo.branches,
         compare_branch: target.clone(),
+        current_user,
         ..Default::default()
     };
     if !head.status.success() {
@@ -941,10 +952,12 @@ pub async fn file_history_window(
         .ok_or("当前项目尚未初始化 Git 仓库")?;
     let rel_path = repo_relative_path(root, &repo.worktree, path)?;
     let head = run(root, &["rev-parse", "--verify", "HEAD^{commit}"]).await?;
+    let current_user = current_user_name(root).await;
     let mut data = GitGraphData {
         current_branch: repo.current,
         branches: repo.branches,
         file_filter: Some(rel_path.clone()),
+        current_user,
         ..Default::default()
     };
     if !head.status.success() {

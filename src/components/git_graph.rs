@@ -75,6 +75,8 @@ pub struct GitGraphData {
     pub has_more: bool,
     /// When set, commits are filtered to this repository-relative file path.
     pub file_filter: Option<String>,
+    /// Current repository Git user name (`git config user.name`), used for the "我" author filter.
+    pub current_user: Option<String>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GitGraphEvent {
@@ -285,6 +287,9 @@ fn current_utc_days() -> i64 {
         .map_or(0, |d| (d.as_secs() / 86_400) as i64)
 }
 
+const AUTHOR_FILTER_ALL: &str = "all";
+const AUTHOR_FILTER_ME: &str = "__me__";
+
 #[derive(Clone, PartialEq, Eq)]
 struct FilteredHistoryKey {
     data_version: u64,
@@ -368,16 +373,16 @@ impl GitGraph {
             }
         });
         let author_select = cx.new(|cx| {
-            let mut s = Select::new([SelectOption::new("all", "作者：全部")], cx)
+            let mut s = Select::new([SelectOption::new(AUTHOR_FILTER_ALL, "作者：全部")], cx)
                 .searchable(true)
                 .width(126.);
-            s.set_selected(Some("all".into()), cx);
+            s.set_selected(Some(AUTHOR_FILTER_ALL.into()), cx);
             s
         });
         let author_subscription =
             cx.subscribe(&author_select, |this, _, event: &SelectEvent, cx| {
                 let SelectEvent::Changed(value) = event;
-                let next = if value.as_ref() == "all" {
+                let next = if value.as_ref() == AUTHOR_FILTER_ALL {
                     None
                 } else {
                     Some(value.to_string())
@@ -534,19 +539,28 @@ impl GitGraph {
             .map(|c| c.author.as_str())
             .filter(|a| !a.is_empty())
             .collect();
-        if self
-            .author_filter
+        let has_current_user = data
+            .current_user
             .as_deref()
-            .is_some_and(|selected| !authors.contains(selected))
-        {
+            .is_some_and(|name| !name.trim().is_empty());
+        if self.author_filter.as_deref().is_some_and(|selected| {
+            if selected == AUTHOR_FILTER_ME {
+                !has_current_user
+            } else {
+                !authors.contains(selected)
+            }
+        }) {
             self.author_filter = None;
         }
         let selected_author = self
             .author_filter
             .clone()
-            .unwrap_or_else(|| "all".to_owned());
+            .unwrap_or_else(|| AUTHOR_FILTER_ALL.to_owned());
         self.author_select.update(cx, |s, cx| {
-            let mut options = vec![SelectOption::new("all", "作者：全部")];
+            let mut options = vec![SelectOption::new(AUTHOR_FILTER_ALL, "作者：全部")];
+            if has_current_user {
+                options.push(SelectOption::new(AUTHOR_FILTER_ME, "我"));
+            }
             for author in &authors {
                 options.push(SelectOption::new((*author).to_owned(), (*author).to_owned()));
             }
@@ -697,10 +711,15 @@ impl GitGraph {
                 .filter(|(_, commit)| {
                     (!self.merge_only || commit.parents.len() > 1)
                         && (!self.labeled_only || !commit.references.is_empty())
-                        && self
-                            .author_filter
-                            .as_deref()
-                            .is_none_or(|author| commit.author == author)
+                        && match self.author_filter.as_deref() {
+                            None => true,
+                            Some(AUTHOR_FILTER_ME) => self
+                                .data
+                                .current_user
+                                .as_deref()
+                                .is_some_and(|me| commit.author.eq_ignore_ascii_case(me.trim())),
+                            Some(author) => commit.author == author,
+                        }
                         && self.date_filter.matches(&commit.date)
                         && (query.is_empty()
                             || commit.summary.to_lowercase().contains(&query)

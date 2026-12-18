@@ -46,6 +46,7 @@ pub(super) struct CommitDiff {
     pub(super) commit: String,
     pub(super) base: Option<String>,
     pub(super) path: String,
+    pub(super) stash_untracked: Option<bool>,
     pub(super) card: Option<Entity<DiffCard>>,
     pub(super) error: Option<String>,
 }
@@ -56,6 +57,7 @@ impl CommitDiff {
             commit,
             base: None,
             path,
+            stash_untracked: None,
             card: None,
             error: None,
         }
@@ -68,6 +70,13 @@ impl CommitDiff {
         }
     }
 
+    pub(super) fn for_stash(reference: String, path: String, untracked: bool) -> Self {
+        Self {
+            stash_untracked: Some(untracked),
+            ..Self::new(reference, path)
+        }
+    }
+
     pub(super) fn load(
         &self,
         root: PathBuf,
@@ -75,10 +84,14 @@ impl CommitDiff {
         let commit = self.commit.clone();
         let base = self.base.clone();
         let path = self.path.clone();
+        let stash_untracked = self.stash_untracked;
         provider::Job::start(async move {
-            match base {
-                Some(base) => git_project::branch_file_diff(&root, &base, &path).await,
-                None => git_project::file_diff(&root, &commit, &path).await,
+            if let Some(untracked) = stash_untracked {
+                git_project::stash_file_diff(&root, &commit, &path, untracked).await
+            } else if let Some(base) = base {
+                git_project::branch_file_diff(&root, &base, &path).await
+            } else {
+                git_project::file_diff(&root, &commit, &path).await
             }
         })
     }
@@ -94,15 +107,25 @@ impl CommitDiff {
         match result {
             Ok(lines) => {
                 let language = crate::edits::language(std::path::Path::new(&self.path));
-                let left_title = self.base.clone().unwrap_or_else(|| {
-                    let short: String = self.commit.chars().take(8).collect();
-                    if short == "工作区" || short == "已暂存" {
-                        "HEAD".into()
+                let left_title = if let Some(untracked) = self.stash_untracked {
+                    if untracked {
+                        "新建文件".to_owned()
                     } else {
-                        format!("{short}^")
+                        format!("{}^1", self.commit)
                     }
-                });
-                let right_title = if self.base.is_some() {
+                } else {
+                    self.base.clone().unwrap_or_else(|| {
+                        let short: String = self.commit.chars().take(8).collect();
+                        if short == "工作区" || short == "已暂存" {
+                            "HEAD".into()
+                        } else {
+                            format!("{short}^")
+                        }
+                    })
+                };
+                let right_title = if self.stash_untracked.is_some() {
+                    self.commit.clone()
+                } else if self.base.is_some() {
                     "工作区".to_owned()
                 } else {
                     self.commit.chars().take(8).collect()
@@ -1566,6 +1589,7 @@ mod tests {
                 commit: "abcdef1234".into(),
                 base: None,
                 path: "src/main.rs".into(),
+                stash_untracked: None,
                 card: None,
                 error: Some("binary preview unavailable".into()),
             });

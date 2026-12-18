@@ -118,6 +118,7 @@ impl AgentWorkspace {
             if self.history.agentspace.as_ref() == Some(path) {
                 self.history.agentspace = None;
             }
+            self.close_project_workspace(path, cx);
         }
         if self
             .browser_project
@@ -137,6 +138,7 @@ impl AgentWorkspace {
         self.capture_draft(cx);
         self.history.projects.retain(|project| project != &path);
         self.history.removed_projects.insert(path.clone());
+        self.close_project_workspace(&path, cx);
         if self.history.agentspace.as_ref() == Some(&path) {
             self.history.agentspace = None;
         }

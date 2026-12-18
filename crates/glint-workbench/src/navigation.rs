@@ -14,6 +14,7 @@ pub enum Route {
 pub enum Action {
     Navigate(Route),
     NewSession,
+    ToggleGitLog,
     ToggleTerminal,
     ToggleTheme,
 }
@@ -21,6 +22,7 @@ pub enum Action {
 pub struct Navigation {
     route: Route,
     theme: ThemePreset,
+    git_log_open: bool,
     terminal_open: bool,
     terminal_running: bool,
 }
@@ -30,6 +32,7 @@ impl Default for Navigation {
         Self {
             route: Route::Agent(glint_agent::Page::Chat),
             theme: ThemePreset::Moonstone,
+            git_log_open: false,
             terminal_open: false,
             terminal_running: false,
         }
@@ -51,6 +54,13 @@ impl Navigation {
         if self.terminal_open != open || self.terminal_running != running {
             self.terminal_open = open;
             self.terminal_running = running;
+            cx.notify();
+        }
+    }
+
+    pub fn set_git_log_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        if self.git_log_open != open {
+            self.git_log_open = open;
             cx.notify();
         }
     }
@@ -140,10 +150,13 @@ impl Render for Navigation {
         ));
         agent.push(item(&routes[3]));
         let tools: Vec<_> = routes[8..14].iter().map(item).collect();
+        let git_log_item = NavigationItem::new("nav-git-log", "底部 Git 日志", Icon::Workflow)
+            .active(self.git_log_open);
         let terminal_item = NavigationItem::new("nav-terminal", "项目终端", Icon::Shell)
             .active(self.terminal_open)
             .status_dot(self.terminal_running.then_some(self.theme.tokens().success));
         let footer = vec![
+            git_log_item,
             terminal_item,
             item(&routes[14]),
             NavigationItem::new("nav-theme", "切换明暗主题", Icon::HalfCircle),
@@ -170,6 +183,7 @@ impl Render for Navigation {
                 cx.listener(move |_, id: &gpui::SharedString, _, cx| match id.as_ref() {
                     "nav-projects" => cx.emit(Action::Navigate(Route::Agent(Agent::Projects))),
                     "nav-new-session" => cx.emit(Action::NewSession),
+                    "nav-git-log" => cx.emit(Action::ToggleGitLog),
                     "nav-terminal" => cx.emit(Action::ToggleTerminal),
                     "nav-theme" => cx.emit(Action::ToggleTheme),
                     _ => {
