@@ -4001,8 +4001,15 @@ impl ConflictView {
         if self.task.is_some() {
             return;
         }
-        let file = self.file.clone();
+        self.auto_resolve_task = None;
         let result = self.editor.read(cx).content().to_owned();
+        if result == self.file.original && !crate::merge_conflicts::has_markers(&result) {
+            self.notice = None;
+            cx.notify();
+            return;
+        }
+        let file = self.file.clone();
+        let saved = result.clone();
         let work = cx
             .background_executor()
             .spawn(async move { crate::merge_conflicts::save(&file, &result) });
@@ -4014,6 +4021,7 @@ impl ConflictView {
                 }
                 match result {
                     Ok(()) => {
+                        this.file.original = saved;
                         this.notice = None;
                         cx.emit(ConflictResolved);
                         if let Some(workspace) = &this.workspace {

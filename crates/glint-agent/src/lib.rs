@@ -4061,7 +4061,7 @@ impl Render for AgentWorkspace {
                 },
             ))
             .on_mouse_move(
-                cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
+                cx.listener(move |this, event: &gpui::MouseMoveEvent, window, cx| {
                     if let Some((start, width)) = this.edits_ui.navigation_resize {
                         if event.dragging() {
                             this.edits_ui.navigation_width = Some(
@@ -4088,6 +4088,25 @@ impl Render for AgentWorkspace {
                         }
                         cx.stop_propagation();
                     }
+                    if let Some((start_y, height)) = this.terminal_ui.bottom_resize {
+                        if event.dragging() {
+                            let max_height = (f32::from(window.viewport_size().height) - 160.)
+                                .clamp(
+                                    terminal_ui::TERMINAL_MIN_HEIGHT,
+                                    terminal_ui::TERMINAL_MAX_HEIGHT,
+                                );
+                            let next = (height + f32::from(start_y - event.position.y))
+                                .clamp(terminal_ui::TERMINAL_MIN_HEIGHT, max_height);
+                            if (this.terminal_ui.bottom_height() - next).abs() >= 1. {
+                                this.terminal_ui.bottom_height = next;
+                                cx.notify();
+                            }
+                        } else {
+                            this.terminal_ui.bottom_resize = None;
+                            cx.notify();
+                        }
+                        cx.stop_propagation();
+                    }
                 }),
             )
             .on_mouse_up(
@@ -4099,6 +4118,9 @@ impl Render for AgentWorkspace {
                     if this.layout.right_sidebar_resize.take().is_some() {
                         cx.notify();
                     }
+                    if this.terminal_ui.bottom_resize.take().is_some() {
+                        cx.notify();
+                    }
                 }),
             )
             .on_mouse_up_out(
@@ -4108,6 +4130,9 @@ impl Render for AgentWorkspace {
                         cx.notify();
                     }
                     if this.layout.right_sidebar_resize.take().is_some() {
+                        cx.notify();
+                    }
+                    if this.terminal_ui.bottom_resize.take().is_some() {
                         cx.notify();
                     }
                 }),

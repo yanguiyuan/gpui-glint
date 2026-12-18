@@ -176,6 +176,11 @@ pub enum Position {
     Right,
 }
 
+pub(super) const TERMINAL_DEFAULT_HEIGHT: f32 = 240.;
+pub(super) const TERMINAL_MIN_HEIGHT: f32 = 120.;
+pub(super) const TERMINAL_MAX_HEIGHT: f32 = 640.;
+const TERMINAL_DIVIDER_HEIGHT: f32 = 5.;
+
 #[derive(Default)]
 pub struct State {
     pub open: bool,
@@ -188,13 +193,25 @@ pub struct State {
     was_bottom_open: bool,
     bottom_closing_until: Option<std::time::Instant>,
     bottom_closing_task: Option<gpui::Task<()>>,
+    pub(super) bottom_height: f32,
+    pub(super) bottom_resize: Option<(gpui::Pixels, f32)>,
 }
 
 impl State {
     pub fn new(position: Position) -> Self {
         Self {
             bottom: position == Position::Bottom,
+            bottom_height: TERMINAL_DEFAULT_HEIGHT,
             ..Default::default()
+        }
+    }
+
+    pub(super) fn bottom_height(&self) -> f32 {
+        if self.bottom_height > 0. {
+            self.bottom_height
+                .clamp(TERMINAL_MIN_HEIGHT, TERMINAL_MAX_HEIGHT)
+        } else {
+            TERMINAL_DEFAULT_HEIGHT
         }
     }
 }
@@ -3086,11 +3103,48 @@ impl AgentWorkspace {
                         cx.notify();
                     })),
             );
+        let bottom = action_panel || self.terminal_ui.bottom;
+        let height = self.terminal_ui.bottom_height();
+        let dragging = self.terminal_ui.bottom_resize.is_some();
+        let resize_handle = bottom.then(|| {
+            let p = self.theme.palette();
+            div()
+                .id("project-terminal-resize")
+                .debug_selector(|| "project-terminal-resize".into())
+                .group("project-terminal-resize-group")
+                .w_full()
+                .h(px(TERMINAL_DIVIDER_HEIGHT))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor(gpui::CursorStyle::ResizeUpDown)
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(if dragging { 2. } else { 1. }))
+                        .bg(rgb(if dragging { p.accent } else { p.border }))
+                        .group_hover("project-terminal-resize-group", move |style| {
+                            style.h(px(2.)).bg(rgb(p.accent))
+                        }),
+                )
+                .on_mouse_down(
+                    gpui::MouseButton::Left,
+                    cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                        this.terminal_ui.bottom_resize =
+                            Some((event.position.y, this.terminal_ui.bottom_height()));
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                )
+        });
         terminal_panel(
             tab_bar.trailing(controls).render(),
             self.theme,
-            action_panel || self.terminal_ui.bottom,
+            bottom,
             self.layout.right_sidebar_width,
+            height,
+            resize_handle,
             if action_panel {
                 self.project_actions.panel
             } else {
@@ -3108,6 +3162,7 @@ impl AgentWorkspace {
             self.terminal_ui.bottom_closing_task = None;
             return;
         }
+        self.terminal_ui.bottom_resize = None;
         if self.terminal_ui.was_bottom_open {
             self.terminal_ui.was_bottom_open = false;
             if self.terminal_ui.bottom {
@@ -3151,10 +3206,13 @@ pub(super) fn terminal_panel(
     theme: ThemePreset,
     bottom: bool,
     width: f32,
+    height: f32,
+    resize_handle: Option<gpui::Stateful<gpui::Div>>,
     open: bool,
 ) -> gpui::Div {
     use gpui::AnimationExt as _;
     let p = theme.palette();
+    let has_resize = resize_handle.is_some();
     let panel = div()
         .min_h_0()
         .flex_shrink_0()
@@ -3162,8 +3220,13 @@ pub(super) fn terminal_panel(
         .flex_col()
         .bg(rgb(p.panel))
         .border_color(rgb(p.border))
-        .when(bottom, |view| view.w_full().h(px(240.)).border_t_1())
+        .when(bottom, |view| {
+            view.w_full()
+                .h(px(height))
+                .when(!has_resize, |view| view.border_t_1())
+        })
         .when(!bottom, |view| view.w(px(width)).h_full().border_l_1())
+        .children(resize_handle)
         .child(tabs);
     // Element state starts when the panel first appears or starts closing, so
     // opening slides it in once and closing slides it back down before unmount.
@@ -3188,7 +3251,7 @@ pub(super) fn terminal_panel(
             move |view, t| {
                 let factor = if bottom && !open { 1. - t } else { t };
                 if bottom {
-                    view.h(px(240. * factor))
+                    view.h(px(height * factor))
                 } else {
                     view.w(px(width * factor))
                 }
