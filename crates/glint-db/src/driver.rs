@@ -2,7 +2,7 @@ mod cell_edit;
 pub(crate) use cell_edit::{BrowseEdits, CellUpdate};
 
 use crate::model::{ColumnInfo, ConnectionConfig, DbKind, QueryResult, TableInfo};
-use mysql::prelude::Queryable;
+use mysql::{params, prelude::Queryable};
 use rusqlite::types::ValueRef;
 use std::time::{Duration, Instant};
 
@@ -514,26 +514,75 @@ pub fn fetch_table_rows(
     page: usize,
     page_size: usize,
 ) -> Result<QueryResult, String> {
-    fetch_rows(config, database, table, page, page_size, None)
+    fetch_rows(
+        config,
+        database,
+        &table_ident(config.kind, table),
+        page,
+        page_size,
+        None,
+        &RowFilter::default(),
+    )
+}
+
+#[derive(Default, Clone, PartialEq, Eq)]
+pub(crate) struct RowFilter {
+    pub keyword: String,
+    pub column: Option<String>,
+}
+
+impl RowFilter {
+    fn predicate(&self, kind: DbKind, columns: &[ColumnInfo]) -> Result<String, String> {
+        if self.keyword.is_empty() {
+            return Ok(String::new());
+        }
+        let terms = columns
+            .iter()
+            .filter(|c| self.column.as_ref().is_none_or(|name| name == &c.name))
+            .map(|c| {
+                let col = quote_ident(kind, &c.name);
+                match kind {
+                    DbKind::Sqlite => format!("instr(lower(CAST({col} AS TEXT)), lower(?1)) > 0"),
+                    DbKind::Postgres => {
+                        format!("strpos(lower(CAST({col} AS text)), lower($1::text)) > 0")
+                    }
+                    DbKind::MySql => {
+                        format!("LOCATE(LOWER(:needle), LOWER(CAST({col} AS CHAR))) > 0")
+                    }
+                }
+            })
+            .collect::<Vec<_>>();
+        if terms.is_empty() {
+            return Err("找不到可搜索的字段，请重置筛选".into());
+        }
+        Ok(format!(" WHERE {}", terms.join(" OR ")))
+    }
 }
 
 pub(crate) fn fetch_browse_rows(
     config: &ConnectionConfig,
     database: Option<&str>,
     table: &str,
-    page: usize,
-    page_size: usize,
+    (page, page_size): (usize, usize),
+    is_table: bool,
     columns: &[ColumnInfo],
+    filter: &RowFilter,
 ) -> Result<(QueryResult, Option<BrowseEdits>), String> {
-    let mut edits = BrowseEdits::new(config.kind, columns);
+    let mut edits = BrowseEdits::new(config.kind, if is_table { columns } else { &[] });
+    let source = format!(
+        "{}{}",
+        table_ident(config.kind, table),
+        filter.predicate(config.kind, columns)?
+    );
     let projection = edits.as_ref().map(BrowseEdits::projection);
     match fetch_rows(
         config,
         database,
-        table,
+        &source,
         page,
         page_size,
         projection.as_deref(),
+        filter,
     ) {
         Ok(mut result) => {
             if let Some(edits) = &mut edits {
@@ -543,7 +592,8 @@ pub(crate) fn fetch_browse_rows(
         }
         // Keep browsing available if the server cannot build edit snapshots.
         Err(_) if edits.is_some() => {
-            fetch_table_rows(config, database, table, page, page_size).map(|result| (result, None))
+            fetch_rows(config, database, &source, page, page_size, None, filter)
+                .map(|result| (result, None))
         }
         Err(error) => Err(error),
     }
@@ -561,42 +611,51 @@ fn table_ident(kind: DbKind, table: &str) -> String {
 fn fetch_rows(
     config: &ConnectionConfig,
     database: Option<&str>,
-    table: &str,
+    source: &str,
     page: usize,
     page_size: usize,
     projection: Option<&str>,
+    filter: &RowFilter,
 ) -> Result<QueryResult, String> {
     let page = page.max(1);
     let page_size = page_size.clamp(1, 500);
     let offset = (page - 1) * page_size;
-    let quoted = table_ident(config.kind, table);
+    let needle = (!filter.keyword.is_empty()).then_some(filter.keyword.as_str());
     let started = Instant::now();
 
-    let count_sql = format!("SELECT COUNT(*) FROM {quoted}");
+    let count_sql = format!("SELECT COUNT(*) FROM {source}");
     let extra = projection.map_or_else(String::new, |sql| format!(", {sql}"));
-    let select_sql = format!("SELECT *{extra} FROM {quoted} LIMIT {page_size} OFFSET {offset}");
+    let select_sql = format!("SELECT *{extra} FROM {source} LIMIT {page_size} OFFSET {offset}");
 
     let total_rows = match config.kind {
         DbKind::Sqlite => {
             let conn = open_sqlite(config)?;
-            conn.query_row(&count_sql, [], |r| r.get::<_, i64>(0))
-                .ok()
-                .map(|n| n.max(0) as u64)
+            conn.query_row(&count_sql, rusqlite::params_from_iter(needle), |r| {
+                r.get::<_, i64>(0)
+            })
+            .ok()
+            .map(|n| n.max(0) as u64)
         }
         DbKind::MySql => {
             let mut conn = open_mysql(config, database)?;
-            conn.query_first::<u64, _>(&count_sql).ok().flatten()
+            match needle {
+                Some(value) => conn.exec_first(&count_sql, params! {"needle" => value}),
+                None => conn.query_first(&count_sql),
+            }
+            .ok()
+            .flatten()
         }
         DbKind::Postgres => {
             let mut client = open_postgres(config, database)?;
             client
-                .query_one(&count_sql, &[])
+                .query_one(&count_sql, postgres_params(&needle).as_slice())
                 .ok()
                 .map(|r| r.get::<_, i64>(0).max(0) as u64)
         }
     };
 
-    let mut result = execute_query_inner(config, database, &select_sql, projection.is_some())?;
+    let mut result =
+        execute_query_inner(config, database, &select_sql, projection.is_some(), needle)?;
     result.total_rows = total_rows;
     result.elapsed_ms = started.elapsed().as_millis() as u64;
     Ok(result)
@@ -607,7 +666,58 @@ pub fn execute_query(
     database: Option<&str>,
     sql: &str,
 ) -> Result<QueryResult, String> {
-    execute_query_inner(config, database, sql, false)
+    execute_query_inner(config, database, sql, false, None)
+}
+
+fn postgres_params<'a>(needle: &'a Option<&str>) -> Vec<&'a (dyn postgres::types::ToSql + Sync)> {
+    needle
+        .iter()
+        .map(|value| value as &(dyn postgres::types::ToSql + Sync))
+        .collect()
+}
+
+fn mysql_result(
+    result: mysql::QueryResult<'_, '_, '_, impl mysql::prelude::Protocol>,
+    last_column_is_snapshot: bool,
+    started: Instant,
+) -> Result<QueryResult, String> {
+    let columns: Vec<String> = result
+        .columns()
+        .as_ref()
+        .iter()
+        .map(|c| c.name_str().into_owned())
+        .collect();
+    let col_count = columns.len();
+    let mut rows = Vec::new();
+    for row_res in result {
+        let row = row_res.map_err(|e| format!("读取行失败：{e}"))?;
+        let mut cells = Vec::with_capacity(col_count);
+        for i in 0..col_count - usize::from(last_column_is_snapshot) {
+            let val = row
+                .get_opt::<mysql::Value, usize>(i)
+                .transpose()
+                .ok()
+                .flatten()
+                .unwrap_or(mysql::Value::NULL);
+            cells.push(format_mysql_value(val));
+        }
+        if last_column_is_snapshot {
+            cells.push(
+                row.get_opt::<String, _>(col_count - 1)
+                    .and_then(Result::ok)
+                    .unwrap_or_default(),
+            );
+        }
+        rows.push(cells);
+    }
+    Ok(QueryResult {
+        columns,
+        rows,
+        total_rows: None,
+        affected_rows: None,
+        elapsed_ms: started.elapsed().as_millis() as u64,
+        message: None,
+    })
 }
 
 fn execute_query_inner(
@@ -615,6 +725,7 @@ fn execute_query_inner(
     database: Option<&str>,
     sql: &str,
     last_column_is_snapshot: bool,
+    needle: Option<&str>,
 ) -> Result<QueryResult, String> {
     let sql = sql.trim();
     if sql.is_empty() {
@@ -634,7 +745,9 @@ fn execute_query_inner(
                     .map(|s| (*s).to_owned())
                     .collect();
                 let col_count = columns.len();
-                let mut rows_iter = stmt.query([]).map_err(|e| format!("查询执行失败：{e}"))?;
+                let mut rows_iter = stmt
+                    .query(rusqlite::params_from_iter(needle))
+                    .map_err(|e| format!("查询执行失败：{e}"))?;
                 let mut rows = Vec::new();
                 while let Some(row) = rows_iter
                     .next()
@@ -678,46 +791,17 @@ fn execute_query_inner(
         DbKind::MySql => {
             let mut conn = open_mysql(config, database)?;
             if looks_like_query(sql) {
-                let result = conn
-                    .query_iter(sql)
-                    .map_err(|e| format!("MySQL 查询失败：{e}"))?;
-                let columns: Vec<String> = result
-                    .columns()
-                    .as_ref()
-                    .iter()
-                    .map(|c| c.name_str().into_owned())
-                    .collect();
-                let col_count = columns.len();
-                let mut rows = Vec::new();
-                for row_res in result {
-                    let row = row_res.map_err(|e| format!("读取行失败：{e}"))?;
-                    let mut cells = Vec::with_capacity(col_count);
-                    for i in 0..col_count - usize::from(last_column_is_snapshot) {
-                        let val = row
-                            .get_opt::<mysql::Value, usize>(i)
-                            .transpose()
-                            .ok()
-                            .flatten()
-                            .unwrap_or(mysql::Value::NULL);
-                        cells.push(format_mysql_value(val));
-                    }
-                    if last_column_is_snapshot {
-                        cells.push(
-                            row.get_opt::<String, _>(col_count - 1)
-                                .and_then(Result::ok)
-                                .unwrap_or_default(),
-                        );
-                    }
-                    rows.push(cells);
+                if let Some(value) = needle {
+                    let result = conn
+                        .exec_iter(sql, params! {"needle" => value})
+                        .map_err(|e| format!("MySQL 查询失败：{e}"))?;
+                    mysql_result(result, last_column_is_snapshot, started)
+                } else {
+                    let result = conn
+                        .query_iter(sql)
+                        .map_err(|e| format!("MySQL 查询失败：{e}"))?;
+                    mysql_result(result, last_column_is_snapshot, started)
                 }
-                Ok(QueryResult {
-                    columns,
-                    rows,
-                    total_rows: None,
-                    affected_rows: None,
-                    elapsed_ms: started.elapsed().as_millis() as u64,
-                    message: None,
-                })
             } else {
                 conn.query_drop(sql)
                     .map_err(|e| format!("MySQL 执行失败：{e}"))?;
@@ -736,7 +820,7 @@ fn execute_query_inner(
             let mut client = open_postgres(config, database)?;
             if looks_like_query(sql) {
                 let pg_rows = client
-                    .query(sql, &[])
+                    .query(sql, &postgres_params(&needle))
                     .map_err(|e| format!("PostgreSQL 查询失败：{e}"))?;
                 let columns: Vec<String> = pg_rows
                     .first()

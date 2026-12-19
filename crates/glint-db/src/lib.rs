@@ -5,15 +5,15 @@ pub mod model;
 pub mod storage;
 
 use connection_dialog::ConnectionForm;
-use driver::{BrowseEdits, CellUpdate};
+use driver::{BrowseEdits, CellUpdate, RowFilter};
 use gpui::{
     AppContext, ClipboardItem, Context, Entity, Focusable, MouseButton, SharedString, Subscription,
     Task, Window, div, prelude::*, px, rgb,
 };
 use gpui_glint::components::{
     Button, ButtonKind, ButtonSize, Checkbox, CodeCard, DataTable, Dialog, Icon, IconButton,
-    PaginationBar, ResizableDivider, ScrollFade, SegmentOption, SegmentedControl, Select,
-    SelectEvent, SelectOption, ShellRenderer, TableCell, TableColumn, TableEvent, TableRow,
+    PaginationBar, ResizableDivider, ScrollFade, SearchInput, SegmentOption, SegmentedControl,
+    Select, SelectEvent, SelectOption, ShellRenderer, TableCell, TableColumn, TableEvent, TableRow,
     TextEntry, Toast, ToastHost, ToastKind, WorkspaceSlots,
 };
 use gpui_glint::theme::ThemePreset;
@@ -70,6 +70,11 @@ pub struct DbWorkspace {
     tables: Vec<TableInfo>,
     selected_table: Option<String>,
     table_filter: Entity<TextEntry>,
+    row_search: Entity<TextEntry>,
+    field_select: Entity<Select>,
+    applied_filter: RowFilter,
+    structure_search: Entity<TextEntry>,
+    query_search: Entity<TextEntry>,
     tables_scroll: gpui::ScrollHandle,
     tab: WorkspaceTab,
     browse_result: Option<QueryResult>,
@@ -127,6 +132,18 @@ impl DbWorkspace {
             e.set_theme(theme, cx);
             e
         });
+        let row_search =
+            cx.new(|cx| TextEntry::new(cx, "输入关键词，回车搜索全表", "").theme(theme));
+        let structure_search =
+            cx.new(|cx| TextEntry::new(cx, "搜索字段名、类型或默认值", "").theme(theme));
+        let query_search = cx.new(|cx| TextEntry::new(cx, "在 SQL 结果中搜索", "").theme(theme));
+        let field_select = cx.new(|cx| {
+            Select::new([], cx)
+                .placeholder("全部字段")
+                .searchable(true)
+                .width(150.)
+                .theme(theme)
+        });
         let sql_editor = cx.new(|cx| {
             let mut card = CodeCard::new(cx, "sql", "SELECT 1;");
             card.set_theme(theme, cx);
@@ -143,7 +160,27 @@ impl DbWorkspace {
                 let SelectEvent::Changed(db) = event;
                 this.select_database(db.to_string(), cx);
             }),
-            cx.observe(&table_filter, |_, _, cx| cx.notify()),
+            cx.observe(&table_filter, |this, _, cx| {
+                this.tables_scroll.set_offset(gpui::point(px(0.), px(0.)));
+                cx.notify();
+            }),
+            cx.observe(&row_search, |_, _, cx| cx.notify()),
+            cx.subscribe(&field_select, |this, select, event: &SelectEvent, cx| {
+                let SelectEvent::Changed(value) = event;
+                select.update(cx, |s, cx| s.set_selected(Some(value.clone()), cx));
+                if !this.applied_filter.keyword.is_empty()
+                    && this.row_search.read(cx).value().trim() == this.applied_filter.keyword
+                {
+                    this.search_rows(false, cx);
+                }
+                cx.notify();
+            }),
+            cx.observe(&query_search, |this, input, cx| {
+                Self::filter_local(&this.query_table, &input, cx);
+            }),
+            cx.observe(&structure_search, |this, input, cx| {
+                Self::filter_local(&this.structure_table, &input, cx);
+            }),
         ];
 
         let active_connection = saved
@@ -167,6 +204,11 @@ impl DbWorkspace {
             tables: Vec::new(),
             selected_table: None,
             table_filter,
+            row_search,
+            field_select,
+            applied_filter: RowFilter::default(),
+            structure_search,
+            query_search,
             tables_scroll: gpui::ScrollHandle::new(),
             tab: WorkspaceTab::Browse,
             browse_result: None,
@@ -233,6 +275,10 @@ impl DbWorkspace {
         self.theme = theme;
         self.database_select
             .update(cx, |s, cx| s.set_theme(theme, cx));
+        for entry in [&self.row_search, &self.structure_search, &self.query_search] {
+            entry.update(cx, |e, cx| e.set_theme(theme, cx));
+        }
+        self.field_select.update(cx, |s, cx| s.set_theme(theme, cx));
         self.table_filter.update(cx, |e, cx| e.set_theme(theme, cx));
         self.sql_editor.update(cx, |c, cx| c.set_theme(theme, cx));
         self.toasts.update(cx, |t, cx| t.set_theme(theme, cx));
@@ -504,7 +550,58 @@ impl DbWorkspace {
         self._load_task = Some(task);
     }
 
+    fn filter_local(
+        table: &Option<Entity<DataTable>>,
+        input: &Entity<TextEntry>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(table) = table {
+            let query = input.read(cx).value().to_owned();
+            table.update(cx, |t, cx| t.set_search_query(query, cx));
+        }
+        cx.notify();
+    }
+
+    fn clear_row_search(&mut self, cx: &mut Context<Self>) {
+        self.row_search.update(cx, |e, cx| e.set_value("", cx));
+        self.field_select
+            .update(cx, |s, cx| s.set_selected(None, cx));
+        self.applied_filter = RowFilter::default();
+    }
+
+    fn draft_filter(&self, cx: &Context<Self>) -> RowFilter {
+        let keyword = self.row_search.read(cx).value().trim().to_owned();
+        if keyword.is_empty() {
+            return RowFilter::default();
+        }
+        let column = self
+            .field_select
+            .read(cx)
+            .value()
+            .and_then(|v| v.strip_prefix("field:"))
+            .map(str::to_owned);
+        RowFilter { keyword, column }
+    }
+
+    fn search_rows(&mut self, clear: bool, cx: &mut Context<Self>) {
+        if clear {
+            self.clear_row_search(cx);
+        } else {
+            self.applied_filter = self.draft_filter(cx);
+        }
+        self.browse_page = 1;
+        self.reload_active_table(cx);
+    }
+
     pub fn select_table(&mut self, table: String, cx: &mut Context<Self>) {
+        if self.selected_table.as_ref() != Some(&table) {
+            self.clear_row_search(cx);
+            self.structure_search
+                .update(cx, |e, cx| e.set_value("", cx));
+            self.field_select.update(cx, |s, cx| s.set_options([], cx));
+            self.structure_columns.clear();
+            self.structure_table = None;
+        }
         self.selected_table = Some(table.clone());
         self.browse_page = 1;
         if self.tab == WorkspaceTab::Query {
@@ -528,6 +625,9 @@ impl DbWorkspace {
             return;
         };
         let db = self.selected_database.clone();
+        let filter = self.applied_filter.clone();
+        self.browse_table = None;
+        self.browse_result = None;
         let page = self.browse_page;
         let page_size = self.browse_page_size;
         let is_table = self
@@ -543,14 +643,15 @@ impl DbWorkspace {
                 .background_executor()
                 .spawn(async move {
                     let cols = driver::describe_table(&config, db.as_deref(), &table)?;
-                    let edit_columns = if is_table { cols.as_slice() } else { &[] };
+
                     let (rows, edits) = driver::fetch_browse_rows(
                         &config,
                         db.as_deref(),
                         &table,
-                        page,
-                        page_size,
-                        edit_columns,
+                        (page, page_size),
+                        is_table,
+                        &cols,
+                        &filter,
                     )?;
                     Ok::<_, String>((rows, cols, edits))
                 })
@@ -562,12 +663,34 @@ impl DbWorkspace {
                         this.cell_menu = None;
                         this.browse_edits = edits;
                         let browse_table = Self::build_result_table(&rows, this.theme, cx);
+                        if !this.applied_filter.keyword.is_empty() && rows.rows.is_empty() {
+                            browse_table.update(cx, |table, cx| {
+                                table.set_empty_row(
+                                    Some("没有匹配的记录，试试其他关键词或重置筛选".into()),
+                                    cx,
+                                )
+                            });
+                        }
                         let structure_table = Self::build_structure_table(&cols, this.theme, cx);
                         this.subscribe_table(&browse_table, CellMenuSource::Browse, cx);
                         this.subscribe_table(&structure_table, CellMenuSource::Structure, cx);
                         this.browse_table = Some(browse_table);
                         this.browse_result = Some(rows);
                         this.structure_table = Some(structure_table);
+                        Self::filter_local(&this.structure_table, &this.structure_search, cx);
+                        this.field_select.update(cx, |select, cx| {
+                            select.set_options(
+                                std::iter::once(SelectOption::new("all", "全部字段")).chain(
+                                    cols.iter().map(|c| {
+                                        SelectOption::new(
+                                            format!("field:{}", c.name),
+                                            c.name.clone(),
+                                        )
+                                    }),
+                                ),
+                                cx,
+                            );
+                        });
                         this.structure_columns = cols;
                     }
                     Err(err) => {
@@ -587,6 +710,9 @@ impl DbWorkspace {
             return;
         };
         let db = self.selected_database.clone();
+        self.query_search.update(cx, |e, cx| e.set_value("", cx));
+        self.query_table = None;
+        self.query_result = None;
         let sql = self.sql_editor.read(cx).content().to_owned();
         self.loading = true;
         self.error = None;
@@ -612,6 +738,7 @@ impl DbWorkspace {
                             Some(table)
                         };
                         this.query_result = Some(res);
+                        Self::filter_local(&this.query_table, &this.query_search, cx);
                     }
                     Err(err) => {
                         this.error = Some(err.clone());
@@ -1052,6 +1179,7 @@ impl DbWorkspace {
             DataTable::new(cx, columns, rows)
                 .compact()
                 .document()
+                .empty_row("暂无记录")
                 .fill_height()
                 .page_size(page_size)
                 .theme(theme)
@@ -1339,7 +1467,31 @@ impl DbWorkspace {
                                     })),
                             ),
                     )
-                    .child(self.table_filter.clone()),
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(self.search_input(&self.table_filter)),
+                            )
+                            .when(!filter.is_empty(), |bar| {
+                                bar.child(
+                                    Button::new("清空")
+                                        .kind(ButtonKind::Glass)
+                                        .size(ButtonSize::Small)
+                                        .theme(self.theme)
+                                        .render()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.table_filter
+                                                .update(cx, |e, cx| e.set_value("", cx))
+                                        })),
+                                )
+                            }),
+                    ),
             )
             .child(
                 div()
@@ -1410,6 +1562,115 @@ impl DbWorkspace {
                     })),
             )
             .into_any_element()
+    }
+
+    fn search_input(&self, entry: &Entity<TextEntry>) -> gpui::Div {
+        SearchInput::new("")
+            .pill()
+            .full_width()
+            .theme(self.theme)
+            .control(entry.clone())
+            .render()
+    }
+
+    fn browse_search_bar(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let pending = self.draft_filter(cx) != self.applied_filter;
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_2()
+            .pt_2()
+            .flex_shrink_0()
+            .child(
+                div()
+                    .debug_selector(|| "db-field-select".into())
+                    .flex_shrink_0()
+                    .child(self.field_select.clone()),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(self.search_input(&self.row_search))
+                    .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                        if this.row_search.read(cx).is_composing() {
+                            return;
+                        }
+                        match event.keystroke.key.as_str() {
+                            "enter" => this.search_rows(false, cx),
+                            "escape" => this.search_rows(true, cx),
+                            _ => return,
+                        }
+                        cx.stop_propagation();
+                    })),
+            )
+            .child(
+                Button::new(if pending { "应用筛选" } else { "搜索" })
+                    .kind(ButtonKind::Primary)
+                    .size(ButtonSize::Small)
+                    .theme(self.theme)
+                    .render()
+                    .debug_selector(|| "db-apply-filter".into())
+                    .on_click(cx.listener(|this, _, _, cx| this.search_rows(false, cx))),
+            )
+            .child(
+                Button::new("重置")
+                    .kind(ButtonKind::Glass)
+                    .size(ButtonSize::Small)
+                    .theme(self.theme)
+                    .render()
+                    .on_click(cx.listener(|this, _, _, cx| this.search_rows(true, cx))),
+            )
+    }
+
+    fn local_search_bar(
+        &self,
+        input: &Entity<TextEntry>,
+        table: &Entity<DataTable>,
+        total: usize,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let count = table.read(cx).matching_row_count();
+        let entry = input.clone();
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_2()
+            .pt_2()
+            .flex_shrink_0()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(self.search_input(input))
+                    .on_key_down(cx.listener(move |_, event: &gpui::KeyDownEvent, _, cx| {
+                        if event.keystroke.key == "escape" && !entry.read(cx).is_composing() {
+                            entry.update(cx, |e, cx| e.set_value("", cx));
+                            cx.stop_propagation();
+                        }
+                    })),
+            )
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(rgb(self.theme.palette().text_muted))
+                    .child(format!("匹配 {count} / {total} 行")),
+            )
+            .when(!input.read(cx).value().is_empty(), |bar| {
+                let input = input.clone();
+                bar.child(
+                    Button::new("清空")
+                        .kind(ButtonKind::Glass)
+                        .size(ButtonSize::Small)
+                        .theme(self.theme)
+                        .render()
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            input.update(cx, |e, cx| e.set_value("", cx))
+                        })),
+                )
+            })
     }
 
     fn render_main(&self, cx: &mut Context<Self>) -> gpui::Div {
@@ -1504,6 +1765,9 @@ impl DbWorkspace {
         let body: gpui::AnyElement = match self.tab {
             WorkspaceTab::Browse => {
                 let mut content = div().flex_1().min_h_0().flex().flex_col();
+                if self.selected_table.is_some() {
+                    content = content.child(self.browse_search_bar(cx));
+                }
                 if let Some(table) = &self.browse_table {
                     content = content.child(div().flex_1().min_h_0().p_2().child(table.clone()));
                     if let Some(res) = &self.browse_result {
@@ -1542,7 +1806,13 @@ impl DbWorkspace {
                             .justify_center()
                             .text_size(px(12.))
                             .text_color(rgb(p.text_muted))
-                            .child("从左侧选择一张表查看数据"),
+                            .child(if self.loading {
+                                "正在加载数据…".to_owned()
+                            } else {
+                                self.error
+                                    .clone()
+                                    .unwrap_or_else(|| "从左侧选择一张表查看数据".into())
+                            }),
                     );
                 }
                 content.into_any_element()
@@ -1550,10 +1820,17 @@ impl DbWorkspace {
             WorkspaceTab::Structure => {
                 if let Some(table) = &self.structure_table {
                     div()
+                        .flex()
+                        .flex_col()
                         .flex_1()
                         .min_h_0()
-                        .p_2()
-                        .child(table.clone())
+                        .child(self.local_search_bar(
+                            &self.structure_search,
+                            table,
+                            self.structure_columns.len(),
+                            cx,
+                        ))
+                        .child(div().flex_1().min_h_0().p_2().child(table.clone()))
                         .into_any_element()
                 } else {
                     div()
@@ -1628,6 +1905,10 @@ impl DbWorkspace {
                                 },
                             )),
                     )
+                    .when_some(self.query_table.as_ref(), |body, table| {
+                        let total = self.query_result.as_ref().map_or(0, |r| r.rows.len());
+                        body.child(self.local_search_bar(&self.query_search, table, total, cx))
+                    })
                     .child(div().flex_1().min_h_0().p_2().child(
                         if let Some(table) = &self.query_table {
                             table.clone().into_any_element()
@@ -2078,6 +2359,76 @@ mod tests {
                 "timed out running sql query"
             );
             std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+
+        workspace.update(window, |ws, cx| {
+            ws.query_search
+                .update(cx, |e, cx| e.set_value("unmatched", cx));
+        });
+        window.run_until_parked();
+        workspace.update(window, |ws, cx| {
+            assert_eq!(
+                ws.query_table
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .matching_row_count(),
+                0
+            );
+            assert_eq!(ws.query_result.as_ref().unwrap().rows.len(), 1);
+            ws.tab = WorkspaceTab::Browse;
+            ws.row_search.update(cx, |e, cx| e.set_value("alpha", cx));
+            cx.notify();
+        });
+        window.run_until_parked();
+        let trigger = window.debug_bounds("db-field-select").unwrap().center();
+        window.simulate_click(trigger, Default::default());
+        // Click the first column below the search box and the all-fields option.
+        window.simulate_click(
+            gpui::point(trigger.x, trigger.y + px(108.)),
+            Default::default(),
+        );
+        workspace.update(window, |ws, cx| {
+            assert_eq!(ws.draft_filter(cx).column.as_deref(), Some("id"))
+        });
+        for (keys, expected) in [
+            ("down enter", Some("label")),
+            ("up up enter", None),
+            ("down enter", Some("id")),
+        ] {
+            window.simulate_click(trigger, Default::default());
+            window.simulate_keystrokes(keys);
+            workspace.update(window, |ws, cx| {
+                assert_eq!(ws.draft_filter(cx).column.as_deref(), expected)
+            });
+        }
+        workspace.update(window, |ws, cx| {
+            ws.row_search.update(cx, |e, cx| e.set_value("beta", cx))
+        });
+        window.update(|win, cx| {
+            workspace
+                .read(cx)
+                .row_search
+                .focus_handle(cx)
+                .focus(win, cx)
+        });
+        for (key, expected) in [("enter", 0), ("escape", 1)] {
+            window.simulate_keystrokes(key);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                window.run_until_parked();
+                if workspace.read_with(window, |ws, _| !ws.loading) {
+                    break;
+                }
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            workspace.read_with(window, |ws, _| {
+                assert_eq!(
+                    ws.browse_result.as_ref().unwrap().total_rows,
+                    Some(expected)
+                )
+            });
         }
     }
 }

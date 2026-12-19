@@ -279,14 +279,22 @@ fn editable_type(kind: DbKind, ty: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::driver::{describe_table, execute_query, fetch_browse_rows};
+    use crate::driver::{RowFilter, describe_table, execute_query, fetch_browse_rows};
 
     fn edits(config: &ConnectionConfig) -> BrowseEdits {
         let columns = describe_table(config, None, "cell_edits").unwrap();
-        fetch_browse_rows(config, None, "cell_edits", 1, 50, &columns)
-            .unwrap()
-            .1
-            .unwrap()
+        fetch_browse_rows(
+            config,
+            None,
+            "cell_edits",
+            (1, 50),
+            true,
+            &columns,
+            &RowFilter::default(),
+        )
+        .unwrap()
+        .1
+        .unwrap()
     }
 
     #[test]
@@ -360,6 +368,58 @@ mod tests {
     }
 
     #[test]
+    fn sqlite_search_filters_before_paging_and_keeps_edit_identity() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let config = ConnectionConfig::sqlite("test", file.path().to_str().unwrap());
+        let conn = open_sqlite(&config).unwrap();
+        conn.execute_batch(
+            r#"CREATE TABLE items(id INTEGER PRIMARY KEY, "a""b" TEXT, note TEXT);
+            INSERT INTO items VALUES (1, NULL, 'other'), (2, 'A%_''中',NULL), (3,'other','a%_''中');
+            CREATE VIEW listed AS SELECT * FROM items;"#,
+        )
+        .unwrap();
+        let columns = describe_table(&config, None, "items").unwrap();
+        let search = |table, page, keyword: &str, column: Option<&str>| {
+            fetch_browse_rows(
+                &config,
+                None,
+                table,
+                (page, 1),
+                table == "items",
+                &columns,
+                &RowFilter {
+                    keyword: keyword.into(),
+                    column: column.map(str::to_owned),
+                },
+            )
+            .unwrap()
+        };
+        let (rows, edits) = search("items", 2, "a%_'中", None);
+        assert_eq!(rows.total_rows, Some(2));
+        assert_eq!(rows.rows[0][0], "3");
+        edits
+            .unwrap()
+            .cell(0, "note")
+            .unwrap()
+            .save(&config, None, "items", Some("edited"))
+            .unwrap();
+        assert_eq!(
+            execute_query(&config, None, "SELECT note FROM items WHERE id=3")
+                .unwrap()
+                .rows[0][0],
+            "edited"
+        );
+        assert_eq!(search("items", 1, "%_", Some("a\"b")).0.total_rows, Some(1));
+        assert_eq!(
+            search("items", 1, "' OR 1=1 --", None).0.total_rows,
+            Some(0)
+        );
+        let (rows, edits) = search("listed", 1, "2", Some("id"));
+        assert_eq!(rows.total_rows, Some(1));
+        assert!(edits.is_none());
+    }
+
+    #[test]
     #[ignore = "requires a disposable PostgreSQL or MySQL database"]
     fn server_cell_edit_round_trip() {
         let config = ConnectionConfig {
@@ -384,11 +444,24 @@ mod tests {
             "CREATE TABLE cell_edits (id BIGINT PRIMARY KEY, url VARCHAR(80), number INTEGER NOT NULL)",
         );
         query("INSERT INTO cell_edits VALUES (1, 'old', 5), (2, NULL, 7)");
-        let page = edits(&config);
-        let cell = (0..2)
-            .map(|i| page.cell(i, "url").unwrap())
-            .find(|cell| cell.original_value(config.kind) == Some("old"))
-            .unwrap();
+        let columns = describe_table(&config, None, "cell_edits").unwrap();
+        let (rows, page) = fetch_browse_rows(
+            &config,
+            None,
+            "cell_edits",
+            (1, 50),
+            true,
+            &columns,
+            &RowFilter {
+                keyword: "OLD".into(),
+                column: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(rows.total_rows, Some(1));
+        assert_eq!(rows.rows.len(), 1);
+        let cell = page.unwrap().cell(0, "url").unwrap();
+        assert_eq!(cell.original_value(config.kind), Some("old"));
         cell.save(
             &config,
             None,
