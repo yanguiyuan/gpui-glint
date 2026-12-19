@@ -145,6 +145,25 @@ pub(crate) fn changed_word_ranges(
 
 const LINE_HEIGHT: f32 = 21.;
 const CONTEXT_VISIBLE: usize = 3;
+const CONTEXT_STEP: usize = 10;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct HunkExpansion {
+    /// Extra hidden lines revealed from the start (top) of the folded run.
+    top: usize,
+    /// Extra hidden lines revealed from the end (bottom) of the folded run.
+    bottom: usize,
+    /// Whether the entire folded run has been expanded.
+    all: bool,
+}
+
+impl HunkExpansion {
+    const ALL: Self = Self {
+        top: 0,
+        bottom: 0,
+        all: true,
+    };
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DiffCardEvent {
@@ -159,7 +178,7 @@ pub struct DiffCard {
     path: SharedString,
     lines: Vec<DiffLine>,
     word_tints: Vec<Option<(Vec<Range<usize>>, Vec<Range<usize>>)>>,
-    expanded_hunks: HashSet<usize>,
+    expanded_hunks: HashMap<usize, HunkExpansion>,
     body_visible: bool,
     header_visible: bool,
     title_clickable: bool,
@@ -291,7 +310,7 @@ impl DiffCard {
             path: "".into(),
             lines,
             word_tints: Vec::new(),
-            expanded_hunks: HashSet::new(),
+            expanded_hunks: HashMap::new(),
             body_visible: true,
             header_visible: true,
             title_clickable: false,
@@ -590,7 +609,35 @@ impl DiffCard {
 
     pub fn expand_all(&mut self, cx: &mut Context<Self>) {
         self.expanded_hunks.clear();
-        self.expanded_hunks = (0..self.hunk_count()).collect();
+        self.expanded_hunks = (0..self.hunk_count())
+            .map(|id| (id, HunkExpansion::ALL))
+            .collect();
+        self.rows = None;
+        self.bridge = None;
+        self.selection = None;
+        cx.notify();
+    }
+
+    fn expand_hunk_all(&mut self, id: usize, cx: &mut Context<Self>) {
+        self.expanded_hunks.insert(id, HunkExpansion::ALL);
+        self.rows = None;
+        self.bridge = None;
+        self.selection = None;
+        cx.notify();
+    }
+
+    fn expand_hunk_top(&mut self, id: usize, count: usize, cx: &mut Context<Self>) {
+        let entry = self.expanded_hunks.entry(id).or_default();
+        entry.top = entry.top.saturating_add(count);
+        self.rows = None;
+        self.bridge = None;
+        self.selection = None;
+        cx.notify();
+    }
+
+    fn expand_hunk_bottom(&mut self, id: usize, count: usize, cx: &mut Context<Self>) {
+        let entry = self.expanded_hunks.entry(id).or_default();
+        entry.bottom = entry.bottom.saturating_add(count);
         self.rows = None;
         self.bridge = None;
         self.selection = None;
@@ -935,28 +982,32 @@ impl DiffCard {
         let flush_run = |rows: &mut Vec<Row>,
                          run: &mut Vec<Row>,
                          hunk_index: &mut usize,
-                         expanded: &HashSet<usize>| {
+                         expanded: &HashMap<usize, HunkExpansion>| {
             if run.len() > CONTEXT_VISIBLE * 2 + 1 {
                 rows.extend_from_slice(&run[..CONTEXT_VISIBLE]);
-                let hidden = run.len() - CONTEXT_VISIBLE * 2;
+                let total_hidden = run.len() - CONTEXT_VISIBLE * 2;
                 let id = *hunk_index;
                 *hunk_index += 1;
-                if expanded.contains(&id) {
+                let expansion = expanded.get(&id).copied().unwrap_or_default();
+                if expansion.all || expansion.top.saturating_add(expansion.bottom) >= total_hidden {
                     rows.extend_from_slice(&run[CONTEXT_VISIBLE..]);
                 } else {
+                    let start = CONTEXT_VISIBLE + expansion.top;
+                    let end = run.len() - CONTEXT_VISIBLE - expansion.bottom;
+                    rows.extend_from_slice(&run[CONTEXT_VISIBLE..start]);
                     rows.push(Row::Hunk {
                         id,
-                        count: hidden,
-                        whitespace_count: run[CONTEXT_VISIBLE..run.len() - CONTEXT_VISIBLE]
+                        count: end - start,
+                        whitespace_count: run[start..end]
                             .iter()
                             .filter(|row| matches!(row, Row::Whitespace(_, _)))
                             .count(),
-                        first: match run[CONTEXT_VISIBLE] {
+                        first: match run[start] {
                             Row::Line(i) | Row::Whitespace(_, i) => i,
                             _ => unreachable!(),
                         },
                     });
-                    rows.extend_from_slice(&run[run.len() - CONTEXT_VISIBLE..]);
+                    rows.extend_from_slice(&run[end..]);
                 }
             } else {
                 rows.extend_from_slice(run);
@@ -1861,38 +1912,98 @@ impl Render for DiffCard {
                         first,
                         whitespace_count,
                     } => {
-                        content = content.child(
-                            div()
-                                .id(SharedString::from(format!("glass-diff-hunk-{id}")))
-                                .mx(px(8.))
-                                .my(px(6.))
-                                .h(px(34.))
-                                .flex_shrink_0()
-                                .px(px(10.))
-                                .flex()
-                                .items_center()
-                                .gap(px(9.))
-                                .rounded(px(8.))
-                                .border_1()
-                                .border_color(rgb(diff_colors.expander_border))
-                                .bg(rgb(diff_colors.expander_bg))
-                                .text_size(px(12.))
-                                .text_color(rgb(p.text_muted))
-                                .cursor_pointer()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.expanded_hunks.insert(id);
-                                    this.rows = None;
-                                    this.selection = None;
-                                    let _ = first;
-                                    cx.notify();
-                                }))
-                                .child(div().flex_shrink_0().child(Icon::ChevronDown.render(13.)))
-                                .child(if whitespace_count > 0 {
-                                    format!("{count} lines ({whitespace_count} whitespace-only)")
-                                } else {
-                                    format!("{count} unmodified lines")
-                                }),
-                        );
+                        let _ = first;
+                        let all_label = if whitespace_count > 0 {
+                            format!("+{count} lines ({whitespace_count} whitespace-only)")
+                        } else {
+                            format!("+{count} more lines")
+                        };
+                        let expand_all_pill = div()
+                            .id(SharedString::from(format!("glass-diff-hunk-{id}")))
+                            .debug_selector(move || format!("glass-diff-hunk-{id}"))
+                            .h(px(24.))
+                            .px(px(10.))
+                            .flex()
+                            .items_center()
+                            .gap(px(5.))
+                            .rounded(px(6.))
+                            .border_1()
+                            .border_color(rgb(diff_colors.expander_border))
+                            .bg(rgb(p.surface))
+                            .text_size(px(11.))
+                            .font_family(".SystemUIFont")
+                            .text_color(rgb(p.text_muted))
+                            .hover(|style| {
+                                style
+                                    .bg(rgb(p.surface_subtle))
+                                    .text_color(rgb(p.text))
+                            })
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.expand_hunk_all(id, cx);
+                            }))
+                            .child(all_label);
+                        let mut bar = div()
+                            .my(px(2.))
+                            .h(px(42.))
+                            .flex_shrink_0()
+                            .px(px(12.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(8.))
+                            .border_t_1()
+                            .border_b_1()
+                            .border_color(rgb(diff_colors.expander_border))
+                            .bg(rgb(diff_colors.expander_bg))
+                            .child(expand_all_pill);
+                        if count > CONTEXT_STEP {
+                            let step = CONTEXT_STEP;
+                            let step_btn = |kind: &'static str, down: bool| {
+                                div()
+                                    .id(SharedString::from(format!(
+                                        "glass-diff-hunk-{id}-{kind}"
+                                    )))
+                                    .debug_selector(move || {
+                                        format!("glass-diff-hunk-{id}-{kind}")
+                                    })
+                                    .h(px(18.))
+                                    .px(px(7.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(px(5.))
+                                    .border_1()
+                                    .border_color(rgb(diff_colors.expander_border))
+                                    .bg(rgb(p.surface))
+                                    .text_size(px(10.))
+                                    .font_family(".SystemUIFont")
+                                    .text_color(rgb(p.text_muted))
+                                    .hover(|style| {
+                                        style
+                                            .bg(rgb(p.surface_subtle))
+                                            .text_color(rgb(p.text))
+                                    })
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if down {
+                                            this.expand_hunk_top(id, step, cx);
+                                        } else {
+                                            this.expand_hunk_bottom(id, step, cx);
+                                        }
+                                    }))
+                                    .child(format!("+{step}"))
+                            };
+                            bar = bar.child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.))
+                                    .child(step_btn("top", true))
+                                    .child(step_btn("bottom", false)),
+                            );
+                        }
+                        content = content.child(bar);
                     }
                 }
             }
@@ -2961,7 +3072,7 @@ mod tests {
         window.simulate_click(fold.center(), gpui::Modifiers::default());
         window.run_until_parked();
         card.read_with(window, |card, _| {
-            assert!(card.expanded_hunks.contains(&0));
+            assert!(card.expanded_hunks.get(&0).is_some_and(|e| e.all));
             assert!(card.bridge.as_ref().unwrap().left_rows.len() > before_rows);
         });
         assert!(window.debug_bounds("diff-bridge-fold-right-0").is_none());
@@ -3116,5 +3227,57 @@ mod tests {
         card.read_with(window, |card, _| {
             assert_eq!(card.primary_changed_line(), Some(2));
         });
+    }
+
+    #[gpui::test]
+    fn partial_context_expansion_reveals_ten_lines_from_either_edge(cx: &mut gpui::TestAppContext) {
+        let old = (1..=40)
+            .map(|i| format!("line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let new = (1..=40)
+            .map(|i| {
+                if i == 40 {
+                    "line 40 modified".to_owned()
+                } else {
+                    format!("line {i}")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let (card, window) = cx.add_window_view(|_, cx| DiffCard::new(cx, "rs", old, new));
+        window.simulate_resize(gpui::size(px(900.), px(900.)));
+        window.run_until_parked();
+
+        let hidden_count = |card: &DiffCard| {
+            card.hunks().into_iter().find_map(|row| match row {
+                Row::Hunk { count, .. } => Some(count),
+                _ => None,
+            })
+        };
+
+        let initial = card.read_with(window, |card, _| hidden_count(card)).unwrap();
+        assert!(initial > CONTEXT_STEP * 2);
+
+        let top_btn = window.debug_bounds("glass-diff-hunk-0-top").unwrap();
+        window.simulate_click(top_btn.center(), gpui::Modifiers::default());
+        window.run_until_parked();
+        assert_eq!(
+            card.read_with(window, |card, _| hidden_count(card)),
+            Some(initial - CONTEXT_STEP)
+        );
+
+        let bottom_btn = window.debug_bounds("glass-diff-hunk-0-bottom").unwrap();
+        window.simulate_click(bottom_btn.center(), gpui::Modifiers::default());
+        window.run_until_parked();
+        assert_eq!(
+            card.read_with(window, |card, _| hidden_count(card)),
+            Some(initial - CONTEXT_STEP * 2)
+        );
+
+        let expand_all = window.debug_bounds("glass-diff-hunk-0").unwrap();
+        window.simulate_click(expand_all.center(), gpui::Modifiers::default());
+        window.run_until_parked();
+        assert_eq!(card.read_with(window, |card, _| hidden_count(card)), None);
     }
 }

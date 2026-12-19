@@ -16,7 +16,7 @@ use super::{
 
 pub(super) const BRIDGE_GUTTER_WIDTH: f32 = 44.;
 pub(super) const BRIDGE_NUMBER_WIDTH: f32 = 46.;
-pub(super) const BRIDGE_FOLD_HEIGHT: f32 = 26.;
+pub(super) const BRIDGE_FOLD_HEIGHT: f32 = 42.;
 const BRIDGE_BAR_HEIGHT: f32 = 36.;
 
 /// Snaps a logical Y coordinate to the device-pixel grid so that absolutely
@@ -1258,22 +1258,34 @@ impl DiffCard {
                 count,
                 whitespace_count,
             } => {
+                let side = if old { "left" } else { "right" };
                 let label = if whitespace_count > 0 {
-                    format!("{count} 行未更改（含 {whitespace_count} 行空白）")
+                    format!("+{count} 行（含 {whitespace_count} 行空白）")
                 } else {
-                    format!("{count} 行未更改")
+                    format!("+{count} 行未更改")
                 };
+                let expand_all_pill = div()
+                    .id(SharedString::from(format!("diff-bridge-fold-{side}-{id}")))
+                    .debug_selector(move || format!("diff-bridge-fold-{side}-{id}"))
+                    .h(px(22.))
+                    .px(px(9.))
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(rgb(bridge_colors.fold_border))
+                    .bg(rgb(p.surface))
+                    .cursor_pointer()
+                    .text_size(px(11.))
+                    .font_family(".SystemUIFont")
+                    .text_color(rgb(p.text_muted))
+                    .hover(|s| s.bg(rgb(p.surface_subtle)).text_color(rgb(p.text)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.expand_hunk_all(id, cx);
+                    }))
+                    .child(label);
                 let mut bar = div()
-                    .id(SharedString::from(format!(
-                        "diff-bridge-fold-{}-{id}",
-                        if old { "left" } else { "right" }
-                    )))
-                    .debug_selector(move || {
-                        format!(
-                            "diff-bridge-fold-{}-{id}",
-                            if old { "left" } else { "right" }
-                        )
-                    })
                     .absolute()
                     .left_0()
                     .right_0()
@@ -1286,29 +1298,55 @@ impl DiffCard {
                     .px_3()
                     .flex()
                     .items_center()
-                    .justify_between()
-                    .cursor_pointer()
-                    .text_size(px(11.))
-                    .font_family(".SystemUIFont")
-                    .text_color(rgb(p.text_muted))
-                    .hover(|s| s.text_color(rgb(p.text)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.expanded_hunks.insert(id);
-                        this.rows = None;
-                        this.bridge = None;
-                        this.selection = None;
-                        cx.notify();
-                    }));
+                    .justify_center()
+                    .gap(px(6.))
+                    .child(expand_all_pill);
+                if count > super::CONTEXT_STEP {
+                    let step = super::CONTEXT_STEP;
+                    let step_btn = |kind: &'static str, down: bool| {
+                        div()
+                            .id(SharedString::from(format!(
+                                "diff-bridge-fold-{side}-{id}-{kind}"
+                            )))
+                            .debug_selector(move || {
+                                format!("diff-bridge-fold-{side}-{id}-{kind}")
+                            })
+                            .h(px(16.))
+                            .px(px(6.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(4.))
+                            .border_1()
+                            .border_color(rgb(bridge_colors.fold_border))
+                            .bg(rgb(p.surface))
+                            .cursor_pointer()
+                            .text_size(px(10.))
+                            .font_family(".SystemUIFont")
+                            .text_color(rgb(p.text_muted))
+                            .hover(|s| s.bg(rgb(p.surface_subtle)).text_color(rgb(p.text)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if down {
+                                    this.expand_hunk_top(id, step, cx);
+                                } else {
+                                    this.expand_hunk_bottom(id, step, cx);
+                                }
+                            }))
+                            .child(format!("+{step}"))
+                    };
+                    bar = bar.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(step_btn("top", true))
+                            .child(step_btn("bottom", false)),
+                    );
+                }
                 if old {
-                    bar = bar
-                        .border_r_1()
-                        .child(label)
-                        .child(Icon::ChevronDown.render(12.));
+                    bar = bar.border_r_1();
                 } else {
-                    bar = bar
-                        .border_l_1()
-                        .child(Icon::ChevronDown.render(12.))
-                        .child(label);
+                    bar = bar.border_l_1();
                 }
                 bar.into_any_element()
             }

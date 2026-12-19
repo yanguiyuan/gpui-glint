@@ -252,7 +252,7 @@ pub struct AgentWorkspace {
     process_panels:
         std::cell::RefCell<std::collections::HashMap<String, app_tools_ui::ProcessPanel>>,
     tool_panels: std::cell::RefCell<std::collections::HashMap<String, app_tools_ui::ToolPanel>>,
-    outline_cache: std::cell::RefCell<Option<((Uuid, usize, u64), Vec<outline::Entry>)>>,
+    outline_cache: std::cell::RefCell<Option<((Uuid, usize, u64), usize, ThemePreset)>>,
     access: std::sync::Arc<std::sync::Mutex<tools::AccessMode>>,
     catalog: provider_catalog::ProviderCatalog,
     provider_file_state: provider_file::State,
@@ -2827,7 +2827,7 @@ impl AgentWorkspace {
     /// One outline entry per user turn: the message index (which matches the
     /// scroll container's child index), the question preview, and the agent's
     /// reply preview shown on hover.
-    fn outline_entries(&self) -> Vec<(usize, String, String)> {
+    fn outline_entries_if_changed(&self) -> (usize, Option<Vec<(usize, String, String)>>) {
         use std::hash::{Hash, Hasher};
         let session = self.history.active();
         let mut hasher = std::hash::DefaultHasher::new();
@@ -2846,10 +2846,11 @@ impl AgentWorkspace {
             }
         }
         let key = (session.id, session.messages.len(), hasher.finish());
-        if let Some((cached_key, entries)) = self.outline_cache.borrow().as_ref()
+        if let Some((cached_key, cached_len, cached_theme)) = self.outline_cache.borrow().as_ref()
             && *cached_key == key
+            && *cached_theme == self.theme
         {
-            return entries.clone();
+            return (*cached_len, None);
         }
         let mut entries = Vec::new();
         for (index, message) in session.messages.iter().enumerate() {
@@ -2867,8 +2868,9 @@ impl AgentWorkspace {
                 .unwrap_or_default();
             entries.push((index, question, reply));
         }
-        *self.outline_cache.borrow_mut() = Some((key, entries.clone()));
-        entries
+        let len = entries.len();
+        *self.outline_cache.borrow_mut() = Some((key, len, self.theme));
+        (len, Some(entries))
     }
 
     /// Decodes a persisted message image once, then serves the cached bitmap
@@ -3070,9 +3072,8 @@ impl AgentWorkspace {
         }
         self.sync_context_usage(cx);
         let p = self.theme.palette();
-        let active_provider = self
-            .session_model(self.history.active, self.provider.clone())
-            .unwrap_or_default();
+        let active_provider_enabled =
+            self.session_model_enabled(self.history.active, &self.provider);
         let right_sidebar_open = self.file_preview.open
             || self.edits_ui.open
             || self.git_ui.open
@@ -3083,18 +3084,18 @@ impl AgentWorkspace {
             self.trajectory_page(cx)
         } else {
             let viewport = self.layout.scroll.bounds();
-            let outline_entries = self.outline_entries();
-            let show_outline = outline_entries.len() >= 2
+            let (outline_len, outline_entries) = self.outline_entries_if_changed();
+            let show_outline = outline_len >= 2
                 && (viewport.size.width == px(0.) || viewport.size.width >= px(680.));
-            self.outline.update(cx, |outline, cx| {
-                outline.set(
-                    session.id,
-                    outline_entries,
-                    self.layout.scroll.top_item(),
-                    self.theme,
-                    cx,
-                )
-            });
+            let top_item = self.layout.scroll.top_item();
+            if let Some(outline_entries) = outline_entries {
+                self.outline.update(cx, |outline, cx| {
+                    outline.set(session.id, outline_entries, top_item, self.theme, cx)
+                });
+            } else {
+                self.outline
+                    .update(cx, |outline, cx| outline.set_top(top_item, cx));
+            }
             let running = self.session_busy(session.id);
             // Older sessions only saved the summary boundary.
             let legacy_compaction_boundary = session
@@ -3849,7 +3850,7 @@ impl AgentWorkspace {
                         .items_center()
                         .gap_2()
                         .child(composer)
-                        .when(!active_provider.enabled, |panel| {
+                        .when(!active_provider_enabled, |panel| {
                             panel.child(
                                 div()
                                     .text_size(px(10.))

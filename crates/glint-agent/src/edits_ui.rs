@@ -3627,6 +3627,24 @@ impl AgentWorkspace {
     }
 }
 
+const CONFLICT_CONTEXT_VISIBLE: usize = 3;
+const CONFLICT_CONTEXT_STEP: usize = 10;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct ConflictContextExpansion {
+    top: usize,
+    bottom: usize,
+    all: bool,
+}
+
+impl ConflictContextExpansion {
+    const ALL: Self = Self {
+        top: 0,
+        bottom: 0,
+        all: true,
+    };
+}
+
 /// Drafts save and stage automatically once all conflict markers are removed.
 pub(super) struct ConflictView {
     tree_depth: Option<usize>,
@@ -3652,6 +3670,8 @@ pub(super) struct ConflictView {
     auto_resolve_task: Option<Task<()>>,
     /// Read-only highlighted previews keyed by (hunk index, side).
     sides: RefCell<HashMap<(usize, usize), Entity<CodeCard>>>,
+    /// Expansion state for collapsed unchanged context blocks around conflicts.
+    context_expansions: HashMap<usize, ConflictContextExpansion>,
     notice: Option<String>,
     task: Option<Task<()>>,
 }
@@ -3814,6 +3834,7 @@ impl ConflictView {
             reveal_pending: Rc::new(Cell::new(false)),
             auto_resolve_task: None,
             sides: Default::default(),
+            context_expansions: HashMap::new(),
             notice: None,
             task: None,
         }
@@ -4188,11 +4209,146 @@ impl ConflictView {
         index: usize,
         text: &str,
         first: usize,
+        has_before: bool,
+        has_after: bool,
         cx: &mut Context<Self>,
-    ) -> Entity<CodeCard> {
-        let card = self.side_preview(usize::MAX, index, Self::preview_text(text), cx);
-        card.update(cx, |card, cx| card.set_inline_preview(first, None, cx));
-        card
+    ) -> gpui::AnyElement {
+        let trimmed = Self::preview_text(text);
+        let lines: Vec<&str> = trimmed.split('\n').collect();
+        let top_keep = if has_before {
+            CONFLICT_CONTEXT_VISIBLE
+        } else {
+            0
+        };
+        let bottom_keep = if has_after {
+            CONFLICT_CONTEXT_VISIBLE
+        } else {
+            0
+        };
+        let min_fold_len = top_keep + bottom_keep + 2;
+        let expansion = self
+            .context_expansions
+            .get(&index)
+            .copied()
+            .unwrap_or_default();
+        if lines.len() <= min_fold_len || expansion.all {
+            let card = self.side_preview(usize::MAX, index, trimmed, cx);
+            card.update(cx, |card, cx| card.set_inline_preview(first, None, cx));
+            return card.into_any_element();
+        }
+        let total_hidden = lines.len() - top_keep - bottom_keep;
+        if expansion.top.saturating_add(expansion.bottom) >= total_hidden {
+            let card = self.side_preview(usize::MAX, index, trimmed, cx);
+            card.update(cx, |card, cx| card.set_inline_preview(first, None, cx));
+            return card.into_any_element();
+        }
+        let start = top_keep + expansion.top;
+        let end = lines.len() - bottom_keep - expansion.bottom;
+        let hidden = end - start;
+        let p = self.theme.palette();
+        let diff_colors = DiffColors::for_theme(self.theme);
+        let mut container = div().flex().flex_col();
+        if start > 0 {
+            let top_text = lines[..start].join("\n");
+            let card = self.side_preview(usize::MAX, index, &top_text, cx);
+            card.update(cx, |card, cx| card.set_inline_preview(first, None, cx));
+            container = container.child(card);
+        }
+        let pill = div()
+            .id(SharedString::from(format!("conflict-context-fold-{index}")))
+            .debug_selector(move || format!("conflict-context-fold-{index}"))
+            .h(px(22.))
+            .px(px(9.))
+            .flex()
+            .items_center()
+            .rounded(px(6.))
+            .border_1()
+            .border_color(rgb(diff_colors.expander_border))
+            .bg(rgb(p.surface))
+            .text_size(px(11.))
+            .text_color(rgb(p.text_muted))
+            .hover(|s| s.bg(rgb(p.surface_subtle)).text_color(rgb(p.text)))
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.context_expansions
+                    .insert(index, ConflictContextExpansion::ALL);
+                cx.notify();
+            }))
+            .child(format!("+{hidden} 行未冲突"));
+        let mut bar = div()
+            .my(px(2.))
+            .h(if has_before && has_after && hidden > CONFLICT_CONTEXT_STEP {
+                px(42.)
+            } else {
+                px(30.)
+            })
+            .px(px(12.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(8.))
+            .border_t_1()
+            .border_b_1()
+            .border_color(rgb(diff_colors.expander_border))
+            .bg(rgb(diff_colors.expander_bg))
+            .child(pill);
+        if hidden > CONFLICT_CONTEXT_STEP {
+            let step = CONFLICT_CONTEXT_STEP;
+            let step_btn = |kind: &'static str, down: bool| {
+                div()
+                    .id(SharedString::from(format!(
+                        "conflict-context-fold-{index}-{kind}"
+                    )))
+                    .debug_selector(move || format!("conflict-context-fold-{index}-{kind}"))
+                    .h(px(18.))
+                    .px(px(7.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(5.))
+                    .border_1()
+                    .border_color(rgb(diff_colors.expander_border))
+                    .bg(rgb(p.surface))
+                    .text_size(px(10.))
+                    .text_color(rgb(p.text_muted))
+                    .hover(|s| s.bg(rgb(p.surface_subtle)).text_color(rgb(p.text)))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let entry = this.context_expansions.entry(index).or_default();
+                        if down {
+                            entry.top = entry.top.saturating_add(step);
+                        } else {
+                            entry.bottom = entry.bottom.saturating_add(step);
+                        }
+                        cx.notify();
+                    }))
+                    .child(format!("+{step}"))
+            };
+            if has_before && has_after {
+                bar = bar.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(step_btn("top", true))
+                        .child(step_btn("bottom", false)),
+                );
+            } else if has_before {
+                bar = bar.child(step_btn("top", true));
+            } else if has_after {
+                bar = bar.child(step_btn("bottom", false));
+            }
+        }
+        container = container.child(bar);
+        if end < lines.len() {
+            let bottom_text = lines[end..].join("\n");
+            let card = self.side_preview(usize::MAX - 1, index, &bottom_text, cx);
+            card.update(cx, |card, cx| {
+                card.set_inline_preview(first + end, None, cx);
+            });
+            container = container.child(card);
+        }
+        container.into_any_element()
     }
 
     /// Cached read-only highlighted preview for one hunk side.
@@ -4241,12 +4397,16 @@ impl Render for ConflictView {
         let colors = DiffColors::for_theme(self.theme);
         let (status_label, status_color) = conflict_status_style(self.file.kind(), self.theme);
         let busy = self.task.is_some();
-        let remaining = crate::merge_conflicts::hunks(self.editor.read(cx).content())
+        let text = self.editor.read(cx).content().to_owned();
+        let parsed_hunks = crate::merge_conflicts::hunks(&text);
+        let has_markers = crate::merge_conflicts::has_markers(&text);
+        let remaining = parsed_hunks
+            .as_ref()
             .map(|hunks| hunks.len())
             .unwrap_or(self.count);
         let badge = if remaining > 0 {
             format!("{status_label} · {remaining} 处待解决")
-        } else if crate::merge_conflicts::has_markers(self.editor.read(cx).content()) {
+        } else if has_markers {
             "冲突标记待检查".to_owned()
         } else {
             "无冲突标记".to_owned()
@@ -4342,16 +4502,16 @@ impl Render for ConflictView {
                         }),
                 );
             }
-            let text = self.editor.read(cx).content().to_owned();
             let mut content = div().px_3().pb_3().flex().flex_col().gap_2();
-            match crate::merge_conflicts::hunks(&text) {
-                Ok(hunks) => {
+            match parsed_hunks {
+                Ok(ref hunks) => {
                     self.sides.borrow_mut().retain(|(hunk, context), _| {
                         !hunks.is_empty()
-                            && ((*hunk == usize::MAX && *context <= hunks.len())
+                            && (((*hunk == usize::MAX || *hunk == usize::MAX - 1)
+                                && *context <= hunks.len())
                                 || *hunk < hunks.len())
                     });
-                    if hunks.is_empty() && crate::merge_conflicts::has_markers(&text) {
+                    if hunks.is_empty() && has_markers {
                         content = content
                             .child(self.notice_banner("冲突标记不完整，请手动编辑结果".into()));
                     } else if hunks.is_empty() {
@@ -4376,8 +4536,14 @@ impl Render for ConflictView {
                         for (index, hunk) in hunks.iter().enumerate() {
                             if hunk.range.start > offset {
                                 let context = &text[offset..hunk.range.start];
-                                content =
-                                    content.child(self.context_preview(index, context, first, cx));
+                                content = content.child(self.context_preview(
+                                    index,
+                                    context,
+                                    first,
+                                    index > 0,
+                                    true,
+                                    cx,
+                                ));
                                 first += context.bytes().filter(|b| *b == b'\n').count();
                             }
                             content =
@@ -4393,13 +4559,15 @@ impl Render for ConflictView {
                                 hunks.len(),
                                 &text[offset..],
                                 first,
+                                true,
+                                false,
                                 cx,
                             ));
                         }
                     }
                 }
-                Err(error) => {
-                    content = content.child(self.notice_banner(error));
+                Err(ref error) => {
+                    content = content.child(self.notice_banner(error.clone()));
                 }
             }
             let dirty = !busy && text != self.file.original;
@@ -4478,7 +4646,7 @@ impl Render for ConflictView {
                                 .size(ButtonSize::Small)
                                 .theme(self.theme)
                                 .when(
-                                    busy || crate::merge_conflicts::has_markers(&text),
+                                    busy || has_markers,
                                     |button| button.disabled(),
                                 )
                                 .render()
@@ -4538,11 +4706,7 @@ impl Render for ConflictView {
                 self.editor.update(cx, |editor, cx| {
                     editor.set_conflict_editor(true, cx);
                 });
-                let text = self.editor.read(cx).content().to_owned();
-                let hunk_total = crate::merge_conflicts::hunks(&text)
-                    .map(|h| h.len())
-                    .unwrap_or(0);
-                let has_markers = crate::merge_conflicts::has_markers(&text);
+                let hunk_total = parsed_hunks.as_ref().map(|h| h.len()).unwrap_or(0);
                 let busy = self.task.is_some();
                 let current_hunk = self.reveal_hunk.get().min(hunk_total.saturating_sub(1));
                 let pill_bg = if self.theme.is_dark() {
@@ -5866,8 +6030,8 @@ mod tests {
         let hunk = window.debug_bounds("merge-hunk:0").unwrap();
         let detail = window.debug_bounds("expanded-diff-content").unwrap();
         assert!(
-            hunk.origin.y >= detail.origin.y && hunk.origin.y < detail.origin.y + px(40.),
-            "selecting a conflict reveals the first hunk: {hunk:?}, viewport={detail:?}"
+            hunk.origin.y >= detail.origin.y && hunk.bottom() <= detail.bottom(),
+            "selecting a conflict keeps the first hunk visible in viewport: {hunk:?}, viewport={detail:?}"
         );
         // Re-selecting must return to the conflict after scrolling elsewhere.
         host.update(window, |host, cx| {
@@ -5880,7 +6044,7 @@ mod tests {
         window.simulate_click(row.center(), Default::default());
         window.run_until_parked();
         let hunk = window.debug_bounds("merge-hunk:0").unwrap();
-        assert!(hunk.origin.y >= detail.origin.y && hunk.origin.y < detail.origin.y + px(40.));
+        assert!(hunk.origin.y >= detail.origin.y && hunk.bottom() <= detail.bottom());
         let draft = host.read_with(window, |host, cx| {
             host.edits_ui
                 .conflicts

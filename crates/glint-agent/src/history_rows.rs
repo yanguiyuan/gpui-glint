@@ -120,17 +120,20 @@ impl Render for HistoryRows {
                         .iter()
                         .zip(&bounds)
                         .any(|(prev, next)| (prev.size.height - next.size.height).abs() > px(0.5));
-                let needs_refresh = !can_clip
-                    || height_changed
-                    || bounds
-                        .iter()
-                        .zip(&mounted)
-                        .enumerate()
-                        .any(|(index, (bounds, mounted))| {
-                            let expected =
-                                index + 2 >= len || Self::visible(*bounds, &this.scroll);
-                            expected != *mounted
-                        });
+                // Record measurements immediately, but only schedule a follow-up
+                // render when a row height actually changed or visibility differs
+                // from what is already mounted (avoids a spurious jitter frame on
+                // first expand when every row already fits in the viewport).
+                let visibility_changed = bounds
+                    .iter()
+                    .zip(&mounted)
+                    .enumerate()
+                    .any(|(index, (bounds, mounted))| {
+                        let expected =
+                            index + 2 >= len || Self::visible(*bounds, &this.scroll);
+                        expected != *mounted
+                    });
+                let needs_refresh = height_changed || visibility_changed;
                 this.measured = bounds;
                 this.viewport_width = width;
                 this.scroll_width = scroll_width;

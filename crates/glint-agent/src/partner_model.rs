@@ -38,8 +38,32 @@ impl AgentWorkspace {
                 .get_enabled(&agent_id)
                 .is_some();
         }
-        self.session_model(self.history.active, self.provider.clone())
-            .is_ok_and(|c| c.enabled)
+        self.session_model_enabled(self.history.active, &self.provider)
+    }
+
+    pub(crate) fn session_model_enabled(&self, session: Uuid, fallback: &provider::Config) -> bool {
+        let selection = self
+            .history
+            .sessions
+            .iter()
+            .find(|s| s.id == session)
+            .and_then(|s| s.partner_id)
+            .and_then(|id| self.history.partner_models.get(&id));
+        let Some(selection) = selection else {
+            return fallback.enabled;
+        };
+        let Some(config) = self
+            .catalog
+            .providers
+            .iter()
+            .find(|p| p.id == selection.provider_id && p.enabled)
+        else {
+            return false;
+        };
+        if !selection.model.is_empty() && !config.models.contains(&selection.model) {
+            return false;
+        }
+        true
     }
 
     pub(crate) fn session_model(

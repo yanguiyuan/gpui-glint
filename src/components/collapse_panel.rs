@@ -373,7 +373,9 @@ impl Render for CollapsePanel {
                             move |wrapper, delta| {
                                 let measured = height.get();
                                 if opening && measured <= 0. {
-                                    wrapper
+                                    // First open hasn't measured the body yet: start collapsed
+                                    // so frame 1 does not flash full height before snapping to 0.
+                                    wrapper.max_h(px(0.))
                                 } else {
                                     let t = if opening { delta } else { 1. - delta };
                                     wrapper.max_h(px((measured * t).max(0.)))
@@ -494,6 +496,37 @@ mod tests {
         assert!(
             panel.size.height >= px(230.),
             "expanded panel was compressed to {panel:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn first_expand_starts_collapsed_and_measures_body_height(cx: &mut TestAppContext) {
+        let (preview, window) = cx.add_window_view(|_, cx| {
+            Preview(cx.new(|_| {
+                CollapsePanel::new("已列出目录 .").content(|_, _| {
+                    div()
+                        .id("tool-body")
+                        .h(px(200.))
+                        .child("list_files")
+                        .into_any_element()
+                })
+            }))
+        });
+        let panel = preview.read_with(window, |preview, _| preview.0.clone());
+        panel.update(window, |panel, cx| {
+            panel.set_expanded(true, cx);
+        });
+        // Frame 1 starts animating from 0px instead of flashing 200px full height,
+        // while the flex_shrink_0 inner canvas still measures the real body height.
+        let root_bounds = window.debug_bounds("glass-collapse-panel").unwrap();
+        assert!(
+            root_bounds.size.height < px(60.),
+            "first expand flashed full height: {root_bounds:?}"
+        );
+        let measured = panel.read_with(window, |panel, _| panel.body_height.get());
+        assert!(
+            measured >= 200.,
+            "inner body must still measure its full height: {measured}"
         );
     }
 }

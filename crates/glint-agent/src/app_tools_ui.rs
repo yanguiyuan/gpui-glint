@@ -24,6 +24,7 @@ pub struct ToolPanel {
     diff_scroll: ScrollHandle,
     signature: String,
     theme: ThemePreset,
+    last_used: std::time::Instant,
     panel: Entity<gpui_glint::components::CollapsePanel>,
 }
 
@@ -34,6 +35,7 @@ pub struct ProcessPanel {
     completed_source: Option<(usize, u64)>,
     theme: ThemePreset,
     complete: bool,
+    last_used: std::time::Instant,
     panel: Entity<gpui_glint::components::CollapsePanel>,
 }
 
@@ -1389,13 +1391,13 @@ impl AgentWorkspace {
             cache.remove(&key);
         }
         if cache.len() > CAP {
-            let overflow: Vec<_> = cache
-                .keys()
-                .filter(|k| k.as_str() != keep_key)
-                .take(cache.len() - CAP)
-                .cloned()
+            let mut by_age: Vec<_> = cache
+                .iter()
+                .filter(|(k, _)| k.as_str() != keep_key)
+                .map(|(k, v)| (v.last_used, k.clone()))
                 .collect();
-            for key in overflow {
+            by_age.sort_unstable_by_key(|(used, _)| *used);
+            for (_, key) in by_age.into_iter().take(cache.len() - CAP) {
                 cache.remove(&key);
             }
         }
@@ -1423,13 +1425,13 @@ impl AgentWorkspace {
             cache.remove(&key);
         }
         if cache.len() > CAP {
-            let overflow: Vec<_> = cache
-                .keys()
-                .filter(|k| k.as_str() != keep_key)
-                .take(cache.len() - CAP)
-                .cloned()
+            let mut by_age: Vec<_> = cache
+                .iter()
+                .filter(|(k, _)| k.as_str() != keep_key)
+                .map(|(k, v)| (v.last_used, k.clone()))
                 .collect();
-            for key in overflow {
+            by_age.sort_unstable_by_key(|(used, _)| *used);
+            for (_, key) in by_age.into_iter().take(cache.len() - CAP) {
                 cache.remove(&key);
             }
         }
@@ -1489,9 +1491,11 @@ impl AgentWorkspace {
                     diff_scroll: ScrollHandle::new(),
                     signature: String::new(),
                     theme,
+                    last_used: std::time::Instant::now(),
                     panel,
                 }
             });
+        entry.last_used = std::time::Instant::now();
         if entry.signature != signature || entry.theme != theme {
             let presentation = tool_presentation(record);
             let result: SharedString = presentation.body.into();
@@ -2400,7 +2404,10 @@ impl AgentWorkspace {
         }
         let fallback_roots = self.link_fallback_roots_for(root.as_deref());
         let theme = self.theme;
-        let prune = cache.get(&key).is_none_or(|v| v.source.as_ref() != text);
+        let prev_len = cache.get(&key).map(|v| v.source.len());
+        let is_new = prev_len.is_none();
+        let prev_bytes = prev_len.unwrap_or(0);
+        const PRUNE_GROWTH_STEP: usize = 64 * 1024;
         let view = cache.entry(key.clone()).or_insert_with(|| {
             let editor = cx.new(|cx| {
                 let editor = gpui_glint::components::DocumentEditor::new(cx, text)
@@ -2463,7 +2470,12 @@ impl AgentWorkspace {
             view.theme = theme;
         }
         let editor = view.editor.clone();
-        if prune {
+        let should_prune = if is_new {
+            cache.len() > 256 || text.len() >= PRUNE_GROWTH_STEP
+        } else {
+            text.len() / PRUNE_GROWTH_STEP > prev_bytes / PRUNE_GROWTH_STEP
+        };
+        if should_prune {
             let mut bytes: usize = cache.values().map(|v| v.source.len()).sum();
             while cache.len() > 256 || bytes > 16 * 1024 * 1024 && cache.len() > 1 {
                 let oldest = cache
@@ -2663,6 +2675,7 @@ impl AgentWorkspace {
             diff_scroll: ScrollHandle::new(),
             signature: String::new(),
             theme,
+            last_used: std::time::Instant::now(),
             panel: cx.new(|_| {
                 CollapsePanel::new("")
                     .compact()
@@ -2670,6 +2683,7 @@ impl AgentWorkspace {
                     .theme(theme)
             }),
         });
+        entry.last_used = std::time::Instant::now();
         let panel = entry.panel.clone();
         let active_changed = entry.active != group.active;
         let needs_update = entry.signature != signature || entry.theme != theme || active_changed;
@@ -2844,9 +2858,11 @@ impl AgentWorkspace {
                             diff_scroll: ScrollHandle::new(),
                             signature: String::new(),
                             theme,
+                            last_used: std::time::Instant::now(),
                             panel: cx
                                 .new(|_| CollapsePanel::new("思考").icon(Icon::Pulse).theme(theme)),
                         });
+                    entry.last_used = std::time::Instant::now();
                     if entry.signature != signature || entry.theme != theme {
                         // A collapsed thinking row needs only its summary. Do not
                         // parse its Markdown or allocate editors until expanded.
@@ -3013,6 +3029,7 @@ impl AgentWorkspace {
             completed_source: None,
             theme,
             complete,
+            last_used: std::time::Instant::now(),
             panel: {
                 let panel = cx.new(|_| {
                     gpui_glint::components::CollapsePanel::new("")
@@ -3028,6 +3045,7 @@ impl AgentWorkspace {
                 panel
             },
         });
+        entry.last_used = std::time::Instant::now();
         entry.completed_source = complete.then_some((split, source_signature));
         if entry.signature != signature || entry.theme != theme || entry.complete != complete {
             // Build child entities once on expansion, then reuse them while the
