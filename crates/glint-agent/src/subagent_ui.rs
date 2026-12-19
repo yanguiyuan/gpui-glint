@@ -5,6 +5,7 @@ use crate::subagent::{Status, Trace};
 pub struct State {
     pub selected: Option<(Uuid, Uuid)>,
     pub picker_open: bool,
+    todos_expanded: bool,
     pub scrolls: std::cell::RefCell<std::collections::HashMap<Uuid, ScrollHandle>>,
     tasks: std::cell::RefCell<std::collections::HashMap<Uuid, TaskPanel>>,
 }
@@ -64,6 +65,7 @@ impl AgentWorkspace {
 
     fn open_subagent(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
         self.subagent_ui.selected = Some((self.history.active, id));
+        self.subagent_ui.todos_expanded = false;
         self.subagent_ui.picker_open = false;
         window.blur();
         cx.notify();
@@ -383,8 +385,16 @@ impl AgentWorkspace {
             )
             .child(div().h(px(1.)).bg(rgb(p.border)))
             .when(!trace.todos.is_empty(), |body| {
+                let weak = cx.entity().downgrade();
                 body.child(
                     gpui_glint::components::TodoList::new(crate::todo::items(&trace.todos))
+                        .expanded(self.subagent_ui.todos_expanded)
+                        .on_toggle(move |_, cx| {
+                            let _ = weak.update(cx, |this, cx| {
+                                this.subagent_ui.todos_expanded = !this.subagent_ui.todos_expanded;
+                                cx.notify();
+                            });
+                        })
                         .theme(self.theme)
                         .render(),
                 )

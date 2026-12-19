@@ -644,7 +644,7 @@ impl Composer {
             context_selected: 0,
             context_scroll: Default::default(),
             todos: Vec::new(),
-            todos_expanded: true,
+            todos_expanded: false,
             observed_context_query: "".into(),
             context_on_at: false,
             observed_text: "".into(),
@@ -1060,9 +1060,13 @@ impl Composer {
 
     pub fn set_todos(&mut self, todos: Vec<super::TodoListItem>, cx: &mut Context<Self>) {
         if self.todos != todos {
-            self.todos_expanded = todos
+            // Progress changes must not reopen a list the user collapsed.
+            if todos
                 .iter()
-                .any(|item| item.status != super::TodoListStatus::Completed);
+                .all(|item| item.status == super::TodoListStatus::Completed)
+            {
+                self.todos_expanded = false;
+            }
             self.todos = todos;
             cx.notify();
         }
@@ -1312,6 +1316,7 @@ impl Composer {
             return;
         }
         self.queue_scope = Some(scope);
+        self.todos_expanded = false;
         self.queue_editor = None;
         self.queue_editor_references.clear();
         self.queue_editor_subscription = None;
@@ -3702,13 +3707,34 @@ mod tests {
         assert!(
             panel.bottom() < window.update(|window, _| window.viewport_size()).height - px(40.)
         );
-        assert!(window.debug_bounds("todo-list-rows").is_some());
+        assert!(window.debug_bounds("todo-list-rows").is_none());
         window.simulate_click(toggle.center(), gpui::Modifiers::default());
+        assert!(window.debug_bounds("todo-list-rows").is_some());
+        composer.update(window, |composer, cx| {
+            let mut updated = composer.todos.clone();
+            updated[0].content = "验证改动".into();
+            composer.set_todos(updated, cx);
+        });
+        assert!(window.debug_bounds("todo-list-rows").is_some());
+        let toggle = window.debug_bounds("todo-list-toggle").unwrap();
+        window.simulate_click(toggle.center(), gpui::Modifiers::default());
+        composer.update(window, |composer, cx| {
+            let mut updated = composer.todos.clone();
+            updated[0].status = super::super::TodoListStatus::Pending;
+            composer.set_todos(updated, cx);
+        });
+        assert!(window.debug_bounds("todo-list-rows").is_none());
+        let toggle = window.debug_bounds("todo-list-toggle").unwrap();
+        window.simulate_click(toggle.center(), gpui::Modifiers::default());
+        composer.update(window, |composer, cx| composer.set_queue_scope("other".into(), cx));
         assert!(window.debug_bounds("todo-list-rows").is_none());
         composer.update(window, |composer, cx| composer.open_context_panel(cx));
         assert!(window.debug_bounds("glass-composer-todo-panel").is_none());
         composer.update(window, |composer, cx| composer.close_context_panel(cx));
         assert!(window.debug_bounds("glass-composer-todo-panel").is_some());
+        let toggle = window.debug_bounds("todo-list-toggle").unwrap();
+        window.simulate_click(toggle.center(), gpui::Modifiers::default());
+        assert!(window.debug_bounds("todo-list-rows").is_some());
         composer.update(window, |composer, cx| {
             composer.set_todos(
                 vec![super::super::TodoListItem {
