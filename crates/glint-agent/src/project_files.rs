@@ -194,6 +194,8 @@ pub(super) struct ProjectFiles {
     explorer_maximum: std::cell::Cell<f32>,
     explorer_resize: Option<(gpui::Pixels, f32)>,
     task: Option<Task<()>>,
+    tree_refresh_task: Option<Task<()>>,
+    tree_refresh_pending: bool,
     tree_git_task: Option<Task<()>>,
     tree_git_debounce: Option<Task<()>>,
     has_git_changes: bool,
@@ -392,6 +394,8 @@ impl ProjectFiles {
             explorer_maximum: std::cell::Cell::new(EXPLORER_MAX_WIDTH),
             explorer_resize: None,
             task: None,
+            tree_refresh_task: None,
+            tree_refresh_pending: false,
             tree_git_task: None,
             tree_git_debounce: None,
             has_git_changes: false,
@@ -538,6 +542,8 @@ impl ProjectFiles {
         self.stash_files_loading.clear();
         self.stash_files_errors.clear();
         self.stash_files_tasks.clear();
+        self.tree_refresh_task = None;
+        self.tree_refresh_pending = false;
         self.tree_git_task = None;
         self.tree_git_debounce = None;
         self.has_git_changes = false;
@@ -880,6 +886,8 @@ impl ProjectFiles {
             self.changes_watcher = None;
             self.changes_watch_task = None;
             self.changes_watch_pending = false;
+            self.tree_refresh_task = None;
+            self.tree_refresh_pending = false;
             return;
         };
         if self
@@ -893,6 +901,8 @@ impl ProjectFiles {
         self.changes_watcher = None;
         self.changes_watch_task = None;
         self.changes_watch_pending = false;
+        self.tree_refresh_task = None;
+        self.tree_refresh_pending = false;
         let Ok((watcher, wake_rx)) = crate::changes_watcher::ChangesWatcher::start(root.clone())
         else {
             return;
@@ -906,10 +916,12 @@ impl ProjectFiles {
                 }
                 let mut total_events = 0usize;
                 let mut bulk_touched = false;
+                let mut tree_dirty = false;
                 loop {
-                    let (count, bulk) = signal.take();
+                    let (count, bulk, dirty) = signal.take();
                     total_events = total_events.saturating_add(count);
                     bulk_touched |= bulk;
+                    tree_dirty |= dirty;
                     let delay =
                         crate::changes_watcher::debounce_for_batch(total_events, bulk_touched);
                     cx.background_executor().timer(delay).await;
@@ -929,12 +941,14 @@ impl ProjectFiles {
                     cx.background_executor().timer(remaining).await;
                 }
                 if signal.has_pending() {
-                    let (count, bulk) = signal.take();
+                    let (count, bulk, dirty) = signal.take();
+                    tree_dirty |= dirty;
                     if bulk || count >= crate::changes_watcher::BURST_EVENT_THRESHOLD {
                         cx.background_executor()
                             .timer(crate::changes_watcher::BULK_DEBOUNCE)
                             .await;
-                        let _ = signal.take();
+                        let (_, _, more_dirty) = signal.take();
+                        tree_dirty |= more_dirty;
                     }
                 }
                 let keep_going = weak
@@ -942,7 +956,7 @@ impl ProjectFiles {
                         if !this.visible || this.root.as_ref() != Some(&root) {
                             return false;
                         }
-                        this.handle_watched_fs_change(cx);
+                        this.handle_watched_fs_change(tree_dirty, cx);
                         true
                     })
                     .unwrap_or(false);
@@ -953,10 +967,17 @@ impl ProjectFiles {
         }));
     }
 
-    fn handle_watched_fs_change(&mut self, cx: &mut Context<Self>) {
+    fn handle_watched_fs_change(&mut self, tree_dirty: bool, cx: &mut Context<Self>) {
         let Some(root) = self.root.clone() else {
             return;
         };
+        if tree_dirty {
+            if self.mode == ExplorerMode::Tree {
+                self.refresh_tree_silent(cx);
+            } else {
+                self.tree_refresh_pending = true;
+            }
+        }
         if self.mode == ExplorerMode::Changes {
             let state_busy = self
                 .changes_by_root
@@ -976,6 +997,88 @@ impl ProjectFiles {
         } else if self.tree_git_task.is_none() {
             self.refresh_tree_git_status(cx);
         }
+    }
+
+    fn refresh_tree_silent(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self
+            .root
+            .clone()
+            .filter(|root| !ssh_project::is_remote(root))
+        else {
+            return;
+        };
+        if self.task.is_some() || self.tree_refresh_task.is_some() {
+            self.tree_refresh_pending = true;
+            return;
+        }
+        self.tree_refresh_pending = false;
+        let root_path = root.to_string_lossy().into_owned();
+        let expanded_dirs = self.tree.read(cx).expanded_directory_paths();
+        let work_root = root.clone();
+        let work_root_path = root_path.clone();
+        let started = std::time::Instant::now();
+        let work = cx.background_executor().spawn(async move {
+            let root_result = read(Target {
+                root: Some(work_root.clone()),
+                path: work_root_path,
+                line: None,
+                end_line: None,
+            })
+            .await;
+            let Ok((_, _, Loaded::Directory(root_entries, root_truncated))) = root_result else {
+                return None;
+            };
+            let mut refreshed_folders = Vec::with_capacity(expanded_dirs.len());
+            for dir_path in expanded_dirs {
+                let res = read(Target {
+                    root: Some(work_root.clone()),
+                    path: dir_path.clone(),
+                    line: None,
+                    end_line: None,
+                })
+                .await;
+                let value = match res {
+                    Ok((_, _, Loaded::Directory(entries, truncated))) => Some((entries, truncated)),
+                    _ => None,
+                };
+                refreshed_folders.push((dir_path, value));
+            }
+            Some((root_entries, root_truncated, refreshed_folders))
+        });
+        self.tree_refresh_task = Some(cx.spawn(async move |weak, cx| {
+            let result = work.await;
+            let _ = weak.update(cx, |this, cx| {
+                if let Some(task) = this.tree_refresh_task.take() {
+                    task.detach();
+                }
+                if this.root.as_ref() != Some(&root) {
+                    return;
+                }
+                let cooldown = crate::changes_watcher::cooldown_for_refresh(started.elapsed());
+                let next_until = std::time::Instant::now() + cooldown;
+                this.changes_watch_cooldown_until = Some(
+                    this.changes_watch_cooldown_until
+                        .map_or(next_until, |existing| existing.max(next_until)),
+                );
+                if let Some((root_entries, root_truncated, refreshed_folders)) = result {
+                    this.tree.update(cx, |view, cx| {
+                        view.apply_directory_refresh(
+                            &root_path,
+                            root_entries,
+                            root_truncated,
+                            refreshed_folders,
+                            cx,
+                        );
+                    });
+                }
+                if this.tree_refresh_pending {
+                    this.tree_refresh_pending = false;
+                    if let Some(watcher) = &this.changes_watcher {
+                        watcher.wake_tree();
+                    }
+                }
+            });
+        }));
     }
 
     pub(super) fn refresh_changes(&mut self, cx: &mut Context<Self>) {
@@ -3631,6 +3734,10 @@ impl Render for ProjectFiles {
                 ExplorerMode::Changes => this.show_changes(cx),
                 ExplorerMode::Tree => {
                     this.mode = ExplorerMode::Tree;
+                    if this.tree_refresh_pending {
+                        this.tree_refresh_pending = false;
+                        this.refresh_tree_silent(cx);
+                    }
                     cx.notify();
                 }
             });

@@ -154,10 +154,11 @@ pub(crate) fn debounce_for_batch(event_count: usize, bulk_touched: bool) -> Dura
 pub(crate) struct WatcherSignal {
     event_count: AtomicUsize,
     bulk_touched: AtomicBool,
+    tree_dirty: AtomicBool,
 }
 
 impl WatcherSignal {
-    pub(crate) fn record(&self, relevance: PathRelevance) {
+    pub(crate) fn record(&self, relevance: PathRelevance, tree_dirty: bool) {
         if relevance == PathRelevance::Ignore {
             return;
         }
@@ -165,21 +166,26 @@ impl WatcherSignal {
         if relevance == PathRelevance::Bulk {
             self.bulk_touched.store(true, Ordering::Relaxed);
         }
+        if tree_dirty {
+            self.tree_dirty.store(true, Ordering::Relaxed);
+        }
     }
 
     pub(crate) fn record_rescan(&self) {
         self.event_count.fetch_add(1, Ordering::Relaxed);
         self.bulk_touched.store(true, Ordering::Relaxed);
+        self.tree_dirty.store(true, Ordering::Relaxed);
     }
 
     pub(crate) fn has_pending(&self) -> bool {
         self.event_count.load(Ordering::Relaxed) > 0
     }
 
-    pub(crate) fn take(&self) -> (usize, bool) {
+    pub(crate) fn take(&self) -> (usize, bool, bool) {
         let count = self.event_count.swap(0, Ordering::AcqRel);
         let bulk = self.bulk_touched.swap(false, Ordering::AcqRel);
-        (count, bulk)
+        let tree_dirty = self.tree_dirty.swap(false, Ordering::AcqRel);
+        (count, bulk, tree_dirty)
     }
 }
 
@@ -216,21 +222,34 @@ impl ChangesWatcher {
             if matches!(event.kind, EventKind::Access(_)) {
                 return;
             }
+            let structural = matches!(
+                event.kind,
+                EventKind::Create(_)
+                    | EventKind::Remove(_)
+                    | EventKind::Modify(notify::event::ModifyKind::Name(_))
+                    | EventKind::Any
+                    | EventKind::Other
+            );
             let mut matched = false;
             for path in &event.paths {
-                let relevance = if let Some(git_dir) = cb_git_dir.as_deref()
+                let (relevance, is_git_internal) = if let Some(git_dir) = cb_git_dir.as_deref()
                     && let Ok(rel) = path.strip_prefix(git_dir)
                 {
                     let parts = rel.components().filter_map(|c| match c {
                         Component::Normal(name) => name.to_str(),
                         _ => None,
                     });
-                    classify_git_subpath(parts)
+                    (classify_git_subpath(parts), true)
                 } else {
-                    classify_path(&cb_root, path)
+                    let is_git = path
+                        .strip_prefix(&cb_root)
+                        .ok()
+                        .and_then(|rel| rel.components().next())
+                        .is_some_and(|c| matches!(c, Component::Normal(name) if name == ".git"));
+                    (classify_path(&cb_root, path), is_git)
                 };
                 if relevance != PathRelevance::Ignore {
-                    cb_signal.record(relevance);
+                    cb_signal.record(relevance, structural && !is_git_internal);
                     matched = true;
                 }
             }
@@ -260,7 +279,12 @@ impl ChangesWatcher {
     }
 
     pub(crate) fn wake(&self) {
-        self.signal.record(PathRelevance::Normal);
+        self.signal.record(PathRelevance::Normal, false);
+        let _ = self.wake_tx.try_send(());
+    }
+
+    pub(crate) fn wake_tree(&self) {
+        self.signal.record(PathRelevance::Normal, true);
         let _ = self.wake_tx.try_send(());
     }
 }

@@ -1558,6 +1558,60 @@ impl FilePreview {
         cx.notify();
     }
 
+    /// Returns currently expanded, non-loading subdirectories so background
+    /// filesystem refreshes only re-read visible folders.
+    pub fn expanded_directory_paths(&self) -> Vec<String> {
+        self.folders
+            .iter()
+            .filter(|(_, node)| node.expanded && node.loading.is_none())
+            .map(|(path, _)| path.clone())
+            .collect()
+    }
+
+    /// Silently refreshes the root directory and any expanded subdirectories
+    /// without resetting scroll position, showing a loading spinner, or
+    /// collapsing open folders.
+    pub fn apply_directory_refresh(
+        &mut self,
+        root_path: &str,
+        mut root_entries: Vec<FilePreviewEntry>,
+        root_truncated: bool,
+        refreshed_folders: Vec<(String, Option<(Vec<FilePreviewEntry>, bool)>)>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.path != root_path {
+            return;
+        }
+        Self::append_truncation(&mut root_entries, root_truncated);
+        self.navigation = Some((root_path.to_owned(), root_entries.clone()));
+        if matches!(self.page, Page::Directory(_)) {
+            self.page = Page::Directory(root_entries);
+        }
+        for (dir_path, result) in refreshed_folders {
+            match result {
+                Some((mut entries, truncated)) => {
+                    if let Some(node) = self.folders.get_mut(&dir_path)
+                        && node.loading.is_none()
+                    {
+                        Self::append_truncation(&mut entries, truncated);
+                        node.entries = Some(entries);
+                        node.error = None;
+                    }
+                }
+                None => {
+                    self.folders.remove(&dir_path);
+                }
+            }
+        }
+        // Invalidate cached entries for collapsed folders so they reload fresh when next opened.
+        for node in self.folders.values_mut() {
+            if !node.expanded && node.loading.is_none() {
+                node.entries = None;
+            }
+        }
+        cx.notify();
+    }
+
     fn append_truncation(entries: &mut Vec<FilePreviewEntry>, truncated: bool) {
         if truncated {
             entries.push(FilePreviewEntry {
