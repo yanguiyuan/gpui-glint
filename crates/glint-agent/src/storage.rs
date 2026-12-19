@@ -10,7 +10,9 @@ pub(super) struct DraftAttachments {
 pub(super) struct SaveState {
     pub sender: Option<async_channel::Sender<SaveRequest>>,
     pub worker: Option<Task<()>>,
-    pub delay: Option<Task<()>>,
+    delay: Option<Task<()>>,
+    deadline: Option<Task<()>>,
+    persisted: u64,
     retry: Option<Task<()>>,
     failures: u32,
     pub revision: u64,
@@ -21,11 +23,25 @@ pub(super) struct SaveState {
 }
 
 impl SaveState {
+    pub(super) fn status(&self) -> Option<&'static str> {
+        if self.failures != 0 {
+            Some("未保存")
+        } else if self.delay.is_some() {
+            Some("待保存")
+        } else if self.persisted < self.revision {
+            Some("保存中…")
+        } else {
+            None
+        }
+    }
+
     pub fn new(path: &std::path::Path) -> Self {
         Self {
             sender: None,
             worker: None,
             delay: None,
+            deadline: None,
+            persisted: 0,
             retry: None,
             failures: 0,
             revision: 0,
@@ -136,7 +152,9 @@ async fn write_requests(
             if let Some(access_mode) = request.access_mode {
                 history.access_mode = access_mode;
             }
-            history.save(&path).map_err(|error| error.to_string())
+            history
+                .save_snapshot(&path)
+                .map_err(|error| error.to_string())
         } else if !request.dirty_sessions.is_empty() {
             let mut prep_err = None;
             for (_, session) in &mut request.dirty_sessions {
@@ -284,7 +302,7 @@ impl AgentWorkspace {
         self.run_mut(id).checkpoint = Some((boundary, task));
     }
 
-    pub fn start_storage(&mut self, cx: &mut Context<Self>) {
+    fn start_writer(&mut self, cx: &mut Context<Self>) {
         let (sender, receiver) = async_channel::unbounded::<SaveRequest>();
         let (results, completed) = async_channel::unbounded();
         self.save.sender = Some(sender);
@@ -300,13 +318,28 @@ impl AgentWorkspace {
                     this.save_completed(revision, result, full, cx)
                 });
             }
+            let _ = weak.update(cx, |this, cx| {
+                if this.storage_readable && this.save.sender.as_ref().is_some_and(|s| s.is_closed())
+                {
+                    this.start_writer(cx);
+                    this.save_completed(
+                        this.save.revision,
+                        Err("后台写入已中断".into()),
+                        false,
+                        cx,
+                    );
+                }
+            });
         }));
+    }
+
+    pub fn start_storage(&mut self, cx: &mut Context<Self>) {
+        self.start_writer(cx);
         self._subscriptions.push(cx.on_app_quit(|this, cx| {
             let sessions: Vec<_> = this.runs.keys().copied().collect();
             for id in sessions {
                 this.stop_session(id, false, cx);
             }
-            this.save.delay = None;
             this.save.retry = None;
             let (send, receive) = tokio::sync::oneshot::channel();
             let readable = this.storage_readable;
@@ -343,6 +376,7 @@ impl AgentWorkspace {
         full: bool,
         cx: &mut Context<Self>,
     ) {
+        let before = self.save.status();
         let error = match result {
             Err(error) => {
                 // A later draft-only write cannot repair an earlier failed session.
@@ -355,10 +389,7 @@ impl AgentWorkspace {
                             .timer(std::time::Duration::from_secs(seconds))
                             .await;
                         let _ = weak.update(cx, |this, _| {
-                            this.save.retry = None;
-                            if this.save.full_pending && this.storage_readable {
-                                this.enqueue_save(None);
-                            }
+                            this.retry_save();
                         });
                     }));
                 }
@@ -371,12 +402,22 @@ impl AgentWorkspace {
                 self.save.failures = 0;
                 None
             }
-            Ok(()) if self.save.failures != 0 || revision != self.save.revision => return,
+            Ok(()) if self.save.failures != 0 => return,
             Ok(()) => None,
         };
-        if self.storage_error != error {
+        if error.is_none() {
+            self.save.persisted = self.save.persisted.max(revision);
+        }
+        if self.storage_error != error || before != self.save.status() {
             self.storage_error = error;
             cx.notify();
+        }
+    }
+
+    pub(super) fn retry_save(&mut self) {
+        self.save.retry = None;
+        if self.storage_readable && self.save.full_pending && self.save.failures != 0 {
+            self.enqueue_save(None);
         }
     }
 
@@ -391,7 +432,6 @@ impl AgentWorkspace {
     // run represented by its crash checkpoint on disk.
     pub(super) fn save_finished_session(&mut self, id: Uuid) {
         if self.storage_readable {
-            self.save.delay = None;
             self.save.dirty_sessions.insert(id);
             self.save.revision += 1;
             self.save
@@ -414,12 +454,24 @@ impl AgentWorkspace {
             .drafts_pending
             .insert(self.history.active, self.history.active().draft.clone());
         self.save.revision += 1;
-        self.save.delay = Some(cx.spawn(async move |weak, cx| {
+        // Keep the first deadline even when typing keeps resetting the idle timer.
+        if self.save.deadline.is_none() {
+            self.save.deadline = Some(Self::draft_timer(2000, cx));
+            cx.notify();
+        }
+        self.save.delay = Some(Self::draft_timer(300, cx));
+    }
+
+    fn draft_timer(ms: u64, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |weak, cx| {
             cx.background_executor()
-                .timer(std::time::Duration::from_millis(300))
+                .timer(std::time::Duration::from_millis(ms))
                 .await;
-            let _ = weak.update(cx, |this, _| this.enqueue_save(None));
-        }));
+            let _ = weak.update(cx, |this, cx| {
+                this.enqueue_save(None);
+                cx.notify();
+            });
+        })
     }
 
     pub(super) fn save_draft_attachments(&mut self, cx: &mut Context<Self>) {
@@ -438,9 +490,12 @@ impl AgentWorkspace {
     }
 
     fn enqueue_save(&mut self, complete: Option<tokio::sync::oneshot::Sender<Result<(), String>>>) {
+        self.save.delay = None;
+        self.save.deadline = None;
         if let Some(sender) = &self.save.sender {
             let (history, dirty_sessions, session_order) = if self.save.full_pending {
                 self.save.dirty_sessions.clear();
+                self.save.drafts_pending.clear();
                 self.save.draft_attachments_pending.clear();
                 let mut history = self.history.clone();
                 for session in &mut history.sessions {
@@ -450,7 +505,10 @@ impl AgentWorkspace {
                 }
                 (Some(history), Vec::new(), Vec::new())
             } else if !self.save.dirty_sessions.is_empty() {
-                // The dirty snapshot already contains the latest attachments.
+                // A final draft capture can be newer than a pending patch.
+                self.save
+                    .drafts_pending
+                    .retain(|id, _| !self.save.dirty_sessions.contains(id));
                 self.save
                     .draft_attachments_pending
                     .retain(|id, _| !self.save.dirty_sessions.contains(id));
@@ -474,7 +532,7 @@ impl AgentWorkspace {
             } else {
                 (None, Vec::new(), Vec::new())
             };
-            let _ = sender.try_send(SaveRequest {
+            let result = sender.try_send(SaveRequest {
                 history,
                 dirty_sessions,
                 session_order,
@@ -485,7 +543,13 @@ impl AgentWorkspace {
                 revision: self.save.revision,
                 complete,
             });
-            self.save.full_pending = false;
+            // A closed writer is restarted by the completion listener.
+            self.save.full_pending = result.is_err();
+            if let Err(error) = result {
+                if let Some(complete) = error.into_inner().complete {
+                    let _ = complete.send(Err("后台写入已中断".into()));
+                }
+            }
         }
     }
 }
@@ -615,6 +679,118 @@ mod tests {
         assert_eq!(final_history.active().messages.len(), 2);
         assert_eq!(final_history.active().messages[1].text, "完成");
         assert!(final_history.active().interrupted_turn().is_none());
+    }
+
+    #[gpui::test]
+    fn typing_flushes_at_deadline_and_old_ack_does_not_clear_new_edits(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let directory = tempfile::tempdir().unwrap();
+        let workspace =
+            cx.new(|cx| AgentWorkspace::with_path(directory.path().join("sessions.json"), cx));
+        let (sender, receiver) = async_channel::unbounded();
+        workspace.update(cx, |w, _| {
+            w.save.sender = Some(sender);
+            w.save.full_pending = false;
+        });
+        for i in 0..10 {
+            assert!(receiver.is_empty());
+            workspace.update(cx, |w, cx| {
+                w.history.active_mut().draft = i.to_string();
+                w.save_draft(cx);
+                assert_eq!(w.save.status(), Some("待保存"));
+            });
+            cx.run_until_parked();
+            cx.background_executor
+                .advance_clock(std::time::Duration::from_millis(200));
+            cx.run_until_parked();
+        }
+        let first = receiver.try_recv().unwrap();
+        assert_eq!(first.drafts[0].1, "9");
+        workspace.update(cx, |w, cx| {
+            assert_eq!(w.save.status(), Some("保存中…"));
+            w.history.active_mut().draft = "next".into();
+            w.save_draft(cx);
+            w.save_completed(first.revision, Ok(()), false, cx);
+            assert_eq!(w.save.status(), Some("待保存"));
+        });
+        cx.run_until_parked();
+        cx.background_executor
+            .advance_clock(std::time::Duration::from_millis(300));
+        cx.run_until_parked();
+        let next = receiver.try_recv().unwrap();
+        assert_eq!(next.drafts[0].1, "next");
+        workspace.update(cx, |w, cx| {
+            w.save_completed(next.revision, Ok(()), false, cx);
+            assert_eq!(w.save.status(), None);
+        });
+        cx.background_executor
+            .advance_clock(std::time::Duration::from_secs(2));
+        cx.run_until_parked();
+        assert!(receiver.is_empty());
+    }
+
+    #[gpui::test]
+    fn manual_retry_writes_latest_capture_after_disk_error(cx: &mut gpui::TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("sessions.json");
+        let workspace = cx.new(|cx| AgentWorkspace::with_path(path.clone(), cx));
+        let db = directory.path().join("glint-agent.sqlite3");
+        let connection = rusqlite::Connection::open(db).unwrap();
+        connection
+            .execute_batch(
+                "CREATE TRIGGER fail_save BEFORE INSERT ON sessions
+             BEGIN SELECT RAISE(ABORT, 'simulated write failure'); END;",
+            )
+            .unwrap();
+        let (send, mut barrier) = tokio::sync::oneshot::channel();
+        workspace.update(cx, |w, cx| {
+            w.history.active_mut().draft = "old".into();
+            w.save_draft(cx);
+            w.save.full_pending = true;
+            w.enqueue_save(Some(send));
+        });
+        cx.run_until_parked();
+        assert!(
+            barrier
+                .try_recv()
+                .unwrap()
+                .unwrap_err()
+                .contains("simulated write failure")
+        );
+        connection.execute_batch("DROP TRIGGER fail_save").unwrap();
+        workspace.update(cx, |w, cx| {
+            assert_eq!(w.save.status(), Some("未保存"));
+            w.save_draft(cx);
+            w.history.active_mut().draft = "last capture".into();
+            w.retry_save();
+            assert!(w.save.retry.is_none());
+        });
+        cx.run_until_parked();
+        assert_eq!(History::load(&path).unwrap().active().draft, "last capture");
+        workspace.update(cx, |w, _| {
+            assert!(w.storage_error.is_none());
+            assert_eq!(w.save.status(), None);
+        });
+    }
+
+    #[gpui::test]
+    fn closed_writer_recovers_with_full_snapshot(cx: &mut gpui::TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("sessions.json");
+        let workspace = cx.new(|cx| AgentWorkspace::with_path(path.clone(), cx));
+        workspace.update(cx, |w, cx| {
+            w.save.sender.as_ref().unwrap().close();
+            w.history.active_mut().draft = "recovered".into();
+            w.save_draft(cx);
+            w.enqueue_save(None);
+            assert!(w.save.full_pending);
+        });
+        cx.run_until_parked();
+        cx.background_executor
+            .advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        assert_eq!(History::load(&path).unwrap().active().draft, "recovered");
     }
 
     #[gpui::test]

@@ -166,6 +166,19 @@ impl CodeColors {
         selection: 0x4a3822,
     };
 
+    pub const DARK_INDIGO: Self = Self {
+        surface: 0x1e1e22,
+        head: 0x27272c,
+        border: 0x333339,
+        text: 0xededf1,
+        key: 0xa5b4fd,
+        string: 0x9ce0b5,
+        number: 0xf0c37e,
+        type_name: 0x8dd6e8,
+        comment: 0x8e8e98,
+        selection: 0x2b2c47,
+    };
+
     pub const fn for_theme(theme: ThemePreset) -> Self {
         theme.code_colors()
     }
@@ -247,6 +260,21 @@ impl DiffColors {
         whitespace_row: 0x221c18,
         whitespace_marker: 0x6b6258,
         whitespace_text: 0x968c80,
+    };
+
+    pub const DARK_INDIGO: Self = Self {
+        deleted_row: 0x3b242a,
+        added_row: 0x1f3a2b,
+        deleted_word: 0x59313b,
+        added_word: 0x2c523d,
+        deleted_marker: 0xf5989d,
+        added_marker: 0x6fd99b,
+        number: 0x8e8e98,
+        expander_bg: 0x202024,
+        expander_border: 0x333339,
+        whitespace_row: 0x202024,
+        whitespace_marker: 0x6e6e78,
+        whitespace_text: 0xa1a1aa,
     };
 
     pub const fn for_theme(theme: ThemePreset) -> Self {
@@ -347,12 +375,30 @@ impl DiffBridgeColors {
         fold_border: 0x362e27,
     };
 
+    pub const DARK_INDIGO: Self = Self {
+        added_row: DiffColors::DARK_INDIGO.added_row,
+        added_word: DiffColors::DARK_INDIGO.added_word,
+        added_border: 0x36664b,
+        added_accent: DiffColors::DARK_INDIGO.added_marker,
+        deleted_row: DiffColors::DARK_INDIGO.deleted_row,
+        deleted_word: DiffColors::DARK_INDIGO.deleted_word,
+        deleted_border: 0x75414d,
+        deleted_accent: DiffColors::DARK_INDIGO.deleted_marker,
+        modified_row: 0x26273d,
+        modified_word: 0x363857,
+        modified_border: 0x565b91,
+        modified_accent: 0xa5b4fd,
+        gutter_bg: 0x1a1a1e,
+        fold_bg: 0x202024,
+        fold_border: 0x333339,
+    };
+
     pub const fn for_theme(theme: ThemePreset) -> Self {
         theme.diff_bridge_colors()
     }
 }
 
-/// Six light surface palettes and seven dark appearances.
+/// Six light surface palettes and eight dark appearances.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ThemePreset {
     FogWhite,
@@ -368,6 +414,7 @@ pub enum ThemePreset {
     DarkSilverGray,
     DarkObsidian,
     DarkAmber,
+    DarkIndigo,
     DarkMidnight,
 }
 
@@ -375,7 +422,7 @@ impl ThemePreset {
     pub const DEFAULT_LIGHT: Self = Self::Moonstone;
     pub const DEFAULT_DARK: Self = Self::DarkMidnight;
 
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::FogWhite,
         Self::ShallowBay,
         Self::Sage,
@@ -388,6 +435,7 @@ impl ThemePreset {
         Self::DarkSilverGray,
         Self::DarkObsidian,
         Self::DarkAmber,
+        Self::DarkIndigo,
         Self::DarkMidnight,
     ];
 
@@ -410,6 +458,7 @@ impl ThemePreset {
                 Self::DarkSilverGray => "深色银灰",
                 Self::DarkObsidian => "曜石黑",
                 Self::DarkAmber => "琥珀黑",
+                Self::DarkIndigo => "靛夜黑",
                 Self::DarkMidnight => "午夜黑",
             },
             crate::locale::GlintLocale::EnUs => match self {
@@ -425,6 +474,7 @@ impl ThemePreset {
                 Self::DarkSilverGray => "Dark Silver",
                 Self::DarkObsidian => "Obsidian",
                 Self::DarkAmber => "Amber",
+                Self::DarkIndigo => "Indigo",
                 Self::DarkMidnight => "Midnight",
             },
         }
@@ -449,6 +499,7 @@ impl ThemePreset {
                 Self::DarkSilverGray => "深银灰表面，克制的中性层次。",
                 Self::DarkObsidian => "接近纯黑的中性玻璃，经典暗黑层次。",
                 Self::DarkAmber => "深焙棕黑底色配暖琥珀强调，柔和低眩光的暗色工作区。",
+                Self::DarkIndigo => "中性深灰底色配柔和靛蓝强调与薄荷绿状态点，克制而清晰。",
                 Self::DarkMidnight => "冷黑底色、浅蓝选区与薄荷绿标记，适合阅读代码和审阅改动。",
             },
             crate::locale::GlintLocale::EnUs => match self {
@@ -464,6 +515,9 @@ impl ThemePreset {
                 Self::DarkSilverGray => "Restrained dark silver surfaces with neutral layering.",
                 Self::DarkObsidian => "Near-black neutral glass for classic dark mode.",
                 Self::DarkAmber => "Deep espresso-black surfaces paired with warm amber accents.",
+                Self::DarkIndigo => {
+                    "Neutral zinc-charcoal surfaces with soft indigo accents and mint status cues."
+                }
                 Self::DarkMidnight => {
                     "Cool black surfaces, soft blue selections and mint diff markers."
                 }
@@ -487,6 +541,23 @@ impl ThemePreset {
                 accent: 0x8ebbff,
                 accent_tint: 0x1d2f4f,
                 green_tint: 0x223933,
+            };
+        }
+        if matches!(self, Self::DarkIndigo) {
+            return ThemePalette {
+                canvas: 0x1a1a1e,
+                workspace: 0x232327,
+                panel: 0x1a1a1e,
+                surface: 0x232327,
+                surface_subtle: 0x27272c,
+                preview_start: 0x1a1a1e,
+                preview_end: 0x2b2c47,
+                border: 0x333339,
+                text: 0xededf1,
+                text_muted: 0xa1a1aa,
+                accent: 0xa5b4fd,
+                accent_tint: 0x2b2c47,
+                green_tint: 0x1f3a2b,
             };
         }
         if matches!(self, Self::DarkAmber) {
@@ -650,6 +721,7 @@ impl ThemePreset {
                 | Self::DarkSilverGray
                 | Self::DarkObsidian
                 | Self::DarkAmber
+                | Self::DarkIndigo
                 | Self::DarkMidnight
         )
     }
@@ -678,6 +750,7 @@ impl ThemePreset {
             | Self::DarkSilverGray
             | Self::DarkObsidian => CodeColors::DARK,
             Self::DarkAmber => CodeColors::DARK_AMBER,
+            Self::DarkIndigo => CodeColors::DARK_INDIGO,
             Self::DarkMidnight => CodeColors::DARK_MIDNIGHT,
         }
     }
@@ -696,6 +769,7 @@ impl ThemePreset {
             | Self::DarkSilverGray
             | Self::DarkObsidian => DiffColors::DARK,
             Self::DarkAmber => DiffColors::DARK_AMBER,
+            Self::DarkIndigo => DiffColors::DARK_INDIGO,
             Self::DarkMidnight => DiffColors::DARK_MIDNIGHT,
         }
     }
@@ -714,6 +788,7 @@ impl ThemePreset {
             | Self::DarkSilverGray
             | Self::DarkObsidian => DiffBridgeColors::DARK,
             Self::DarkAmber => DiffBridgeColors::DARK_AMBER,
+            Self::DarkIndigo => DiffBridgeColors::DARK_INDIGO,
             Self::DarkMidnight => DiffBridgeColors::DARK_MIDNIGHT,
         }
     }
@@ -727,6 +802,7 @@ impl ThemePreset {
             Self::DarkSilverGray => [0x2b2e34, 0x303237, 0x333231, 0x292f31],
             Self::DarkObsidian => [0x242429, 0x2b2b30, 0x222226, 0x1e1e23],
             Self::DarkMidnight => [self.palette().canvas; 4],
+            Self::DarkIndigo => [self.palette().canvas; 4],
             Self::DarkAmber => [0x261f1a, 0x2c241d, 0x231d18, 0x1e1915],
             Self::FogWhite
             | Self::ShallowBay
@@ -747,6 +823,7 @@ impl ThemePreset {
         match self {
             Self::DarkObsidian => 0x26262b70,
             Self::DarkAmber => 0x1e191570,
+            Self::DarkIndigo => 0x1a1a1eff,
             Self::DarkMidnight => 0x101115ff,
             Self::DarkFogWhite | Self::DarkShallowBay | Self::DarkLinen | Self::DarkSilverGray => {
                 0x1e202670
@@ -771,6 +848,7 @@ impl ThemePreset {
             Self::DarkSilverGray => 0x1f2227f2,
             Self::DarkObsidian => 0x262629f2,
             Self::DarkAmber => 0x221c18f2,
+            Self::DarkIndigo => 0x232327f2,
             Self::DarkMidnight => 0x1c1d20f2,
             Self::FogWhite
             | Self::ShallowBay
@@ -784,6 +862,8 @@ impl ThemePreset {
     pub const fn glass_line(self) -> u32 {
         if matches!(self, Self::DarkMidnight) {
             0x1e1f22ff
+        } else if matches!(self, Self::DarkIndigo) {
+            0x333339ff
         } else if self.is_dark() {
             0xffffff1f
         } else {
@@ -805,6 +885,7 @@ impl ThemePreset {
             Self::DarkSilverGray => "dark-silver-gray",
             Self::DarkObsidian => "dark-obsidian",
             Self::DarkAmber => "dark-amber",
+            Self::DarkIndigo => "dark-indigo",
             Self::DarkMidnight => "dark-midnight",
         }
     }
@@ -849,6 +930,43 @@ impl ThemePreset {
                 danger_hover: 0xffbdc8,
                 danger_tint: DiffColors::DARK_MIDNIGHT.deleted_row,
                 danger_tint_hover: DiffColors::DARK_MIDNIGHT.deleted_word,
+                panel_material: self.panel_material(),
+                menu_material: self.menu_material(),
+                glass_line: self.glass_line(),
+            };
+        }
+        if matches!(self, Self::DarkIndigo) {
+            return ThemeTokens {
+                canvas: p.canvas,
+                workspace: p.workspace,
+                panel: p.panel,
+                surface: p.surface,
+                surface_subtle: p.surface_subtle,
+                surface_hover: 0x2f2f35,
+                surface_muted: 0x202024,
+                preview_start: p.preview_start,
+                preview_end: p.preview_end,
+                border: p.border,
+                border_subtle: 0x2b2b31,
+                border_strong: 0x3f3f46,
+                text: p.text,
+                text_secondary: 0xc4c4cc,
+                text_muted: p.text_muted,
+                text_on_accent: p.canvas,
+                accent: p.accent,
+                accent_hover: 0xbac6fe,
+                accent_border: 0x636ca8,
+                accent_tint: p.accent_tint,
+                accent_tint_hover: 0x363857,
+                success: DiffColors::DARK_INDIGO.added_marker,
+                success_tint: p.green_tint,
+                warning: 0xf0c37e,
+                warning_bright: 0xf6d59a,
+                warning_tint: 0x382d1f,
+                danger: DiffColors::DARK_INDIGO.deleted_marker,
+                danger_hover: 0xfab4b8,
+                danger_tint: DiffColors::DARK_INDIGO.deleted_row,
+                danger_tint_hover: DiffColors::DARK_INDIGO.deleted_word,
                 panel_material: self.panel_material(),
                 menu_material: self.menu_material(),
                 glass_line: self.glass_line(),
@@ -988,7 +1106,7 @@ mod tests {
             assert!(ids.insert(theme.id()));
             assert_eq!(ThemePreset::from_id(theme.id()), Some(theme));
         }
-        assert_eq!(ids.len(), 13);
+        assert_eq!(ids.len(), 14);
         assert_eq!(ThemePreset::from_id("dark-sage"), None);
         assert_eq!(ThemePreset::from_id("dark-unknown"), None);
         assert_eq!(ThemePreset::default(), ThemePreset::Sage);
@@ -1050,12 +1168,39 @@ mod tests {
             assert_eq!(material & 0xff, 0xf2, "{} alpha", theme.id());
             dark_hues.insert(material >> 8);
         }
-        assert_eq!(dark_hues.len(), 7, "every dark preset needs its own hue");
+        assert_eq!(dark_hues.len(), 8, "every dark preset needs its own hue");
         for theme in ThemePreset::ALL
             .into_iter()
             .filter(|theme| !theme.is_dark())
         {
             assert_eq!(theme.menu_material() & 0xff, 0xff);
+        }
+    }
+
+    #[test]
+    fn dark_indigo_tokens_match_reference_palette_and_contrast() {
+        let theme = ThemePreset::DarkIndigo;
+        let t = theme.tokens();
+        let code = theme.code_colors();
+        let diff = theme.diff_colors();
+        assert_eq!(theme.id(), "dark-indigo");
+        assert_eq!(
+            (t.canvas, t.workspace, t.accent, t.accent_tint),
+            (0x1a1a1e, 0x232327, 0xa5b4fd, 0x2b2c47)
+        );
+        assert_eq!(code.selection, t.accent_tint);
+        assert_eq!(diff.added_row, t.success_tint);
+        assert_eq!(theme.diff_bridge_colors().modified_accent, t.accent);
+        assert_eq!(theme.wallpaper_colors(), [t.canvas; 4]);
+        for (fg, bg) in [
+            (t.text_on_accent, t.accent),
+            (t.accent, t.accent_tint),
+            (t.success, diff.added_row),
+            (t.danger, diff.deleted_row),
+        ] {
+            let a = luminance(fg);
+            let b = luminance(bg);
+            assert!((a.max(b) + 0.05) / (a.min(b) + 0.05) >= 4.5);
         }
     }
 

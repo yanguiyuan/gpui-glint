@@ -640,7 +640,7 @@ impl AgentWorkspace {
                         this.history.new_session_for(Some(path));
                         this.restore_draft(cx);
                         this.page = crate::Page::Chat;
-                        this.save_draft(cx);
+                        this.save_session(this.history.active, cx);
                         cx.notify();
                     }
                 }
@@ -681,8 +681,7 @@ impl AgentWorkspace {
                     ComposerEvent::Changed(value) => {
                         if this.history.active().draft != value.as_ref() {
                             this.history.active_mut().draft = value.to_string();
-                            // The composer owns its input rendering. Draft edits do not
-                            // invalidate the historical message tree.
+                            // Only save status transitions need a workspace refresh.
                             let references = this.composer.read(cx).references(cx);
                             if this.history.active().draft_references != references {
                                 this.history.active_mut().draft_references = references;
@@ -3816,7 +3815,9 @@ impl AgentWorkspace {
                             .pr_1()
                             .text_size(px(11.5))
                             .text_color(rgb(p.text_muted))
-                            .child(format!("{} 条消息", session.messages.len())),
+                            .child(self.save.status().map(str::to_owned).unwrap_or_else(|| {
+                                format!("{} 条消息", session.messages.len())
+                            })),
                     ),
             )
             .child(

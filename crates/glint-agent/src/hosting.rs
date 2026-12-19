@@ -122,6 +122,8 @@ impl AgentWorkspace {
             .update(cx, |editor, cx| editor.set_theme(theme, cx));
         self.search
             .update(cx, |editor, cx| editor.set_theme(theme, cx));
+        self.project_picker_search
+            .update(cx, |entry, cx| entry.set_theme(theme, cx));
         self.provider_settings.set_theme(theme, cx);
         self.partners_ui.set_theme(theme, cx);
         self.channels.set_theme(theme, cx);

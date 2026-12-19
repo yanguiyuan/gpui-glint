@@ -664,15 +664,18 @@ impl History {
     }
 
     pub fn save(&self, path: &Path) -> io::Result<()> {
+        self.clone().save_snapshot(path)
+    }
+
+    pub(super) fn save_snapshot(mut self, path: &Path) -> io::Result<()> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
         // Snapshots share image bytes; all file work runs on the save worker.
-        let mut snapshot = self.clone();
-        for session in &mut snapshot.sessions {
+        for session in &mut self.sessions {
             prepare_session_for_save(session, path)?;
         }
-        crate::database::save_history(path, &snapshot).map_err(io::Error::other)
+        crate::database::save_history(path, &self).map_err(io::Error::other)
     }
 
     pub fn active(&self) -> &Session {

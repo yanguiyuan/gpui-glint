@@ -119,7 +119,7 @@ let input = SearchInput::new("搜索").control(query.clone()).render();
 
 ## 主题
 
-`ThemePreset` 提供六种浅色和七种深色配色。组件默认使用 `Sage`，Glint Workbench 切换明暗模式时使用 `DEFAULT_LIGHT`（月光白）和 `DEFAULT_DARK`（午夜黑）。
+`ThemePreset` 提供六种浅色和八种深色配色。组件默认使用 `Sage`，Glint Workbench 切换明暗模式时使用 `DEFAULT_LIGHT`（月光白）和 `DEFAULT_DARK`（午夜黑）。
 
 | 配色 | 浅色 | 深色 |
 | --- | --- | --- |
@@ -131,6 +131,7 @@ let input = SearchInput::new("搜索").control(query.clone()).render();
 | 月光白 / 午夜黑 | `Moonstone` | `DarkMidnight` |
 | 曜石黑 | — | `DarkObsidian` |
 | 琥珀黑 | — | `DarkAmber` |
+| 靛夜黑 | — | `DarkIndigo` |
 
 使用 `.theme(theme)` 设置初始主题，有状态组件使用 `set_theme(theme, cx)` 更新。`palette()` 提供表面、文字、边界和强调色，`is_dark()` 用于自定义内容。
 

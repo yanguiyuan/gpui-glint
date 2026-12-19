@@ -1,5 +1,8 @@
 use super::*;
-use gpui_glint::components::{CollapsePanel, InputField, MenuItem, PromptEditor, Skeleton, Switch};
+use gpui_glint::components::{
+    CollapsePanel, InputField, MenuItem, PromptEditor, Skeleton, Switch, ThemeSelector,
+    ThemeSelectorEvent,
+};
 use std::collections::HashMap;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -163,6 +166,7 @@ pub enum ProviderTab {
 pub struct Settings {
     pub shortcut_recording: Option<crate::shortcuts::ProjectAction>,
     pub shortcut_message: Option<String>,
+    pub theme_selector: Entity<ThemeSelector>,
     pub compaction_threshold: Entity<TextEntry>,
     compaction_message: Option<String>,
     pub max_calls_per_turn: Entity<TextEntry>,
@@ -249,6 +253,20 @@ impl Settings {
             }
         })
         .detach();
+        let theme_selector = cx.new(|cx| {
+            ThemeSelector::new(cx)
+                .selected(ThemePreset::DEFAULT_LIGHT)
+                .theme(ThemePreset::DEFAULT_LIGHT)
+                .width(260.)
+        });
+        cx.subscribe(
+            &theme_selector,
+            |this, _, event: &ThemeSelectorEvent, cx| {
+                let ThemeSelectorEvent::Changed(theme) = *event;
+                this.set_host_theme(theme, cx);
+            },
+        )
+        .detach();
         let mut entry = |hint: &str, value: &str| {
             cx.new(|cx| {
                 TextEntry::new(cx, hint.to_owned(), value.to_owned()).theme(ThemePreset::Moonstone)
@@ -257,6 +275,7 @@ impl Settings {
         Self {
             shortcut_recording: None,
             shortcut_message: None,
+            theme_selector,
             compaction_threshold: entry("1–99，例如 75", "75"),
             compaction_message: None,
             max_calls_per_turn: entry(
@@ -382,6 +401,10 @@ impl Settings {
     }
 
     pub fn set_theme(&self, theme: ThemePreset, cx: &mut Context<AgentWorkspace>) {
+        self.theme_selector.update(cx, |selector, cx| {
+            selector.set_selected(theme, cx);
+            selector.set_theme(theme, cx);
+        });
         self.more_settings.update(cx, |panel, cx| {
             panel.set_theme(theme, cx);
             panel.set_content(
@@ -2595,22 +2618,39 @@ impl AgentWorkspace {
                                     ThemePreset::DEFAULT_LIGHT
                                 };
                                 let _ = weak.update(cx, |this, cx| {
-                                    this.theme = theme;
-                                    this.composer
-                                        .update(cx, |composer, cx| composer.set_theme(theme, cx));
-                                    this.search
-                                        .update(cx, |entry, cx| entry.set_theme(theme, cx));
-                                    this.project_picker_search
-                                        .update(cx, |entry, cx| entry.set_theme(theme, cx));
-                                    this.provider_settings.set_theme(theme, cx);
-                                    this.skills_ui.set_theme(theme, cx);
-                                    this.mcp_ui.set_theme(theme, cx);
-                                    this.sync_skill_context(cx);
-                                    cx.notify();
+                                    this.set_host_theme(theme, cx);
                                 });
                             })
                             .render()
                         }),
+                )
+                .child(div().border_t_1().border_color(rgb(p.border)))
+                .child(
+                    div()
+                        .py_4()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child("配色主题")
+                                .child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .text_color(rgb(p.text_muted))
+                                        .child(format!(
+                                            "切换全部可选主题（{} 套）：{}",
+                                            ThemePreset::ALL.len(),
+                                            self.theme.description()
+                                        )),
+                                ),
+                        )
+                        .child(self.provider_settings.theme_selector.clone()),
                 );
                 page = page.child(card)
                     .child(div().mt_4().font_weight(FontWeight::SEMIBOLD).child("Git 工作区"))
@@ -3439,6 +3479,43 @@ mod context_tests {
         host.read_with(window, |h, _| {
             assert!(h.theme == ThemePreset::Moonstone);
             assert!(!h.theme.is_dark());
+        });
+    }
+
+    #[gpui::test]
+    fn theme_selector_switches_to_any_available_preset(cx: &mut gpui::TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(
+            directory.path().join("providers.json"),
+            r#"{"providers":[],"active":null,"active_model":""}"#,
+        )
+        .unwrap();
+        let (host, window) = cx.add_window_view(|_, cx| {
+            let mut h = AgentWorkspace::with_path(directory.path().join("sessions.json"), cx);
+            h.theme = ThemePreset::Moonstone;
+            h.page = crate::Page::Settings;
+            h.provider_settings.section = Section::Appearance;
+            h
+        });
+        window.run_until_parked();
+        host.read_with(window, |h, cx| {
+            assert_eq!(
+                h.provider_settings.theme_selector.read(cx).available_themes(),
+                &ThemePreset::ALL
+            );
+        });
+        host.update(window, |h, cx| {
+            h.provider_settings.theme_selector.update(cx, |_, cx| {
+                cx.emit(ThemeSelectorEvent::Changed(ThemePreset::DarkIndigo));
+            });
+        });
+        window.run_until_parked();
+        host.read_with(window, |h, cx| {
+            assert_eq!(h.theme, ThemePreset::DarkIndigo);
+            assert_eq!(
+                h.provider_settings.theme_selector.read(cx).selected_theme(),
+                ThemePreset::DarkIndigo
+            );
         });
     }
 

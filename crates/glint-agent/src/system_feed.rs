@@ -343,6 +343,19 @@ impl AgentWorkspace {
                                 title,
                                 None,
                             )))
+                            .when(!dismiss && self.storage_readable, |row| {
+                                row.child(
+                                    Button::new("立即重试")
+                                        .icon(Icon::Refresh)
+                                        .kind(ButtonKind::Ghost)
+                                        .size(ButtonSize::Small)
+                                        .theme(self.theme)
+                                        .render()
+                                        .id("retry-session-save")
+                                        .debug_selector(|| "retry-session-save".into())
+                                        .on_click(cx.listener(|this, _, _, _| this.retry_save())),
+                                )
+                            })
                             .when(dismiss, |row| {
                                 row.child(
                                     IconButton::new(Icon::Close, "关闭提示")
