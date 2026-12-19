@@ -1,5 +1,8 @@
 pub mod agent_tools;
 mod connection_dialog;
+mod links;
+use links::BrowseLocation;
+use storage::{Field, FieldLink};
 pub mod driver;
 pub mod model;
 pub mod storage;
@@ -73,6 +76,9 @@ pub struct DbWorkspace {
     row_search: Entity<TextEntry>,
     field_select: Entity<Select>,
     applied_filter: RowFilter,
+    links: Vec<FieldLink>,
+    link_start: Option<Field>,
+    browse_history: Vec<BrowseLocation>,
     structure_search: Entity<TextEntry>,
     query_search: Entity<TextEntry>,
     tables_scroll: gpui::ScrollHandle,
@@ -207,6 +213,9 @@ impl DbWorkspace {
             row_search,
             field_select,
             applied_filter: RowFilter::default(),
+            links: saved.links,
+            link_start: None,
+            browse_history: Vec::new(),
             structure_search,
             query_search,
             tables_scroll: gpui::ScrollHandle::new(),
@@ -309,12 +318,17 @@ impl DbWorkspace {
     }
 
     fn persist(&self) {
+        let _ = self.save_workspace();
+    }
+
+    fn save_workspace(&self) -> Result<(), String> {
         let state = storage::SavedWorkspace {
+            links: self.links.clone(),
             connections: self.connections.clone(),
             active_connection: self.active_connection,
             sidebar_width: Some(self.sidebar_width),
         };
-        let _ = storage::save(&self.storage_path, &state);
+        storage::save(&self.storage_path, &state)
     }
 
     fn push_toast(
@@ -410,6 +424,7 @@ impl DbWorkspace {
     }
 
     pub fn delete_connection(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        self.links.retain(|link| link.connection != id);
         self.connections.retain(|c| c.id != id);
         if self.active_connection == Some(id) {
             self.invalidate_browse_edits();
@@ -419,6 +434,8 @@ impl DbWorkspace {
             self.selected_database = None;
             self.tables.clear();
             self.selected_table = None;
+            self.link_start = None;
+            self.browse_history.clear();
             self.browse_result = None;
             self.browse_table = None;
             self.structure_columns.clear();
@@ -443,6 +460,8 @@ impl DbWorkspace {
         self.databases.clear();
         self.tables.clear();
         self.selected_table = None;
+        self.link_start = None;
+        self.browse_history.clear();
         self.browse_result = None;
         self.browse_table = None;
         self.structure_columns.clear();
@@ -517,6 +536,8 @@ impl DbWorkspace {
         self.error = None;
         self.tables.clear();
         self.selected_table = None;
+        self.link_start = None;
+        self.browse_history.clear();
         self.browse_result = None;
         self.browse_table = None;
         self.structure_columns.clear();
@@ -570,7 +591,19 @@ impl DbWorkspace {
     }
 
     fn draft_filter(&self, cx: &Context<Self>) -> RowFilter {
-        let keyword = self.row_search.read(cx).value().trim().to_owned();
+        let input = self.row_search.read(cx).value();
+        if self.applied_filter.exact
+            && input == self.applied_filter.keyword
+            && self
+                .field_select
+                .read(cx)
+                .value()
+                .and_then(|v| v.strip_prefix("field:"))
+                == self.applied_filter.column.as_deref()
+        {
+            return self.applied_filter.clone();
+        }
+        let keyword = input.trim().to_owned();
         if keyword.is_empty() {
             return RowFilter::default();
         }
@@ -580,7 +613,11 @@ impl DbWorkspace {
             .value()
             .and_then(|v| v.strip_prefix("field:"))
             .map(str::to_owned);
-        RowFilter { keyword, column }
+        RowFilter {
+            exact: false,
+            keyword,
+            column,
+        }
     }
 
     fn search_rows(&mut self, clear: bool, cx: &mut Context<Self>) {
@@ -594,7 +631,8 @@ impl DbWorkspace {
     }
 
     pub fn select_table(&mut self, table: String, cx: &mut Context<Self>) {
-        if self.selected_table.as_ref() != Some(&table) {
+        self.browse_history.clear();
+        if self.selected_table.as_ref() != Some(&table) || self.applied_filter.exact {
             self.clear_row_search(cx);
             self.structure_search
                 .update(cx, |e, cx| e.set_value("", cx));
@@ -634,6 +672,7 @@ impl DbWorkspace {
             .tables
             .iter()
             .any(|info| info.name == table && !info.is_view);
+        let link_fields = is_table.then(|| self.link_fields(&table));
         self.loading = true;
         self.error = None;
         cx.notify();
@@ -649,7 +688,7 @@ impl DbWorkspace {
                         db.as_deref(),
                         &table,
                         (page, page_size),
-                        is_table,
+                        link_fields.as_deref(),
                         &cols,
                         &filter,
                     )?;
@@ -663,7 +702,9 @@ impl DbWorkspace {
                         this.cell_menu = None;
                         this.browse_edits = edits;
                         let browse_table = Self::build_result_table(&rows, this.theme, cx);
-                        if !this.applied_filter.keyword.is_empty() && rows.rows.is_empty() {
+                        if (this.applied_filter.exact || !this.applied_filter.keyword.is_empty())
+                            && rows.rows.is_empty()
+                        {
                             browse_table.update(cx, |table, cx| {
                                 table.set_empty_row(
                                     Some("没有匹配的记录，试试其他关键词或重置筛选".into()),
@@ -1738,15 +1779,19 @@ impl DbWorkspace {
                     });
                 }),
             )
+            .children(self.link_header(cx))
             .child(
                 div()
                     .flex()
+                    .min_w_0()
                     .items_center()
                     .gap_2()
                     .when_some(self.selected_table.clone(), |bar, table| {
                         bar.child(
                             div()
                                 .text_size(px(12.))
+                                .min_w_0()
+                                .truncate()
                                 .font_family("Menlo")
                                 .text_color(rgb(p.text_muted))
                                 .child(table),
@@ -2023,6 +2068,7 @@ impl Render for DbWorkspace {
             let source = menu.source;
             let pos = menu.position;
             let can_edit = self.editable_cell(menu).is_some();
+            let link_items = self.link_menu(menu, cx);
             div()
                 .id("db-cell-menu-backdrop")
                 .absolute()
@@ -2042,81 +2088,86 @@ impl Render for DbWorkspace {
                     }),
                 )
                 .child(
-                    div()
-                        .id("db-cell-context-menu")
-                        .absolute()
-                        .left(pos.x)
-                        .top(pos.y)
-                        .w(px(172.))
-                        .p_1()
-                        .rounded(px(8.))
-                        .border_1()
-                        .border_color(rgb(p.border))
-                        .bg(rgb(p.surface))
-                        .shadow_lg()
-                        .flex()
-                        .flex_col()
-                        .gap_0p5()
-                        .text_size(px(12.))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .when(can_edit, |menu| {
-                            menu.child(
-                                div()
-                                    .id("db-ctx-edit-cell")
-                                    .debug_selector(|| "db-ctx-edit-cell".into())
-                                    .px_2p5()
-                                    .py_1p5()
-                                    .rounded(px(5.))
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(rgb(p.surface_subtle)))
-                                    .child("编辑单元格")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.open_cell_editor(window, cx);
-                                    })),
-                            )
-                        })
+                    gpui::anchored()
+                        .position(pos)
+                        .snap_to_window_with_margin(px(8.))
                         .child(
                             div()
-                                .id("db-ctx-copy-cell")
-                                .px_2p5()
-                                .py_1p5()
-                                .rounded(px(5.))
-                                .cursor_pointer()
-                                .hover(|s| s.bg(rgb(p.surface_subtle)))
-                                .child("复制单元格值")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.copy_cell_value(value_copy.clone(), cx);
-                                })),
-                        )
-                        .child(
-                            div()
-                                .id("db-ctx-copy-row")
-                                .px_2p5()
-                                .py_1p5()
-                                .rounded(px(5.))
-                                .cursor_pointer()
-                                .hover(|s| s.bg(rgb(p.surface_subtle)))
-                                .child("复制整行 (JSON)")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.copy_row_json(source, row_index, cx);
-                                })),
-                        )
-                        .child(
-                            div()
-                                .id("db-ctx-inspect")
-                                .px_2p5()
-                                .py_1p5()
-                                .rounded(px(5.))
-                                .cursor_pointer()
-                                .hover(|s| s.bg(rgb(p.surface_subtle)))
-                                .child("查看完整内容")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.open_cell_detail(
-                                        title_detail.clone(),
-                                        value_detail.clone(),
-                                        cx,
-                                    );
-                                })),
+                                .id("db-cell-context-menu")
+                                .max_h(px(360.))
+                                .overflow_y_scroll()
+                                .w(px(270.))
+                                .p_1()
+                                .rounded(px(8.))
+                                .border_1()
+                                .border_color(rgb(p.border))
+                                .bg(rgb(p.surface))
+                                .shadow_lg()
+                                .flex()
+                                .flex_col()
+                                .gap_0p5()
+                                .text_size(px(12.))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .children(link_items)
+                                .when(can_edit, |menu| {
+                                    menu.child(
+                                        div()
+                                            .id("db-ctx-edit-cell")
+                                            .debug_selector(|| "db-ctx-edit-cell".into())
+                                            .px_2p5()
+                                            .py_1p5()
+                                            .rounded(px(5.))
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(rgb(p.surface_subtle)))
+                                            .child("编辑单元格")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.open_cell_editor(window, cx);
+                                            })),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .id("db-ctx-copy-cell")
+                                        .px_2p5()
+                                        .py_1p5()
+                                        .rounded(px(5.))
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(rgb(p.surface_subtle)))
+                                        .child("复制单元格值")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.copy_cell_value(value_copy.clone(), cx);
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .id("db-ctx-copy-row")
+                                        .px_2p5()
+                                        .py_1p5()
+                                        .rounded(px(5.))
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(rgb(p.surface_subtle)))
+                                        .child("复制整行 (JSON)")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.copy_row_json(source, row_index, cx);
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .id("db-ctx-inspect")
+                                        .px_2p5()
+                                        .py_1p5()
+                                        .rounded(px(5.))
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(rgb(p.surface_subtle)))
+                                        .child("查看完整内容")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.open_cell_detail(
+                                                title_detail.clone(),
+                                                value_detail.clone(),
+                                                cx,
+                                            );
+                                        })),
+                                ),
                         ),
                 )
         });
@@ -2269,6 +2320,7 @@ mod tests {
         storage::save(
             &storage_path,
             &storage::SavedWorkspace {
+                links: Vec::new(),
                 connections: vec![cfg.clone()],
                 active_connection: Some(cfg.id),
                 sidebar_width: None,

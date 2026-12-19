@@ -6,6 +6,8 @@ use uuid::Uuid;
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct SavedWorkspace {
     #[serde(default)]
+    pub links: Vec<FieldLink>,
+    #[serde(default)]
     pub connections: Vec<ConnectionConfig>,
     #[serde(default)]
     pub active_connection: Option<Uuid>,
@@ -37,4 +39,18 @@ pub fn save(path: &Path, state: &SavedWorkspace) -> Result<(), String> {
         serde_json::to_string_pretty(state).map_err(|e| format!("序列化连接配置失败：{e}"))?;
     std::fs::write(path, json).map_err(|e| format!("保存连接配置失败：{e}"))?;
     Ok(())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Field {
+    pub table: String,
+    pub column: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FieldLink {
+    pub connection: Uuid,
+    pub database: Option<String>,
+    pub left: Field,
+    pub right: Field,
 }

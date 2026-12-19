@@ -527,12 +527,37 @@ pub fn fetch_table_rows(
 
 #[derive(Default, Clone, PartialEq, Eq)]
 pub(crate) struct RowFilter {
+    pub exact: bool,
     pub keyword: String,
     pub column: Option<String>,
 }
 
 impl RowFilter {
     fn predicate(&self, kind: DbKind, columns: &[ColumnInfo]) -> Result<String, String> {
+        if self.exact {
+            let column = columns
+                .iter()
+                .find(|c| Some(&c.name) == self.column.as_ref())
+                .ok_or("关联字段不存在，请检查关联配置")?;
+            let col = quote_ident(kind, &column.name);
+            // Keep indexed primary keys on the uncast side of the comparison.
+            let condition = match kind {
+                DbKind::Sqlite => format!("{col} = ?1"),
+                DbKind::MySql => match column.data_type.split(['(', ' ']).next() {
+                    Some("tinyint" | "smallint" | "mediumint" | "int" | "bigint") => format!(
+                        "{col} = CAST(:needle AS DECIMAL(65,0)) AND CAST({col} AS CHAR) = :needle"
+                    ),
+                    _ => format!("{col} = :needle"),
+                },
+                DbKind::Postgres => match column.data_type.as_str() {
+                    "smallint" | "integer" | "bigint" | "uuid" | "numeric" => {
+                        format!("{col} = CAST($1::text AS {})", column.data_type)
+                    }
+                    _ => format!("{col}::text = $1::text"),
+                },
+            };
+            return Ok(format!(" WHERE {condition}"));
+        }
         if self.keyword.is_empty() {
             return Ok(String::new());
         }
@@ -564,11 +589,14 @@ pub(crate) fn fetch_browse_rows(
     database: Option<&str>,
     table: &str,
     (page, page_size): (usize, usize),
-    is_table: bool,
+    link_fields: Option<&[String]>,
     columns: &[ColumnInfo],
     filter: &RowFilter,
 ) -> Result<(QueryResult, Option<BrowseEdits>), String> {
-    let mut edits = BrowseEdits::new(config.kind, if is_table { columns } else { &[] });
+    let mut edits = link_fields.and_then(|fields| {
+        BrowseEdits::new(config.kind, columns)
+            .or_else(|| BrowseEdits::links_only(config.kind, columns, fields))
+    });
     let source = format!(
         "{}{}",
         table_ident(config.kind, table),
@@ -620,7 +648,7 @@ fn fetch_rows(
     let page = page.max(1);
     let page_size = page_size.clamp(1, 500);
     let offset = (page - 1) * page_size;
-    let needle = (!filter.keyword.is_empty()).then_some(filter.keyword.as_str());
+    let needle = (filter.exact || !filter.keyword.is_empty()).then_some(filter.keyword.as_str());
     let started = Instant::now();
 
     let count_sql = format!("SELECT COUNT(*) FROM {source}");

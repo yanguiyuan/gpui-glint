@@ -7,6 +7,7 @@ pub(crate) struct BrowseEdits {
     kind: DbKind,
     columns: Vec<ColumnInfo>,
     rows: Vec<Vec<Value>>,
+    read_only: bool,
 }
 
 impl BrowseEdits {
@@ -25,7 +26,38 @@ impl BrowseEdits {
             kind,
             columns,
             rows: Vec::new(),
+            read_only: false,
         })
+    }
+
+    // A junction table may consist entirely of keys or have no declared key.
+    // Capture its linked values without enabling writes.
+    pub(super) fn links_only(
+        kind: DbKind,
+        columns: &[ColumnInfo],
+        fields: &[String],
+    ) -> Option<Self> {
+        let columns: Vec<_> = columns
+            .iter()
+            .filter(|c| fields.contains(&c.name) && editable_type(kind, &c.data_type).is_some())
+            .cloned()
+            .collect();
+        (!columns.is_empty()).then_some(Self {
+            kind,
+            columns,
+            rows: Vec::new(),
+            read_only: true,
+        })
+    }
+
+    pub(crate) fn link_value(&self, row: usize, name: &str) -> Option<&str> {
+        let index = self.columns.iter().position(|c| c.name == name)?;
+        let value = self.rows.get(row)?.get(index)?.as_str()?;
+        if self.kind == DbKind::Sqlite {
+            value.split_once(':').map(|(_, v)| v)
+        } else {
+            Some(value)
+        }
     }
 
     pub(crate) fn projection(&self) -> String {
@@ -66,6 +98,9 @@ impl BrowseEdits {
     }
 
     pub(crate) fn cell(&self, row_index: usize, name: &str) -> Option<CellUpdate> {
+        if self.read_only {
+            return None;
+        }
         let row = self.rows.get(row_index)?;
         let index = self
             .columns
@@ -288,7 +323,7 @@ mod tests {
             None,
             "cell_edits",
             (1, 50),
-            true,
+            Some(&[]),
             &columns,
             &RowFilter::default(),
         )
@@ -385,9 +420,10 @@ mod tests {
                 None,
                 table,
                 (page, 1),
-                table == "items",
+                (table == "items").then_some(&[][..]),
                 &columns,
                 &RowFilter {
+                    exact: false,
                     keyword: keyword.into(),
                     column: column.map(str::to_owned),
                 },
@@ -450,9 +486,10 @@ mod tests {
             None,
             "cell_edits",
             (1, 50),
-            true,
+            Some(&[]),
             &columns,
             &RowFilter {
+                exact: false,
                 keyword: "OLD".into(),
                 column: None,
             },
@@ -460,7 +497,25 @@ mod tests {
         .unwrap();
         assert_eq!(rows.total_rows, Some(1));
         assert_eq!(rows.rows.len(), 1);
-        let cell = page.unwrap().cell(0, "url").unwrap();
+        let page = page.unwrap();
+        let key = page.link_value(0, "id").unwrap();
+        let (exact, _) = fetch_browse_rows(
+            &config,
+            None,
+            "cell_edits",
+            (1, 50),
+            Some(&[]),
+            &columns,
+            &RowFilter {
+                exact: true,
+                keyword: key.into(),
+                column: Some("id".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(exact.total_rows, Some(1));
+        assert_eq!(exact.rows, rows.rows);
+        let cell = page.cell(0, "url").unwrap();
         assert_eq!(cell.original_value(config.kind), Some("old"));
         cell.save(
             &config,
