@@ -539,6 +539,7 @@ impl AgentWorkspace {
     }
 
     pub(super) fn choose_model(&mut self, value: &str, cx: &mut Context<Self>) {
+        let previous_model = self.feed_selection();
         let result = (|| {
             if self.session_busy(self.history.active) {
                 return Err("请先停止当前回复，再切换模型".to_owned());
@@ -650,6 +651,9 @@ impl AgentWorkspace {
         })();
         self.provider_error = result.err();
         self.sync_provider(cx);
+        if self.provider_error.is_none() {
+            self.record_model_change(previous_model, cx);
+        }
     }
 
     fn edited_provider(&self, cx: &App) -> provider::Config {
@@ -773,6 +777,7 @@ impl AgentWorkspace {
 
     /// 删除供应商：清掉本地密钥和 ChatGPT 授权，正在使用的会自动换到别的供应商。
     fn remove_provider(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        let previous_model = self.feed_selection();
         if self.provider_settings.confirming_remove != Some(id) {
             return;
         }
@@ -801,6 +806,7 @@ impl AgentWorkspace {
                 self.catalog = catalog;
                 self.provider_settings.drafts.remove(&id);
                 self.sync_provider(cx);
+                self.record_model_change(previous_model, cx);
                 if self.provider_settings.selected == Some(id) {
                     match self.catalog.providers.first().cloned() {
                         Some(config) => {
@@ -890,6 +896,7 @@ impl AgentWorkspace {
     }
 
     fn save_provider(&mut self, activate: bool, cx: &mut Context<Self>) {
+        let previous_model = self.feed_selection();
         let config = self.edited_provider(cx);
         let result = (|| {
             parse_response_timeout(self.provider_settings.response_timeout.read(cx).value())?;
@@ -946,6 +953,7 @@ impl AgentWorkspace {
                 );
                 self.provider_error = None;
                 self.sync_provider(cx);
+                self.record_model_change(previous_model, cx);
             }
             Err(error) => self.provider_settings.message = Some(error),
         }

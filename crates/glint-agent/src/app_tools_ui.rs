@@ -1685,15 +1685,10 @@ impl AgentWorkspace {
             } else {
                 (Icon::Close, "失败", StatusTone::Danger)
             };
-            // A tool call is one result block, so its body lines up flush with
-            // the trigger icon and skips the indent guide. That holds for tool
-            // orchestration too: the script and its return value read as one
-            // answer, not as a list to be grouped.
             let is_code_mode = record.call.name == "code_mode";
             entry.panel.update(cx, |panel, cx| {
                 panel.set_theme(theme, cx);
                 panel.set_expandable(!is_file_op, cx);
-                panel.set_guard_line(is_code_mode, cx);
                 panel.set_icon(if is_file_op { None } else { Some(presentation.icon) }, cx);
                 panel.set_summary(presentation.summary.clone(), cx);
                 if is_edit {
@@ -2699,7 +2694,6 @@ impl AgentWorkspace {
             let all_blocks = blocks.to_vec();
             let thinking_ms = thinking_ms.clone();
             let activity = activity.to_vec();
-            let border_color = p.border;
             let text_color = p.text;
             let muted_color = p.text_muted;
             let icon_color = match status {
@@ -2791,10 +2785,7 @@ impl AgentWorkspace {
                         div()
                             .w_full()
                             .min_w_0()
-                            .pl_3()
                             .py_1()
-                            .border_l_1()
-                            .border_color(rgb(border_color))
                             .flex()
                             .flex_col()
                             .gap_1p5()
@@ -3026,7 +3017,6 @@ impl AgentWorkspace {
                 let panel = cx.new(|_| {
                     gpui_glint::components::CollapsePanel::new("")
                         .compact()
-                        .guard_line(true)
                         .expanded(!complete)
                         .theme(theme)
                 });
@@ -5112,6 +5102,13 @@ mod tests {
         let panel = host.read_with(window, |host, _| {
             host.process_panels.borrow()[&format!("{}:1", host.history.active)].panel.clone()
         });
+        let response = window.debug_bounds("live-response").unwrap();
+        let first_row = window.debug_bounds("history-row-0").unwrap();
+        assert_eq!(
+            first_row.left() - response.left(),
+            px(10.),
+            "work log rows should align with the header without a guide gutter"
+        );
         assert!(window.debug_bounds("collapsed-live-answer-2").is_none());
         panel.update(window, |panel, cx| panel.toggle(cx));
         window.run_until_parked();

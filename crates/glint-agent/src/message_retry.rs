@@ -60,11 +60,12 @@ impl AgentWorkspace {
         let (user, progress) = session.interrupted_turn()?;
         let p = self.theme.palette();
         let id = session.id;
-        let action = |key: &'static str, label: &'static str, kind: ButtonKind, icon: Icon| {
+        let action = |key: &'static str, label: String, kind: ButtonKind, icon: Icon| {
             Button::new(label)
                 .icon(icon)
                 .kind(kind)
                 .size(ButtonSize::Small)
+                .truncate_label()
                 .theme(self.theme)
                 .render()
                 .id((key, index))
@@ -74,6 +75,14 @@ impl AgentWorkspace {
             ("继续任务", Icon::ArrowUp)
         } else {
             ("重新发送", Icon::Refresh)
+        };
+        let label = if session.model_changes.contains_key(&(index + 1))
+            && let Some(model) = self.feed_selection()
+        {
+            let verb = if progress { "继续" } else { "重试" };
+            format!("用 {} {verb}", model.compact_label())
+        } else {
+            label.to_owned()
         };
         let recover = action("recover-turn", label, ButtonKind::Tinted, icon).on_click(
             cx.listener(move |this, _, _, cx| {
@@ -88,7 +97,15 @@ impl AgentWorkspace {
                 }
             }),
         );
-        let row = div().flex().items_center().gap_2().pt_1().child(recover);
+        let row = div()
+            .w_full()
+            .min_w_0()
+            .pl(px(24.))
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_1p5()
+            .child(recover);
         Some(if progress {
             row.child(
                 div()
@@ -100,8 +117,8 @@ impl AgentWorkspace {
             row.child(
                 action(
                     "edit-interrupted-turn",
-                    "编辑后发送",
-                    ButtonKind::Glass,
+                    "编辑后发送".into(),
+                    ButtonKind::Ghost,
                     Icon::Pencil,
                 )
                 .on_click(cx.listener(move |this, _, window, cx| {

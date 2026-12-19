@@ -92,6 +92,7 @@ mod storage;
 mod subagent;
 mod subagent_ui;
 mod symbol_definition;
+mod system_feed;
 mod terminal_ui;
 mod titles;
 mod todo;
@@ -1113,6 +1114,7 @@ impl AgentWorkspace {
         cx: &mut Context<Self>,
     ) {
         let anchor = self.path.clone();
+        let previous_model = self.feed_selection();
         if !provider_file::apply_snapshot(
             &anchor,
             &mut self.catalog,
@@ -1123,6 +1125,7 @@ impl AgentWorkspace {
             return;
         }
         self.provider = self.catalog.current();
+        self.record_model_change(previous_model, cx);
         if let Some(selected) = self.provider_settings.selected {
             let present = self
                 .catalog
@@ -3062,125 +3065,6 @@ impl AgentWorkspace {
         welcome
     }
 
-    fn notice_card(&self, index: usize, text: &str, cx: &mut Context<Self>) -> gpui::Div {
-        let p = self.theme.palette();
-        let tokens = self.theme.tokens();
-        let is_failure = text.starts_with("请求失败：") || text.starts_with("请求未启动：");
-        if is_failure {
-            let (title, detail) = text.split_once('：').unwrap_or(("请求失败", text));
-            div()
-                .w_full()
-                .min_w_0()
-                .rounded(px(10.))
-                .border_1()
-                .border_color(gpui::rgba((tokens.danger << 8) | 0x45))
-                .bg(rgb(tokens.danger_tint))
-                .px_3p5()
-                .py_2p5()
-                .flex()
-                .flex_col()
-                .gap_1p5()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1p5()
-                        .child(Icon::Close.render(14.).text_color(rgb(tokens.danger)))
-                        .child(
-                            div()
-                                .text_size(px(12.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(tokens.danger))
-                                .child(title.to_owned()),
-                        ),
-                )
-                .child(
-                    div()
-                        .w_full()
-                        .min_w_0()
-                        .text_size(px(13.))
-                        .line_height(px(20.))
-                        .text_color(rgb(p.text))
-                        .child(self.markdown_text(
-                            format!("{}:{index}:notice", self.history.active),
-                            detail,
-                            cx,
-                        )),
-                )
-                .children(self.recovery_actions(index, cx))
-        } else {
-            div()
-                .w_full()
-                .min_w_0()
-                .rounded(px(8.))
-                .border_1()
-                .border_color(rgb(p.border))
-                .bg(rgb(p.surface_subtle))
-                .px_3()
-                .py_2()
-                .flex()
-                .flex_col()
-                .gap_1p5()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(Icon::Pause.render(13.).text_color(rgb(p.text_muted)))
-                        .child(
-                            div()
-                                .text_size(px(12.5))
-                                .text_color(rgb(p.text_muted))
-                                .child(text.to_owned()),
-                        ),
-                )
-                .children(self.recovery_actions(index, cx))
-        }
-    }
-
-    fn error_banner(
-        &self,
-        id: &'static str,
-        text: String,
-        dismiss_provider: bool,
-        cx: &mut Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
-        let tokens = self.theme.tokens();
-        div()
-            .id(id)
-            .w_full()
-            .flex_shrink_0()
-            .px_4()
-            .py_2()
-            .border_b_1()
-            .border_color(gpui::rgba((tokens.danger << 8) | 0x45))
-            .bg(rgb(tokens.danger_tint))
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(Icon::Close.render(14.).text_color(rgb(tokens.danger)))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(px(12.))
-                    .text_color(rgb(tokens.danger))
-                    .child(text),
-            )
-            .when(dismiss_provider, |row| {
-                row.child(
-                    IconButton::new(Icon::Close, "关闭提示")
-                        .plain()
-                        .theme(self.theme)
-                        .render()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.provider_error = None;
-                            cx.notify();
-                        })),
-                )
-            })
-    }
-
     fn content(&self, cx: &mut Context<Self>) -> gpui::Div {
         if let Some(trace) = self.selected_subagent() {
             return self.subagent_page(&trace, cx);
@@ -3425,14 +3309,10 @@ impl AgentWorkspace {
                     }
                     mounted_messages.borrow_mut().push(true);
                     let user = message.role == Role::User;
-                    let compacted_label = message
-                        .compacted_at
-                        .as_ref()
-                        .map(|time| format!("上下文已压缩 · {}", time.format("%H:%M")))
-                        .or_else(|| {
-                            (legacy_compaction_boundary == Some(index + 1))
-                                .then(|| "此前的上下文已压缩".to_owned())
-                        });
+                    let events = self.system_events(
+                        index + 1,
+                        legacy_compaction_boundary == Some(index + 1),
+                    );
                     let time_label = message.time.format("%H:%M").to_string();
                     let bubble_bg = if self.theme.is_dark() {
                         p.surface
@@ -3456,6 +3336,7 @@ impl AgentWorkspace {
                                 .flex_col()
                                 .items_end()
                                 .gap_2()
+                                .when(index == 0, |col| col.children(self.system_events(0, false)))
                                 .when(
                                     !self.is_editing_message(index) && !message.images.is_empty(),
                                     |col| {
@@ -3616,15 +3497,7 @@ impl AgentWorkspace {
                                         .children(self.message_fork_action(index, cx))
                                         .children(self.message_copy_action(index, cx)),
                                 )
-                                .when_some(compacted_label, |col, label| {
-                                    col.child(
-                                        div()
-                                            .debug_selector(|| "context-compacted".into())
-                                            .text_size(px(12.))
-                                            .text_color(rgb(p.text_muted))
-                                            .child(label),
-                                    )
-                                }),
+                                .children(events),
                         );
                     } else {
                         messages =
@@ -3639,6 +3512,7 @@ impl AgentWorkspace {
                                     .flex_col()
                                     .items_start()
                                     .gap_2()
+                                    .when(index == 0, |col| col.children(self.system_events(0, false)))
                                     .children(self.message_retry_editor(index, cx))
                                     .when(!self.is_editing_message(index), |body| {
                                         let notice = message.role == Role::Notice;
@@ -3707,8 +3581,8 @@ impl AgentWorkspace {
                                                 )
                                         })
                                     })
-                                    .when(message.role != Role::Notice, |body| {
-                                        body.children(self.recovery_actions(index, cx))
+                                    .when(message.role == Role::Notice, |body| {
+                                        body.children(self.turn_review_action(index, cx))
                                     })
                                     .when_some(message.memory_recall.as_ref(), |body, recall| {
                                         body.child(
@@ -3734,24 +3608,26 @@ impl AgentWorkspace {
                                             cx,
                                         ))
                                     })
-                                    .child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .flex()
-                                            .items_center()
-                                            .gap_3()
-                                            .text_size(px(11.))
-                                            .text_color(rgb(p.text_muted))
-                                            .flex_wrap()
-                                            .child(time_label)
-                                            .when_some(message.stats.as_ref(), |row, stats| {
-                                                row.child(self.turn_usage(index, stats, cx))
-                                            })
-                                            .children(self.turn_review_action(index, cx))
-                                            .children(self.message_retry_action(index, cx))
-                                            .children(self.message_fork_action(index, cx))
-                                            .children(self.message_copy_action(index, cx)),
-                                    )
+                                    .when(message.role != Role::Notice, |body| {
+                                        body.child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .flex()
+                                                .items_center()
+                                                .gap_3()
+                                                .text_size(px(11.))
+                                                .text_color(rgb(p.text_muted))
+                                                .flex_wrap()
+                                                .child(time_label)
+                                                .when_some(message.stats.as_ref(), |row, stats| {
+                                                    row.child(self.turn_usage(index, stats, cx))
+                                                })
+                                                .children(self.turn_review_action(index, cx))
+                                                .children(self.message_retry_action(index, cx))
+                                                .children(self.message_fork_action(index, cx))
+                                                .children(self.message_copy_action(index, cx)),
+                                        )
+                                    })
                                     .when(
                                         self.history.quick_replies_enabled
                                             && message.role == Role::Agent
@@ -3766,15 +3642,8 @@ impl AgentWorkspace {
                                             ))
                                         },
                                     )
-                                    .when_some(compacted_label, |body, label| {
-                                        body.child(
-                                            div()
-                                                .debug_selector(|| "context-compacted".into())
-                                                .text_size(px(12.))
-                                                .text_color(rgb(p.text_muted))
-                                                .child(label),
-                                        )
-                                    }),
+                                    .children(events)
+                                    .children(self.recovery_actions(index, cx)),
                             );
                     }
                 }
@@ -3808,6 +3677,7 @@ impl AgentWorkspace {
                         )),
                 );
             }
+            messages = messages.children(self.current_system_errors(cx));
             // Questions belong to the scrollable conversation so their intrinsic
             // height cannot push the fixed composer outside the viewport.
             let run = self.active_run();
@@ -3880,6 +3750,13 @@ impl AgentWorkspace {
                     )
                 },
             )
+            .when(session.messages.is_empty() || self.trajectory.open, |panel| {
+                panel
+                    .when(session.messages.is_empty(), |panel| {
+                        panel.children(self.system_events(0, false))
+                    })
+                    .children(self.current_system_errors(cx))
+            })
             .children(self.side_chat_panel(cx))
             .when(self.active_run().approval.is_some(), |panel| {
                 panel.child(self.approval_panel(cx))
@@ -3910,12 +3787,6 @@ impl AgentWorkspace {
                 .size_full()
                 .flex()
                 .flex_col()
-                .when_some(self.provider_error.clone(), |root, error| {
-                    root.child(self.error_banner("provider-error-banner", error, true, cx))
-                })
-                .when_some(self.storage_error.clone(), |root, error| {
-                    root.child(self.error_banner("storage-error-banner", error, false, cx))
-                })
                 .child(new_session_layout(
                     self.welcome(),
                     composer,
@@ -3926,9 +3797,6 @@ impl AgentWorkspace {
             .size_full()
             .flex()
             .flex_col()
-            .when_some(self.provider_error.clone(), |root, error| {
-                root.child(self.error_banner("provider-error-banner", error, true, cx))
-            })
             .child(
                 div()
                     .h(px(44.))
@@ -3941,14 +3809,6 @@ impl AgentWorkspace {
                     .gap_2()
                     .child(self.session_view_tabs(cx))
                     .child(div().flex_1().min_w_0())
-                    .when_some(session.compaction.as_ref(), |row, summary| {
-                        row.child(
-                            div()
-                                .text_size(px(11.5))
-                                .text_color(rgb(p.text_muted))
-                                .child(format!("已压缩前 {} 条", summary.through)),
-                        )
-                    })
                     .children(self.subagent_selector(cx))
                     .child(self.edits_button(cx))
                     .child(
@@ -3959,9 +3819,6 @@ impl AgentWorkspace {
                             .child(format!("{} 条消息", session.messages.len())),
                     ),
             )
-            .when_some(self.storage_error.clone(), |root, error| {
-                root.child(self.error_banner("storage-error-banner", error, false, cx))
-            })
             .child(
                 div()
                     .relative()

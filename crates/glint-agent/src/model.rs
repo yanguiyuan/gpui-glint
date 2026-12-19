@@ -225,6 +225,9 @@ pub struct Session {
     pub title: String,
     pub updated: DateTime<Local>,
     pub messages: Vec<Message>,
+    /// Display-only changes keyed by the number of preceding conversation messages.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub(super) model_changes: crate::system_feed::Changes,
     pub draft: String,
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub reverted_changes: std::collections::BTreeSet<Uuid>,
@@ -248,6 +251,8 @@ impl Session {
     pub fn metadata_payload_value(&self) -> Result<serde_json::Value, String> {
         #[derive(Serialize)]
         struct SessionPayload<'a> {
+            #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+            model_changes: &'a crate::system_feed::Changes,
             channel_group_member: bool,
             compaction: &'a Option<crate::compaction::Summary>,
             partner_id: Option<Uuid>,
@@ -272,6 +277,7 @@ impl Session {
             draft_image_files: &'a Vec<DraftImageFile>,
         }
         serde_json::to_value(SessionPayload {
+            model_changes: &self.model_changes,
             channel_group_member: self.channel_group_member,
             compaction: &self.compaction,
             partner_id: self.partner_id,
@@ -306,6 +312,7 @@ impl Session {
             title: "新会话".into(),
             updated: Local::now(),
             messages: vec![],
+            model_changes: Default::default(),
             draft: String::new(),
             reverted_changes: Default::default(),
             draft_references: Vec::new(),
@@ -350,6 +357,11 @@ impl Session {
         }
         let mut prefix = self.clone();
         prefix.messages.truncate(index);
+        // A model chosen after failure belongs before the replacement prompt.
+        let later = prefix.model_changes.split_off(&(index + 1));
+        for changes in later.into_values() {
+            prefix.model_changes.entry(index).or_default().extend(changes);
+        }
         // Summaries after this point contain discarded messages and must not be sent.
         if prefix
             .compaction
@@ -708,6 +720,8 @@ impl History {
             format!("{} (Fork)", source.title)
         };
         forked.messages = source.messages[..=through_index].to_vec();
+        forked.model_changes = source.model_changes;
+        forked.model_changes.retain(|boundary, _| *boundary <= through_index);
         forked.compaction = source
             .compaction
             .filter(|summary| summary.through <= through_index);
