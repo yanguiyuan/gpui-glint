@@ -103,6 +103,57 @@ pub enum ContentBlock {
     ToolResult(crate::tools::ToolRecord),
 }
 
+/// Text-only snapshots can be appended in place. Providers may also replace or
+/// reorder content, so verify the old text before sending a dependent event.
+#[derive(Default)]
+pub(crate) struct StreamPublisher {
+    previous: Option<Vec<(bool, String)>>,
+}
+
+impl StreamPublisher {
+    pub fn publish(
+        &mut self,
+        events: &async_channel::Sender<crate::tools::ToolEvent>,
+        prefix: &[ContentBlock],
+        parts: Option<Vec<(bool, &str)>>,
+        snapshot: impl FnOnce() -> Vec<ContentBlock>,
+    ) {
+        use crate::tools::ToolEvent;
+        if let (Some(old), Some(new)) = (&mut self.previous, &parts)
+            && old.len() == new.len()
+            && old.iter().zip(new).all(|((kind, prior), (next, text))| {
+                kind == next && text.starts_with(prior.as_str())
+            })
+        {
+            for (offset, ((_, prior), (_, text))) in old.iter_mut().zip(new).enumerate() {
+                let suffix = &text[prior.len()..];
+                if !suffix.is_empty() {
+                    prior.push_str(suffix);
+                    let _ = events.try_send(ToolEvent::TranscriptAppend {
+                        index: prefix.len() + offset,
+                        suffix: suffix.to_owned(),
+                    });
+                }
+            }
+            return;
+        }
+        self.previous = parts.map(|v| {
+            v.into_iter()
+                .map(|(kind, text)| (kind, text.to_owned()))
+                .collect()
+        });
+        let mut blocks = prefix.to_vec();
+        blocks.extend(snapshot());
+        let _ = events.try_send(ToolEvent::Transcript(blocks));
+    }
+}
+
+pub(crate) fn append_transcript(blocks: &mut [ContentBlock], index: usize, suffix: &str) {
+    if let Some(ContentBlock::Text(text) | ContentBlock::Thinking(text)) = blocks.get_mut(index) {
+        text.push_str(suffix);
+    }
+}
+
 /// Close every outstanding invocation on cancellation or response failure.
 /// Never turn an uncertain, already-started command into a claim of non-execution.
 pub fn close_unfinished_tools(
@@ -358,6 +409,35 @@ impl StreamCompletion {
         }
     }
 
+    pub(crate) fn text_parts(&self) -> Option<Vec<(bool, &str)>> {
+        if !self.blocks.is_empty() {
+            return self
+                .blocks
+                .values()
+                .map(|block| match block["type"].as_str()? {
+                    "text" => Some((false, block["text"].as_str()?)),
+                    "thinking" => Some((
+                        true,
+                        block["thinking"]
+                            .as_str()
+                            .filter(|s| !s.trim().is_empty())?,
+                    )),
+                    _ => None,
+                })
+                .collect();
+        }
+        self.order
+            .iter()
+            .map(|part| match part {
+                StreamPart::Text(text) => Some((false, text.as_str())),
+                StreamPart::Thinking(text) if !text.trim().is_empty() => {
+                    Some((true, text.as_str()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
     pub fn snapshot(&self) -> Vec<ContentBlock> {
         if !self.blocks.is_empty() {
             return anthropic_blocks(&Value::Array(self.blocks.values().cloned().collect()));
@@ -500,16 +580,25 @@ impl StreamCompletion {
         Ok(())
     }
 
-    pub fn finish(mut self, elapsed_ms: u64) -> Result<Completion, String> {
+    #[cfg(test)]
+    pub fn finish(self, elapsed_ms: u64) -> Result<Completion, String> {
+        self.finish_request(elapsed_ms).map_err(|e| e.to_string())
+    }
+    pub fn finish_request(
+        mut self,
+        elapsed_ms: u64,
+    ) -> Result<Completion, crate::provider::RequestError> {
         if !self.pending.is_empty() {
             self.push(b"\n", elapsed_ms)?;
         }
         self.flush(elapsed_ms)?;
         if !self.finished {
-            return Err("Provider 响应流中断，回复尚未完成".into());
+            return Err(crate::provider::RequestError::Interrupted(
+                "Provider 响应流中断，回复尚未完成".into(),
+            ));
         }
         if let Some(error) = stop_error(self.stop_reason.as_deref()) {
-            return Err(error);
+            return Err(error.into());
         }
         let mut argument_errors = std::collections::HashMap::new();
         for (index, input) in std::mem::take(&mut self.inputs) {
@@ -569,7 +658,8 @@ impl StreamCompletion {
                 blocks
                     .iter()
                     .any(|block| matches!(block, ContentBlock::Thinking(_))),
-            ));
+            )
+            .into());
         }
         Ok(Completion {
             blocks,
@@ -987,5 +1077,90 @@ mod tests {
         assert!(
             matches!(&reply.blocks[..], [ContentBlock::Thinking(text), ContentBlock::ToolCall(call)] if text == "plan" && call.arguments["path"] == "README.md")
         );
+    }
+}
+
+#[cfg(test)]
+mod publication_tests {
+    use super::*;
+    use crate::tools::ToolEvent;
+
+    #[test]
+    fn unicode_append_and_replacement_match_full_transcript() {
+        let (tx, rx) = async_channel::unbounded();
+        let prefix = [ContentBlock::Text("prior".into())];
+        let mut publisher = StreamPublisher::default();
+        let mut blocks = Vec::new();
+        for (text, append) in [("你", false), ("你好🦀", true), ("改写", false)] {
+            publisher.publish(
+                &tx,
+                &prefix,
+                Some(vec![(true, "plan"), (false, text)]),
+                || {
+                    vec![
+                        ContentBlock::Thinking("plan".into()),
+                        ContentBlock::Text(text.into()),
+                    ]
+                },
+            );
+            match rx.try_recv().unwrap() {
+                ToolEvent::Transcript(snapshot) => {
+                    assert!(!append);
+                    blocks = snapshot;
+                }
+                ToolEvent::TranscriptAppend { index, suffix } => {
+                    assert!(append);
+                    assert_eq!(suffix, "好🦀");
+                    append_transcript(&mut blocks, index, &suffix);
+                }
+                _ => unreachable!(),
+            }
+            assert!(
+                matches!(&blocks[..], [ContentBlock::Text(prior),ContentBlock::Thinking(_),ContentBlock::Text(answer)] if prior=="prior" && answer==text)
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "manual stream publication microbenchmark"]
+    fn benchmark_stream_publication() {
+        let prefix = vec![ContentBlock::Text("p".repeat(8192)); 128];
+        let output = "x".repeat(256 * 1024);
+        for incremental in [false, true] {
+            let (tx, rx) = async_channel::unbounded();
+            let mut publisher = StreamPublisher::default();
+            let started = std::time::Instant::now();
+            let mut bytes = 0usize;
+            for end in (1024..=output.len()).step_by(1024) {
+                let text = &output[..end];
+                if incremental {
+                    publisher.publish(&tx, &prefix, Some(vec![(false, text)]), || {
+                        vec![ContentBlock::Text(text.into())]
+                    });
+                } else {
+                    let mut blocks = prefix.clone();
+                    blocks.push(ContentBlock::Text(text.into()));
+                    tx.try_send(ToolEvent::Transcript(blocks)).unwrap();
+                }
+                bytes += match std::hint::black_box(rx.try_recv().unwrap()) {
+                    ToolEvent::Transcript(blocks) => blocks
+                        .iter()
+                        .map(|b| match b {
+                            ContentBlock::Text(s) => s.len(),
+                            _ => 0,
+                        })
+                        .sum::<usize>(),
+                    ToolEvent::TranscriptAppend { suffix, .. } => suffix.len(),
+                    _ => unreachable!(),
+                };
+            }
+            eprintln!(
+                "incremental={incremental} payload_bytes={bytes} elapsed={:?}",
+                started.elapsed()
+            );
+            if incremental {
+                assert_eq!(bytes, 1024 * 1024 + output.len());
+            }
+        }
     }
 }

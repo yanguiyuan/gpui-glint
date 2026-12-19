@@ -132,6 +132,8 @@ struct SessionRun {
     todo_live: todo::Store,
     running_schedule: Option<Uuid>,
     tool_listener: Option<Task<()>>,
+    checkpoint: Option<(bool, Task<()>)>,
+    checkpoint_start: usize,
     tool_activity: Vec<tools::ToolRecord>,
     transcript: Vec<generation::ContentBlock>,
     segment_start: usize,
@@ -2188,14 +2190,16 @@ impl AgentWorkspace {
                 }
                 this.finish_run_ui(id, error, cx);
                 this.refresh_calendar(cx);
-                this.save_session(id, cx);
+                this.save_finished_session(id);
                 if this.history.active == id && this.subagent_ui.selected.is_none() {
                     scroll_follow::follow_if_at_bottom(&this.layout.scroll);
                 }
                 cx.notify();
             });
         });
+        self.run_mut(id).checkpoint_start = message_index;
         self.run_mut(id).pending = Some((id, task));
+        self.schedule_checkpoint(id, true, cx);
         self.background_tasks(cx);
         if self.history.active == id {
             self.sync_composer_run(cx);
@@ -2255,7 +2259,11 @@ impl AgentWorkspace {
                 .lock()
                 .map(|mut store| store.finish(schedule, Some("用户已停止任务".into())));
         }
-        self.save_session(id, cx);
+        if update_ui {
+            self.save_finished_session(id);
+        } else {
+            self.save_session(id, cx);
+        }
         cx.notify();
     }
 

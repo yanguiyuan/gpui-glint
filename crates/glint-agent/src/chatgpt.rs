@@ -1,6 +1,6 @@
 //! Direct ChatGPT subscription transport: OAuth and stateless Responses HTTP/SSE.
 use crate::generation::{Completion, ContentBlock, Metrics};
-use crate::provider::{Config, ModelCatalog, Thinking};
+use crate::provider::{Config, ModelCatalog, RequestError, Thinking};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, time::Duration};
 mod auth;
@@ -91,6 +91,21 @@ fn conversation_input(messages: Vec<Value>) -> Result<Vec<Value>, String> {
             input.push(json!({"type":"function_call_output","call_id":message["tool_call_id"],"output":message["content"]}));
             continue;
         }
+        // Checkpoints have portable Chat Completions pairs, without Responses
+        // output items. Reconstruct the calls before their function_call_output.
+        if role == "assistant"
+            && let Some(calls) = message["tool_calls"].as_array()
+        {
+            if let Some(text) = message["content"].as_str().filter(|t| !t.is_empty()) {
+                input.push(json!({"role":"assistant","content":text}));
+            }
+            for call in calls {
+                input.push(json!({"type":"function_call","call_id":call["id"],
+                    "namespace":"glint","name":call["function"]["name"],
+                    "arguments":call["function"]["arguments"]}));
+            }
+            continue;
+        }
         let role = match role {
             "system" => "developer",
             "developer" | "user" | "assistant" => role,
@@ -152,7 +167,7 @@ struct ResponseStream {
 }
 
 impl ResponseStream {
-    fn push(&mut self, bytes: &[u8], elapsed: u64) -> Result<(), String> {
+    fn push(&mut self, bytes: &[u8], elapsed: u64) -> Result<(), RequestError> {
         self.pending.extend_from_slice(bytes);
         while let Some(index) = self.pending.iter().position(|b| *b == b'\n') {
             let line: Vec<_> = self.pending.drain(..=index).collect();
@@ -177,7 +192,7 @@ impl ResponseStream {
         Ok(())
     }
 
-    fn event(&mut self, event: Value, elapsed: u64) -> Result<(), String> {
+    fn event(&mut self, event: Value, elapsed: u64) -> Result<(), RequestError> {
         if self.completed {
             return Ok(());
         }
@@ -282,7 +297,11 @@ impl ResponseStream {
                     "subscription_sharing_usage_unavailable" => {
                         "ChatGPT 订阅当前不可用，请检查订阅授权与账号权限"
                     }
-                    "context_length_exceeded" => "ChatGPT 上下文已满，请压缩或新建会话",
+                    "context_length_exceeded" => {
+                        return Err(RequestError::ContextOverflow(
+                            "ChatGPT 上下文已满，请压缩或新建会话".into(),
+                        ));
+                    }
                     _ => "ChatGPT 回复未完成，请检查额度、网络或重新登录",
                 }
                 .into());
@@ -290,6 +309,30 @@ impl ResponseStream {
             _ => {}
         }
         Ok(())
+    }
+
+    fn text_parts(&self) -> Option<Vec<(bool, &str)>> {
+        let mut parts = Vec::new();
+        for item in self.items.values() {
+            let (thinking, key) = match item["type"].as_str()? {
+                "message" => (false, "content"),
+                "reasoning" => (true, "summary"),
+                _ => return None,
+            };
+            for part in item[key].as_array().into_iter().flatten() {
+                let text = part["text"].as_str().or_else(|| {
+                    if thinking {
+                        None
+                    } else {
+                        part["refusal"].as_str()
+                    }
+                })?;
+                if !text.is_empty() {
+                    parts.push((thinking, text));
+                }
+            }
+        }
+        Some(parts)
     }
 
     fn snapshot(&self) -> Vec<ContentBlock> {
@@ -334,9 +377,11 @@ impl ResponseStream {
         blocks
     }
 
-    fn finish(self, elapsed: u64) -> Result<Completion, String> {
+    fn finish(self, elapsed: u64) -> Result<Completion, RequestError> {
         if !self.completed {
-            return Err("ChatGPT 响应流中断，未收到完成事件；请重试".into());
+            return Err(RequestError::Interrupted(
+                "ChatGPT 响应流中断，未收到完成事件；请重试".into(),
+            ));
         }
         let raw: Vec<_> = self.items.values().cloned().collect();
         let mut ids = std::collections::HashSet::new();
@@ -385,15 +430,16 @@ impl ResponseStream {
 }
 
 pub async fn single_request(
+    client: &reqwest::Client,
     config: &Config,
     mut messages: Vec<Value>,
     thinking: Thinking,
     context: Option<&crate::tools::ToolContext>,
     include_tools: bool,
     prefix: &[ContentBlock],
-) -> Result<Completion, String> {
+) -> Result<Completion, RequestError> {
     let started = std::time::Instant::now();
-    let client = response_http_client(config.response_timeout_seconds).await?;
+
     let mut token = auth::access(config, None).await?;
     let model = if config.model.trim().is_empty() {
         models(config)
@@ -426,8 +472,8 @@ pub async fn single_request(
             .send(),
     )
     .await
-    .map_err(|_| "ChatGPT 连接超时")?
-    .map_err(|_| "无法连接 ChatGPT 模型服务")?;
+    .map_err(|_| RequestError::Timeout("ChatGPT 连接超时".into()))?
+    .map_err(|_| RequestError::Connection("无法连接 ChatGPT 模型服务".into()))?;
     // Retry authentication once, only before any SSE output or host tool effects.
     if response.status() == reqwest::StatusCode::UNAUTHORIZED {
         token = auth::access(config, Some(&token)).await?;
@@ -440,8 +486,8 @@ pub async fn single_request(
                 .send(),
         )
         .await
-        .map_err(|_| "ChatGPT 连接超时")?
-        .map_err(|_| "无法连接 ChatGPT 模型服务")?;
+        .map_err(|_| RequestError::Timeout("ChatGPT 连接超时".into()))?
+        .map_err(|_| RequestError::Connection("无法连接 ChatGPT 模型服务".into()))?;
     }
     receive_response(config, &model, response, context, prefix, started).await
 }
@@ -453,9 +499,35 @@ async fn receive_response(
     context: Option<&crate::tools::ToolContext>,
     prefix: &[ContentBlock],
     started: std::time::Instant,
-) -> Result<Completion, String> {
+) -> Result<Completion, RequestError> {
     if !response.status().is_success() {
-        return Err(http_error(response.status()));
+        let status = response.status();
+        let retry_after = crate::provider::transport::retry_after(response.headers());
+        if matches!(status.as_u16(), 400 | 413 | 422 | 429) {
+            // Only inspect structured codes. Never include account details in error text.
+            let mut body = Vec::new();
+            while let Ok(Some(chunk)) = response.chunk().await {
+                if body.len() + chunk.len() > 64 * 1024 {
+                    break;
+                }
+                body.extend_from_slice(&chunk);
+            }
+            if let Ok(value) = serde_json::from_slice(&body) {
+                if status.as_u16() == 429 && crate::provider::transport::quota_exhausted(&value) {
+                    return Err("ChatGPT HTTP 429：订阅额度已用尽".into());
+                }
+                if crate::provider::transport::context_overflow(&value) {
+                    return Err(RequestError::ContextOverflow(
+                        "ChatGPT 上下文已满，请压缩或新建会话".into(),
+                    ));
+                }
+            }
+        }
+        return Err(RequestError::Http {
+            status,
+            retry_after,
+            message: http_error(status),
+        });
     }
     if !response
         .headers()
@@ -467,14 +539,15 @@ async fn receive_response(
     }
     let mut stream = ResponseStream::default();
     let mut bytes = 0;
+    let mut publisher = crate::generation::StreamPublisher::default();
     let mut publish = std::time::Instant::now() - Duration::from_millis(50);
     while let Some(chunk) = tokio::time::timeout(
         Duration::from_secs(config.response_timeout_seconds),
         response.chunk(),
     )
     .await
-    .map_err(|_| "ChatGPT 响应等待超时")?
-    .map_err(|_| "读取 ChatGPT 响应流失败")?
+    .map_err(|_| RequestError::Timeout("ChatGPT 响应等待超时".into()))?
+    .map_err(|_| RequestError::Interrupted("读取 ChatGPT 响应流失败".into()))?
     {
         bytes += chunk.len();
         if bytes > 4 * 1024 * 1024 {
@@ -483,11 +556,9 @@ async fn receive_response(
         stream.push(&chunk, started.elapsed().as_millis() as u64)?;
         if let Some(context) = context {
             if stream.completed || publish.elapsed() >= Duration::from_millis(50) {
-                let mut blocks = prefix.to_vec();
-                blocks.extend(stream.snapshot());
-                let _ = context
-                    .events
-                    .try_send(crate::tools::ToolEvent::Transcript(blocks));
+                publisher.publish(&context.events, prefix, stream.text_parts(), || {
+                    stream.snapshot()
+                });
                 publish = std::time::Instant::now();
             }
         }
@@ -502,15 +573,16 @@ async fn receive_response(
             .or_else(|| config.model_context_windows.get(model))
             .copied(),
     );
-    let reply = stream.finish(started.elapsed().as_millis() as u64)?;
-    Ok(reply)
+    stream.finish(started.elapsed().as_millis() as u64)
 }
 
 async fn http_client() -> Result<reqwest::Client, String> {
     response_http_client(180).await
 }
 
-async fn response_http_client(response_timeout_seconds: u64) -> Result<reqwest::Client, String> {
+pub(crate) async fn response_http_client(
+    response_timeout_seconds: u64,
+) -> Result<reqwest::Client, String> {
     let builder = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(15))
         .read_timeout(Duration::from_secs(response_timeout_seconds))
@@ -631,6 +703,23 @@ mod tests {
     }
 
     #[test]
+    fn checkpoint_reconstructs_function_calls_before_outputs() {
+        let input = conversation_input(vec![
+            json!({"role":"assistant","content":null,"tool_calls":[{"id":"a","function":{"name":"write_file","arguments":"{}"}}]}),
+            json!({"role":"tool","tool_call_id":"a","content":"done"}),
+        ]).unwrap();
+        assert_eq!(input[0]["type"], "function_call");
+        assert_eq!(input[0]["name"], "write_file");
+        assert_eq!(input[0]["call_id"], input[1]["call_id"]);
+        assert_eq!(input[1]["type"], "function_call_output");
+        assert!(matches!(
+            ResponseStream::default()
+                .event(json!({"type":"error","code":"context_length_exceeded"}), 0),
+            Err(RequestError::ContextOverflow(_))
+        ));
+    }
+
+    #[test]
     fn request_uses_direct_subscription_contract_and_preserves_roles_and_images() {
         let body = request_body("account-model",vec![json!({"role":"system","content":"instructions"}), json!({"role":"user","content":[{"type":"text","text":"look"},{"type":"image_url","image_url":{"url":"data:image/png;base64,YQ=="}}]}),json!({"role":"assistant","content":"earlier"})],Thinking::High,Some(json!([{"name":"read_file","description":"Read","input_schema":{"type":"object"}}]))).unwrap();
         assert_eq!(body["model"], "account-model");
@@ -740,7 +829,7 @@ mod tests {
         assert!(stream.finish(1).is_err());
         for kind in ["response.failed", "response.incomplete", "error"] {
             let mut stream = ResponseStream::default();
-            assert!(stream.event(json!({"type":kind,"response":{"error":{"code":"subscription_sharing_usage_limit_exceeded","message":"sensitive-server-detail"}}}),0).unwrap_err().contains("额度"));
+            assert!(stream.event(json!({"type":kind,"response":{"error":{"code":"subscription_sharing_usage_limit_exceeded","message":"sensitive-server-detail"}}}),0).unwrap_err().to_string().contains("额度"));
         }
         let mut stream = ResponseStream::default();
         assert!(stream.event(json!({"type":"response.completed","response":{"status":"incomplete","output":[message("partial")]}}),0).is_err());
@@ -799,6 +888,7 @@ mod tests {
         let error = receive_response(&config, "m", response, None, &[], std::time::Instant::now())
             .await
             .unwrap_err();
+        let error = error.to_string();
         assert!(error.contains("429"));
         assert!(!error.contains("private"));
     }

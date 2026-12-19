@@ -11,6 +11,8 @@ pub(super) struct SaveState {
     pub sender: Option<async_channel::Sender<SaveRequest>>,
     pub worker: Option<Task<()>>,
     pub delay: Option<Task<()>>,
+    retry: Option<Task<()>>,
+    failures: u32,
     pub revision: u64,
     pub full_pending: bool,
     pub dirty_sessions: std::collections::HashSet<Uuid>,
@@ -24,6 +26,8 @@ impl SaveState {
             sender: None,
             worker: None,
             delay: None,
+            retry: None,
+            failures: 0,
             revision: 0,
             full_pending: !path
                 .parent()
@@ -45,13 +49,13 @@ pub struct SaveRequest {
     pub navigation: Option<(Uuid, Option<Uuid>)>,
     pub access_mode: Option<crate::tools::AccessMode>,
     pub revision: u64,
-    pub complete: Option<tokio::sync::oneshot::Sender<()>>,
+    pub complete: Option<tokio::sync::oneshot::Sender<Result<(), String>>>,
 }
 
 async fn write_requests(
     receiver: async_channel::Receiver<SaveRequest>,
     path: PathBuf,
-    results: async_channel::Sender<(u64, Result<(), String>)>,
+    results: async_channel::Sender<(u64, Result<(), String>, bool)>,
 ) {
     while let Ok(mut request) = receiver.recv().await {
         let mut barriers = Vec::new();
@@ -92,6 +96,7 @@ async fn write_requests(
             }
             request.revision = next.revision;
         }
+        let full = request.history.is_some();
         let result = if let Some(mut history) = request.history {
             // A dispatch can move a queued prompt into history while a full
             // snapshot is waiting. Commit both sides from the newest session.
@@ -162,14 +167,123 @@ async fn write_requests(
                 request.access_mode,
             )
         };
-        let _ = results.try_send((request.revision, result));
         for complete in barriers {
-            let _ = complete.send(());
+            let _ = complete.send(result.clone());
         }
+        let _ = results.try_send((request.revision, result, full));
+    }
+}
+
+impl SessionRun {
+    /// Only decorate the detached persistence copy. Final replies and manual
+    /// stops overwrite the same ordinal through the normal SQLite transaction.
+    fn checkpoint_session(&self, session: &mut model::Session) {
+        if self.pending.is_none()
+            || !session
+                .messages
+                .last()
+                .is_some_and(|m| m.role == Role::User)
+        {
+            return;
+        }
+        // A steering message splits one run into several visible turns. Keep
+        // completed segments in place and attach pending work before the new user.
+        for message in session.messages.iter_mut().skip(self.checkpoint_start) {
+            if message.role == Role::Agent && !message.tools.is_empty() {
+                message.checkpoint = true;
+            }
+        }
+        session.push(Role::Notice, model::CHECKPOINT_NOTICE.into());
+        let mut index = session.messages.len() - 1;
+        session.messages[index].checkpoint = true;
+        if self.steering_waiting {
+            if let Some(previous) = self.steering_message {
+                index = previous;
+            } else if let Some(anchor) = self.steering_anchor
+                && (self.transcript.len() > self.segment_start
+                    || self.tool_activity.len() > self.segment_tool_start)
+            {
+                session.push(Role::Agent, String::new());
+                let previous = session.messages.pop().unwrap();
+                session.messages.insert(anchor, previous);
+                index = anchor;
+            } else {
+                return;
+            }
+        }
+        let notice = &mut session.messages[index];
+        notice.checkpoint = true;
+        notice.blocks = self.transcript[self.segment_start.min(self.transcript.len())..].to_vec();
+        notice.tools =
+            self.tool_activity[self.segment_tool_start.min(self.tool_activity.len())..].to_vec();
+        notice.thinking_ms = self.segment_timings();
+        if self.steering_waiting {
+            notice.text = crate::steering_ui::block_text(&notice.blocks);
+        }
+        // A crash may occur between dispatch and delivery of Started. Do not
+        // claim an unacknowledged operation was never run.
+        notice.blocks.retain(|block| {
+            !matches!(block, generation::ContentBlock::ToolCall(call)
+            if call.id.is_empty() || call.name.is_empty())
+        });
+        let mut known: std::collections::HashSet<_> =
+            notice.tools.iter().map(|r| r.call.id.clone()).collect();
+        known.extend(notice.blocks.iter().filter_map(|b| match b {
+            generation::ContentBlock::ToolResult(r) => Some(r.call.id.clone()),
+            _ => None,
+        }));
+        for block in &notice.blocks {
+            if let generation::ContentBlock::ToolCall(call) = block
+                && known.insert(call.id.clone())
+            {
+                notice.tools.push(tools::rejected(
+                    call.clone(),
+                    "执行结果未确认，请先核对实际状态。".into(),
+                ));
+            }
+        }
+        generation::close_unfinished_tools(
+            &mut notice.blocks,
+            &mut notice.tools,
+            "检查点之后的执行状态未知",
+        );
     }
 }
 
 impl AgentWorkspace {
+    /// Fixed deadlines, independent of the draft debounce. A tool boundary
+    /// advances an existing text deadline without delaying earlier tool events.
+    pub(super) fn schedule_checkpoint(&mut self, id: Uuid, boundary: bool, cx: &mut Context<Self>) {
+        let run = self.run(id);
+        if !self.storage_readable
+            || run.pending.is_none()
+            || run
+                .checkpoint
+                .as_ref()
+                .is_some_and(|(urgent, _)| *urgent || !boundary)
+        {
+            return;
+        }
+        let task = cx.spawn(async move |weak, cx| {
+            let delay = if boundary { 250 } else { 3000 };
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(delay))
+                .await;
+            let _ = weak.update(cx, |this, _| {
+                let Some(run) = this.runs.get_mut(&id) else {
+                    return;
+                };
+                run.checkpoint = None;
+                if run.pending.is_some() && this.storage_readable {
+                    this.save.dirty_sessions.insert(id);
+                    this.save.revision += 1;
+                    this.enqueue_save(None);
+                }
+            });
+        });
+        self.run_mut(id).checkpoint = Some((boundary, task));
+    }
+
     pub fn start_storage(&mut self, cx: &mut Context<Self>) {
         let (sender, receiver) = async_channel::unbounded::<SaveRequest>();
         let (results, completed) = async_channel::unbounded();
@@ -181,22 +295,9 @@ impl AgentWorkspace {
             })
             .detach();
         self.save.worker = Some(cx.spawn(async move |weak, cx| {
-            while let Ok((revision, result)) = completed.recv().await {
+            while let Ok((revision, result, full)) = completed.recv().await {
                 let _ = weak.update(cx, |this, cx| {
-                    // A failed full snapshot must be retried as a full save,
-                    // even when a newer draft revision is already pending.
-                    if result.is_err() {
-                        this.save.full_pending = true;
-                    }
-                    if revision == this.save.revision {
-                        let error = result
-                            .err()
-                            .map(|error| format!("会话保存失败：{error}。修改尚未写入磁盘。"));
-                        if this.storage_error != error {
-                            this.storage_error = error;
-                            cx.notify();
-                        }
-                    }
+                    this.save_completed(revision, result, full, cx)
                 });
             }
         }));
@@ -206,8 +307,10 @@ impl AgentWorkspace {
                 this.stop_session(id, false, cx);
             }
             this.save.delay = None;
+            this.save.retry = None;
             let (send, receive) = tokio::sync::oneshot::channel();
-            if this.storage_readable {
+            let readable = this.storage_readable;
+            if readable {
                 this.capture_draft(cx);
                 this.save.full_pending = true;
                 this.enqueue_save(Some(send));
@@ -215,7 +318,13 @@ impl AgentWorkspace {
             let anchor = this.path.clone();
             async move {
                 crate::command_runner::shutdown(anchor).await;
-                let _ = receive.await;
+                if readable {
+                    match receive.await {
+                        Ok(Ok(())) => {}
+                        Ok(Err(error)) => tracing::error!(%error,"final session save failed"),
+                        Err(_) => tracing::error!("session writer closed before final save"),
+                    }
+                }
             }
         }));
         self._subscriptions.push(cx.on_release(|this, _| {
@@ -227,11 +336,69 @@ impl AgentWorkspace {
         }));
     }
 
+    fn save_completed(
+        &mut self,
+        revision: u64,
+        result: Result<(), String>,
+        full: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let error = match result {
+            Err(error) => {
+                // A later draft-only write cannot repair an earlier failed session.
+                self.save.full_pending = true;
+                let seconds = 1u64 << self.save.failures.min(5);
+                self.save.failures = self.save.failures.saturating_add(1);
+                if self.storage_readable && self.save.retry.is_none() {
+                    self.save.retry = Some(cx.spawn(async move |weak, cx| {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_secs(seconds))
+                            .await;
+                        let _ = weak.update(cx, |this, _| {
+                            this.save.retry = None;
+                            if this.save.full_pending && this.storage_readable {
+                                this.enqueue_save(None);
+                            }
+                        });
+                    }));
+                }
+                Some(format!(
+                    "会话保存失败：{error}。修改尚未写入磁盘，将自动重试。"
+                ))
+            }
+            Ok(()) if full => {
+                self.save.retry = None;
+                self.save.failures = 0;
+                None
+            }
+            Ok(()) if self.save.failures != 0 || revision != self.save.revision => return,
+            Ok(()) => None,
+        };
+        if self.storage_error != error {
+            self.storage_error = error;
+            cx.notify();
+        }
+    }
+
     pub fn save(&mut self, cx: &mut Context<Self>) {
         #[cfg(target_os = "macos")]
         crate::macos_desktop::recent_projects(self, cx);
         self.save.full_pending = true;
         self.save_draft(cx);
+    }
+
+    // Continuous typing in another session must not leave a completed
+    // run represented by its crash checkpoint on disk.
+    pub(super) fn save_finished_session(&mut self, id: Uuid) {
+        if self.storage_readable {
+            self.save.delay = None;
+            self.save.dirty_sessions.insert(id);
+            self.save.revision += 1;
+            self.save
+                .drafts_pending
+                .insert(self.history.active, self.history.active().draft.clone());
+            self.enqueue_save(None);
+        }
     }
 
     pub fn save_session(&mut self, id: Uuid, cx: &mut Context<Self>) {
@@ -270,12 +437,18 @@ impl AgentWorkspace {
         self.save_draft(cx);
     }
 
-    fn enqueue_save(&mut self, complete: Option<tokio::sync::oneshot::Sender<()>>) {
+    fn enqueue_save(&mut self, complete: Option<tokio::sync::oneshot::Sender<Result<(), String>>>) {
         if let Some(sender) = &self.save.sender {
             let (history, dirty_sessions, session_order) = if self.save.full_pending {
                 self.save.dirty_sessions.clear();
                 self.save.draft_attachments_pending.clear();
-                (Some(self.history.clone()), Vec::new(), Vec::new())
+                let mut history = self.history.clone();
+                for session in &mut history.sessions {
+                    if let Some(run) = self.runs.get(&session.id) {
+                        run.checkpoint_session(session);
+                    }
+                }
+                (Some(history), Vec::new(), Vec::new())
             } else if !self.save.dirty_sessions.is_empty() {
                 // The dirty snapshot already contains the latest attachments.
                 self.save
@@ -287,7 +460,13 @@ impl AgentWorkspace {
                     .iter()
                     .enumerate()
                     .filter(|(_, s)| self.save.dirty_sessions.contains(&s.id))
-                    .map(|(ordinal, s)| (ordinal, s.clone()))
+                    .map(|(ordinal, s)| {
+                        let mut session = s.clone();
+                        if let Some(run) = self.runs.get(&s.id) {
+                            run.checkpoint_session(&mut session);
+                        }
+                        (ordinal, session)
+                    })
                     .collect();
                 let order: Vec<_> = self.history.sessions.iter().map(|s| s.id).collect();
                 self.save.dirty_sessions.clear();
@@ -314,6 +493,156 @@ impl AgentWorkspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn pending_steering_keeps_prior_tools_before_the_new_user(cx: &mut gpui::TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let workspace =
+            cx.new(|cx| AgentWorkspace::with_path(directory.path().join("sessions.json"), cx));
+        workspace.update(cx, |w, cx| {
+            let id = w.history.active;
+            w.history.active_mut().push(Role::User, "original".into());
+            w.run_mut(id).pending = Some((
+                id,
+                cx.spawn(async move |_, _| std::future::pending::<()>().await),
+            ));
+            w.begin_steering_turn(id);
+            w.history.active_mut().push(Role::User, "steer".into());
+            let call = tools::ToolCall {
+                id: "late".into(),
+                name: "write_file".into(),
+                arguments: serde_json::json!({}),
+            };
+            w.run_mut(id)
+                .transcript
+                .push(generation::ContentBlock::ToolCall(call));
+            let mut copy = w.history.active().clone();
+            w.run(id).checkpoint_session(&mut copy);
+            assert_eq!(copy.interrupted_turn(), Some((2, true)));
+            assert_eq!(copy.messages[2].text, "steer");
+            assert!(copy.messages[3].blocks.is_empty());
+            assert_eq!(w.history.active().messages.len(), 2);
+            let request = crate::compaction::request_messages(&copy, provider::Protocol::Anthropic);
+            assert_eq!(request[1]["content"][0]["id"], "late");
+            assert_eq!(request[2]["content"][0]["tool_use_id"], "late");
+            assert!(
+                request[2]["content"][0]["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains("未确认")
+            );
+            assert_eq!(request[3]["content"], "steer");
+        });
+    }
+
+    #[gpui::test]
+    fn live_checkpoint_round_trips_and_final_reply_replaces_it(cx: &mut gpui::TestAppContext) {
+        use generation::ContentBlock;
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("sessions.json");
+        let workspace = cx.new(|cx| AgentWorkspace::with_path(path.clone(), cx));
+        let (sender, receiver) = async_channel::unbounded();
+        let persist = |request: SaveRequest| {
+            let (tx, rx) = async_channel::unbounded();
+            let (results, completed) = async_channel::unbounded();
+            tx.try_send(request).unwrap();
+            drop(tx);
+            provider::runtime()
+                .unwrap()
+                .block_on(write_requests(rx, path.clone(), results));
+            completed.try_recv().unwrap().1.unwrap();
+            History::load(&path).unwrap()
+        };
+        let call = |id: &str| tools::ToolCall {
+            id: id.into(),
+            name: "write_file".into(),
+            arguments: serde_json::json!({"path":"a"}),
+        };
+        let id = workspace.update(cx, |w, cx| {
+            w.save.sender = Some(sender);
+            w.save.full_pending = true;
+            let id = w.history.active;
+            w.history.active_mut().push(Role::User, "更新文件".into());
+            let run = w.run_mut(id);
+            run.pending = Some((
+                id,
+                cx.spawn(async move |_, _| std::future::pending::<()>().await),
+            ));
+            run.transcript.push(ContentBlock::Text("开始".into()));
+            w.schedule_checkpoint(id, false, cx);
+            id
+        });
+        cx.run_until_parked();
+        cx.background_executor
+            .advance_clock(std::time::Duration::from_secs(3));
+        cx.run_until_parked();
+        let first = persist(receiver.try_recv().unwrap());
+        assert_eq!(first.active().interrupted_turn(), Some((0, true)));
+        assert!(first.active().retry_prefix(0).is_err());
+        workspace.update(cx, |w, cx| {
+            assert_eq!(w.history.active().messages.len(), 1);
+            let run = w.run_mut(id);
+            run.transcript.push(ContentBlock::ToolCall(call("a")));
+            run.transcript.push(ContentBlock::ToolCall(call("b")));
+            let mut done = tools::rejected(call("a"), "已写入".into());
+            done.success = true;
+            run.tool_activity.push(done);
+            run.tool_activity
+                .push(tools::rejected(call("b"), "执行中…".into()));
+            w.schedule_checkpoint(id, false, cx);
+            w.schedule_checkpoint(id, true, cx);
+        });
+        cx.run_until_parked();
+        cx.background_executor
+            .advance_clock(std::time::Duration::from_millis(250));
+        cx.run_until_parked();
+        let history = persist(receiver.try_recv().unwrap());
+        let notice = &history.active().messages[1];
+        assert!(notice.tools[0].success);
+        assert!(notice.tools[1].result.contains("尚未确认"));
+        let messages =
+            crate::compaction::request_messages(history.active(), provider::Protocol::OpenAi);
+        assert_eq!(messages[1]["tool_calls"].as_array().unwrap().len(), 2);
+        assert_eq!(messages[2]["content"], "已写入");
+        assert_eq!(messages[3]["tool_call_id"], "b");
+        workspace.update(cx, |w, _| {
+            assert_eq!(w.run(id).tool_activity[1].result, "执行中…");
+            w.runs.remove(&id);
+            w.history.active_mut().push(Role::Agent, "完成".into());
+            w.save_finished_session(id);
+        });
+        let final_history = persist(receiver.try_recv().unwrap());
+        assert_eq!(final_history.active().messages.len(), 2);
+        assert_eq!(final_history.active().messages[1].text, "完成");
+        assert!(final_history.active().interrupted_turn().is_none());
+    }
+
+    #[gpui::test]
+    fn failure_retries_latest_full_snapshot_without_more_edits(cx: &mut gpui::TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let workspace =
+            cx.new(|cx| AgentWorkspace::with_path(directory.path().join("sessions.json"), cx));
+        let (sender, receiver) = async_channel::unbounded();
+        workspace.update(cx, |w, cx| {
+            w.save.sender = Some(sender);
+            w.save.revision = 2;
+            w.history.active_mut().draft = "latest".into();
+            w.save_completed(1, Err("disk busy".into()), true, cx);
+            w.save_completed(2, Ok(()), false, cx);
+            assert!(w.storage_error.is_some());
+        });
+        cx.run_until_parked();
+        cx.background_executor
+            .advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        let retry = receiver.try_recv().unwrap();
+        assert_eq!(retry.history.unwrap().active().draft, "latest");
+        workspace.update(cx, |w, cx| {
+            w.save_completed(2, Ok(()), true, cx);
+            assert!(w.storage_error.is_none());
+            assert_eq!(w.save.failures, 0);
+        });
+    }
 
     #[gpui::test]
     fn adding_and_removing_composer_images_only_queues_the_active_draft(
@@ -585,9 +914,10 @@ mod tests {
             .unwrap();
         drop(sender);
         write_requests(receiver, path.clone(), results).await;
-        flushed_one.await.unwrap();
-        flushed_two.await.unwrap();
-        let (revision, result) = completed.recv().await.unwrap();
+        flushed_one.await.unwrap().unwrap();
+        flushed_two.await.unwrap().unwrap();
+        let (revision, result, full) = completed.recv().await.unwrap();
+        assert!(full);
         assert_eq!(revision, 2);
         result.unwrap();
         assert!(completed.try_recv().is_err());

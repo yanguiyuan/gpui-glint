@@ -120,7 +120,11 @@ impl AgentWorkspace {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         let session = self.history.active();
-        let submission = if progress {
+        let submission = if session.messages.last().is_some_and(|m| m.checkpoint) {
+            ComposerSubmission::text(
+                "请从最近的检查点继续上次任务。先核对已保存的工具结果、任务清单和实际状态。中断前的最后操作可能已经生效，结果未确认时先检查，不能确认的有副作用操作请先询问我，避免重复执行。",
+            )
+        } else if progress {
             ComposerSubmission::text(
                 "请从上次中断处继续。先核对已有结果和当前状态，避免重复执行已完成的操作。",
             )
@@ -454,6 +458,28 @@ mod tests {
         assert!(session.retry_prefix(2).is_err());
         session.push(Role::Agent, "完成".into());
         assert_eq!(session.interrupted_turn(), None);
+    }
+
+    #[gpui::test]
+    fn reopened_checkpoint_only_allows_continuation(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sessions.json");
+        let mut history = History::default();
+        history.active_mut().push(Role::User, "检查任务".into());
+        history
+            .active_mut()
+            .push(Role::Notice, model::CHECKPOINT_NOTICE.into());
+        history.active_mut().messages[1].checkpoint = true;
+        history.save(&path).unwrap();
+        let (host, window) = cx.add_window_view(|_, cx| AgentWorkspace::with_path(path, cx));
+        window.run_until_parked();
+        assert!(window.debug_bounds("recover-turn").is_some());
+        assert!(window.debug_bounds("edit-interrupted-turn").is_none());
+        host.update(window, |host, _| {
+            assert!(!host.any_run_busy());
+            assert!(host.history.active().retry_prefix(0).is_err());
+        });
     }
 
     #[gpui::test]

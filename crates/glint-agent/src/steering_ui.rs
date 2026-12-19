@@ -122,7 +122,7 @@ impl AgentWorkspace {
     }
 }
 
-fn block_text(blocks: &[ContentBlock]) -> String {
+pub(super) fn block_text(blocks: &[ContentBlock]) -> String {
     blocks
         .iter()
         .filter_map(|block| {

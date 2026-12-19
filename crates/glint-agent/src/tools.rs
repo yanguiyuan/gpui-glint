@@ -53,6 +53,10 @@ pub enum ToolEvent {
     },
     RetryStatus(Option<String>),
     Transcript(Vec<crate::generation::ContentBlock>),
+    TranscriptAppend {
+        index: usize,
+        suffix: String,
+    },
     Started(ToolCall),
     Output {
         call_id: String,

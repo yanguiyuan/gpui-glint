@@ -690,6 +690,7 @@ fn session_row(session: &model::Session, running: bool, theme: ThemePreset) -> G
         Some(m) if m.text.starts_with("请求失败：") || m.text.starts_with("请求未启动：") => {
             Some("失败")
         }
+        Some(m) if m.checkpoint => Some("可继续"),
         Some(m) if m.text == "已停止回复。" => Some("已停止"),
         _ => None,
     };

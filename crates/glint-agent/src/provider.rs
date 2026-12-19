@@ -1,3 +1,4 @@
+pub(crate) mod transport;
 use crate::model::{Message, Role};
 use reqwest::{Client, Url};
 use serde::{Deserialize, Serialize};
@@ -6,6 +7,7 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
+pub(crate) use transport::RequestError;
 use uuid::Uuid;
 
 #[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
@@ -364,7 +366,9 @@ pub async fn list_model_catalog(config: Config, key: String) -> Result<ModelCata
         .send()
         .await
         .map_err(|_| "无法获取模型列表，请检查服务地址、认证与网络")?;
-    let data = response_json(response, &key).await?;
+    let data = response_json(response, &key)
+        .await
+        .map_err(|e| e.to_string())?;
     let context_windows = data["data"]
         .as_array()
         .into_iter()
@@ -407,7 +411,7 @@ fn historical_recalls(messages: &[Message]) -> std::collections::HashMap<usize, 
         if seen.len() == MAX_HISTORY_CARDS {
             break;
         }
-        if message.role == Role::Notice {
+        if message.role == Role::Notice || message.checkpoint {
             continue;
         }
         let Some(recall) = &message.memory_recall else {
@@ -438,7 +442,7 @@ pub fn messages(messages: &[Message], protocol: Protocol) -> Vec<Value> {
         .iter()
         .enumerate()
         .flat_map(|(index, message)| {
-            if message.role == Role::Notice {
+            if message.role == Role::Notice || message.checkpoint {
                 return interrupted_notice_messages(message, protocol);
             }
             let content = if message.role == Role::User {
@@ -1033,6 +1037,7 @@ async fn complete_with_budget(
         config.protocol = Protocol::OpenAi;
     }
     let started = std::time::Instant::now();
+    let client = transport::client(&config).await?;
     let mut records = Vec::new();
     let mut blocks = Vec::new();
     let mut total: Option<crate::generation::GenerationStats> = None;
@@ -1086,20 +1091,29 @@ async fn complete_with_budget(
         let tool_rounds = progress.rounds;
         let tool_calls_total = progress.calls;
         let forced_final_reply = progress.exhausted(budget) || progress.identical_failures >= 4;
-        let mut request_messages = messages.clone();
+        let system_end = messages
+            .iter()
+            .take_while(|m| m["role"] == "system")
+            .count();
+        let original_len = messages.len();
         if let Some(context) = &context {
-            add_turn_context(&mut request_messages, &context.todos, &progress, budget);
+            add_turn_context(&mut messages, &context.todos, &progress, budget);
         }
-        let mut reply = single_request_with_retry(
-            config.clone(),
-            key.clone(),
-            request_messages,
+        let mut reply = single_request_with_retry_backoffs(
+            &client,
+            &config,
+            &key,
+            &mut messages,
             thinking,
             context.as_ref(),
             !forced_final_reply,
             &blocks,
+            &PROVIDER_RETRY_BACKOFFS_MS,
         )
         .await?;
+        // Only turn-local system messages were inserted. Preserve the original conversation.
+        let added = messages.len() - original_len;
+        messages.drain(system_end..system_end + added);
         last_context_tokens = reply.stats.context_tokens.or(last_context_tokens);
         last_context_window = reply.stats.context_window.or(last_context_window);
         if let Some(context) = &context {
@@ -1227,14 +1241,16 @@ async fn complete_with_budget(
                 "role": "user",
                 "content": "本轮工具调用已关闭。请不要再输出任何工具调用或 call:default_api:... 语法，直接用中文总结目前已经确认的事实、已完成的操作以及下一步建议。"
             }));
-            if let Ok(summary_reply) = single_request_with_retry(
-                config.clone(),
-                key.clone(),
-                summary_messages,
+            if let Ok(summary_reply) = single_request_with_retry_backoffs(
+                &client,
+                &config,
+                &key,
+                &mut summary_messages,
                 thinking,
                 context.as_ref(),
                 false,
                 &blocks,
+                &PROVIDER_RETRY_BACKOFFS_MS,
             )
             .await
             {
@@ -1827,73 +1843,12 @@ pub(crate) fn recover_leaked_dsml_tool_calls(
     Some((cleaned, calls))
 }
 
-pub(crate) fn is_retryable_provider_error(error: &str) -> bool {
-    if error.starts_with("HTTP ") {
-        return error.starts_with("HTTP 408：")
-            || error.starts_with("HTTP 429：")
-            || error.starts_with("HTTP 5");
-    }
-    [
-        "Provider 请求超时",
-        "无法连接 Provider",
-        "Provider 网络请求失败",
-        "Provider 响应流中断，回复尚未完成",
-        "读取 Provider 响应超时",
-        "读取 Provider 响应失败",
-        "ChatGPT 连接超时",
-        "无法连接 ChatGPT",
-        "ChatGPT 响应流中断",
-        "读取 ChatGPT 响应超时",
-        "读取 ChatGPT 响应失败",
-        "订阅额度不足或请求受限，请稍后重试",
-    ]
-    .iter()
-    .any(|pattern| error.contains(pattern))
-}
-
-fn retry_reason_label(error: &str) -> &'static str {
-    if error.contains("超时") || error.starts_with("HTTP 408：") {
-        "Provider 请求超时"
-    } else if error.contains("无法连接") {
-        "无法连接 Provider"
-    } else if error.contains("429") || error.contains("请求受限") {
-        "Provider 请求受限"
-    } else if error.starts_with("HTTP 5") {
-        "Provider 服务暂时不可用"
-    } else if error.contains("中断") || error.contains("响应失败") {
-        "Provider 响应中断"
-    } else {
-        "Provider 网络异常"
-    }
-}
-
-async fn single_request_with_retry(
-    config: Config,
-    key: String,
-    messages: Vec<Value>,
-    thinking: Thinking,
-    context: Option<&crate::tools::ToolContext>,
-    include_tools: bool,
-    prefix: &[crate::generation::ContentBlock],
-) -> Result<crate::generation::Completion, String> {
-    single_request_with_retry_backoffs(
-        config,
-        key,
-        messages,
-        thinking,
-        context,
-        include_tools,
-        prefix,
-        &PROVIDER_RETRY_BACKOFFS_MS,
-    )
-    .await
-}
-
 #[allow(clippy::too_many_arguments)]
 async fn single_request_with_retry_backoffs(
-    config: Config,
-    key: String,
-    messages: Vec<Value>,
+    client: &Client,
+    config: &Config,
+    key: &str,
+    messages: &mut [Value],
     thinking: Thinking,
     context: Option<&crate::tools::ToolContext>,
     include_tools: bool,
@@ -1902,11 +1857,13 @@ async fn single_request_with_retry_backoffs(
 ) -> Result<crate::generation::Completion, String> {
     let max_retries = backoffs_ms.len();
     let mut attempt = 0usize;
+    let mut reduced = false;
     loop {
         match single_request(
-            config.clone(),
-            key.clone(),
-            &messages,
+            client,
+            config,
+            key,
+            messages,
             thinking,
             context,
             include_tools,
@@ -1915,7 +1872,7 @@ async fn single_request_with_retry_backoffs(
         .await
         {
             Ok(reply) => {
-                if attempt > 0
+                if (attempt > 0 || reduced)
                     && let Some(context) = context
                 {
                     let _ = context
@@ -1925,9 +1882,40 @@ async fn single_request_with_retry_backoffs(
                 return Ok(reply);
             }
             Err(error) => {
-                let retryable = is_retryable_provider_error(&error);
+                // Retry only the failed HTTP request, never the tool loop.
+                // A second overflow, or no reducible content, returns the original error.
+                if matches!(error, RequestError::ContextOverflow(_))
+                    && !reduced
+                    && !context.is_some_and(|ctx| ctx.events.is_closed())
+                {
+                    let emergency = ToolLoopBudget {
+                        fold_payload_chars: 0,
+                        keep_recent_results: 0,
+                        ..Default::default()
+                    };
+                    if maybe_fold_old_tool_results(messages, config.protocol, None, None, emergency)
+                        > 0
+                    {
+                        reduced = true;
+                        if let Some(ctx) = context {
+                            let _ = ctx
+                                .events
+                                .try_send(crate::tools::ToolEvent::Transcript(prefix.to_vec()));
+                            let _ =
+                                ctx.events
+                                    .try_send(crate::tools::ToolEvent::RetryStatus(Some(
+                                        "上下文已满，已缩短工具输出，正在重试…".into(),
+                                    )));
+                        }
+                        continue;
+                    }
+                }
+                let retry = error.retry(Duration::from_millis(
+                    backoffs_ms.get(attempt).copied().unwrap_or_default(),
+                ));
+                let retryable = retry.is_some();
                 if !retryable || attempt >= max_retries {
-                    if attempt > 0
+                    if (attempt > 0 || reduced)
                         && let Some(context) = context
                     {
                         let _ = context
@@ -1937,12 +1925,13 @@ async fn single_request_with_retry_backoffs(
                     if retryable && attempt > 0 {
                         return Err(format!("已自动重试 {attempt} 次仍失败：{error}"));
                     }
-                    return Err(error);
+                    return Err(error.to_string());
                 }
                 if context.is_some_and(|ctx| ctx.events.is_closed()) {
-                    return Err(error);
+                    return Err(error.to_string());
                 }
-                let backoff_ms = backoffs_ms[attempt];
+                let (delay, reason) = retry.unwrap();
+                let backoff_ms = delay.as_millis() as u64;
                 attempt += 1;
                 tracing::warn!(
                     attempt,
@@ -1956,31 +1945,34 @@ async fn single_request_with_retry_backoffs(
                     let _ = context
                         .events
                         .try_send(crate::tools::ToolEvent::Transcript(prefix.to_vec()));
-                    let reason = retry_reason_label(&error);
+
                     let _ = context
                         .events
                         .try_send(crate::tools::ToolEvent::RetryStatus(Some(format!(
                             "{reason}，正在自动重试 ({attempt}/{max_retries})…"
                         ))));
                 }
-                tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+                tokio::time::sleep(delay).await;
             }
         }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn single_request(
-    config: Config,
-    key: String,
+    client: &Client,
+    config: &Config,
+    key: &str,
     messages: &[Value],
     thinking: Thinking,
     context: Option<&crate::tools::ToolContext>,
     include_tools: bool,
     prefix: &[crate::generation::ContentBlock],
-) -> Result<crate::generation::Completion, String> {
+) -> Result<crate::generation::Completion, RequestError> {
     if config.kind == Kind::ChatGpt {
         return crate::chatgpt::single_request(
-            &config,
+            client,
+            config,
             messages.to_vec(),
             thinking,
             context,
@@ -1991,14 +1983,6 @@ async fn single_request(
     }
     let started = std::time::Instant::now();
     let endpoint = config.endpoint()?;
-    let client = Client::builder()
-        .connect_timeout(Duration::from_secs(15))
-        // Reasoning can stream for minutes. Limit stalls between reads rather
-        // than the total lifetime of an otherwise healthy response.
-        .read_timeout(Duration::from_secs(config.response_timeout_seconds))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|_| "无法初始化 Provider 客户端")?;
     let mut body = if config.protocol == Protocol::Anthropic {
         let system: Vec<_> = messages
             .iter()
@@ -2032,20 +2016,20 @@ async fn single_request(
     if !key.is_empty() {
         request = if config.protocol == Protocol::Anthropic {
             let mut value =
-                reqwest::header::HeaderValue::from_str(&key).map_err(|_| "API Key 格式无效")?;
+                reqwest::header::HeaderValue::from_str(key).map_err(|_| "API Key 格式无效")?;
             value.set_sensitive(true);
             request.header("x-api-key", value)
         } else {
-            request.bearer_auth(&key)
+            request.bearer_auth(key)
         };
     }
     let mut response = request.send().await.map_err(|error| {
         if error.is_timeout() {
-            "Provider 请求超时，请稍后重试".to_owned()
+            RequestError::Timeout("Provider 请求超时，请稍后重试".into())
         } else if error.is_connect() {
-            "无法连接 Provider，请检查地址与网络".to_owned()
+            RequestError::Connection("无法连接 Provider，请检查地址与网络".into())
         } else {
-            "Provider 网络请求失败".to_owned()
+            RequestError::Connection("Provider 网络请求失败".into())
         }
     })?;
     if response.status().is_success()
@@ -2058,6 +2042,7 @@ async fn single_request(
         let mut stream = crate::generation::StreamCompletion::default();
         let mut bytes = 0;
         let mut last_context = None;
+        let mut publisher = crate::generation::StreamPublisher::default();
         let mut last_snapshot = std::time::Instant::now() - Duration::from_millis(50);
         while let Some(chunk) = response.chunk().await.map_err(response_read_error)? {
             bytes += chunk.len();
@@ -2078,12 +2063,10 @@ async fn single_request(
                             capacity_tokens: None,
                         });
                 }
-                if stream.ended || last_snapshot.elapsed() >= Duration::from_millis(50) {
-                    let mut blocks = prefix.to_vec();
-                    blocks.extend(stream.snapshot());
-                    let _ = context
-                        .events
-                        .try_send(crate::tools::ToolEvent::Transcript(blocks));
+                if !stream.ended && last_snapshot.elapsed() >= Duration::from_millis(50) {
+                    publisher.publish(&context.events, prefix, stream.text_parts(), || {
+                        stream.snapshot()
+                    });
                     last_snapshot = std::time::Instant::now();
                 }
             }
@@ -2092,15 +2075,13 @@ async fn single_request(
             }
         }
         if let Some(context) = context {
-            let mut blocks = prefix.to_vec();
-            blocks.extend(stream.snapshot());
-            let _ = context
-                .events
-                .try_send(crate::tools::ToolEvent::Transcript(blocks));
+            publisher.publish(&context.events, prefix, stream.text_parts(), || {
+                stream.snapshot()
+            });
         }
-        return stream.finish(started.elapsed().as_millis() as u64);
+        return stream.finish_request(started.elapsed().as_millis() as u64);
     }
-    let parsed = response_json(response, &key).await?;
+    let parsed = response_json(response, key).await?;
     if let Some(context) = context {
         let mut received = prefix.to_vec();
         if config.protocol == Protocol::Anthropic {
@@ -2127,7 +2108,7 @@ async fn single_request(
         parsed["choices"][0]["finish_reason"].as_str()
     };
     if let Some(error) = crate::generation::stop_error(stop) {
-        return Err(error);
+        return Err(error.into());
     }
     let mut metrics = crate::generation::Metrics::default();
     metrics.usage(&parsed["usage"]);
@@ -2160,7 +2141,8 @@ async fn single_request(
                 parsed["content"]
                     .as_array()
                     .is_some_and(|blocks| blocks.iter().any(|block| block["type"] == "thinking")),
-            ))
+            )
+            .into())
         } else {
             Ok(crate::generation::Completion {
                 text,
@@ -2196,7 +2178,8 @@ async fn single_request(
             message["reasoning_content"]
                 .as_str()
                 .is_some_and(|value| !value.is_empty()),
-        ));
+        )
+        .into());
     }
     let mut blocks = Vec::new();
     if let Some(reasoning) = message["reasoning_content"]
@@ -2225,35 +2208,19 @@ async fn single_request(
     })
 }
 
-fn response_read_error(error: reqwest::Error) -> &'static str {
+fn response_read_error(error: reqwest::Error) -> RequestError {
     if error.is_timeout() {
-        "读取 Provider 响应超时：等待后续数据超时，请检查网络或 Provider 状态"
+        RequestError::Timeout(
+            "读取 Provider 响应超时：等待后续数据超时，请检查网络或 Provider 状态".into(),
+        )
     } else {
-        "读取 Provider 响应失败：连接中断或响应不完整，请检查网络或 Provider 状态"
+        RequestError::Interrupted(
+            "读取 Provider 响应失败：连接中断或响应不完整，请检查网络或 Provider 状态".into(),
+        )
     }
 }
 
 const FOLDED_TOOL_RESULT_PREFIX: &str = "[早期工具结果已折叠";
-
-fn tool_result_payload_chars(messages: &[Value], protocol: Protocol) -> usize {
-    match protocol {
-        Protocol::OpenAi => messages
-            .iter()
-            .filter(|m| m["role"] == "tool")
-            .filter_map(|m| m["content"].as_str())
-            .map(|s| s.chars().count())
-            .sum(),
-        Protocol::Anthropic => messages
-            .iter()
-            .filter(|m| m["role"] == "user")
-            .filter_map(|m| m["content"].as_array())
-            .flatten()
-            .filter(|block| block["type"] == "tool_result")
-            .filter_map(|block| block["content"].as_str())
-            .map(|s| s.chars().count())
-            .sum(),
-    }
-}
 
 fn format_folded_tool_result(text: &str, head_chars: usize) -> String {
     let char_len = text.chars().count();
@@ -2281,62 +2248,66 @@ fn maybe_fold_old_tool_results(
     let near_window_limit = used_tokens.zip(capacity_tokens).is_some_and(|(used, cap)| {
         cap > 0 && (used as u128) * 100 >= (cap as u128) * (budget.fold_context_percent as u128)
     });
-    if !near_window_limit
-        && tool_result_payload_chars(messages, protocol) < budget.fold_payload_chars
-    {
+    // Character budget for tool payloads only. This is a soft guard, never
+    // reported as measured token usage. Keep the existing cap for unknown models.
+    let limit = capacity_tokens
+        .filter(|cap| *cap > 0)
+        .map_or(budget.fold_payload_chars, |cap| {
+            budget.fold_payload_chars.min(cap as usize)
+        });
+    let mut slots = Vec::new();
+    for message in messages {
+        match protocol {
+            Protocol::OpenAi if message["role"] == "tool" => {
+                if let Some(Value::String(text)) = message.get_mut("content") {
+                    slots.push(text);
+                }
+            }
+            Protocol::Anthropic if message["role"] == "user" => {
+                if let Some(Value::Array(parts)) = message.get_mut("content") {
+                    for part in parts {
+                        if part["type"] == "tool_result"
+                            && let Some(Value::String(text)) = part.get_mut("content")
+                        {
+                            slots.push(text);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut total: usize = slots.iter().map(|text| text.chars().count()).sum();
+    if !near_window_limit && total < limit {
         return 0;
     }
-
+    let older = slots.len().saturating_sub(budget.keep_recent_results);
     let mut folded = 0;
-    match protocol {
-        Protocol::OpenAi => {
-            let indices: Vec<usize> = messages
-                .iter()
-                .enumerate()
-                .filter_map(|(idx, m)| (m["role"] == "tool").then_some(idx))
-                .collect();
-            let fold_count = indices.len().saturating_sub(budget.keep_recent_results);
-            for &idx in &indices[..fold_count] {
-                if let Some(text) = messages[idx]["content"].as_str()
-                    && !text.starts_with(FOLDED_TOOL_RESULT_PREFIX)
-                    && text.chars().count() > budget.fold_min_chars
-                {
-                    let summary = format_folded_tool_result(text, budget.fold_head_chars);
-                    messages[idx]["content"] = Value::String(summary);
-                    folded += 1;
-                }
-            }
+    for (index, text) in slots.into_iter().enumerate() {
+        if index >= older && total <= limit {
+            break;
         }
-        Protocol::Anthropic => {
-            let slots: Vec<(usize, usize)> = messages
-                .iter()
-                .enumerate()
-                .filter(|(_, m)| m["role"] == "user")
-                .flat_map(|(msg_idx, m)| {
-                    m["content"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .enumerate()
-                        .filter_map(move |(block_idx, block)| {
-                            (block["type"] == "tool_result").then_some((msg_idx, block_idx))
-                        })
-                })
-                .collect();
-            let fold_count = slots.len().saturating_sub(budget.keep_recent_results);
-            for &(msg_idx, block_idx) in &slots[..fold_count] {
-                if let Some(block) = messages[msg_idx]["content"]
-                    .as_array_mut()
-                    .and_then(|arr| arr.get_mut(block_idx))
-                    && let Some(text) = block["content"].as_str()
-                    && !text.starts_with(FOLDED_TOOL_RESULT_PREFIX)
-                    && text.chars().count() > budget.fold_min_chars
-                {
-                    let summary = format_folded_tool_result(text, budget.fold_head_chars);
-                    block["content"] = Value::String(summary);
-                    folded += 1;
-                }
-            }
+        // Previously shortened recent results can still be large. They may
+        // need a second reduction after overflow or when they become old.
+        let len = text.chars().count();
+        if len <= budget.fold_min_chars {
+            continue;
+        }
+        // Preserve as much of recent results as fits, including trailing status.
+        let keep = if index < older {
+            budget.fold_head_chars
+        } else {
+            limit
+                .saturating_sub(total - len)
+                .saturating_sub(64)
+                .max(budget.fold_head_chars)
+        };
+        let summary = format_folded_tool_result(text, keep);
+        let shortened = summary.chars().count();
+        if shortened < len {
+            total -= len - shortened;
+            *text = summary;
+            folded += 1;
         }
     }
     folded
@@ -2447,8 +2418,12 @@ fn extract_http_error_detail(parsed: &Value, bytes: &[u8], api_key: &str) -> Opt
     (!sanitized.is_empty()).then_some(sanitized)
 }
 
-async fn response_json(mut response: reqwest::Response, api_key: &str) -> Result<Value, String> {
+async fn response_json(
+    mut response: reqwest::Response,
+    api_key: &str,
+) -> Result<Value, RequestError> {
     let status = response.status();
+    let retry_after = transport::retry_after(response.headers());
     // Bound the response body, including chunked responses without Content-Length.
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(response_read_error)? {
@@ -2460,9 +2435,19 @@ async fn response_json(mut response: reqwest::Response, api_key: &str) -> Result
     let parsed: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
     if !status.is_success() {
         let code = status.as_u16();
+        if code == 429 && transport::quota_exhausted(&parsed) {
+            return Err("HTTP 429：额度已用尽，请检查账户额度".into());
+        }
+        let http = |message| RequestError::Http {
+            status,
+            retry_after,
+            message,
+        };
         if matches!(code, 401 | 403) {
             tracing::warn!(status = code, "provider request rejected due to auth error");
-            return Err(format!("HTTP {code}：认证失败，请检查 API Key 与访问权限"));
+            return Err(http(format!(
+                "HTTP {code}：认证失败，请检查 API Key 与访问权限"
+            )));
         }
         let detail = extract_http_error_detail(&parsed, &bytes, api_key);
         tracing::warn!(
@@ -2470,18 +2455,22 @@ async fn response_json(mut response: reqwest::Response, api_key: &str) -> Result
             detail = detail.as_deref().unwrap_or(""),
             "provider request returned HTTP error"
         );
+        if matches!(code, 400 | 413 | 422) && transport::context_overflow(&parsed) {
+            let reason = detail.unwrap_or_else(|| "上下文已满，请压缩会话后重试".into());
+            return Err(RequestError::ContextOverflow(format!("HTTP {code}：{reason}")));
+        }
         if code == 400 {
             if let Some(detail) = detail {
-                return Err(format!("HTTP 400：{detail}"));
+                return Err(http(format!("HTTP 400：{detail}")));
             }
-            return Err("HTTP 400：请求参数错误，请检查模型与上下文".into());
+            return Err(http("HTTP 400：请求参数错误，请检查模型与上下文".into()));
         }
         let explanation = match code {
             404 => "接口或模型不存在，请检查 Base URL 和模型 ID",
             429 => "请求受限，请检查额度或稍后重试",
             _ => "服务返回错误，请检查 Provider 状态",
         };
-        return Err(format!("HTTP {code}：{explanation}"));
+        return Err(http(format!("HTTP {code}：{explanation}")));
     }
     Ok(parsed)
 }
@@ -2512,6 +2501,52 @@ mod tests {
     }
 
     #[test]
+    fn retry_reuses_one_tcp_connection_and_stops_on_exhausted_quota() {
+        use std::io::{BufRead, BufReader};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let config = Config {
+            base_url: format!("http://{}/v1", listener.local_addr().unwrap()),
+            response_timeout_seconds: 2,
+            ..Default::default()
+        };
+        let server = std::thread::spawn(move || {
+            let (socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut reader = BufReader::new(socket);
+            for body in ["{}", r#"{"error":{"code":"insufficient_quota"}}"#] {
+                let mut len = None;
+                loop {
+                    let mut line = String::new();
+                    assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        len = Some(value.trim().parse::<usize>().unwrap());
+                    }
+                }
+                reader.read_exact(&mut vec![0; len.unwrap()]).unwrap();
+                write!(reader.get_mut(), "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 0\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+            }
+        });
+        let error = runtime()
+            .unwrap()
+            .block_on(complete(
+                config,
+                String::new(),
+                vec![json!({"role":"user","content":"hi"})],
+                Thinking::Off,
+                None,
+                Default::default(),
+            ))
+            .unwrap_err();
+        server.join().unwrap();
+        assert!(error.contains("额度已用尽"), "{error}");
+    }
+
+    #[test]
     fn configured_response_timeout_stops_a_stalled_stream() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
@@ -2527,22 +2562,27 @@ mod tests {
             socket.flush().unwrap();
             wait.recv_timeout(Duration::from_secs(5)).unwrap();
         });
-        let result = runtime().unwrap().block_on(single_request(
-            Config {
+        let result = runtime().unwrap().block_on(async {
+            let config = Config {
                 base_url,
                 response_timeout_seconds: 1,
                 ..Default::default()
-            },
-            String::new(),
-            &[json!({"role":"user","content":"think"})],
-            Thinking::High,
-            None,
-            true,
-            &[],
-        ));
+            };
+            single_request(
+                &transport::client(&config).await.unwrap(),
+                &config,
+                "",
+                &[json!({"role":"user","content":"think"})],
+                Thinking::High,
+                None,
+                true,
+                &[],
+            )
+            .await
+        });
         release.send(()).unwrap();
         server.join().unwrap();
-        assert!(result.unwrap_err().contains("等待后续数据超时"));
+        assert!(result.unwrap_err().to_string().contains("等待后续数据超时"));
     }
 
     fn check_reasoning_stream(duration: Duration) {
@@ -2581,19 +2621,24 @@ mod tests {
         });
         let reply = runtime()
             .unwrap()
-            .block_on(single_request(
-                Config {
+            .block_on(async {
+                let config = Config {
                     base_url,
                     model: "test-model".into(),
                     ..Default::default()
-                },
-                "test-only-key".into(),
-                &[json!({"role":"user","content":"think"})],
-                Thinking::High,
-                None,
-                true,
-                &[],
-            ))
+                };
+                single_request(
+                    &transport::client(&config).await.unwrap(),
+                    &config,
+                    "test-only-key",
+                    &[json!({"role":"user","content":"think"})],
+                    Thinking::High,
+                    None,
+                    true,
+                    &[],
+                )
+                .await
+            })
             .unwrap();
         assert_eq!(reply.text, "done");
         assert!(reply.reasoning.starts_with("thinking "));
@@ -4049,70 +4094,111 @@ mod tests {
         println!("{}", text.stats.caption());
     }
 
+    fn spawn_sequence_server(
+        responses: Vec<&'static str>,
+    ) -> (String, std::thread::JoinHandle<usize>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let handle = std::thread::spawn(move || {
+            let mut served = 0usize;
+            for resp in responses {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut buf = [0u8; 4096];
+                let _ = socket.read(&mut buf);
+                socket.write_all(resp.as_bytes()).unwrap();
+                socket.flush().unwrap();
+                served += 1;
+            }
+            served
+        });
+        (base_url, handle)
+    }
+
     #[test]
-    fn retryable_provider_error_classification_covers_transient_and_permanent_failures() {
-        for retryable in [
-            "Provider 请求超时，请稍后重试",
-            "无法连接 Provider，请检查地址与网络",
-            "Provider 网络请求失败",
-            "Provider 响应流中断，回复尚未完成",
-            "读取 Provider 响应超时：等待后续数据超时，请检查网络或 Provider 状态",
-            "读取 Provider 响应失败：连接中断或响应不完整，请检查网络或 Provider 状态",
-            "ChatGPT 连接超时",
-            "ChatGPT 响应流中断，未收到完成事件；请重试",
-            "HTTP 408：服务返回错误，请检查 Provider 状态",
-            "HTTP 429：请求受限，请检查额度或稍后重试",
-            "HTTP 502：服务返回错误，请检查 Provider 状态",
-            "HTTP 503：服务返回错误，请检查 Provider 状态",
-            "HTTP 504：服务返回错误，请检查 Provider 状态",
-        ] {
-            assert!(
-                is_retryable_provider_error(retryable),
-                "expected retryable: {retryable}"
+    fn overflow_reduces_only_tool_payload_and_retries_once() {
+        let overflow = "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"error\":{\"code\":\"context_length_exceeded\"}}";
+        let ok = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"choices\":[{\"message\":{\"content\":\"done\"}}]}";
+        for second in [ok, overflow] {
+            let (base_url, server) = spawn_sequence_server(vec![overflow, second]);
+            let config = Config {
+                base_url,
+                ..Default::default()
+            };
+            let mut messages = vec![
+                json!({"role":"user","content":"do not repeat"}),
+                json!({"role":"assistant","content":null,"tool_calls":[{"id":"a","function":{"name":"read_file","arguments":"{}"}}]}),
+                json!({"role":"tool","tool_call_id":"a","content":format!("start{}end","x".repeat(1200))}),
+            ];
+            let result = runtime()
+                .unwrap()
+                .block_on(single_request_with_retry_backoffs(
+                    &Client::new(),
+                    &config,
+                    "",
+                    &mut messages,
+                    Thinking::Off,
+                    None,
+                    false,
+                    &[],
+                    &[],
+                ));
+            assert_eq!(server.join().unwrap(), 2);
+            assert_eq!(result.is_ok(), second == ok);
+            assert_eq!(messages[0]["content"], "do not repeat");
+            assert_eq!(
+                messages[1]["tool_calls"][0]["id"],
+                messages[2]["tool_call_id"]
             );
-        }
-        for permanent in [
-            "HTTP 400：请求参数错误，请检查模型与上下文",
-            "HTTP 400：Provider 网络请求失败",
-            "HTTP 401：认证失败，请检查 API Key 与访问权限",
-            "HTTP 403：认证失败，请检查 API Key 与访问权限",
-            "HTTP 404：接口或模型不存在，请检查 Base URL 和模型 ID",
-            "API Key 格式无效",
-            "Provider 响应超过 4MB 限制",
-            "模型达到本次输出 token 上限，回复被截断",
-        ] {
+            let text = messages[2]["content"].as_str().unwrap();
             assert!(
-                !is_retryable_provider_error(permanent),
-                "expected non-retryable: {permanent}"
+                text.starts_with(FOLDED_TOOL_RESULT_PREFIX)
+                    && text.contains("start")
+                    && text.contains("end")
             );
         }
     }
 
     #[test]
-    fn auto_retry_recovers_after_transient_failures_and_stops_after_exhausting_limit() {
-        fn spawn_sequence_server(
-            responses: Vec<&'static str>,
-        ) -> (String, std::thread::JoinHandle<usize>) {
-            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-            let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
-            let handle = std::thread::spawn(move || {
-                let mut served = 0usize;
-                for resp in responses {
-                    let (mut socket, _) = listener.accept().unwrap();
-                    socket
-                        .set_read_timeout(Some(Duration::from_secs(5)))
-                        .unwrap();
-                    let mut buf = [0u8; 4096];
-                    let _ = socket.read(&mut buf);
-                    socket.write_all(resp.as_bytes()).unwrap();
-                    socket.flush().unwrap();
-                    served += 1;
-                }
-                served
-            });
-            (base_url, handle)
-        }
+    fn small_window_limits_even_one_recent_result_without_touching_user_blocks() {
+        let mut messages = vec![json!({"role":"user","content":[
+            {"type":"tool_result","tool_use_id":"abc","content":"日志".repeat(5000),"is_error":true},
+            {"type":"text","text":"keep"}
+        ]})];
+        assert_eq!(
+            maybe_fold_old_tool_results(
+                &mut messages,
+                Protocol::Anthropic,
+                None,
+                Some(4096),
+                ToolLoopBudget::default()
+            ),
+            1
+        );
+        let result = &messages[0]["content"][0];
+        assert!(result["content"].as_str().unwrap().chars().count() <= 4096);
+        assert_eq!(result["tool_use_id"], "abc");
+        assert_eq!(result["is_error"], true);
+        assert_eq!(messages[0]["content"][1]["text"], "keep");
+        let emergency = ToolLoopBudget {
+            fold_payload_chars: 0,
+            keep_recent_results: 0,
+            ..Default::default()
+        };
+        assert_eq!(
+            maybe_fold_old_tool_results(&mut messages, Protocol::Anthropic, None, None, emergency),
+            1
+        );
+        assert_eq!(
+            maybe_fold_old_tool_results(&mut messages, Protocol::Anthropic, None, None, emergency),
+            0
+        );
+    }
 
+    #[test]
+    fn auto_retry_recovers_after_transient_failures_and_stops_after_exhausting_limit() {
         let err_503 = "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"error\":{\"message\":\"upstream busy\"}}";
         let err_400 = "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"error\":{\"message\":\"bad param\"}}";
         let ok_200 = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"choices\":[{\"message\":{\"content\":\"recovered\"},\"finish_reason\":\"stop\"}]}";
@@ -4128,9 +4214,10 @@ mod tests {
         let reply = runtime()
             .unwrap()
             .block_on(single_request_with_retry_backoffs(
-                config,
-                String::new(),
-                vec![json!({"role":"user","content":"hi"})],
+                &Client::new(),
+                &config,
+                "",
+                &mut [json!({"role":"user","content":"hi"})],
                 Thinking::Off,
                 None,
                 false,
@@ -4150,9 +4237,10 @@ mod tests {
         let reply = runtime()
             .unwrap()
             .block_on(single_request_with_retry_backoffs(
-                config,
-                String::new(),
-                vec![json!({"role":"user","content":"hi"})],
+                &Client::new(),
+                &config,
+                "",
+                &mut [json!({"role":"user","content":"hi"})],
                 Thinking::Off,
                 None,
                 false,
@@ -4172,9 +4260,10 @@ mod tests {
         let err = runtime()
             .unwrap()
             .block_on(single_request_with_retry_backoffs(
-                config,
-                String::new(),
-                vec![json!({"role":"user","content":"hi"})],
+                &Client::new(),
+                &config,
+                "",
+                &mut [json!({"role":"user","content":"hi"})],
                 Thinking::Off,
                 None,
                 false,
@@ -4195,9 +4284,10 @@ mod tests {
         let err = runtime()
             .unwrap()
             .block_on(single_request_with_retry_backoffs(
-                config,
-                String::new(),
-                vec![json!({"role":"user","content":"hi"})],
+                &Client::new(),
+                &config,
+                "",
+                &mut [json!({"role":"user","content":"hi"})],
                 Thinking::Off,
                 None,
                 false,

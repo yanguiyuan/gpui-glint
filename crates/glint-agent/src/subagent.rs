@@ -129,6 +129,9 @@ impl Recording {
         use crate::generation::ContentBlock;
         match event {
             ToolEvent::TodoUpdated(todos) => self.trace.todos = todos.clone(),
+            ToolEvent::TranscriptAppend { index, suffix } => {
+                crate::generation::append_transcript(&mut self.trace.blocks, *index, suffix);
+            }
             ToolEvent::Transcript(blocks) => {
                 self.timings.observe(blocks);
                 self.trace.blocks = blocks.clone();

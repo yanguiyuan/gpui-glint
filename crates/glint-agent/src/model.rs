@@ -14,6 +14,9 @@ pub enum Role {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Message {
+    /// Preserves the structured tool history of a run interrupted by process exit.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub checkpoint: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compacted_at: Option<DateTime<Local>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -237,6 +240,9 @@ pub struct Session {
     draft_image_files: Vec<DraftImageFile>,
 }
 
+pub(crate) const CHECKPOINT_NOTICE: &str =
+    "上次任务意外中断，已恢复最近的检查点。请核对工具执行结果后继续。";
+
 impl Session {
     /// Serializes session metadata columns' companion JSON payload without cloning or serializing `messages`.
     pub fn metadata_payload_value(&self) -> Result<serde_json::Value, String> {
@@ -317,11 +323,15 @@ impl Session {
         };
         if user.role != Role::User
             || notice.role != Role::Notice
-            || !(notice.text.starts_with("请求失败：") || notice.text == "已停止回复。")
+            || !(notice.text.starts_with("请求失败：")
+                || notice.text == "已停止回复。"
+                || notice.checkpoint)
         {
             return None;
         }
-        let has_progress = !notice.tools.is_empty()
+        // Even an empty checkpoint may predate an unrecorded side effect.
+        let has_progress = notice.checkpoint
+            || !notice.tools.is_empty()
             || notice.blocks.iter().any(|block| match block {
                 crate::generation::ContentBlock::Thinking(_) => false,
                 crate::generation::ContentBlock::Text(text) => !text.trim().is_empty(),
@@ -372,6 +382,7 @@ impl Session {
         }
         self.updated = Local::now();
         self.messages.push(Message {
+            checkpoint: false,
             compacted_at: None,
             display: None,
             quick_replies: Vec::new(),

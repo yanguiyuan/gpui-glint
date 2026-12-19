@@ -1044,6 +1044,7 @@ fn coalesce_tool_snapshots(events: Vec<tools::ToolEvent>) -> Vec<tools::ToolEven
         .into_iter()
         .rev()
         .filter(|event| match event {
+            tools::ToolEvent::TranscriptAppend { .. } => !seen_transcript,
             tools::ToolEvent::Transcript(_) => !std::mem::replace(&mut seen_transcript, true),
             tools::ToolEvent::RetryStatus(_) => !std::mem::replace(&mut seen_retry_status, true),
             tools::ToolEvent::BatchProgress { call_id, .. } => seen_batches.insert(call_id.clone()),
@@ -1129,7 +1130,19 @@ impl AgentWorkspace {
                         }
                         let is_active = id == this.history.active;
                         let mut should_notify = is_active;
+                        let mut checkpoint = false;
+                        let mut boundary = false;
                         for event in events {
+                            match &event {
+                                tools::ToolEvent::Started(_)
+                                | tools::ToolEvent::Completed(_)
+                                | tools::ToolEvent::SteeringApplied(_) => boundary = true,
+                                tools::ToolEvent::Transcript(_)
+                                | tools::ToolEvent::TranscriptAppend { .. }
+                                | tools::ToolEvent::Output { .. }
+                                | tools::ToolEvent::BatchProgress { .. } => checkpoint = true,
+                                _ => {}
+                            }
                             // Follow on the next layout only if the reader is still
                             // at the bottom of the previous layout. Scrolling back
                             // through history detaches until they return to the end.
@@ -1146,6 +1159,7 @@ impl AgentWorkspace {
                             if !matches!(
                                 &event,
                                 tools::ToolEvent::Transcript(_)
+                                    | tools::ToolEvent::TranscriptAppend { .. }
                                     | tools::ToolEvent::Output { .. }
                                     | tools::ToolEvent::ContextUsage { .. }
                                     | tools::ToolEvent::BatchProgress { .. }
@@ -1265,6 +1279,15 @@ impl AgentWorkspace {
                                         should_notify = true;
                                     }
                                 }
+                                tools::ToolEvent::TranscriptAppend { index, suffix } => {
+                                    let run = this.run_mut(id);
+                                    generation::append_transcript(
+                                        &mut run.transcript,
+                                        index,
+                                        &suffix,
+                                    );
+                                    this.refresh_steering_turn(id);
+                                }
                                 tools::ToolEvent::Transcript(blocks) => {
                                     let run = this.run_mut(id);
                                     if run.retry_status.is_some() {
@@ -1328,6 +1351,9 @@ impl AgentWorkspace {
                                     }
                                 }
                             }
+                        }
+                        if checkpoint || boundary {
+                            this.schedule_checkpoint(id, boundary, cx);
                         }
                         if should_notify {
                             cx.notify();
@@ -6250,6 +6276,24 @@ mod tests {
 #[cfg(test)]
 mod event_burst_tests {
     use super::*;
+    #[test]
+    fn rollback_supersedes_old_deltas_and_preserves_later_appends() {
+        use tools::ToolEvent::{Transcript, TranscriptAppend};
+        let append = |s: &str| TranscriptAppend {
+            index: 0,
+            suffix: s.into(),
+        };
+        let events = coalesce_tool_snapshots(vec![
+            Transcript(vec![]),
+            append("failed"),
+            Transcript(vec![]),
+            append("a"),
+            append("b"),
+        ]);
+        assert!(
+            matches!(&events[..],[Transcript(_),TranscriptAppend{suffix:a,..},TranscriptAppend{suffix:b,..}] if a=="a" && b=="b")
+        );
+    }
     #[test]
     fn tool_burst_keeps_lifecycle_and_latest_full_transcript() {
         let mut events = vec![];
