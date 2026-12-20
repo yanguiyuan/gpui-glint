@@ -2,7 +2,14 @@ use super::document_markdown::{self as md, Node};
 pub use super::document_markdown::{DocumentBlock, DocumentBlockKind};
 use super::inputs::checkbox_control_themed;
 use super::scroll_chain::ChainScroll;
-use super::{CodeCard, CodeCardEvent, DataTable, Icon, TableCell, TableColumn, TableRow};
+use super::{
+    BeforeAfterCard, CalcCard, ChartCard, ChartEvent, CodeCard, CodeCardEvent, CompareCard,
+    CompareEvent, DataTable, FileTreeCard, FileTreeEvent, FormCard, FormEvent, FunnelCard,
+    HeatmapCard, HttpCard, HttpEvent, Icon, KanbanCard, KvCard, LogCard, LogEvent, MathNode,
+    MetricEvent, MetricGrid, ReviewCard, ReviewEvent, SchemaCard, StepsCard, StepsEvent, TableCell,
+    TableColumn, TableRow, TabsCard, TimelineCard, format_math_inline, parse_callout_marker,
+    parse_math, render_math_ast,
+};
 #[cfg(feature = "mermaid")]
 use super::{MermaidDiagram, MermaidEvent};
 use crate::theme::ThemePreset;
@@ -12,9 +19,7 @@ use gpui::{
     StrikethroughStyle, StyledText, Subscription, UnderlineStyle, Window, deferred, div, img,
     prelude::*, px, rgb, rgba,
 };
-#[cfg(feature = "mermaid")]
-use pulldown_cmark::CodeBlockKind;
-use pulldown_cmark::{Alignment, Event, Parser, Tag};
+use pulldown_cmark::{Alignment, CodeBlockKind, Event, Parser, Tag};
 gpui::actions!(glass_document, [DocumentUndo, DocumentRedo]);
 /// Register once, in addition to (or instead of) bind_code_card_keys.
 pub fn bind_document_editor_keys(cx: &mut gpui::App) {
@@ -28,10 +33,8 @@ pub fn bind_document_editor_keys(cx: &mut gpui::App) {
     ]);
 }
 use super::rich_text;
-#[cfg(feature = "mermaid")]
-use std::cell::RefCell;
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     ops::Range,
     rc::Rc,
@@ -48,6 +51,21 @@ pub enum DocumentEvent {
     TocStyleChanged(DocumentTocStyle),
     #[cfg(feature = "mermaid")]
     Mermaid(MermaidEvent),
+}
+
+/// Actionable card callback payload invoked when a user clicks an action button
+/// inside a structured display card (e.g. Run command, Adopt option, Submit review/form,
+/// Open HTTP request in workbench, Insert chart/metric markdown).
+#[derive(Clone, Debug)]
+pub enum DocumentCardAction {
+    SubmitMessage(SharedString),
+    RunCommand(SharedString),
+    OpenHttpRequest {
+        method: SharedString,
+        url: SharedString,
+        body: Option<SharedString>,
+    },
+    InsertMarkdown(SharedString),
 }
 
 /// Reading width preset for rendered Markdown content.
@@ -112,9 +130,28 @@ enum Command {
     H2,
     H3,
     Quote,
+    Callout,
     Bullet,
     Ordered,
     Task,
+    Metric,
+    Chart,
+    Timeline,
+    Tabs,
+    FileTree,
+    Steps,
+    Kv,
+    Http,
+    Compare,
+    Review,
+    Heatmap,
+    Funnel,
+    Log,
+    Schema,
+    Calc,
+    Form,
+    Kanban,
+    BeforeAfter,
     Code,
     #[cfg(feature = "mermaid")]
     Mermaid,
@@ -128,9 +165,28 @@ impl Command {
         Self::H2,
         Self::H3,
         Self::Quote,
+        Self::Callout,
         Self::Bullet,
         Self::Ordered,
         Self::Task,
+        Self::Metric,
+        Self::Chart,
+        Self::Timeline,
+        Self::Tabs,
+        Self::FileTree,
+        Self::Steps,
+        Self::Kv,
+        Self::Http,
+        Self::Compare,
+        Self::Review,
+        Self::Heatmap,
+        Self::Funnel,
+        Self::Log,
+        Self::Schema,
+        Self::Calc,
+        Self::Form,
+        Self::Kanban,
+        Self::BeforeAfter,
         Self::Code,
         #[cfg(feature = "mermaid")]
         Self::Mermaid,
@@ -144,9 +200,28 @@ impl Command {
             Self::H2 => "二级标题",
             Self::H3 => "三级标题",
             Self::Quote => "引用",
+            Self::Callout => "提示卡片",
             Self::Bullet => "无序列表",
             Self::Ordered => "有序列表",
             Self::Task => "待办事项",
+            Self::Metric => "指标卡片",
+            Self::Chart => "数据图表",
+            Self::Timeline => "时间轴",
+            Self::Tabs => "标签页卡",
+            Self::FileTree => "目录树卡",
+            Self::Steps => "分步操作",
+            Self::Kv => "规格属性",
+            Self::Http => "接口摘要",
+            Self::Compare => "方案对比",
+            Self::Review => "评审清单",
+            Self::Heatmap => "热力图",
+            Self::Funnel => "转化漏斗",
+            Self::Log => "日志分析",
+            Self::Schema => "数据 Schema",
+            Self::Calc => "参数试算",
+            Self::Form => "收集表单",
+            Self::Kanban => "任务看板",
+            Self::BeforeAfter => "图片对比",
             Self::Code => "代码块",
             #[cfg(feature = "mermaid")]
             Self::Mermaid => "Mermaid 图表",
@@ -159,8 +234,27 @@ impl Command {
             Self::Paragraph => "text paragraph",
             Self::H1 | Self::H2 | Self::H3 => "heading title",
             Self::Quote => "quote",
+            Self::Callout => "callout alert note warning decision tip evidence 提示",
             Self::Bullet | Self::Ordered => "list",
             Self::Task => "task todo",
+            Self::Metric => "metric metrics kpi stat sparkline 指标",
+            Self::Chart => "chart bar hbar line area donut graph 图表",
+            Self::Timeline => "timeline waterfall postmortem 时间轴 瀑布",
+            Self::Tabs => "tabs tab switch 标签页 切换",
+            Self::FileTree => "tree filetree dir folder 目录 文件树",
+            Self::Steps => "steps runbook guide 步骤 操作",
+            Self::Kv => "kv spec props metadata 属性 规格",
+            Self::Http => "http api request response 接口 请求",
+            Self::Compare => "compare decision option pros cons 对比 选型",
+            Self::Review => "review checklist pr 评审 清单",
+            Self::Heatmap => "heatmap matrix 热力图 矩阵",
+            Self::Funnel => "funnel conversion 漏斗 转化",
+            Self::Log => "log logs stacktrace error 日志",
+            Self::Schema => "schema json openapi 字段 结构",
+            Self::Calc => "calc calculator estimate 试算 估算",
+            Self::Form => "form input collect 表单",
+            Self::Kanban => "kanban board lane 看板",
+            Self::BeforeAfter => "before after image diff 对比 图片",
             Self::Code => "code",
             #[cfg(feature = "mermaid")]
             Self::Mermaid => "mermaid diagram flowchart 图表",
@@ -175,9 +269,28 @@ impl Command {
             Self::H2 => "## 标题",
             Self::H3 => "### 标题",
             Self::Quote => "> 引用内容",
+            Self::Callout => "> [!DECISION] 核心结论\n> 在这里补充说明或引用依据。",
             Self::Bullet => "- 列表项",
             Self::Ordered => "1. 列表项",
             Self::Task => "- [ ] 待办事项",
+            Self::Metric => "```metric\n- label: P99 延迟\n  value: 42ms\n  delta: -18%\n  trend: positive\n  sparkline: [68, 61, 55, 49, 44, 42]\n- label: 错误率\n  value: 0.12%\n  delta: +0.04%\n  trend: negative\n- label: 吞吐量\n  value: 14.2k req/s\n  note: 峰值 18.6k\n```",
+            Self::Chart => "```chart\ntype: bar\ntitle: 各阶段耗时对比 (ms)\nx: 阶段\ny: 耗时\nseries:\n  - name: 优化前\n    data: [Parse: 120, Layout: 340, Paint: 95]\n  - name: 优化后\n    data: [Parse: 85, Layout: 110, Paint: 62]\n```",
+            Self::Timeline => "```timeline\ntitle: 排查与修复复盘\nitems:\n  - time: \"14:02\"\n    status: error\n    title: 触发告警\n    duration: 5m\n    detail: 在这里记录关键现象\n  - time: \"14:07\"\n    status: success\n    title: 验证恢复\n    duration: 3m\n```",
+            Self::Tabs => "```tabs\ntitle: 安装方式\ntabs:\n  - label: macOS\n    lang: sh\n    content: brew install glint\n  - label: Cargo\n    lang: sh\n    content: cargo install gpui-glint\n```",
+            Self::FileTree => "```tree\ntitle: 目录结构\nsrc/\n├── components/\n│   ├── tabs_card.rs [A] # 新增标签页卡\n│   └── document.rs [M]\n└── lib.rs\n```",
+            Self::Steps => "```steps\ntitle: 发布步骤\nsteps:\n  - title: 运行测试\n    status: done\n    command: cargo test --lib\n  - title: 构建发布\n    status: current\n    command: cargo build --release\n    expected: 生成可执行文件\n```",
+            Self::Kv => "```kv\ntitle: 服务状态\nitems:\n  - key: 环境\n    value: Production\n    tone: success\n  - key: 版本\n    value: v0.1.3\n    mono: true\n  - key: Token\n    value: sk-demo-123\n    secret: true\n```",
+            Self::Http => "```http\ntitle: 获取用户\nmethod: GET\nurl: https://api.example.com/v1/users/42\nstatus: 200\nduration: 28ms\nresponse: |\n  {\"id\": 42, \"name\": \"Ada\"}\n```",
+            Self::Compare => "```compare\ntitle: 渲染方案选型\noptions:\n  - name: 原生 GPUI\n    recommended: true\n    score: 9.2\n    pros: [零开销, 跟随主题]\n    cons: [复杂图需手绘]\n  - name: WebView\n    score: 7.4\n    pros: [生态丰富]\n    cons: [启动慢, 占内存]\n```",
+            Self::Review => "```review\ntitle: 变更评审\nitems:\n  - severity: p0\n    title: 补齐空输入检查\n    file: src/components/math.rs#L1\n  - severity: p2\n    title: 精简重复样式\n    decision: approved\n```",
+            Self::Heatmap => "```heatmap\ntitle: 一周错误分布\nunit: 次\ncols: [Mon, Tue, Wed, Thu, Fri]\nrows:\n  - API: [2, 8, 1, 4, 0]\n  - DB: [0, 3, 5, 1, 2]\n```",
+            Self::Funnel => "```funnel\ntitle: 请求过滤漏斗\nstages:\n  - 入口流量: 10000\n  - 通过鉴权: 8200\n  - 命中缓存: 5400\n```",
+            Self::Log => "```log\ntitle: 服务日志\n[INFO] server started on :8080\n[WARN] slow query 180ms\n[ERROR] panic at src/main.rs:42\n```",
+            Self::Schema => "```schema\ntitle: User\nid!: u64 # 主键\nname!: string # 用户名\nprofile: object\n  bio?: string # 简介\n```",
+            Self::Calc => "```calc\ntitle: 容量估算\ninputs:\n  - id: qps\n    label: 峰值 QPS\n    value: 1500\n    min: 100\n    max: 5000\n    step: 100\noutputs:\n  - label: 建议节点\n    expr: qps / 500\n    unit: 台\n```",
+            Self::Form => "```form\ntitle: 发布确认\nfields:\n  - name: env\n    label: 目标环境\n    options: [staging, prod]\n    default: staging\n  - name: dry_run\n    label: 仅预演\n    type: toggle\n    default: true\n```",
+            Self::Kanban => "```kanban\ntitle: 迭代看板\nTodo:\n  - 补齐单测 [P1] @alice\nDoing:\n  - 联调接口 [P0] @bob\nDone:\n  - 发布 v0.1.3\n```",
+            Self::BeforeAfter => "```before-after\ntitle: 渲染效果对比\nbefore_label: 优化前\nafter_label: 优化后\nbefore: \nafter: \n```",
             Self::Code => "```go\n// 在这里编写代码\n```",
             #[cfg(feature = "mermaid")]
             Self::Mermaid => "```mermaid\nflowchart LR\n    A[开始] --> B[结束]\n```",
@@ -187,12 +300,180 @@ impl Command {
     }
     fn icon(self) -> Icon {
         match self {
-            Self::Code => Icon::Code,
+            Self::Callout => Icon::MessageCircle,
+            Self::Metric | Self::Chart | Self::Heatmap => Icon::Pulse,
+            Self::Timeline => Icon::Clock,
+            Self::Tabs | Self::Kanban => Icon::Box,
+            Self::FileTree => Icon::FolderOpen,
+            Self::Steps => Icon::List,
+            Self::Kv => Icon::Tag,
+            Self::Http => Icon::Globe,
+            Self::Compare => Icon::Shuffle,
+            Self::Review => Icon::CheckCircle,
+            Self::Funnel => Icon::Filter,
+            Self::Log | Self::Code => Icon::Code,
+            Self::Schema | Self::Table => Icon::Database,
+            Self::Calc => Icon::Settings,
+            Self::Form => Icon::Pencil,
+            Self::BeforeAfter => Icon::ImageGroup,
             #[cfg(feature = "mermaid")]
             Self::Mermaid => Icon::Code,
-            Self::Table => Icon::Database,
             Self::Bullet | Self::Ordered | Self::Task => Icon::List,
             _ => Icon::Text,
+        }
+    }
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ExtraCardKind {
+    Tabs,
+    FileTree,
+    Steps,
+    Kv,
+    Http,
+    Compare,
+    Review,
+    Heatmap,
+    Funnel,
+    Log,
+    Schema,
+    Calc,
+    Form,
+    Kanban,
+    BeforeAfter,
+}
+impl ExtraCardKind {
+    fn from_language(lang: &str) -> Option<Self> {
+        match lang.trim().to_ascii_lowercase().as_str() {
+            "tabs" | "tab" => Some(Self::Tabs),
+            "tree" | "filetree" => Some(Self::FileTree),
+            "steps" | "step" => Some(Self::Steps),
+            "kv" | "spec" => Some(Self::Kv),
+            "http" | "api" => Some(Self::Http),
+            "compare" | "decision" => Some(Self::Compare),
+            "review" => Some(Self::Review),
+            "heatmap" | "matrix" => Some(Self::Heatmap),
+            "funnel" => Some(Self::Funnel),
+            "log" | "logs" => Some(Self::Log),
+            "schema" => Some(Self::Schema),
+            "calc" => Some(Self::Calc),
+            "form" => Some(Self::Form),
+            "kanban" => Some(Self::Kanban),
+            "before-after" | "diff-image" => Some(Self::BeforeAfter),
+            _ => None,
+        }
+    }
+}
+enum ExtraCard {
+    Tabs(Entity<TabsCard>),
+    FileTree(Entity<FileTreeCard>),
+    Steps(Entity<StepsCard>),
+    Kv(Entity<KvCard>),
+    Http(Entity<HttpCard>),
+    Compare(Entity<CompareCard>),
+    Review(Entity<ReviewCard>),
+    Heatmap(Entity<HeatmapCard>),
+    Funnel(Entity<FunnelCard>),
+    Log(Entity<LogCard>),
+    Schema(Entity<SchemaCard>),
+    Calc(Entity<CalcCard>),
+    Form(Entity<FormCard>),
+    Kanban(Entity<KanbanCard>),
+    BeforeAfter(Entity<BeforeAfterCard>),
+}
+impl ExtraCard {
+    fn kind(&self) -> ExtraCardKind {
+        match self {
+            Self::Tabs(_) => ExtraCardKind::Tabs,
+            Self::FileTree(_) => ExtraCardKind::FileTree,
+            Self::Steps(_) => ExtraCardKind::Steps,
+            Self::Kv(_) => ExtraCardKind::Kv,
+            Self::Http(_) => ExtraCardKind::Http,
+            Self::Compare(_) => ExtraCardKind::Compare,
+            Self::Review(_) => ExtraCardKind::Review,
+            Self::Heatmap(_) => ExtraCardKind::Heatmap,
+            Self::Funnel(_) => ExtraCardKind::Funnel,
+            Self::Log(_) => ExtraCardKind::Log,
+            Self::Schema(_) => ExtraCardKind::Schema,
+            Self::Calc(_) => ExtraCardKind::Calc,
+            Self::Form(_) => ExtraCardKind::Form,
+            Self::Kanban(_) => ExtraCardKind::Kanban,
+            Self::BeforeAfter(_) => ExtraCardKind::BeforeAfter,
+        }
+    }
+    fn set_theme(&self, theme: ThemePreset, cx: &mut Context<DocumentEditor>) {
+        match self {
+            Self::Tabs(e) => e.update(cx, |v, cx| v.set_theme(theme, cx)),
+            Self::FileTree(e) => e.update(cx, |v, cx| v.set_theme(theme, cx)),
+            Self::Steps(e) => e.update(cx, |v, cx| v.set_theme(theme, cx)),
+            Self::Kv(e) => e.update(cx, |v, cx| v.set_theme(theme, cx)),
+            Self::Http(e) => e.update(cx, |v, cx| v.set_theme(theme, cx)),
+            Self::Compare(e) => e.update(cx, |v, cx| v.set_theme(theme, cx)),
+            Self::Review(e) => e.update(cx, |v, cx| v.set_theme(theme, cx)),
+            Self::Heatmap(e) => e.update(cx, |v, cx| v.set_theme(theme, cx)),
+            Self::Funnel(e) => e.update(cx, |v, cx| v.set_theme(theme, cx)),
+            Self::Log(e) => e.update(cx, |v, cx| v.set_theme(theme, cx)),
+            Self::Schema(e) => e.update(cx, |v, cx| v.set_theme(theme, cx)),
+            Self::Calc(e) => e.update(cx, |v, cx| v.set_theme(theme, cx)),
+            Self::Form(e) => e.update(cx, |v, cx| v.set_theme(theme, cx)),
+            Self::Kanban(e) => e.update(cx, |v, cx| v.set_theme(theme, cx)),
+            Self::BeforeAfter(e) => e.update(cx, |v, cx| v.set_theme(theme, cx)),
+        }
+    }
+    fn set_source(&self, source: &str, cx: &mut Context<DocumentEditor>) {
+        match self {
+            Self::Tabs(e) => e.update(cx, |v, cx| v.set_source(source, cx)),
+            Self::FileTree(e) => e.update(cx, |v, cx| v.set_source(source, cx)),
+            Self::Steps(e) => e.update(cx, |v, cx| v.set_source(source, cx)),
+            Self::Kv(e) => e.update(cx, |v, cx| v.set_source(source, cx)),
+            Self::Http(e) => e.update(cx, |v, cx| v.set_source(source, cx)),
+            Self::Compare(e) => e.update(cx, |v, cx| v.set_source(source, cx)),
+            Self::Review(e) => e.update(cx, |v, cx| v.set_source(source, cx)),
+            Self::Heatmap(e) => e.update(cx, |v, cx| v.set_source(source, cx)),
+            Self::Funnel(e) => e.update(cx, |v, cx| v.set_source(source, cx)),
+            Self::Log(e) => e.update(cx, |v, cx| v.set_source(source, cx)),
+            Self::Schema(e) => e.update(cx, |v, cx| v.set_source(source, cx)),
+            Self::Calc(e) => e.update(cx, |v, cx| v.set_source(source, cx)),
+            Self::Form(e) => e.update(cx, |v, cx| v.set_source(source, cx)),
+            Self::Kanban(e) => e.update(cx, |v, cx| v.set_source(source, cx)),
+            Self::BeforeAfter(e) => e.update(cx, |v, cx| v.set_source(source, cx)),
+        }
+    }
+    fn into_any_element(self) -> gpui::AnyElement {
+        match self {
+            Self::Tabs(e) => e.into_any_element(),
+            Self::FileTree(e) => e.into_any_element(),
+            Self::Steps(e) => e.into_any_element(),
+            Self::Kv(e) => e.into_any_element(),
+            Self::Http(e) => e.into_any_element(),
+            Self::Compare(e) => e.into_any_element(),
+            Self::Review(e) => e.into_any_element(),
+            Self::Heatmap(e) => e.into_any_element(),
+            Self::Funnel(e) => e.into_any_element(),
+            Self::Log(e) => e.into_any_element(),
+            Self::Schema(e) => e.into_any_element(),
+            Self::Calc(e) => e.into_any_element(),
+            Self::Form(e) => e.into_any_element(),
+            Self::Kanban(e) => e.into_any_element(),
+            Self::BeforeAfter(e) => e.into_any_element(),
+        }
+    }
+    fn clone_handle(&self) -> Self {
+        match self {
+            Self::Tabs(e) => Self::Tabs(e.clone()),
+            Self::FileTree(e) => Self::FileTree(e.clone()),
+            Self::Steps(e) => Self::Steps(e.clone()),
+            Self::Kv(e) => Self::Kv(e.clone()),
+            Self::Http(e) => Self::Http(e.clone()),
+            Self::Compare(e) => Self::Compare(e.clone()),
+            Self::Review(e) => Self::Review(e.clone()),
+            Self::Heatmap(e) => Self::Heatmap(e.clone()),
+            Self::Funnel(e) => Self::Funnel(e.clone()),
+            Self::Log(e) => Self::Log(e.clone()),
+            Self::Schema(e) => Self::Schema(e.clone()),
+            Self::Calc(e) => Self::Calc(e.clone()),
+            Self::Form(e) => Self::Form(e.clone()),
+            Self::Kanban(e) => Self::Kanban(e.clone()),
+            Self::BeforeAfter(e) => Self::BeforeAfter(e.clone()),
         }
     }
 }
@@ -202,6 +483,10 @@ struct BlockView {
     table: Option<Entity<DataTable>>,
     #[cfg(feature = "mermaid")]
     mermaid: Option<Entity<MermaidDiagram>>,
+    metric: Option<Entity<MetricGrid>>,
+    timeline: Option<Entity<TimelineCard>>,
+    chart: Option<Entity<ChartCard>>,
+    extra: Option<ExtraCard>,
     inline: Vec<Entity<CodeCard>>,
     cell_editors: Vec<Entity<CodeCard>>,
     _subscriptions: Vec<Subscription>,
@@ -345,6 +630,15 @@ pub struct DocumentEditor {
     views: HashMap<u64, BlockView>,
     #[cfg(feature = "mermaid")]
     embedded_mermaids: RefCell<HashMap<String, Entity<MermaidDiagram>>>,
+    embedded_metrics: RefCell<HashMap<(u64, usize), Entity<MetricGrid>>>,
+    embedded_timelines: RefCell<HashMap<(u64, usize), Entity<TimelineCard>>>,
+    embedded_charts: RefCell<HashMap<(u64, usize), Entity<ChartCard>>>,
+    embedded_extras: RefCell<HashMap<(u64, usize), ExtraCard>>,
+    math_ast_cache: RefCell<HashMap<String, Rc<[MathNode]>>>,
+    callout_cache:
+        RefCell<HashMap<u64, Option<Rc<(super::CalloutHeader, Vec<Node>, Vec<(String, String)>)>>>>,
+    collapsed_callouts: HashMap<String, bool>,
+    card_action: Option<Rc<dyn Fn(DocumentCardAction, &mut gpui::App)>>,
     history: Vec<Vec<DocumentBlock>>,
     future: Vec<Vec<DocumentBlock>>,
     edit_group: Option<u64>,
@@ -372,6 +666,8 @@ pub struct DocumentEditor {
     scroll: ScrollHandle,
     rendering_block: Option<u64>,
     leaf_cursor: Cell<usize>,
+    fenced_cursor: Cell<usize>,
+    render_static_rich: Cell<bool>,
     task_cursor: Cell<usize>,
     selection: Option<DocumentSelection>,
 }
@@ -464,6 +760,14 @@ impl DocumentEditor {
             views: HashMap::new(),
             #[cfg(feature = "mermaid")]
             embedded_mermaids: RefCell::new(HashMap::new()),
+            embedded_metrics: RefCell::new(HashMap::new()),
+            embedded_timelines: RefCell::new(HashMap::new()),
+            embedded_charts: RefCell::new(HashMap::new()),
+            embedded_extras: RefCell::new(HashMap::new()),
+            math_ast_cache: RefCell::new(HashMap::new()),
+            callout_cache: RefCell::new(HashMap::new()),
+            collapsed_callouts: HashMap::new(),
+            card_action: None,
             history: Vec::new(),
             future: Vec::new(),
             edit_group: None,
@@ -494,6 +798,8 @@ impl DocumentEditor {
             scroll: ScrollHandle::new(),
             rendering_block: None,
             leaf_cursor: Cell::new(0),
+            fenced_cursor: Cell::new(0),
+            render_static_rich: Cell::new(false),
             task_cursor: Cell::new(0),
             selection: None,
         }
@@ -513,6 +819,23 @@ impl DocumentEditor {
     pub fn activate_preview_links(mut self, enabled: bool) -> Self {
         self.preview_links = enabled;
         self
+    }
+
+    /// Register a callback invoked by actionable buttons inside structured cards.
+    pub fn on_card_action(
+        mut self,
+        handler: impl Fn(DocumentCardAction, &mut gpui::App) + 'static,
+    ) -> Self {
+        self.card_action = Some(Rc::new(handler));
+        self
+    }
+
+    fn emit_card_action(&self, action: DocumentCardAction, cx: &mut gpui::App) {
+        if let Some(handler) = &self.card_action {
+            handler(action, cx);
+        } else if let DocumentCardAction::InsertMarkdown(md) = action {
+            cx.write_to_clipboard(ClipboardItem::new_string(md.to_string()));
+        }
     }
 
     /// Project root used to expand relative link destinations in hover tooltips.
@@ -784,10 +1107,40 @@ impl DocumentEditor {
             if let Some(diagram) = &view.mermaid {
                 diagram.update(cx, |diagram, cx| diagram.set_theme(theme, cx));
             }
+            if let Some(metric) = &view.metric {
+                metric.update(cx, |metric, cx| metric.set_theme(theme, cx));
+            }
+            if let Some(timeline) = &view.timeline {
+                timeline.update(cx, |timeline, cx| timeline.set_theme(theme, cx));
+            }
+            if let Some(chart) = &view.chart {
+                chart.update(cx, |chart, cx| chart.set_theme(theme, cx));
+            }
+            if let Some(extra) = &view.extra {
+                extra.set_theme(theme, cx);
+            }
         }
         #[cfg(feature = "mermaid")]
         for diagram in self.embedded_mermaids.borrow().values() {
             diagram.update(cx, |diagram, cx| diagram.set_theme(theme, cx));
+        }
+        for metric in self.embedded_metrics.borrow().values() {
+            metric.update(cx, |metric, cx| metric.set_theme(theme, cx));
+        }
+        for timeline in self.embedded_timelines.borrow().values() {
+            timeline.update(cx, |timeline, cx| timeline.set_theme(theme, cx));
+        }
+        for chart in self.embedded_charts.borrow().values() {
+            chart.update(cx, |chart, cx| chart.set_theme(theme, cx));
+        }
+        let extras: Vec<_> = self
+            .embedded_extras
+            .borrow()
+            .values()
+            .map(ExtraCard::clone_handle)
+            .collect();
+        for extra in extras {
+            extra.set_theme(theme, cx);
         }
         self.applied_theme = theme;
         cx.notify();
@@ -1587,7 +1940,11 @@ impl DocumentEditor {
             }
             self.render_blocks
                 .insert(block.id, Rc::new(RenderBlock::parse(block, &references)));
+            self.callout_cache.borrow_mut().remove(&block.id);
         }
+        self.callout_cache
+            .borrow_mut()
+            .retain(|id, _| self.render_blocks.contains_key(id));
         self.render_references = references;
         #[cfg(feature = "mermaid")]
         if !self.embedded_mermaids.borrow().is_empty() {
@@ -1598,6 +1955,26 @@ impl DocumentEditor {
             self.embedded_mermaids
                 .borrow_mut()
                 .retain(|source, _| sources.contains(source));
+        }
+        if !self.embedded_metrics.borrow().is_empty() {
+            self.embedded_metrics
+                .borrow_mut()
+                .retain(|(block_id, _), _| self.render_blocks.contains_key(block_id));
+        }
+        if !self.embedded_timelines.borrow().is_empty() {
+            self.embedded_timelines
+                .borrow_mut()
+                .retain(|(block_id, _), _| self.render_blocks.contains_key(block_id));
+        }
+        if !self.embedded_charts.borrow().is_empty() {
+            self.embedded_charts
+                .borrow_mut()
+                .retain(|(block_id, _), _| self.render_blocks.contains_key(block_id));
+        }
+        if !self.embedded_extras.borrow().is_empty() {
+            self.embedded_extras
+                .borrow_mut()
+                .retain(|(block_id, _), _| self.render_blocks.contains_key(block_id));
         }
     }
 
@@ -1646,6 +2023,10 @@ impl DocumentEditor {
             table: None,
             #[cfg(feature = "mermaid")]
             mermaid: None,
+            metric: None,
+            timeline: None,
+            chart: None,
+            extra: None,
             inline: Vec::new(),
             cell_editors: Vec::new(),
             _subscriptions: vec![sub],
@@ -1923,8 +2304,14 @@ fn inline(
             Node::Break => text.push('\n'),
             Node::Rule => {}
             Node::Task(done) => text.push_str(if *done { "☑ " } else { "☐ " }),
-            Node::Code(value) | Node::Math(value) => {
+            Node::Code(value) => {
                 text.push_str(value);
+                current.background_color = Some(gpui::rgb_to_hsla(rgb(theme.palette().surface_subtle)));
+                current.color = Some(gpui::rgb_to_hsla(rgb(theme.tokens().text)));
+            }
+            Node::Math(value) | Node::DisplayMath(value) => {
+                text.push_str(&format_math_inline(value));
+                current.font_style = Some(FontStyle::Italic);
                 current.background_color = Some(gpui::rgb_to_hsla(rgb(theme.palette().surface_subtle)));
                 current.color = Some(gpui::rgb_to_hsla(rgb(theme.tokens().text)));
             }
@@ -2367,6 +2754,7 @@ impl DocumentEditor {
         let task = matches!(nodes.first(), Some(Node::Task(_)));
         let nodes = if task { &nodes[1..] } else { nodes };
         if let Some(id) = self.rendering_block
+            && !self.render_static_rich.get()
             && self.source_mode != Some(id)
             && let Some(view) = self.views.get(&id)
         {
@@ -2376,11 +2764,16 @@ impl DocumentEditor {
                     return div().into_any_element();
                 }
                 self.leaf_cursor.set(index + 1);
-                editor.update(cx, |editor, cx| {
-                    editor.set_read_only(self.preview, cx);
-                    editor.set_preview_links(self.preview && self.preview_links, cx);
-                });
-                return editor.clone().into_any_element();
+                if (self.preview || self.active != Some(id)) && nodes_contain_math(nodes) {
+                    // Render inline `$...$` formulas through the static `inline()` path
+                    // so `format_math_inline` formats LaTeX instead of showing raw source.
+                } else {
+                    editor.update(cx, |editor, cx| {
+                        editor.set_read_only(self.preview, cx);
+                        editor.set_preview_links(self.preview && self.preview_links, cx);
+                    });
+                    return editor.clone().into_any_element();
+                }
             }
         }
         if nodes.is_empty() {
@@ -2416,6 +2809,227 @@ impl DocumentEditor {
                 }
             })
             .into_any_element()
+    }
+    fn cached_math_block(&self, expr: &str, theme: ThemePreset) -> gpui::Div {
+        let ast = {
+            let mut cache = self.math_ast_cache.borrow_mut();
+            if let Some(ast) = cache.get(expr) {
+                ast.clone()
+            } else {
+                if cache.len() >= 256 {
+                    cache.clear();
+                }
+                let parsed: Rc<[MathNode]> = parse_math(expr).into();
+                cache.insert(expr.to_owned(), parsed.clone());
+                parsed
+            }
+        };
+        render_math_ast(&ast, theme)
+    }
+    fn next_fenced_key(&self) -> (u64, usize) {
+        let ord = self.fenced_cursor.get();
+        self.fenced_cursor.set(ord + 1);
+        (self.rendering_block.unwrap_or(0), ord)
+    }
+    fn cached_extract_callout(
+        &self,
+        children: &[Node],
+    ) -> Option<Rc<(super::CalloutHeader, Vec<Node>, Vec<(String, String)>)>> {
+        if let Some(block_id) = self.rendering_block
+            && self.fenced_cursor.get() == 0
+        {
+            let mut cache = self.callout_cache.borrow_mut();
+            if let Some(entry) = cache.get(&block_id) {
+                return entry.clone();
+            }
+            let parsed = extract_callout(children).map(Rc::new);
+            cache.insert(block_id, parsed.clone());
+            return parsed;
+        }
+        extract_callout(children).map(Rc::new)
+    }
+    fn render_callout_block(
+        &self,
+        header: super::CalloutHeader,
+        raw_children: &[Node],
+        body_nodes: Vec<Node>,
+        evidence: Vec<(String, String)>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let theme = self.theme;
+        let t = theme.tokens();
+        let (accent, _, default_border) = header.kind.colors(theme);
+        let is_evidence = header.kind == super::CalloutKind::Evidence;
+        let bg = if is_evidence {
+            rgba((t.text << 8) | if theme.is_dark() { 0x10 } else { 0x08 })
+        } else {
+            rgba((accent << 8) | if theme.is_dark() { 0x1c } else { 0x10 })
+        };
+        let border = if is_evidence {
+            rgba((default_border << 8) | 0xff)
+        } else {
+            rgba((accent << 8) | if theme.is_dark() { 0x38 } else { 0x33 })
+        };
+        let divider_border = rgba((accent << 8) | 0x26);
+        let toggle_key = format!(
+            "{}:{}:{}",
+            self.rendering_block.unwrap_or(0),
+            header.kind.default_title(),
+            header.title
+        );
+        let is_collapsed = match header.collapsible {
+            Some(default_collapsed) => self
+                .collapsed_callouts
+                .get(&toggle_key)
+                .copied()
+                .unwrap_or(default_collapsed),
+            None => false,
+        };
+        let has_body = !body_nodes.is_empty();
+        let has_evidence = !evidence.is_empty();
+
+        let mut header_row = div()
+            .id(SharedString::from(format!("callout-hdr-{toggle_key}")))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                div()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(header.kind.icon().render(15.).text_color(rgb(accent)))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(accent))
+                            .child(header.title.clone()),
+                    ),
+            );
+
+        if header.collapsible.is_some() {
+            let key = toggle_key.clone();
+            let default_collapsed = header.collapsible.unwrap_or(false);
+            let chevron = if is_collapsed {
+                Icon::ChevronRight
+            } else {
+                Icon::ChevronDown
+            };
+            header_row = header_row
+                .cursor_pointer()
+                .child(chevron.render(14.).text_color(rgb(accent)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    let current = this
+                        .collapsed_callouts
+                        .get(&key)
+                        .copied()
+                        .unwrap_or(default_collapsed);
+                    this.collapsed_callouts.insert(key.clone(), !current);
+                    cx.notify();
+                }));
+        }
+
+        let mut card = div()
+            .relative()
+            .overflow_hidden()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .gap_2()
+            .pl(px(18.))
+            .pr_4()
+            .py_3()
+            .rounded(px(8.))
+            .border_1()
+            .border_color(border)
+            .bg(bg)
+            .child(
+                div()
+                    .absolute()
+                    .top(px(8.))
+                    .bottom(px(8.))
+                    .left(px(6.))
+                    .w(px(3.))
+                    .rounded_full()
+                    .bg(rgb(accent)),
+            )
+            .child(header_row);
+
+        let is_editing =
+            !self.preview && self.active.is_some() && self.active == self.rendering_block;
+        if is_editing {
+            card = card.child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .text_color(rgb(t.text))
+                    .child(self.render_nodes(raw_children, cx)),
+            );
+        } else if !is_collapsed && has_body {
+            let prev = self.render_static_rich.replace(true);
+            let rendered_body = self.render_nodes(&body_nodes, cx);
+            self.render_static_rich.set(prev);
+            card = card.child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .text_color(rgb(t.text))
+                    .child(rendered_body),
+            );
+        }
+
+        if !is_editing && !is_collapsed && has_evidence {
+            let mut chips = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_1p5()
+                .when(has_body, |el| {
+                    el.pt_2().border_t_1().border_color(divider_border)
+                });
+            for (idx, (label, url)) in evidence.into_iter().enumerate() {
+                let target_url: SharedString = url.into();
+                chips = chips.child(
+                    div()
+                        .id(SharedString::from(format!("callout-ev-{toggle_key}-{idx}")))
+                        .h(px(22.))
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .px_2()
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_color(rgb(t.border_subtle))
+                        .bg(rgb(theme.palette().surface))
+                        .cursor_pointer()
+                        .hover(|s| s.border_color(rgb(accent)))
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.stop_propagation();
+                            cx.emit(DocumentEvent::LinkActivated(target_url.clone()));
+                        }))
+                        .child(Icon::Link.render(11.).text_color(rgb(t.text_muted)))
+                        .child(
+                            div()
+                                .max_w(px(260.))
+                                .truncate()
+                                .font_family(crate::code_font::family())
+                                .text_size(px(11.))
+                                .text_color(rgb(t.text_secondary))
+                                .child(label),
+                        ),
+                );
+            }
+            card = card.child(chips);
+        }
+
+        card
     }
     fn render_nodes(&self, nodes: &[Node], cx: &mut Context<Self>) -> gpui::Div {
         self.render_nodes_in_list_item(nodes, false, cx)
@@ -2473,19 +3087,26 @@ impl DocumentEditor {
                         }))
                         .font_weight(FontWeight::BOLD)
                         .child(self.rich(children, cx)),
-                    Tag::BlockQuote(_) => div()
-                        .pl_4()
-                        .py_3()
-                        .pr_3()
-                        .border_l_2()
-                        .border_color(rgb(theme.tokens().border_strong))
-                        .rounded_r(px(8.))
-                        .bg(rgb(if theme.is_dark() {
-                            theme.palette().panel
+                    Tag::BlockQuote(_) => {
+                        if let Some(callout) = self.cached_extract_callout(children) {
+                            let (header, body_nodes, evidence) = callout.as_ref().clone();
+                            self.render_callout_block(header, children, body_nodes, evidence, cx)
                         } else {
-                            theme.palette().surface_subtle
-                        }))
-                        .child(self.render_nodes(children, cx)),
+                            div()
+                                .pl_4()
+                                .py_3()
+                                .pr_3()
+                                .border_l_2()
+                                .border_color(rgb(theme.tokens().border_strong))
+                                .rounded_r(px(8.))
+                                .bg(rgb(if theme.is_dark() {
+                                    theme.palette().panel
+                                } else {
+                                    theme.palette().surface_subtle
+                                }))
+                                .child(self.render_nodes(children, cx))
+                        }
+                    }
                     Tag::List(start) => {
                         let mut list = div().flex().flex_col().gap_1();
                         for (index, item) in children.iter().enumerate() {
@@ -2564,6 +3185,18 @@ impl DocumentEditor {
                         } else {
                             list
                         }
+                    }
+                    Tag::Paragraph
+                        if children.len() == 1
+                            && matches!(&children[0], Node::DisplayMath(_))
+                            && (self.preview
+                                || self.active.is_none()
+                                || self.active != self.rendering_block) =>
+                    {
+                        let Node::DisplayMath(expr) = &children[0] else {
+                            unreachable!()
+                        };
+                        self.cached_math_block(expr, theme)
                     }
                     Tag::Paragraph
                         if children
@@ -2699,6 +3332,245 @@ impl DocumentEditor {
                         diagram.update(cx, |diagram, cx| diagram.set_theme(self.theme, cx));
                         div().child(diagram)
                     }
+                    Tag::CodeBlock(CodeBlockKind::Fenced(info))
+                        if info
+                            .split_whitespace()
+                            .next()
+                            .is_some_and(|s| {
+                                s.eq_ignore_ascii_case("metric")
+                                    || s.eq_ignore_ascii_case("metrics")
+                            }) =>
+                    {
+                        let source = plain(children);
+                        let key = self.next_fenced_key();
+                        let view = self
+                            .embedded_metrics
+                            .borrow_mut()
+                            .entry(key)
+                            .or_insert_with(|| {
+                                let metric = cx.new(|_| MetricGrid::new(&source).theme(self.theme));
+                                cx.subscribe(&metric, |this, _, event: &MetricEvent, cx| {
+                                    let MetricEvent::InsertMarkdown(md) = event;
+                                    this.emit_card_action(
+                                        DocumentCardAction::InsertMarkdown(md.clone()),
+                                        cx,
+                                    );
+                                })
+                                .detach();
+                                metric
+                            })
+                            .clone();
+                        view.update(cx, |view, cx| {
+                            view.set_source(&source, cx);
+                            view.set_theme(self.theme, cx);
+                        });
+                        div().child(view)
+                    }
+                    Tag::CodeBlock(CodeBlockKind::Fenced(info))
+                        if info
+                            .split_whitespace()
+                            .next()
+                            .is_some_and(|s| s.eq_ignore_ascii_case("timeline")) =>
+                    {
+                        let source = plain(children);
+                        let key = self.next_fenced_key();
+                        let view = self
+                            .embedded_timelines
+                            .borrow_mut()
+                            .entry(key)
+                            .or_insert_with(|| {
+                                cx.new(|_| TimelineCard::new(&source).theme(self.theme))
+                            })
+                            .clone();
+                        view.update(cx, |view, cx| {
+                            view.set_source(&source, cx);
+                            view.set_theme(self.theme, cx);
+                        });
+                        div().child(view)
+                    }
+                    Tag::CodeBlock(CodeBlockKind::Fenced(info))
+                        if info
+                            .split_whitespace()
+                            .next()
+                            .is_some_and(|s| {
+                                s.eq_ignore_ascii_case("chart")
+                                    || s.eq_ignore_ascii_case("charts")
+                            }) =>
+                    {
+                        let source = plain(children);
+                        let key = self.next_fenced_key();
+                        let view = self
+                            .embedded_charts
+                            .borrow_mut()
+                            .entry(key)
+                            .or_insert_with(|| {
+                                let chart = cx.new(|_| ChartCard::new(&source).theme(self.theme));
+                                cx.subscribe(&chart, |this, _, event: &ChartEvent, cx| {
+                                    let ChartEvent::InsertMarkdown(md) = event;
+                                    this.emit_card_action(
+                                        DocumentCardAction::InsertMarkdown(md.clone()),
+                                        cx,
+                                    );
+                                })
+                                .detach();
+                                chart
+                            })
+                            .clone();
+                        view.update(cx, |view, cx| {
+                            view.set_source(&source, cx);
+                            view.set_theme(self.theme, cx);
+                        });
+                        div().child(view)
+                    }
+                    Tag::CodeBlock(CodeBlockKind::Fenced(info))
+                        if info
+                            .split_whitespace()
+                            .next()
+                            .and_then(ExtraCardKind::from_language)
+                            .is_some() =>
+                    {
+                        let lang = info.split_whitespace().next().unwrap_or_default();
+                        let kind = ExtraCardKind::from_language(lang).unwrap();
+                        let source = plain(children);
+                        let cache_key = self.next_fenced_key();
+                        let needs_replace = self
+                            .embedded_extras
+                            .borrow()
+                            .get(&cache_key)
+                            .is_some_and(|card| card.kind() != kind);
+                        if needs_replace {
+                            self.embedded_extras.borrow_mut().remove(&cache_key);
+                        }
+                        let card = self
+                            .embedded_extras
+                            .borrow_mut()
+                            .entry(cache_key)
+                            .or_insert_with(|| match kind {
+                                ExtraCardKind::Tabs => {
+                                    ExtraCard::Tabs(cx.new(|_| TabsCard::new(&source).theme(self.theme)))
+                                }
+                                ExtraCardKind::FileTree => {
+                                    let tree =
+                                        cx.new(|_| FileTreeCard::new(&source).theme(self.theme));
+                                    cx.subscribe(&tree, |_, _, event: &FileTreeEvent, cx| {
+                                        let FileTreeEvent::OpenPath(path) = event;
+                                        cx.emit(DocumentEvent::LinkActivated(path.clone()));
+                                    })
+                                    .detach();
+                                    ExtraCard::FileTree(tree)
+                                }
+                                ExtraCardKind::Steps => {
+                                    let steps =
+                                        cx.new(|_| StepsCard::new(&source).theme(self.theme));
+                                    cx.subscribe(&steps, |this, _, event: &StepsEvent, cx| {
+                                        let StepsEvent::RunCommand(cmd) = event;
+                                        this.emit_card_action(
+                                            DocumentCardAction::RunCommand(cmd.clone()),
+                                            cx,
+                                        );
+                                    })
+                                    .detach();
+                                    ExtraCard::Steps(steps)
+                                }
+                                ExtraCardKind::Kv => {
+                                    ExtraCard::Kv(cx.new(|_| KvCard::new(&source).theme(self.theme)))
+                                }
+                                ExtraCardKind::Http => {
+                                    let http = cx.new(|_| HttpCard::new(&source).theme(self.theme));
+                                    cx.subscribe(&http, |this, _, event: &HttpEvent, cx| {
+                                        let HttpEvent::OpenWorkbench { method, url, body } = event;
+                                        this.emit_card_action(
+                                            DocumentCardAction::OpenHttpRequest {
+                                                method: method.clone(),
+                                                url: url.clone(),
+                                                body: body.clone(),
+                                            },
+                                            cx,
+                                        );
+                                    })
+                                    .detach();
+                                    ExtraCard::Http(http)
+                                }
+                                ExtraCardKind::Compare => {
+                                    let compare =
+                                        cx.new(|_| CompareCard::new(&source).theme(self.theme));
+                                    cx.subscribe(&compare, |this, _, event: &CompareEvent, cx| {
+                                        let CompareEvent::Adopt(name) = event;
+                                        this.emit_card_action(
+                                            DocumentCardAction::SubmitMessage(
+                                                format!("我采纳「{name}」，请按该方案继续推进。")
+                                                    .into(),
+                                            ),
+                                            cx,
+                                        );
+                                    })
+                                    .detach();
+                                    ExtraCard::Compare(compare)
+                                }
+                                ExtraCardKind::Review => {
+                                    let review =
+                                        cx.new(|_| ReviewCard::new(&source).theme(self.theme));
+                                    cx.subscribe(&review, |this, _, event: &ReviewEvent, cx| {
+                                        match event {
+                                            ReviewEvent::OpenPath(path) => {
+                                                cx.emit(DocumentEvent::LinkActivated(path.clone()));
+                                            }
+                                            ReviewEvent::Submit(md) => {
+                                                this.emit_card_action(
+                                                    DocumentCardAction::SubmitMessage(md.clone()),
+                                                    cx,
+                                                );
+                                            }
+                                        }
+                                    })
+                                    .detach();
+                                    ExtraCard::Review(review)
+                                }
+                                ExtraCardKind::Heatmap => ExtraCard::Heatmap(
+                                    cx.new(|_| HeatmapCard::new(&source).theme(self.theme)),
+                                ),
+                                ExtraCardKind::Funnel => ExtraCard::Funnel(
+                                    cx.new(|_| FunnelCard::new(&source).theme(self.theme)),
+                                ),
+                                ExtraCardKind::Log => {
+                                    let log = cx.new(|_| LogCard::new(&source).theme(self.theme));
+                                    cx.subscribe(&log, |_, _, event: &LogEvent, cx| {
+                                        let LogEvent::OpenPath(path) = event;
+                                        cx.emit(DocumentEvent::LinkActivated(path.clone()));
+                                    })
+                                    .detach();
+                                    ExtraCard::Log(log)
+                                }
+                                ExtraCardKind::Schema => ExtraCard::Schema(
+                                    cx.new(|_| SchemaCard::new(&source).theme(self.theme)),
+                                ),
+                                ExtraCardKind::Calc => ExtraCard::Calc(
+                                    cx.new(|_| CalcCard::new(&source).theme(self.theme)),
+                                ),
+                                ExtraCardKind::Form => {
+                                    let form = cx.new(|_| FormCard::new(&source).theme(self.theme));
+                                    cx.subscribe(&form, |this, _, event: &FormEvent, cx| {
+                                        let FormEvent::Submit(md) = event;
+                                        this.emit_card_action(
+                                            DocumentCardAction::SubmitMessage(md.clone()),
+                                            cx,
+                                        );
+                                    })
+                                    .detach();
+                                    ExtraCard::Form(form)
+                                }
+                                ExtraCardKind::Kanban => ExtraCard::Kanban(
+                                    cx.new(|_| KanbanCard::new(&source).theme(self.theme)),
+                                ),
+                                ExtraCardKind::BeforeAfter => ExtraCard::BeforeAfter(
+                                    cx.new(|_| BeforeAfterCard::new(&source).theme(self.theme)),
+                                ),
+                            })
+                            .clone_handle();
+                        card.set_source(&source, cx);
+                        card.set_theme(self.theme, cx);
+                        div().child(card.into_any_element())
+                    }
                     Tag::CodeBlock(_) => div()
                         .p_3()
                         .rounded(px(8.))
@@ -2710,6 +3582,13 @@ impl DocumentEditor {
                         .child(self.highlighted_text(format!("[{label}] {}", plain(children)))),
                     _ => self.render_nodes(children, cx),
                 },
+                Node::DisplayMath(expr)
+                    if self.preview
+                        || self.active.is_none()
+                        || self.active != self.rendering_block =>
+                {
+                    self.cached_math_block(expr, theme)
+                }
                 _ => div().child(self.rich(std::slice::from_ref(node), cx)),
             };
             output = output.child(element);
@@ -3328,21 +4207,123 @@ fn is_inline(node: &Node) -> bool {
 }
 #[cfg(feature = "mermaid")]
 fn collect_mermaid_sources(nodes: &[Node], sources: &mut HashSet<String>) {
+    collect_fenced_sources(nodes, &["mermaid"], sources);
+}
+fn collect_fenced_sources(nodes: &[Node], languages: &[&str], sources: &mut HashSet<String>) {
     for node in nodes {
         if let Node::Element(tag, children) = node {
             if let Tag::CodeBlock(CodeBlockKind::Fenced(info)) = tag
-                && info
-                    .split_whitespace()
-                    .next()
-                    .is_some_and(|s| s.eq_ignore_ascii_case("mermaid"))
+                && info.split_whitespace().next().is_some_and(|s| {
+                    languages.iter().any(|lang| s.eq_ignore_ascii_case(lang))
+                })
             {
                 sources.insert(plain(children));
             } else {
-                collect_mermaid_sources(children, sources);
+                collect_fenced_sources(children, languages, sources);
             }
         }
     }
 }
+fn extract_callout(
+    children: &[Node],
+) -> Option<(super::CalloutHeader, Vec<Node>, Vec<(String, String)>)> {
+    let first = children.first()?;
+    let Node::Element(Tag::Paragraph, para_nodes) = first else {
+        return None;
+    };
+
+    // pulldown-cmark splits punctuation like `[`, `!`, `]` into separate Text events,
+    // so collect consecutive leading Text nodes up to the first newline or HardBreak.
+    let mut first_line = String::new();
+    let mut consumed = 0usize;
+    let mut leftover_after_break: Option<String> = None;
+
+    for (idx, node) in para_nodes.iter().enumerate() {
+        match node {
+            Node::Text(text) => {
+                if let Some(nl) = text.find('\n') {
+                    first_line.push_str(&text[..nl]);
+                    consumed = idx + 1;
+                    let after = &text[nl + 1..];
+                    if !after.is_empty() {
+                        leftover_after_break = Some(after.to_owned());
+                    }
+                    break;
+                }
+                first_line.push_str(text);
+                consumed = idx + 1;
+            }
+            Node::Break => {
+                consumed = idx + 1;
+                break;
+            }
+            _ => break,
+        }
+    }
+
+    let header = parse_callout_marker(&first_line)?;
+
+    let mut remaining_para = Vec::new();
+    if let Some(after) = leftover_after_break {
+        remaining_para.push(Node::Text(after));
+    }
+    remaining_para.extend(para_nodes[consumed..].iter().cloned());
+
+    let mut body = Vec::new();
+    if !remaining_para.is_empty() {
+        body.push(Node::Element(Tag::Paragraph, remaining_para));
+    }
+    body.extend(children[1..].iter().cloned());
+
+    let mut evidence = Vec::new();
+    if let Some(Node::Element(Tag::List(None), items)) = body.last()
+        && !items.is_empty()
+    {
+        let mut extracted = Vec::new();
+        let mut all_links = true;
+        for item in items {
+            if let Node::Element(Tag::Item, item_nodes) = item {
+                let inner = if item_nodes.len() == 1
+                    && let Node::Element(Tag::Paragraph, p_nodes) = &item_nodes[0]
+                {
+                    p_nodes.as_slice()
+                } else {
+                    item_nodes.as_slice()
+                };
+                if inner.len() == 1
+                    && let Node::Element(Tag::Link { dest_url, .. }, link_children) = &inner[0]
+                {
+                    let label = plain(link_children);
+                    extracted.push((
+                        if label.is_empty() {
+                            dest_url.to_string()
+                        } else {
+                            label
+                        },
+                        dest_url.to_string(),
+                    ));
+                    continue;
+                }
+            }
+            all_links = false;
+            break;
+        }
+        if all_links && !extracted.is_empty() {
+            evidence = extracted;
+            body.pop();
+        }
+    }
+
+    Some((header, body, evidence))
+}
+fn nodes_contain_math(nodes: &[Node]) -> bool {
+    nodes.iter().any(|node| match node {
+        Node::Math(_) => true,
+        Node::Element(_, children) => nodes_contain_math(children),
+        _ => false,
+    })
+}
+
 fn plain(nodes: &[Node]) -> String {
     let mut text = String::new();
     inline(
@@ -4097,45 +5078,339 @@ impl DocumentEditor {
         if self.file_preview_list.is_none() {
             self.rendered_blocks.insert(id);
         }
-        let mut content = div().flex_1().min_w_0().max_w_full().w(px(0.));
+        let mut content = div()
+            .flex_1()
+            .min_w_0()
+            .max_w_full()
+            .w(px(0.))
+            .flex()
+            .flex_col();
         if kind == DocumentBlockKind::Code && self.source_mode != Some(id) {
             self.views[&id]
                 .source
                 .update(cx, |editor, cx| editor.set_read_only(self.preview, cx));
             let (language, source) = block.code.as_ref().expect("cached code block").clone();
+            let is_metric = language.eq_ignore_ascii_case("metric")
+                || language.eq_ignore_ascii_case("metrics");
+            let is_timeline = language.eq_ignore_ascii_case("timeline");
+            let is_chart = language.eq_ignore_ascii_case("chart")
+                || language.eq_ignore_ascii_case("charts");
+            let extra_kind = ExtraCardKind::from_language(&language);
             #[cfg(feature = "mermaid")]
-            if language.eq_ignore_ascii_case("mermaid") {
+            let is_mermaid = language.eq_ignore_ascii_case("mermaid");
+            #[cfg(not(feature = "mermaid"))]
+            let is_mermaid = false;
+
+            if let Some(ekind) = extra_kind {
                 let source_editor = self.views[&id].source.clone();
-                let diagram = self
-                    .views
-                    .get_mut(&id)
-                    .unwrap()
-                    .mermaid
+                let view = self.views.get_mut(&id).unwrap();
+                #[cfg(feature = "mermaid")]
+                {
+                    view.mermaid = None;
+                }
+                view.metric = None;
+                view.timeline = None;
+                view.chart = None;
+                if view.extra.as_ref().is_some_and(|e| e.kind() != ekind) {
+                    view.extra = None;
+                }
+                let card = view
+                    .extra
+                    .get_or_insert_with(|| match ekind {
+                        ExtraCardKind::Tabs => ExtraCard::Tabs(cx.new(|_| {
+                            TabsCard::new(source.clone())
+                                .theme(self.theme)
+                                .source_editor(source_editor)
+                        })),
+                        ExtraCardKind::FileTree => {
+                            let tree = cx.new(|_| {
+                                FileTreeCard::new(source.clone())
+                                    .theme(self.theme)
+                                    .source_editor(source_editor)
+                            });
+                            cx.subscribe(&tree, |_, _, event: &FileTreeEvent, cx| {
+                                let FileTreeEvent::OpenPath(path) = event;
+                                cx.emit(DocumentEvent::LinkActivated(path.clone()));
+                            })
+                            .detach();
+                            ExtraCard::FileTree(tree)
+                        }
+                        ExtraCardKind::Steps => {
+                            let steps = cx.new(|_| {
+                                StepsCard::new(source.clone())
+                                    .theme(self.theme)
+                                    .source_editor(source_editor)
+                            });
+                            cx.subscribe(&steps, |this, _, event: &StepsEvent, cx| {
+                                let StepsEvent::RunCommand(cmd) = event;
+                                this.emit_card_action(
+                                    DocumentCardAction::RunCommand(cmd.clone()),
+                                    cx,
+                                );
+                            })
+                            .detach();
+                            ExtraCard::Steps(steps)
+                        }
+                        ExtraCardKind::Kv => ExtraCard::Kv(cx.new(|_| {
+                            KvCard::new(source.clone())
+                                .theme(self.theme)
+                                .source_editor(source_editor)
+                        })),
+                        ExtraCardKind::Http => {
+                            let http = cx.new(|_| {
+                                HttpCard::new(source.clone())
+                                    .theme(self.theme)
+                                    .source_editor(source_editor)
+                            });
+                            cx.subscribe(&http, |this, _, event: &HttpEvent, cx| {
+                                let HttpEvent::OpenWorkbench { method, url, body } = event;
+                                this.emit_card_action(
+                                    DocumentCardAction::OpenHttpRequest {
+                                        method: method.clone(),
+                                        url: url.clone(),
+                                        body: body.clone(),
+                                    },
+                                    cx,
+                                );
+                            })
+                            .detach();
+                            ExtraCard::Http(http)
+                        }
+                        ExtraCardKind::Compare => {
+                            let compare = cx.new(|_| {
+                                CompareCard::new(source.clone())
+                                    .theme(self.theme)
+                                    .source_editor(source_editor)
+                            });
+                            cx.subscribe(&compare, |this, _, event: &CompareEvent, cx| {
+                                let CompareEvent::Adopt(name) = event;
+                                this.emit_card_action(
+                                    DocumentCardAction::SubmitMessage(
+                                        format!("我采纳「{name}」，请按该方案继续推进。").into(),
+                                    ),
+                                    cx,
+                                );
+                            })
+                            .detach();
+                            ExtraCard::Compare(compare)
+                        }
+                        ExtraCardKind::Review => {
+                            let review = cx.new(|_| {
+                                ReviewCard::new(source.clone())
+                                    .theme(self.theme)
+                                    .source_editor(source_editor)
+                            });
+                            cx.subscribe(&review, |this, _, event: &ReviewEvent, cx| match event {
+                                ReviewEvent::OpenPath(path) => {
+                                    cx.emit(DocumentEvent::LinkActivated(path.clone()));
+                                }
+                                ReviewEvent::Submit(md) => {
+                                    this.emit_card_action(
+                                        DocumentCardAction::SubmitMessage(md.clone()),
+                                        cx,
+                                    );
+                                }
+                            })
+                            .detach();
+                            ExtraCard::Review(review)
+                        }
+                        ExtraCardKind::Heatmap => ExtraCard::Heatmap(cx.new(|_| {
+                            HeatmapCard::new(source.clone())
+                                .theme(self.theme)
+                                .source_editor(source_editor)
+                        })),
+                        ExtraCardKind::Funnel => ExtraCard::Funnel(cx.new(|_| {
+                            FunnelCard::new(source.clone())
+                                .theme(self.theme)
+                                .source_editor(source_editor)
+                        })),
+                        ExtraCardKind::Log => {
+                            let log = cx.new(|_| {
+                                LogCard::new(source.clone())
+                                    .theme(self.theme)
+                                    .source_editor(source_editor)
+                            });
+                            cx.subscribe(&log, |_, _, event: &LogEvent, cx| {
+                                let LogEvent::OpenPath(path) = event;
+                                cx.emit(DocumentEvent::LinkActivated(path.clone()));
+                            })
+                            .detach();
+                            ExtraCard::Log(log)
+                        }
+                        ExtraCardKind::Schema => ExtraCard::Schema(cx.new(|_| {
+                            SchemaCard::new(source.clone())
+                                .theme(self.theme)
+                                .source_editor(source_editor)
+                        })),
+                        ExtraCardKind::Calc => ExtraCard::Calc(cx.new(|_| {
+                            CalcCard::new(source.clone())
+                                .theme(self.theme)
+                                .source_editor(source_editor)
+                        })),
+                        ExtraCardKind::Form => {
+                            let form = cx.new(|_| {
+                                FormCard::new(source.clone())
+                                    .theme(self.theme)
+                                    .source_editor(source_editor)
+                            });
+                            cx.subscribe(&form, |this, _, event: &FormEvent, cx| {
+                                let FormEvent::Submit(md) = event;
+                                this.emit_card_action(
+                                    DocumentCardAction::SubmitMessage(md.clone()),
+                                    cx,
+                                );
+                            })
+                            .detach();
+                            ExtraCard::Form(form)
+                        }
+                        ExtraCardKind::Kanban => ExtraCard::Kanban(cx.new(|_| {
+                            KanbanCard::new(source.clone())
+                                .theme(self.theme)
+                                .source_editor(source_editor)
+                        })),
+                        ExtraCardKind::BeforeAfter => ExtraCard::BeforeAfter(cx.new(|_| {
+                            BeforeAfterCard::new(source.clone())
+                                .theme(self.theme)
+                                .source_editor(source_editor)
+                        })),
+                    })
+                    .clone_handle();
+                card.set_source(&source, cx);
+                card.set_theme(self.theme, cx);
+                content = content.child(card.into_any_element());
+            } else if is_metric {
+                let source_editor = self.views[&id].source.clone();
+                let view = self.views.get_mut(&id).unwrap();
+                #[cfg(feature = "mermaid")]
+                {
+                    view.mermaid = None;
+                }
+                view.timeline = None;
+                view.chart = None;
+                view.extra = None;
+                let metric = view
+                    .metric
                     .get_or_insert_with(|| {
-                        let diagram = cx.new(|_| {
-                            MermaidDiagram::new(source.clone())
+                        let metric = cx.new(|_| {
+                            MetricGrid::new(source.clone())
                                 .theme(self.theme)
                                 .source_editor(source_editor)
                         });
-                        cx.subscribe(&diagram, |_, _, event: &MermaidEvent, cx| {
-                            cx.emit(DocumentEvent::Mermaid(event.clone()));
+                        cx.subscribe(&metric, |this, _, event: &MetricEvent, cx| {
+                            let MetricEvent::InsertMarkdown(md) = event;
+                            this.emit_card_action(
+                                DocumentCardAction::InsertMarkdown(md.clone()),
+                                cx,
+                            );
                         })
                         .detach();
-                        diagram
+                        metric
                     })
                     .clone();
-                diagram.update(cx, |diagram, cx| {
-                    diagram.set_source(source, cx);
-                    diagram.set_theme(self.theme, cx);
+                metric.update(cx, |metric, cx| {
+                    metric.set_source(&source, cx);
+                    metric.set_theme(self.theme, cx);
                 });
-                content = content.child(diagram);
+                content = content.child(metric);
+            } else if is_timeline {
+                let source_editor = self.views[&id].source.clone();
+                let view = self.views.get_mut(&id).unwrap();
+                #[cfg(feature = "mermaid")]
+                {
+                    view.mermaid = None;
+                }
+                view.metric = None;
+                view.chart = None;
+                view.extra = None;
+                let timeline = view
+                    .timeline
+                    .get_or_insert_with(|| {
+                        cx.new(|_| {
+                            TimelineCard::new(source.clone())
+                                .theme(self.theme)
+                                .source_editor(source_editor)
+                        })
+                    })
+                    .clone();
+                timeline.update(cx, |timeline, cx| {
+                    timeline.set_source(&source, cx);
+                    timeline.set_theme(self.theme, cx);
+                });
+                content = content.child(timeline);
+            } else if is_chart {
+                let source_editor = self.views[&id].source.clone();
+                let view = self.views.get_mut(&id).unwrap();
+                #[cfg(feature = "mermaid")]
+                {
+                    view.mermaid = None;
+                }
+                view.metric = None;
+                view.timeline = None;
+                view.extra = None;
+                let chart = view
+                    .chart
+                    .get_or_insert_with(|| {
+                        let chart = cx.new(|_| {
+                            ChartCard::new(source.clone())
+                                .theme(self.theme)
+                                .source_editor(source_editor)
+                        });
+                        cx.subscribe(&chart, |this, _, event: &ChartEvent, cx| {
+                            let ChartEvent::InsertMarkdown(md) = event;
+                            this.emit_card_action(
+                                DocumentCardAction::InsertMarkdown(md.clone()),
+                                cx,
+                            );
+                        })
+                        .detach();
+                        chart
+                    })
+                    .clone();
+                chart.update(cx, |chart, cx| {
+                    chart.set_source(&source, cx);
+                    chart.set_theme(self.theme, cx);
+                });
+                content = content.child(chart);
+            } else if is_mermaid {
+                #[cfg(feature = "mermaid")]
+                {
+                    let source_editor = self.views[&id].source.clone();
+                    let view = self.views.get_mut(&id).unwrap();
+                    view.metric = None;
+                    view.timeline = None;
+                    view.chart = None;
+                    view.extra = None;
+                    let diagram = view
+                        .mermaid
+                        .get_or_insert_with(|| {
+                            let diagram = cx.new(|_| {
+                                MermaidDiagram::new(source.clone())
+                                    .theme(self.theme)
+                                    .source_editor(source_editor)
+                            });
+                            cx.subscribe(&diagram, |_, _, event: &MermaidEvent, cx| {
+                                cx.emit(DocumentEvent::Mermaid(event.clone()));
+                            })
+                            .detach();
+                            diagram
+                        })
+                        .clone();
+                    diagram.update(cx, |diagram, cx| {
+                        diagram.set_source(source, cx);
+                        diagram.set_theme(self.theme, cx);
+                    });
+                    content = content.child(diagram);
+                }
             } else {
-                self.views.get_mut(&id).unwrap().mermaid = None;
-                content = content.child(self.views[&id].source.clone());
-            }
-            #[cfg(not(feature = "mermaid"))]
-            {
-                let _ = (language, source);
+                let view = self.views.get_mut(&id).unwrap();
+                #[cfg(feature = "mermaid")]
+                {
+                    view.mermaid = None;
+                }
+                view.metric = None;
+                view.timeline = None;
+                view.chart = None;
+                view.extra = None;
                 content = content.child(self.views[&id].source.clone());
             }
         } else if kind == DocumentBlockKind::Table && self.source_mode != Some(id) {
@@ -4153,6 +5428,7 @@ impl DocumentEditor {
         } else {
             self.rendering_block = Some(id);
             self.leaf_cursor.set(0);
+            self.fenced_cursor.set(0);
             self.task_cursor.set(0);
             if block.markdown.is_empty() {
                 content = content.child(self.views[&id].inline[0].clone());
@@ -5008,6 +6284,38 @@ impl DocumentEditor {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn extract_callout_handles_split_pulldown_cmark_text_runs() {
+        use super::*;
+        let nodes = md::nodes(
+            "> [!DECISION] 核心结论\n> 在这里补充说明或引用依据。\n>\n> - [doc](https://example.com)",
+        );
+        let Some(Node::Element(Tag::BlockQuote(_), children)) = nodes.first() else {
+            panic!("expected blockquote node");
+        };
+        let (header, body, evidence) = extract_callout(children).expect("expected callout");
+        assert_eq!(header.kind, super::super::CalloutKind::Decision);
+        assert_eq!(header.title, "核心结论");
+        assert_eq!(header.collapsible, None);
+        assert_eq!(plain(&body), "在这里补充说明或引用依据。");
+        assert_eq!(
+            evidence,
+            vec![("doc".to_owned(), "https://example.com".to_owned())]
+        );
+    }
+
+    #[test]
+    fn detects_inline_math_in_direct_and_nested_nodes() {
+        use super::*;
+        let plain_nodes = md::nodes("普通文本与 `code` 片段。");
+        assert!(!nodes_contain_math(&plain_nodes));
+
+        let direct = md::nodes(r"行内示例: $\frac{a+b}{2}$ 与 $\sqrt{x^2+y^2}$。");
+        assert!(nodes_contain_math(&direct));
+
+        let nested = md::nodes(r"重点公式 **$x^2 + y^2$**。");
+        assert!(nodes_contain_math(&nested));
+    }
     #[gpui::test]
     fn file_preview_mounts_only_nearby_blocks_and_keeps_its_scroll_anchor(
         cx: &mut gpui::TestAppContext,

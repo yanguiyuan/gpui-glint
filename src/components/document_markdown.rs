@@ -123,6 +123,7 @@ pub(super) enum Node {
     Rule,
     Task(bool),
     Math(String),
+    DisplayMath(String),
     Footnote(String),
 }
 pub(super) fn nodes(source: &str) -> Vec<Node> {
@@ -145,7 +146,8 @@ pub(super) fn nodes(source: &str) -> Vec<Node> {
             Event::HardBreak => Node::Break,
             Event::Rule => Node::Rule,
             Event::TaskListMarker(checked) => Node::Task(checked),
-            Event::InlineMath(text) | Event::DisplayMath(text) => Node::Math(text.to_string()),
+            Event::InlineMath(text) => Node::Math(text.to_string()),
+            Event::DisplayMath(text) => Node::DisplayMath(text.to_string()),
             Event::FootnoteReference(text) => Node::Footnote(text.to_string()),
         };
         if let Some((_, children)) = stack.last_mut() {

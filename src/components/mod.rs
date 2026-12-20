@@ -5,11 +5,19 @@ mod badge;
 pub use background_tasks::{
     BackgroundTask, BackgroundTaskInbox, BackgroundTaskState, BackgroundTasksMenu,
 };
+mod before_after_card;
 mod button;
+mod calc_card;
+mod callout;
 #[cfg(feature = "temporal")]
 mod calendar;
+mod chart_card;
 mod closable_tabs;
 mod code_card;
+pub use before_after_card::{BeforeAfterCard, BeforeAfterSpec, parse_before_after};
+pub use calc_card::{CalcCard, CalcInput, CalcOutput, CalcSpec, eval_expr, parse_calc};
+pub use callout::{CalloutHeader, CalloutKind, parse_callout_marker};
+pub use chart_card::{ChartCard, ChartEvent, ChartKind, ChartPoint, ChartSeries, ChartSpec, parse_chart};
 pub(crate) use code_card::TokenKind;
 mod composer_reference;
 mod reference_preview;
@@ -27,13 +35,51 @@ pub use git_graph::{
     GitGraphData, GitGraphEvent,
 };
 mod code_format;
+mod compare_card;
 mod dropdown;
+mod file_tree_card;
+mod form_card;
+mod funnel_card;
+mod heatmap_card;
+mod http_card;
 mod icon;
 mod inputs;
 mod json_folding;
+mod kanban_card;
+mod kv_card;
 mod layout;
+mod log_card;
+mod math;
+mod metric_grid;
 mod plugin_card;
+mod review_card;
+mod schema_card;
 mod selection_expand;
+mod steps_card;
+mod tabs_card;
+mod timeline_card;
+pub use compare_card::{CompareCard, CompareEvent, CompareOption, CompareSpec, parse_compare};
+pub use file_tree_card::{
+    FileTreeCard, FileTreeEvent, FileTreeNode, FileTreeSpec, FileTreeStatus, parse_file_tree,
+};
+pub use form_card::{FormCard, FormEvent, FormField as FormCardField, FormFieldKind, FormSpec, parse_form};
+pub use funnel_card::{FunnelCard, FunnelSpec, FunnelStage, parse_funnel};
+pub use heatmap_card::{HeatmapCard, HeatmapSpec, parse_heatmap};
+pub use http_card::{HttpCard, HttpEvent, HttpSpec, parse_http};
+pub use kanban_card::{KanbanCard, KanbanColumn, KanbanItem, KanbanSpec, parse_kanban};
+pub use kv_card::{KvCard, KvEntry, KvSpec, KvTone, parse_kv};
+pub use log_card::{LogCard, LogEvent, LogLevel, LogLine, LogSpec, parse_logs};
+pub use math::{MathNode, format_math_inline, parse_math, render_math_ast, render_math_block};
+pub use metric_grid::{MetricEvent, MetricGrid, MetricItem, MetricTrend, parse_metrics};
+pub use review_card::{
+    ReviewCard, ReviewDecision, ReviewEvent, ReviewItem, ReviewSeverity, ReviewSpec, parse_review,
+};
+pub use schema_card::{SchemaCard, SchemaField, SchemaSpec, parse_schema};
+pub use steps_card::{StepItem, StepStatus, StepsCard, StepsEvent, StepsSpec, parse_steps};
+pub use tabs_card::{TabPanel, TabsCard, TabsSpec, parse_tabs};
+pub use timeline_card::{
+    TimelineCard, TimelineItem, TimelineSpec, TimelineStatus, TimelineViewMode, parse_timeline,
+};
 #[cfg(feature = "temporal")]
 pub use calendar::{Calendar, CalendarEvent};
 mod pagination;
@@ -122,8 +168,8 @@ mod document;
 mod document_markdown;
 #[cfg(feature = "markdown")]
 pub use document::{
-    DocumentBlock, DocumentBlockKind, DocumentContentWidth, DocumentEditor, DocumentEvent,
-    DocumentTocStyle, bind_document_editor_keys,
+    DocumentBlock, DocumentBlockKind, DocumentCardAction, DocumentContentWidth, DocumentEditor,
+    DocumentEvent, DocumentTocStyle, bind_document_editor_keys,
 };
 
 mod toast;

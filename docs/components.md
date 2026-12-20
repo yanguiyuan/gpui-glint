@@ -894,3 +894,93 @@ cx.subscribe(&player, |_, _, event: &VideoPlayerEvent, _| {
 与 `WebView` 一样，原生区域覆盖同一位置的 GPUI 绘制元素，不能直接放在图片瀑布流的卡片内或叠加 GPUI 弹窗。宿主移除布局节点、切换页面或展示重叠弹窗前，必须先调用 `set_visible(false, cx)`；隐藏会暂停，重新显示不会自动恢复。释放播放器实体后释放原生视图。Playground 页面切换已接入隐藏与暂停。
 
 运行独立示例 `cargo run --example video_player --features video -- /path/to/demo.mp4`，也可传 HTTP(S) 视频地址；不传参数时使用「打开视频…」选择文件。`cargo run --example playground --features video` 可打开「视频播放」页面。示例不内置远程演示视频或联网字体。
+
+## 结构化展示组件（Callout / MetricGrid / TimelineCard / ChartCard）
+
+这组原生 GPUI 组件同时面向 `DocumentEditor` 与 Agent 消息流，零新增第三方依赖，并随 Glint 亮暗主题自动切换配色。解析器采用流式安全设计：在 Agent 逐字输出时，未闭合的围栏块或末尾残缺行会被安全忽略，已完整解析的条目会增量渲染。
+
+### Callout（语义提示与证据卡）
+
+复用标准 GFM Alert 引用语法（`> [!TYPE]`），支持 `NOTE`、`TIP`、`IMPORTANT`、`WARNING`、`CAUTION`、`DECISION` 和 `EVIDENCE`（不区分大小写）。在标记后追加 `-` 表示默认折叠、`+` 表示默认展开；末尾若是仅包含链接的无序列表，会自动渲染为可点击的证据来源芯片，并通过现有的 `DocumentEvent::LinkActivated` 通知宿主。
+
+```markdown
+> [!DECISION] 采用原生 GPUI 绘制而非 WebView
+> 冷启动零开销、主题切换无闪烁。
+>
+> - [src/components/chart_card.rs](file:///path/to/chart_card.rs)
+```
+
+独立解析辅助函数：`parse_callout_marker(first_line)`、`CalloutKind`、`CalloutHeader`。
+
+### MetricGrid（关键指标卡组）
+
+在文档或消息流中使用 ```` ```metric ````（或 ```` ```metrics ````）围栏块，也可直接创建 `MetricGrid` 实体。支持轻量 YAML 列表与 JSON（`[...]` 或 `{ "items": [...] }`），可选 `delta`、`trend`（`positive` / `negative` / `neutral`）、`note` 与原生绘制的 `sparkline` 折线。
+
+```markdown
+```metric
+- label: P99 延迟
+  value: 42ms
+  delta: -18%
+  trend: positive
+  sparkline: [68, 61, 55, 49, 44, 42]
+```
+```
+
+### TimelineCard（时间轴与耗时瀑布卡）
+
+使用 ```` ```timeline ```` 围栏块，也可独立实例化 `TimelineCard`。支持 `title`、`view`（`vertical` / `waterfall`）与 `items`（`time`、`status`、`title`、`duration`、`start`、`detail`）。只要条目包含 `duration`，顶栏即可一键在「时间轴」与「瀑布图」视图间切换；未指定 `start` 时会自动按顺序累加偏移。
+
+```markdown
+```timeline
+title: 内存泄漏排查复盘
+items:
+  - time: "14:02"
+    status: error
+    title: 触发 OOM 告警
+    duration: 5m
+    detail: 开始采样 Heap Profile
+```
+```
+
+### ChartCard（原生轻量数据图表卡）
+
+使用 ```` ```chart ````（或 ```` ```charts ````）围栏块，也可独立实例化 `ChartCard`。原生绘制 `bar`（竖向/分组柱状）、`hbar`（水平排行）、`line`（折线）、`area`（面积）与 `donut`（环形）五类图表，支持悬停读数、多系列图例显隐，以及一键切换「数据」页（复用紧凑只读 `DataTable`）和「源码」页（绑定 `CodeCard`）。
+
+```markdown
+```chart
+type: bar
+title: 各阶段耗时对比 (ms)
+x: 阶段
+y: 耗时
+series:
+  - name: 优化前
+    data: [Parse: 120, Layout: 340, Paint: 95]
+  - name: 优化后
+    data: [Parse: 85, Layout: 110, Paint: 62]
+```
+```
+
+### 进阶结构化展示组件
+
+以下组件均支持流式安全解析、JSON 回退与 hover 时显现外框/顶栏（零布局抖动）：
+
+- **`TabsCard`（```` ```tabs ````）**：多视角标签页卡，支持 `- label:`、`lang:` 与多行 `content: |`（指定 `lang` 时复用只读无顶栏 `CodeCard`）。
+- **`FileTreeCard`（```` ```tree ```` / ```` ```filetree ````）**：可点击折叠目录树，自动兼容 `├──`/`└──` 前缀、`[A]`/`[M]`/`[D]` 状态标记与 `# 说明`，点击文件节点发出 `FileTreeEvent::OpenPath` 并映射为 `DocumentEvent::LinkActivated`。
+- **`StepsCard`（```` ```steps ````）**：带编号圆徽章与竖向引导线的分步操作卡，支持 `status`、`detail`、`command`（单步一键复制）与 `expected`。
+- **`KvCard`（```` ```kv ```` / ```` ```spec ````）**：规格与属性网格，支持语义徽标 `tone`、`mono`、敏感值默认脱敏点击显隐（`secret: true`）以及单字段一键复制。
+- **`HttpCard`（```` ```http ```` / ```` ```api ````）**：接口摘要卡，支持彩色方法徽标、状态码与耗时胶囊，以及可折叠的 Headers / Request Body / Response 区块。
+- **`CompareCard`（```` ```compare ```` / ```` ```decision ````）**：横向方案对比决策卡，高亮推荐项并展示评分、摘要与绿/红优缺点列表。
+- **`ReviewCard`（```` ```review ````）**：交互式评审清单，支持 `P0`/`P1`/`P2`/`Info` 级别、可点击文件引用芯片、逐条「通过 / 驳回 / 待定」三态切换与一键复制 Markdown 评审结论。
+- **原生数学公式（`math.rs`）**：行内 `$...$` 通过 `format_math_inline` 转为 Unicode 希腊字母、运算符与上下标；块级 `$$...$$` 通过 `render_math_block` 居中绘制分数、根号、上下标与大运算符上下限。
+
+### 扩展可视化、轻交互与闭环动作（`DocumentCardAction`）
+
+- **`HeatmapCard`（```` ```heatmap ```` / ```` ```matrix ````）**：色阶强度矩阵，固定高度悬停读数条与 `min → max` 图例。
+- **`FunnelCard`（```` ```funnel ````）**：比例漏斗与层间转化率拆解。
+- **`LogCard`（```` ```log ```` / ```` ```logs ````）**：自动按级别着色、顶部级别过滤芯片与可点击 `file:line` 跳转（`LogEvent::OpenPath` → `DocumentEvent::LinkActivated`）。
+- **`SchemaCard`（```` ```schema ````）**：支持缩进语法与 JSON Schema，可折叠字段树并一键复制 JSONPath。
+- **`CalcCard`（```` ```calc ````）**：安全递归下降表达式求值（`+ - * / ^ ()`），交互式 `− / +` 调节输入参数并实时刷新 KPI 输出。
+- **`FormCard`（```` ```form ````）**：支持 `text` / `select` / `toggle` 字段，提交后发出 `FormEvent::Submit` 并复制到剪贴板。
+- **`KanbanCard`（```` ```kanban ````）**：横向泳道看板，支持 `[P0|P1|P2]`、`[标签]` 与 `@负责人` 简写。
+- **`BeforeAfterCard`（```` ```before-after ```` / ```` ```diff-image ````）**：分屏图片对比与 `25% / 50% / 75%` 比例切换。
+- **闭环动作 `DocumentEditor::on_card_action`**：统一转发 `CompareCard`（「采纳此方案」）、`ReviewCard`（「提交给 Agent」）、`StepsCard`（「运行」）、`HttpCard`（「工作台打开」）、`FormCard`（「提交」）、`ChartCard` / `MetricGrid`（「插入文档」）的 `DocumentCardAction` 事件。`glint-agent` 已接入预填输入框与剪贴板复制。

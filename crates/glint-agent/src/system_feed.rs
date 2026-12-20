@@ -514,4 +514,370 @@ mod tests {
         assert!(host.read_with(window, |host, _| host.provider_error.is_none()));
         assert!(window.debug_bounds("system-notice").is_some());
     }
+
+    #[gpui::test]
+    fn rich_cards_and_math_do_not_overlap_following_user_message(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let directory = tempfile::tempdir().unwrap();
+        let rich_markdown = r#"上一轮已经展示过 Callout、metric、chart、timeline、mermaid，下面补充其余八类展示组件，每类各给一个示例。
+
+**1. 标签页卡**（`tabs`，支持 `title`、`- label`、`lang`、`content`）
+
+```tabs
+title: 多平台安装
+tabs:
+  - label: macOS
+    lang: bash
+    content: |
+      brew install jq
+  - label: Ubuntu
+    lang: bash
+    content: |
+      sudo apt-get install jq
+  - label: Windows
+    lang: powershell
+    content: |
+      winget install jqlang.jq
+```
+
+**2. 目录树卡**（`tree`，首行可写 `title:`，支持 `[A]`、`[M]`、`[D]` 和 `# 说明`，点击文件会在侧栏打开）
+
+```tree
+title: 相关目录
+src/
+├── components/
+│   ├── callout.rs [M] # 提示卡
+│   ├── kv_card.rs [M] # 属性卡
+│   └── review_card.rs [M] # 评审卡
+└── theme.rs [M]
+docs/
+└── components.md [M] # 组件指南
+Cargo.toml
+```
+
+**3. 分步操作卡**（`steps`，每步支持 `status: done|current|pending|warning`、`detail`、`command`、`expected`）
+
+```steps
+title: 发布新版本
+steps:
+  - title: 更新版本号
+    status: done
+    detail: 已修改 Cargo.toml
+    command: cargo set-version 0.2.0
+    expected: 工作区版本同步更新
+  - title: 运行测试
+    status: current
+    command: cargo test --workspace
+    expected: 全部用例通过
+  - title: 打标签并推送
+    status: pending
+    command: "git tag v0.2.0 && git push --tags"
+    expected: 远端出现新标签
+  - title: 校验产物
+    status: warning
+    detail: 签名失败时需要重新打包
+```
+
+**4. 规格与属性卡**（`kv`，支持 `tone: success|warning|danger|accent`、`secret: true`、`mono: true`，也可直接写 `Key: Value`）
+
+```kv
+title: 当前连接
+items:
+  - key: 主机
+    value: db.internal
+    mono: true
+  - key: 端口
+    value: "5432"
+    mono: true
+  - key: 状态
+    value: 在线
+    tone: success
+  - key: 延迟
+    value: 180ms
+    tone: warning
+  - key: 密码
+    value: example-secret
+    secret: true
+```
+
+简写形式也可以：
+
+```kv
+环境: 生产
+区域: ap-east-1
+```
+
+**5. 接口摘要卡**（`http`，支持 `title`、`method`、`url`、`status`、`duration`、`headers`、`body`、`response`）
+
+```http
+title: 获取用户信息
+method: GET
+url: https://api.example.com/users/42
+status: 200 OK
+duration: 128ms
+headers:
+  Content-Type: application/json
+response: |
+  {
+    "id": 42,
+    "name": "Ada"
+  }
+```
+
+最简写法是首行直接写方法和路径：
+
+```http
+POST /v1/orders
+```
+
+**6. 方案对比决策卡**（`compare`，`options` 下支持 `recommended: true`、`score`、`summary`、`pros`、`cons`）
+
+```compare
+title: 状态管理方案
+options:
+  - name: 集中式 Store
+    recommended: true
+    score: 86
+    summary: 全局状态统一，调试方便
+    pros: [单一数据源, 易于持久化]
+    cons: [样板代码较多]
+  - name: 组件局部状态
+    score: 72
+    summary: 实现简单，但跨页共享困难
+    pros: [无需额外抽象, 改动范围小]
+    cons: [状态分散, 难以回溯]
+  - name: 事件总线
+    score: 55
+    summary: 解耦彻底，但数据流难追踪
+    pros: [模块间零耦合]
+    cons: [调试困难, 容易产生隐式依赖]
+```
+
+**7. 交互式评审清单**（`review`，每项支持 `severity: p0|p1|p2|info`、`title`、`file`、`detail`、`decision: approved|rejected|pending`）
+
+```review
+title: 评审清单
+items:
+  - severity: p0
+    title: 写入前未校验路径
+    file: src/components/document.rs
+    detail: 传入相对路径时可能逃逸项目目录
+    decision: pending
+  - severity: p1
+    title: 缺少超时处理
+    file: crates/glint-agent/src/command_runner.rs
+    detail: 长命令没有设置超时上限
+    decision: rejected
+  - severity: p2
+    title: 文档示例可补充
+    file: docs/components.md
+    detail: 增加 callout 与 kv 卡片用法
+    decision: approved
+  - severity: info
+    title: 命名统一
+    detail: 建议统一使用 card 后缀
+    decision: pending
+```
+
+**8. 原生数学公式**（行内 `$...$`，块级 `$$...$$`）
+
+行内示例：$\frac{a+b}{2}$ 与 $\sqrt{x^2+y^2}$。
+
+$$
+\sum_{i=1}^{n} i = \frac{n(n+1)}{2}
+$$
+
+$$
+\int_0^\infty e^{-x^2}\,dx = \frac{\sqrt{\pi}}{2}
+$$
+"#;
+        let (host, window) = cx.add_window_view(|_, cx| {
+            let mut host = AgentWorkspace::with_path(directory.path().join("sessions.json"), cx);
+            let session = host.history.active_mut();
+            session.push(Role::User, "输出新组件示例".into());
+            session.push(Role::Agent, rich_markdown.into());
+            let mut blocks = vec![generation::ContentBlock::Thinking("先整理各个组件的语法。".into())];
+            for i in 0..10 {
+                let call = tools::ToolCall {
+                    id: format!("call-{i}"),
+                    name: "read_file".into(),
+                    arguments: serde_json::json!({ "path": format!("src/components/card_{i}.rs") }),
+                };
+                blocks.push(generation::ContentBlock::ToolResult(tools::ToolRecord {
+                    nested_tools: std::sync::Arc::new(Vec::new()),
+                    change: None,
+                    subagent: None,
+                    call,
+                    result: "ok".into(),
+                    success: true,
+                    elapsed_ms: 42,
+                    live_output: None,
+                }));
+            }
+            blocks.push(generation::ContentBlock::Text(rich_markdown.into()));
+            session.messages[1].blocks = blocks;
+            session.messages[1].stats = Some(generation::GenerationStats {
+                input_tokens: Some(4000),
+                output_tokens: Some(2684),
+                context_tokens: Some(6684),
+                context_window: Some(128_000),
+                elapsed_ms: 24_400,
+                first_token_ms: Some(800),
+                generation_ms: Some(23_600),
+            });
+            session
+                .model_changes
+                .entry(2)
+                .or_default()
+                .push(ModelChange {
+                    at: Local::now(),
+                    from: "Magpie · our-free-model/trae/deepseek-v4.1-flash".into(),
+                    to: "DeepSeek · deepseek-flash".into(),
+                });
+            session.push(Role::User, "又补充了一批新组件，都输出下示例".into());
+            session.push(Role::Agent, "下一条回复".into());
+            host
+        });
+        // Also simulate a running turn below message 2 (like the screenshot's "已工作 6 秒").
+        host.update(window, |host, cx| {
+            let session = host.history.active;
+            let task = cx.spawn(async move |_, _| std::future::pending::<()>().await);
+            let run = host.run_mut(session);
+            run.pending = Some((session, task));
+            run.transcript = vec![
+                generation::ContentBlock::Thinking("正在生成第三批示例".into()),
+                generation::ContentBlock::Text("1. 热力图\n\n```heatmap\ntitle: 一周错误分布\ncols: [Mon, Tue, Wed, Thu, Fri]\nrows:\n  - API: [1, 3, 5, 2, 8]\n  - DB: [0, 2, 4, 1, 3]\n```\n".into()),
+            ];
+            cx.notify();
+        });
+        // Bisect which single fenced card or combination reproduces the -86px drop at 1440px.
+        let blocks_to_test: Vec<(&str, &str)> = vec![
+            ("full", rich_markdown),
+            (
+                "tabs",
+                "```tabs\ntitle: 多平台安装\ntabs:\n  - label: macOS\n    lang: bash\n    content: |\n      brew install jq\n  - label: Ubuntu\n    lang: bash\n    content: |\n      sudo apt-get install jq\n  - label: Windows\n    lang: powershell\n    content: |\n      winget install jqlang.jq\n```\n",
+            ),
+            (
+                "tree",
+                "```tree\ntitle: 相关目录\nsrc/\n├── components/\n│   ├── callout.rs [M] # 提示卡\n│   ├── kv_card.rs [M] # 属性卡\n│   └── review_card.rs [M] # 评审卡\n└── theme.rs [M]\ndocs/\n└── components.md [M] # 组件指南\nCargo.toml\n```\n",
+            ),
+            (
+                "steps",
+                "```steps\ntitle: 发布新版本\nsteps:\n  - title: 更新版本号\n    status: done\n    detail: 已修改 Cargo.toml\n    command: cargo set-version 0.2.0\n    expected: 工作区版本同步更新\n  - title: 运行测试\n    status: current\n    command: cargo test --workspace\n    expected: 全部用例通过\n  - title: 打标签并推送\n    status: pending\n    command: \"git tag v0.2.0 && git push --tags\"\n    expected: 远端出现新标签\n  - title: 校验产物\n    status: warning\n    detail: 签名失败时需要重新打包\n```\n",
+            ),
+            (
+                "kv",
+                "```kv\ntitle: 当前连接\nitems:\n  - key: 主机\n    value: db.internal\n    mono: true\n  - key: 端口\n    value: \"5432\"\n    mono: true\n  - key: 状态\n    value: 在线\n    tone: success\n  - key: 延迟\n    value: 180ms\n    tone: warning\n  - key: 密码\n    value: example-secret\n    secret: true\n```\n",
+            ),
+            (
+                "http",
+                "```http\ntitle: 获取用户信息\nmethod: GET\nurl: https://api.example.com/users/42\nstatus: 200 OK\nduration: 128ms\nheaders:\n  Content-Type: application/json\nresponse: |\n  {\n    \"id\": 42,\n    \"name\": \"Ada\"\n  }\n```\n",
+            ),
+            (
+                "compare",
+                "```compare\ntitle: 状态管理方案\noptions:\n  - name: 集中式 Store\n    recommended: true\n    score: 86\n    summary: 全局状态统一，调试方便\n    pros: [单一数据源, 易于持久化]\n    cons: [样板代码较多]\n  - name: 组件局部状态\n    score: 72\n    summary: 实现简单，但跨页共享困难\n    pros: [无需额外抽象, 改动范围小]\n    cons: [状态分散, 难以回溯]\n  - name: 事件总线\n    score: 55\n    summary: 解耦彻底，但数据流难追踪\n    pros: [模块间零耦合]\n    cons: [调试困难, 容易产生隐式依赖]\n```\n",
+            ),
+            (
+                "review",
+                "```review\ntitle: 评审清单\nitems:\n  - severity: p0\n    title: 写入前未校验路径\n    file: src/components/document.rs\n    detail: 传入相对路径时可能逃逸项目目录\n    decision: pending\n  - severity: p1\n    title: 缺少超时处理\n    file: crates/glint-agent/src/command_runner.rs\n    detail: 长命令没有设置超时上限\n    decision: rejected\n  - severity: p2\n    title: 文档示例可补充\n    file: docs/components.md\n    detail: 增加 callout 与 kv 卡片用法\n    decision: approved\n  - severity: info\n    title: 命名统一\n    detail: 建议统一使用 card 后缀\n    decision: pending\n```\n",
+            ),
+            (
+                "math",
+                "行内示例：$\\frac{a+b}{2}$ 与 $\\sqrt{x^2+y^2}$。\n\n$$\n\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}\n$$\n\n$$\n\\int_0^\\infty e^{-x^2}\\,dx = \\frac{\\sqrt{\\pi}}{2}\n$$\n",
+            ),
+        ];
+        for (name, md) in blocks_to_test {
+            host.update(window, |host, cx| {
+                let s = host.history.active_mut();
+                s.messages[1].text = md.to_owned();
+                if let Some(last) = s.messages[1].blocks.last_mut() {
+                    *last = generation::ContentBlock::Text(md.to_owned());
+                }
+                cx.notify();
+            });
+            window.simulate_resize(size(px(1280.), px(1000.)));
+            window.run_until_parked();
+            let h1280 = host.read_with(window, |h, _| h.layout.scroll.bounds_for_item(1));
+            window.simulate_resize(size(px(1440.), px(1000.)));
+            window.run_until_parked();
+            host.update(window, |host, cx| {
+                host.layout.scroll.scroll_to_top_of_item(2);
+                cx.notify();
+            });
+            window.run_until_parked();
+            let h1440 = host.read_with(window, |h, _| h.layout.scroll.bounds_for_item(1));
+            let user_bubble = window.debug_bounds("user-message-bubble:2").unwrap();
+            let model_change = window.debug_bounds("system-model-change").unwrap();
+            let gap = f32::from(user_bubble.top() - model_change.bottom());
+            eprintln!("BISECT {name}: gap={gap} h1280={h1280:?} h1440={h1440:?}");
+        }
+        // Restore full markdown for the main assertions.
+        host.update(window, |host, cx| {
+            let s = host.history.active_mut();
+            s.messages[1].text = rich_markdown.to_owned();
+            if let Some(last) = s.messages[1].blocks.last_mut() {
+                *last = generation::ContentBlock::Text(rich_markdown.to_owned());
+            }
+            cx.notify();
+        });
+        for width in [640., 760., 840., 960., 1080., 1200., 1280., 1440.] {
+            window.simulate_resize(size(px(width), px(1000.)));
+            window.run_until_parked();
+            for mode in ["direct", "top-bottom-item2"] {
+                if mode == "top-bottom-item2" {
+                    host.update(window, |host, cx| {
+                        host.layout.scroll.scroll_to_top_of_item(0);
+                        cx.notify();
+                    });
+                    window.run_until_parked();
+                    host.update(window, |host, cx| {
+                        host.layout.scroll.scroll_to_bottom();
+                        cx.notify();
+                    });
+                    window.run_until_parked();
+                } else {
+                    host.update(window, |host, cx| {
+                        host.layout.scroll.scroll_to_bottom();
+                        cx.notify();
+                    });
+                    window.run_until_parked();
+                }
+                host.update(window, |host, cx| {
+                    host.layout.scroll.scroll_to_top_of_item(2);
+                    cx.notify();
+                });
+                window.run_until_parked();
+                let user_bubble = window
+                    .debug_bounds("user-message-bubble:2")
+                    .unwrap_or_else(|| {
+                        panic!("missing user-message-bubble:2 at width={width} mode={mode}")
+                    });
+                let model_change = window
+                    .debug_bounds("system-model-change")
+                    .unwrap_or_else(|| {
+                        panic!("missing system-model-change at width={width} mode={mode}")
+                    });
+                let (msg1, msg2) = host.read_with(window, |host, _| {
+                    (
+                        host.layout.scroll.bounds_for_item(1),
+                        host.layout.scroll.bounds_for_item(2),
+                    )
+                });
+                let gap = f32::from(user_bubble.top() - model_change.bottom());
+                eprintln!(
+                    "width={width} mode={mode}: gap={gap} msg1={msg1:?} msg2={msg2:?} model_change={model_change:?} user_bubble={user_bubble:?}"
+                );
+                assert!(
+                    user_bubble.top() >= model_change.bottom(),
+                    "width={width} mode={mode}: user bubble {user_bubble:?} overlaps model_change {model_change:?} (msg1={msg1:?}, msg2={msg2:?})"
+                );
+                if let Some(m1) = msg1 {
+                    assert!(
+                        model_change.bottom() <= m1.bottom() + px(1.),
+                        "width={width} mode={mode}: model_change {model_change:?} overflows msg1 {m1:?}"
+                    );
+                }
+            }
+        }
+    }
 }

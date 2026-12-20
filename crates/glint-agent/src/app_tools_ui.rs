@@ -2409,12 +2409,37 @@ impl AgentWorkspace {
         let prev_bytes = prev_len.unwrap_or(0);
         const PRUNE_GROWTH_STEP: usize = 64 * 1024;
         let view = cache.entry(key.clone()).or_insert_with(|| {
+            let composer = self.composer.clone();
             let editor = cx.new(|cx| {
                 let editor = gpui_glint::components::DocumentEditor::new(cx, text)
                     .theme(theme)
                     .link_root(root.clone())
                     .link_fallback_roots(fallback_roots.clone())
-                    .activate_preview_links(true);
+                    .activate_preview_links(true)
+                    .on_card_action(move |action, cx| {
+                        use gpui_glint::components::DocumentCardAction;
+                        match action {
+                            DocumentCardAction::SubmitMessage(msg) => {
+                                composer.update(cx, |c, cx| c.set_value(msg.to_string(), cx));
+                            }
+                            DocumentCardAction::RunCommand(cmd) => {
+                                let text = format!("请运行命令：\n```sh\n{cmd}\n```");
+                                composer.update(cx, |c, cx| c.set_value(text, cx));
+                            }
+                            DocumentCardAction::OpenHttpRequest { method, url, body } => {
+                                let mut text = format!("请在 API 工作台调试：`{method} {url}`");
+                                if let Some(body) = body {
+                                    text.push_str(&format!("\n```json\n{body}\n```"));
+                                }
+                                composer.update(cx, |c, cx| c.set_value(text, cx));
+                            }
+                            DocumentCardAction::InsertMarkdown(md) => {
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                    md.to_string(),
+                                ));
+                            }
+                        }
+                    });
                 if scrollable {
                     editor.scrollable_preview()
                 } else {
@@ -3185,7 +3210,13 @@ impl AgentWorkspace {
                         .child(editor),
                 )
             } else {
-                body.child(editor)
+                body.child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .flex_shrink_0()
+                        .child(editor),
+                )
             };
         }
         body
