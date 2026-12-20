@@ -21,12 +21,15 @@ struct Geometry {
     tops: Vec<f32>,
 }
 impl Geometry {
-    fn new(width: f32, dimensions: &[Option<(f32, f32)>]) -> Self {
+    fn new(width: f32, max_height: Option<f32>, dimensions: &[Option<(f32, f32)>]) -> Self {
         let mut tops = Vec::with_capacity(dimensions.len() + 1);
         tops.push(0.);
         for dimension in dimensions {
             let ratio = dimension.map_or(1.4, |(w, h)| h / w.max(1.));
-            tops.push(tops.last().copied().unwrap() + (width * ratio).max(1.));
+            let page_height = (width * ratio).max(1.);
+            let page_height =
+                max_height.map_or(page_height, |limit| page_height.min(limit.max(1.)));
+            tops.push(tops.last().copied().unwrap() + page_height);
         }
         Self { tops }
     }
@@ -132,6 +135,7 @@ pub struct ImageStream {
     page: usize,
     pending_page: Option<usize>,
     window: StreamWindow,
+    fit_viewport_height: bool,
 }
 impl EventEmitter<ImageStreamEvent> for ImageStream {}
 impl ImageStream {
@@ -157,6 +161,7 @@ impl ImageStream {
             page: 0,
             pending_page: None,
             window: StreamWindow::default(),
+            fit_viewport_height: false,
         }
     }
     /// 更新保留窗口。设置页改数值时立刻生效，不必重开这一话。
@@ -166,6 +171,25 @@ impl ImageStream {
             cx.notify();
         }
     }
+    /// 限制单页最大高度不超过视口高度，保证竖图等高图在一屏内完整显示。
+    pub fn set_fit_viewport_height(&mut self, fit: bool, cx: &mut Context<Self>) {
+        if self.fit_viewport_height != fit {
+            self.fit_viewport_height = fit;
+            self.reflow(self.width, self.height);
+            cx.notify();
+        }
+    }
+    fn max_page_height(&self) -> Option<f32> {
+        #[cfg(target_os = "macos")]
+        if self.pdf.is_some() {
+            return None;
+        }
+        if self.fit_viewport_height && self.height > 0. {
+            Some(self.height)
+        } else {
+            None
+        }
+    }
     /// Replace pages. Stable ids and optional dimensions are independent of URLs.
     pub fn set_items(&mut self, items: Vec<ImageItem>, page: usize, cx: &mut Context<Self>) {
         #[cfg(target_os = "macos")]
@@ -173,7 +197,7 @@ impl ImageStream {
         self.zoom = 1.;
         self.dimensions = items.iter().map(|item| item.dimensions).collect();
         self.items = items;
-        self.geometry = Geometry::new(self.width, &self.dimensions);
+        self.geometry = Geometry::new(self.width, self.max_page_height(), &self.dimensions);
         self.cache = RetainAllImageCache::new(cx);
         self.retained.clear();
         self.failed.clear();
@@ -322,7 +346,11 @@ impl ImageStream {
         let anchor = self.geometry.anchor(-f32::from(self.scroll.offset().y));
         self.width = width;
         self.height = height;
-        self.geometry = Geometry::new(width * self.zoom, &self.dimensions);
+        self.geometry = Geometry::new(
+            width * self.zoom,
+            self.max_page_height(),
+            &self.dimensions,
+        );
         let top = self
             .geometry
             .anchor_top(anchor)
@@ -711,14 +739,29 @@ mod tests {
 
     #[test]
     fn visible_range_excludes_touching_edges_and_pages_are_seamless() {
-        let geometry = Geometry::new(100., &[Some((100., 200.)), Some((100., 50.)), None]);
+        let geometry = Geometry::new(100., None, &[Some((100., 200.)), Some((100., 50.)), None]);
         assert_eq!(geometry.tops, vec![0., 200., 250., 390.]);
         assert_eq!(geometry.visible(0., 200.), 0..1);
         assert_eq!(geometry.visible(200., 50.), 1..2);
         assert_eq!(geometry.visible(199., 52.), 0..3);
         assert_eq!(geometry.visible(0., 0.), 0..0);
         let anchor = geometry.anchor(225.);
-        let resized = Geometry::new(200., &[Some((100., 200.)), Some((100., 50.)), None]);
+        let resized = Geometry::new(200., None, &[Some((100., 200.)), Some((100., 50.)), None]);
         assert_eq!(resized.anchor_top(anchor), 450.);
+    }
+
+    #[test]
+    fn fit_viewport_height_caps_tall_pages_without_affecting_short_pages() {
+        let geometry = Geometry::new(
+            1000.,
+            Some(600.),
+            &[Some((800., 1200.)), Some((1200., 600.)), None],
+        );
+        // 竖图 800×1200 按宽铺满需 1500px，被限高到视口 600px；
+        // 横图 1200×600 按宽铺满为 500px，保持原高度；
+        // 未知尺寸按默认 1.4 算为 1400px，同样限高到 600px。
+        assert_eq!(geometry.tops, vec![0., 600., 1100., 1700.]);
+        assert_eq!(geometry.visible(0., 600.), 0..1);
+        assert_eq!(geometry.visible(600., 600.), 1..3);
     }
 }
