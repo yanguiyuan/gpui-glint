@@ -56,6 +56,7 @@ pub enum Icon {
     Pause,
     Video,
     ImageGroup,
+    File,
     Text,
     Link,
     ApiDoc,
@@ -149,6 +150,7 @@ impl Icon {
             Self::Pause => "pause",
             Self::Video => "video",
             Self::ImageGroup => "imagegroup",
+            Self::File => "file",
             Self::Text => "text",
             Self::Link => "link",
             Self::ApiDoc => "apidoc",
@@ -772,6 +774,10 @@ fn icon_svg(name: &str) -> Option<String> {
         ),
         "imagegroup" => (
             "<rect x='4' y='4' width='7' height='7' rx='1.5'/><rect x='13' y='4' width='7' height='7' rx='1.5'/><rect x='4' y='13' width='7' height='7' rx='1.5'/><rect x='13' y='13' width='7' height='7' rx='1.5'/>",
+            "none",
+        ),
+        "file" => (
+            "<path stroke-width='0.85' d='M5 2h10l5 5v13a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 1-2ZM15 2v4a1 1 0 0 0 1 1h4'/>",
             "none",
         ),
         "text" => ("<path d='M4 6h16M4 10.5h16M4 15h10M4 19.5h13'/>", "none"),

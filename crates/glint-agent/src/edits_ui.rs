@@ -4889,7 +4889,7 @@ pub(super) struct FileDiff {
     loaded: Option<Change>,
     load_task: Option<Task<()>>,
     load_error: Option<String>,
-    manual_load_available: bool,
+    fallback: Option<Entity<gpui_glint::components::FileFallback>>,
     prepared: Option<gpui_glint::components::PreparedDiff>,
     workspace: Option<gpui::WeakEntity<AgentWorkspace>>,
     undo_visible: bool,
@@ -4916,7 +4916,7 @@ impl FileDiff {
             loaded: None,
             load_task: None,
             load_error: None,
-            manual_load_available: false,
+            fallback: None,
             prepared: None,
             workspace: None,
             undo_visible: false,
@@ -4938,7 +4938,7 @@ impl FileDiff {
             self.card = None;
             self.loaded = None;
             self.prepared = None;
-            self.manual_load_available = false;
+            self.fallback = None;
             self.load_error = None;
             self.load_task = None;
             cx.notify();
@@ -4949,6 +4949,9 @@ impl FileDiff {
         }
         if self.theme != theme {
             self.theme = theme;
+            if let Some(view) = &self.fallback {
+                view.update(cx, |view, cx| view.set_theme(theme, cx));
+            }
             if let Some(card) = &self.card {
                 card.update(cx, |card, cx| card.set_theme(theme, cx));
             }
@@ -4988,7 +4991,7 @@ impl FileDiff {
         let id = self.file.id;
         let side_by_side = self.side_by_side;
         self.load_error = None;
-        self.manual_load_available = false;
+        self.fallback = None;
         let mut pending = None;
         if !manual
             && let Some(prefetch) = &self.prefetch
@@ -5053,9 +5056,29 @@ impl FileDiff {
                         this.prepared = Some(prepared);
                     }
                     Err(error) => {
-                        this.manual_load_available =
-                            matches!(error, crate::workspace_diff::LoadError::LargeFile(_));
+                        use crate::workspace_diff::LoadError;
                         this.load_error = Some(error.to_string());
+                        let owner = cx.weak_entity();
+                        let fallback = match error {
+                            LoadError::LargeFile(source) => {
+                                source.fallback(false).on_text(move |cx| {
+                                    let _ = owner.update(cx, |this, cx| {
+                                        this.load_diff(true, cx);
+                                        cx.notify();
+                                    });
+                                })
+                            }
+                            LoadError::Binary(source) => source.fallback(true),
+                            LoadError::Other(_) => {
+                                cx.notify();
+                                return;
+                            }
+                        };
+                        this.fallback = Some(cx.new(|cx| {
+                            let mut view = fallback;
+                            view.set_theme(this.theme, cx);
+                            view
+                        }));
                     }
                 }
                 cx.notify();
@@ -5294,7 +5317,7 @@ impl Render for FileDiff {
                             this.card = None;
                             this.loaded = None;
                             this.prepared = None;
-                            this.manual_load_available = false;
+                            this.fallback = None;
                             this.load_task = None;
                             this.load_error = None;
                         }
@@ -5378,6 +5401,15 @@ impl Render for FileDiff {
                         ),
                 ));
             }
+            if let Some(view) = &self.fallback {
+                return row.child(animate_body(
+                    div()
+                        .w_full()
+                        .h(px(280.))
+                        .when(self.detail, |body| body.flex_1().min_h_0())
+                        .child(view.clone()),
+                ));
+            }
             if let Some(error) = &self.load_error {
                 return row.child(animate_body(
                     div()
@@ -5395,21 +5427,14 @@ impl Render for FileDiff {
                         .text_color(rgb(p.text_muted))
                         .child(div().text_center().child(error.clone()))
                         .child(
-                            Button::new(if self.manual_load_available {
-                                "加载 Diff"
-                            } else {
-                                "重试"
-                            })
-                            .kind(ButtonKind::Primary)
-                            .theme(self.theme)
-                            .render()
-                            .debug_selector(|| "load-file-diff-manually".into())
-                            .on_click(cx.listener(
-                                |this, _, _, cx| {
-                                    this.load_diff(true, cx);
+                            Button::new("重试")
+                                .kind(ButtonKind::Primary)
+                                .theme(self.theme)
+                                .render()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.load_diff(false, cx);
                                     cx.notify();
-                                },
-                            )),
+                                })),
                         ),
                 ));
             }
@@ -7243,7 +7268,7 @@ mod tests {
         });
         window.run_until_parked();
         view.read_with(window, |view, _| {
-            assert!(view.manual_load_available);
+            assert!(view.fallback.is_some());
             assert!(view.loaded.is_none() && view.card.is_none() && view.load_task.is_none());
         });
         let button = window.debug_bounds("load-file-diff-manually").unwrap();
@@ -7262,7 +7287,7 @@ mod tests {
         });
         window.run_until_parked();
         view.read_with(window, |view, _| {
-            assert!(view.manual_load_available);
+            assert!(view.fallback.is_some());
             assert!(view.loaded.is_none() && view.card.is_none());
         });
     }

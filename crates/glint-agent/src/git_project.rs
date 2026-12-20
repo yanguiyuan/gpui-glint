@@ -1,4 +1,5 @@
 //! Git I/O shared by the composer branch picker and GitGraph. Never force checkout.
+use crate::workspace_diff::LoadError;
 use gpui_glint::components::{
     DiffLine, DiffLineKind, GitBranchFiles, GitCommit, GitCommitDetails, GitCommitFile,
     GitComparison, GitGraphData, diff_lines,
@@ -742,7 +743,7 @@ pub async fn stash_file_diff(
     reference: &str,
     path: &str,
     untracked: bool,
-) -> Result<Vec<DiffLine>, String> {
+) -> Result<Vec<DiffLine>, LoadError> {
     if reference.is_empty() || reference.starts_with('-') {
         return Err("无效的储藏引用".into());
     }
@@ -1152,7 +1153,7 @@ async fn branch_files(root: &Path, base: String) -> Result<GitBranchFiles, Strin
     })
 }
 
-async fn blob(root: &Path, revision: Option<&str>, path: &str) -> Result<String, String> {
+async fn blob(root: &Path, revision: Option<&str>, path: &str) -> Result<String, LoadError> {
     let Some(revision) = revision else {
         return Ok(String::new());
     };
@@ -1195,12 +1196,23 @@ async fn blob(root: &Path, revision: Option<&str>, path: &str) -> Result<String,
     let size = text(run(root, &["cat-file", "-s", fields[2]]).await?)?
         .parse::<usize>()
         .map_err(|_| "文件大小无效")?;
+    let origin = || {
+        crate::preview_source::PreviewSource::blob(root, &root.join(path), fields[2], size as u64)
+    };
     if size > 2 * 1024 * 1024 {
+        if !crate::ssh_project::is_remote(root) {
+            return Err(LoadError::LargeFile(origin()));
+        }
         return Err("文件超过 2 MiB，暂不支持在侧栏预览".into());
     }
     let output = run(root, &["cat-file", "blob", fields[2]]).await?;
     if !output.status.success() {
-        return Err(text(output).unwrap_err());
+        return Err(text(output).unwrap_err().into());
+    }
+    if !crate::ssh_project::is_remote(root)
+        && (output.stdout.contains(&0) || std::str::from_utf8(&output.stdout).is_err())
+    {
+        return Err(LoadError::Binary(origin()));
     }
     if output.stdout.contains(&0) {
         return Err("二进制文件不支持文本 Diff 预览".into());
@@ -1208,7 +1220,7 @@ async fn blob(root: &Path, revision: Option<&str>, path: &str) -> Result<String,
     String::from_utf8(output.stdout).map_err(|_| "文件不是 UTF-8 文本，暂不支持 Diff 预览".into())
 }
 
-pub async fn file_diff(root: &Path, id: &str, path: &str) -> Result<Vec<DiffLine>, String> {
+pub async fn file_diff(root: &Path, id: &str, path: &str) -> Result<Vec<DiffLine>, LoadError> {
     let commit = details(root, id).await?;
     if !commit.files.iter().any(|file| file.path == path) {
         return Err("该文件不属于此提交的改动".into());
@@ -1222,7 +1234,7 @@ pub async fn branch_file_diff(
     root: &Path,
     base: &str,
     path: &str,
-) -> Result<Vec<DiffLine>, String> {
+) -> Result<Vec<DiffLine>, LoadError> {
     if !matches!(base.len(), 40 | 64) || !base.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err("无效的分支比较快照".into());
     }
@@ -1234,7 +1246,7 @@ async fn compare_worktree_file(
     root: &Path,
     base: &str,
     path: &str,
-) -> Result<Vec<DiffLine>, String> {
+) -> Result<Vec<DiffLine>, LoadError> {
     if path.split('/').any(|part| matches!(part, "" | "." | ".."))
         || !Path::new(path)
             .components()
@@ -1261,8 +1273,7 @@ async fn compare_worktree_file(
         if std::fs::symlink_metadata(&file).is_ok_and(|metadata| metadata.is_dir()) {
             String::new()
         } else {
-            crate::workspace_diff::worktree_text(&root, &file, false)
-                .map_err(|error| error.to_string())?
+            crate::workspace_diff::worktree_text(&root, &file, false)?
         }
     };
     Ok(diff_lines(&old, &new))
@@ -1604,6 +1615,7 @@ mod tests {
             file_diff(root, &binary, "binary.dat")
                 .await
                 .unwrap_err()
+                .to_string()
                 .contains("二进制")
         );
         assert!(file_diff(root, &binary, "unrelated.txt").await.is_err());

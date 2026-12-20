@@ -312,6 +312,7 @@ pub enum FilePreviewEvent {
 enum Page {
     Loading,
     Error(String),
+    Fallback(Entity<super::FileFallback>),
     Directory(Vec<FilePreviewEntry>),
     File(Option<Entity<CodeCard>>),
     Image(std::sync::Arc<gpui::Image>),
@@ -660,6 +661,9 @@ impl FilePreview {
     pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
         if self.theme != theme {
             self.theme = theme;
+            if let Page::Fallback(view) = &self.page {
+                view.update(cx, |view, cx| view.set_theme(theme, cx));
+            }
             self.search
                 .update(cx, |entry, cx| entry.set_theme(theme, cx));
             if let Page::File(Some(editor)) = &self.page {
@@ -866,6 +870,20 @@ impl FilePreview {
     ) {
         let pdf = cx.new(|cx| super::apple_preview::PdfPreview::new(source, self.theme, cx));
         self.set_media_page(path, parent, Page::Pdf(pdf), cx);
+    }
+
+    pub fn set_fallback(
+        &mut self,
+        path: String,
+        parent: Option<String>,
+        mut fallback: super::FileFallback,
+        cx: &mut Context<Self>,
+    ) {
+        let view = cx.new(|cx| {
+            fallback.set_theme(self.theme, cx);
+            fallback
+        });
+        self.set_media_page(path, parent, Page::Fallback(view), cx);
     }
 
     fn set_media_page(
@@ -2845,6 +2863,7 @@ impl Render for FilePreview {
                             .theme(self.theme),
                     ),
             ),
+            Page::Fallback(view) => body.flex().child(view.clone()),
             Page::Error(message) => body.child(
                 div()
                     .p_4()

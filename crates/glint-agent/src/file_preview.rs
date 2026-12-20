@@ -259,6 +259,7 @@ fn path_key(root: &Option<PathBuf>, path: &str) -> String {
 }
 pub(super) enum Loaded {
     File(String),
+    Fallback(crate::preview_source::PreviewSource, bool),
     Image(Vec<u8>),
     #[cfg(target_os = "macos")]
     Photo(Vec<u8>),
@@ -351,7 +352,7 @@ pub(super) async fn load(target: Target) -> Result<(String, Option<String>, Load
                 name: item.file_name().to_string_lossy().into_owned(),
                 path: path.to_string_lossy().into_owned(),
                 directory: path.is_dir(),
-                previewable: previewable(&path),
+                previewable: path.is_file(),
             });
         }
         entries.sort_by(|a, b| b.directory.cmp(&a.directory).then(a.name.cmp(&b.name)));
@@ -407,49 +408,30 @@ pub(super) async fn load(target: Target) -> Result<(String, Option<String>, Load
             kind.load(bytes)?,
         ));
     }
-    const MAX_TEXT_PREVIEW_BYTES: u64 = 2 * 1024 * 1024;
-    let file_len = metadata.len();
-    let content = if file_len > MAX_TEXT_PREVIEW_BYTES {
-        use std::io::Read;
-        let mut bytes = Vec::with_capacity(MAX_TEXT_PREVIEW_BYTES as usize);
-        std::fs::File::open(&path)
-            .map_err(|_| "无法读取文件")?
-            .take(MAX_TEXT_PREVIEW_BYTES)
-            .read_to_end(&mut bytes)
-            .map_err(|_| "无法读取文件")?;
-        if bytes.contains(&0) {
-            return Err("二进制文件不支持文本预览".into());
-        }
-        let valid_end = match std::str::from_utf8(&bytes) {
-            Ok(_) => bytes.len(),
-            Err(err) => err.valid_up_to(),
-        };
-        if valid_end == 0 {
-            return Err("该文件不是可预览的 UTF-8 文本".into());
-        }
-        let prefix = &bytes[..valid_end];
-        let cut = prefix
-            .iter()
-            .rposition(|&b| b == b'\n')
-            .unwrap_or(prefix.len());
-        let mut text = String::from_utf8_lossy(&prefix[..cut]).into_owned();
-        let size_mb = file_len as f64 / (1024.0 * 1024.0);
-        text.push_str(&format!(
-            "\n\n... [文件过大（{size_mb:.1} MB），仅预览前 2 MB 内容]"
-        ));
-        text
+    if !metadata.is_file() {
+        return Err("不支持预览此文件".into());
+    }
+    let content = if metadata.len() > LIMIT {
+        Loaded::Fallback(
+            crate::preview_source::PreviewSource::local(&path, metadata.len()),
+            false,
+        )
     } else {
-        let text = std::fs::read_to_string(&path).map_err(|_| "该文件不是可预览的 UTF-8 文本")?;
-        if text.as_bytes().contains(&0) {
-            return Err("二进制文件不支持文本预览".into());
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        std::fs::File::open(&path)
+            .and_then(|file| file.take(LIMIT + 1).read_to_end(&mut bytes))
+            .map_err(|e| e.to_string())?;
+        let size = bytes.len() as u64;
+        match String::from_utf8(bytes) {
+            Ok(text) if size <= LIMIT && !text.contains('\0') => Loaded::File(text),
+            _ => Loaded::Fallback(
+                crate::preview_source::PreviewSource::local(&path, size),
+                size <= LIMIT,
+            ),
         }
-        text
     };
-    Ok((
-        path.to_string_lossy().into_owned(),
-        parent,
-        Loaded::File(content),
-    ))
+    Ok((path.to_string_lossy().into_owned(), parent, content))
 }
 
 // Hover previews read only a small prefix after the requested source line.
@@ -997,6 +979,9 @@ impl AgentWorkspace {
                     }
                     #[cfg(target_os = "macos")]
                     Ok((_, parent, Loaded::LocalPdf(path))) => view.set_local_pdf(path, parent, cx),
+                    Ok((path, parent, Loaded::Fallback(source, binary))) => {
+                        view.set_fallback(path, parent, source.fallback(binary), cx)
+                    }
                     Ok((path, parent, Loaded::File(content))) => {
                         let language = Path::new(&path)
                             .extension()
@@ -1290,6 +1275,20 @@ mod tests {
         assert!(load_excerpt(target, reference).await.is_err());
     }
     #[tokio::test]
+    async fn large_preview_uses_prompt_only_above_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = Some(dir.path().to_path_buf());
+        let path = dir.path().join("large.txt");
+        let request = target("large.txt", &root).unwrap();
+        std::fs::write(&path, vec![b'x'; LIMIT as usize]).unwrap();
+        assert!(matches!(load(request.clone()).await.unwrap().2, Loaded::File(_)));
+        std::fs::write(&path, vec![b'x'; LIMIT as usize + 1]).unwrap();
+        assert!(matches!(load(request.clone()).await.unwrap().2, Loaded::Fallback(_, false)));
+        std::fs::write(&path, [0xff]).unwrap();
+        assert!(matches!(load(request).await.unwrap().2, Loaded::Fallback(_, true)));
+    }
+
+    #[tokio::test]
     async fn local_preview_handles_text_directories_binary_and_removed_files() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("folder")).unwrap();
@@ -1306,13 +1305,16 @@ mod tests {
         };
         assert!(entries[0].directory);
         assert!(
-            !entries
+            entries
                 .iter()
                 .find(|e| e.name == "b.bin")
                 .unwrap()
                 .previewable
         );
-        assert!(load(target("b.bin", &root).unwrap()).await.is_err());
+        assert!(matches!(
+            load(target("b.bin", &root).unwrap()).await.unwrap().2,
+            Loaded::Fallback(_, true)
+        ));
         std::fs::remove_file(dir.path().join("a.txt")).unwrap();
         assert!(load(t).await.is_err());
     }

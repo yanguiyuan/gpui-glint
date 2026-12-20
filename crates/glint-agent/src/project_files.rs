@@ -1427,7 +1427,13 @@ impl ProjectFiles {
                         this.documents.iter_mut().find(|document| document.id == id)
                         && let DocumentView::Diff(diff) = &mut document.view
                     {
-                        diff.set_result(result, this.theme, this.diff_style, true, cx);
+                        diff.set_result(
+                            result.unwrap_or_else(|error| Err(error.into())),
+                            this.theme,
+                            this.diff_style,
+                            true,
+                            cx,
+                        );
                         revealed_line = diff
                             .card
                             .as_ref()
@@ -1483,9 +1489,10 @@ impl ProjectFiles {
                 .values()
                 .find(|source| source.path.to_string_lossy() == lookup)
                 .ok_or_else(|| "文件已不在变更列表中，请刷新后重试".to_owned())?;
-            let change = workspace_diff::load_with_options(&source.for_layer(staged), false)
-                .map_err(|error| error.to_string())?;
-            Ok(change.lines())
+            Ok(
+                workspace_diff::load_with_options(&source.for_layer(staged), false)
+                    .map(|change| change.lines()),
+            )
         });
         let task = match work {
             Ok(job) => Some(cx.spawn(async move |weak, cx| {
@@ -1496,7 +1503,13 @@ impl ProjectFiles {
                         this.documents.iter_mut().find(|document| document.id == id)
                         && let DocumentView::Diff(diff) = &mut document.view
                     {
-                        diff.set_result(result, this.theme, this.diff_style, true, cx);
+                        diff.set_result(
+                            result.unwrap_or_else(|error| Err(error.into())),
+                            this.theme,
+                            this.diff_style,
+                            true,
+                            cx,
+                        );
                         revealed_line = diff
                             .card
                             .as_ref()
@@ -2995,6 +3008,9 @@ impl ProjectFiles {
         let task = cx.spawn(async move |_, cx| {
             let result = work.await;
             let _ = document_view.update(cx, |view, cx| match result {
+                Ok((path, parent, Loaded::Fallback(source, binary))) => {
+                    view.set_fallback(path, parent, source.fallback(binary), cx)
+                }
                 Ok((path, parent, Loaded::File(content))) => {
                     let language = std::path::Path::new(&path)
                         .extension()
@@ -3441,6 +3457,9 @@ impl ProjectFiles {
             match &document.view {
                 DocumentView::File(view) => view.update(cx, |view, cx| view.set_theme(theme, cx)),
                 DocumentView::Diff(diff) => {
+                    if let Some(view) = &diff.fallback {
+                        view.update(cx, |view, cx| view.set_theme(theme, cx));
+                    }
                     if let Some(card) = &diff.card {
                         card.update(cx, |card, cx| card.set_theme(theme, cx));
                     }
@@ -3672,20 +3691,24 @@ impl Render for ProjectFiles {
                         .flex_col()
                         .child(context_bar)
                         .when_some(diff.card.clone(), |body, card| body.child(card))
+                        .when_some(diff.fallback.clone(), |body, view| body.child(view))
                         .when_some(diff.error.clone(), |body, error| {
                             body.child(div().p_3().child(error))
                         })
-                        .when(diff.card.is_none() && diff.error.is_none(), |body| {
-                            body.child(
-                                div().p_4().child(
-                                    Skeleton::new("project-commit-diff-loading")
-                                        .lines(12)
-                                        .height(12.)
-                                        .gap(14.)
-                                        .theme(self.theme),
-                                ),
-                            )
-                        });
+                        .when(
+                            diff.card.is_none() && diff.error.is_none() && diff.fallback.is_none(),
+                            |body| {
+                                body.child(
+                                    div().p_4().child(
+                                        Skeleton::new("project-commit-diff-loading")
+                                            .lines(12)
+                                            .height(12.)
+                                            .gap(14.)
+                                            .theme(self.theme),
+                                    ),
+                                )
+                            },
+                        );
                     tabs.content(document.id, content).render()
                 }
             }
@@ -4673,6 +4696,38 @@ mod tests {
                 "click should reuse the hovered target"
             );
         });
+    }
+
+    #[gpui::test]
+    fn large_file_prompt_in_project_preview_and_diff(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        workspace_diff::tests::git_ok(&root, &["init"]);
+        let path = root.join("large.txt").to_string_lossy().into_owned();
+        std::fs::write(&path, vec![b'x'; 2 * 1024 * 1024 + 1]).unwrap();
+        let (files, window) = cx.add_window_view(|_, cx| ProjectFiles::new(cx));
+        files.update(window, |files, cx| {
+            files.set_root(root, cx);
+            files.open(path.clone(), cx);
+        });
+        window.run_until_parked();
+        assert!(window.debug_bounds("preview-hex").is_some());
+        files.update(window, |files, cx| files.open_worktree_diff(path, false, cx));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            window.run_until_parked();
+            if files.read_with(window, |files, _| {
+                matches!(&files.documents[files.active.unwrap()].view,
+                    DocumentView::Diff(diff) if diff.fallback.is_some())
+            }) {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "missing diff fallback");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(window.debug_bounds("preview-hex").is_some());
+        assert!(window.debug_bounds("load-file-diff-manually").is_some());
     }
 
     #[gpui::test]

@@ -3569,6 +3569,7 @@ mod context_tests {
             h.provider_settings.section = Section::Appearance;
             let card = cx.new(|cx| gpui_glint::components::DiffCard::new(cx, "rust", "a\n", "b\n"));
             h.git_ui.diff = Some(crate::git_ui::CommitDiff {
+                fallback: None,
                 commit: "abc12345".into(),
                 base: None,
                 path: "src/lib.rs".into(),

@@ -1,4 +1,5 @@
 //! A batched Git inventory. File contents and Rust diffs are loaded only on disclosure.
+use crate::preview_source::PreviewSource;
 use crate::edits::Change;
 use std::{
     collections::HashMap,
@@ -995,13 +996,16 @@ pub fn apply_statistics(
 
 #[derive(Debug)]
 pub enum LoadError {
-    LargeFile(String),
+    LargeFile(PreviewSource),
+    Binary(PreviewSource),
     Other(String),
 }
 impl std::fmt::Display for LoadError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::LargeFile(message) | Self::Other(message) => f.write_str(message),
+            Self::LargeFile(_) => f.write_str("大文件超过 2 MiB，已跳过自动加载"),
+            Self::Binary(_) => f.write_str("二进制文件或非 UTF-8 文本不支持文本 Diff"),
+            Self::Other(message) => f.write_str(message),
         }
     }
 }
@@ -1025,22 +1029,27 @@ fn blob(source: &Source, spec: &str, manual: bool) -> Result<String, LoadError> 
         .trim()
         .parse()
         .map_err(|_| "Git 文件大小无效")?;
+    let origin = |len| PreviewSource::blob(&source.root, &source.path, spec, len);
     if !manual && size > 2 * 1024 * 1024 {
-        return Err(LoadError::LargeFile(
-            "Git 版本超过 2 MiB，已跳过自动加载".into(),
-        ));
+        return Err(LoadError::LargeFile(origin(size as u64)));
     }
     let bytes = checked(&source.root, &["cat-file", "blob", spec])?;
-    let text = String::from_utf8(bytes).map_err(|_| "Git 文件不是 UTF-8 文本")?;
-    if !manual && text.len() > 2 * 1024 * 1024 {
-        return Err(LoadError::LargeFile(
-            "文件超过 2 MiB，已跳过自动加载".into(),
-        ));
+    decode_text(bytes, manual, origin)
+}
+
+fn decode_text(
+    bytes: Vec<u8>,
+    manual: bool,
+    origin: impl FnOnce(u64) -> PreviewSource,
+) -> Result<String, LoadError> {
+    let size = bytes.len() as u64;
+    if !manual && size > 2 * 1024 * 1024 {
+        return Err(LoadError::LargeFile(origin(size)));
     }
-    if text.contains('\0') {
-        return Err("二进制文件不支持文本 Diff".into());
+    match String::from_utf8(bytes) {
+        Ok(text) if !text.contains('\0') => Ok(text),
+        _ => Err(LoadError::Binary(origin(size))),
     }
-    Ok(text)
 }
 
 impl Source {
@@ -1070,22 +1079,24 @@ impl Source {
 }
 
 pub(super) fn worktree_text(root: &Path, path: &Path, manual: bool) -> Result<String, LoadError> {
-    let text = match std::fs::symlink_metadata(path) {
+    let origin = |len| PreviewSource::worktree(root, path, len);
+    match std::fs::symlink_metadata(path) {
         Ok(meta) if !meta.is_file() || meta.file_type().is_symlink() => {
-            return Err("链接和子模块不支持文本预览".into());
+            Err("链接和子模块不支持文本预览".into())
         }
-        Ok(meta) if !manual && meta.len() > 2 * 1024 * 1024 => {
-            return Err(LoadError::LargeFile(format!(
-                "大文件（{:.1} MiB），已跳过自动加载",
-                meta.len() as f64 / (1024. * 1024.)
-            )));
-        }
-        Ok(_) => {
+        Ok(meta) => {
             let path = path.canonicalize().map_err(|e| e.to_string())?;
             if !path.starts_with(root) {
                 return Err("文件位于仓库外，未读取".into());
             }
-            std::fs::read_to_string(&path).map_err(|e| e.to_string())?
+            if !manual && meta.len() > 2 * 1024 * 1024 {
+                return Err(LoadError::LargeFile(origin(meta.len())));
+            }
+            decode_text(
+                std::fs::read(path).map_err(|e| e.to_string())?,
+                manual,
+                origin,
+            )
         }
         Err(e)
             if matches!(
@@ -1093,19 +1104,10 @@ pub(super) fn worktree_text(root: &Path, path: &Path, manual: bool) -> Result<St
                 std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
             ) =>
         {
-            String::new()
+            Ok(String::new())
         }
-        Err(e) => return Err(e.to_string().into()),
-    };
-    if !manual && text.len() > 2 * 1024 * 1024 {
-        return Err(LoadError::LargeFile(
-            "文件超过 2 MiB，已跳过自动加载".into(),
-        ));
+        Err(e) => Err(e.to_string().into()),
     }
-    if text.contains('\0') {
-        return Err("二进制文件不支持文本 Diff".into());
-    }
-    Ok(text)
 }
 
 #[cfg(test)]
@@ -1144,26 +1146,8 @@ pub fn load_with_options(source: &Source, manual: bool) -> Result<Change, LoadEr
         None
     } else {
         let spec = format!("{}:{}", source.head.as_deref().unwrap(), source.old_path);
-        let size = git(&source.root, &["cat-file", "-s", &spec])?;
-        if size.status.success() {
-            let size: usize = String::from_utf8_lossy(&size.stdout)
-                .trim()
-                .parse()
-                .map_err(|_| "Git 文件大小无效")?;
-            if !manual && size > 2 * 1024 * 1024 {
-                return Err(LoadError::LargeFile(
-                    "HEAD 版本超过 2 MiB，已跳过自动加载".into(),
-                ));
-            }
-            let bytes = checked(&source.root, &["cat-file", "blob", &spec])?;
-            Some(String::from_utf8(bytes).map_err(|_| "HEAD 文件不是 UTF-8 文本")?)
-        } else {
-            Some(String::new())
-        }
+        Some(blob(source, &spec, manual)?)
     };
-    if after.contains('\0') || before.as_deref().is_some_and(|s| s.contains('\0')) {
-        return Err("二进制文件不支持文本 Diff".into());
-    }
     Ok(Change::preview(
         source.path.clone(),
         source.label.clone(),
@@ -1727,7 +1711,7 @@ pub(crate) mod tests {
         std::fs::write(&path, vec![0; 3 * 1024 * 1024]).unwrap();
         assert!(matches!(
             load_with_options(source, true),
-            Err(LoadError::Other(_))
+            Err(LoadError::Binary(_))
         ));
     }
 

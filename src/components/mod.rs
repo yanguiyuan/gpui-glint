@@ -16,6 +16,8 @@ mod reference_preview;
 pub use composer_reference::ComposerReference;
 mod change_navigation;
 mod dialog;
+mod file_fallback;
+pub use file_fallback::FileFallback;
 mod file_preview;
 mod git_graph;
 pub use change_navigation::{ChangeNavigation, ChangeNavigationEvent, ChangeRow, ChangeStatus};

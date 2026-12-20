@@ -43,6 +43,7 @@ pub enum WorktreeDialog {
     },
 }
 pub(super) struct CommitDiff {
+    pub(super) fallback: Option<Entity<gpui_glint::components::FileFallback>>,
     pub(super) commit: String,
     pub(super) base: Option<String>,
     pub(super) path: String,
@@ -51,10 +52,12 @@ pub(super) struct CommitDiff {
     pub(super) error: Option<String>,
 }
 
+type DiffResult = Result<Vec<gpui_glint::components::DiffLine>, crate::workspace_diff::LoadError>;
 impl CommitDiff {
     pub(super) fn new(commit: String, path: String) -> Self {
         Self {
             commit,
+            fallback: None,
             base: None,
             path,
             stash_untracked: None,
@@ -77,33 +80,34 @@ impl CommitDiff {
         }
     }
 
-    pub(super) fn load(
-        &self,
-        root: PathBuf,
-    ) -> Result<provider::Job<Vec<gpui_glint::components::DiffLine>>, String> {
+    pub(super) fn load(&self, root: PathBuf) -> Result<provider::Job<DiffResult>, String> {
         let commit = self.commit.clone();
         let base = self.base.clone();
         let path = self.path.clone();
         let stash_untracked = self.stash_untracked;
         provider::Job::start(async move {
-            if let Some(untracked) = stash_untracked {
+            Ok(if let Some(untracked) = stash_untracked {
                 git_project::stash_file_diff(&root, &commit, &path, untracked).await
             } else if let Some(base) = base {
                 git_project::branch_file_diff(&root, &base, &path).await
             } else {
                 git_project::file_diff(&root, &commit, &path).await
-            }
+            })
         })
     }
 
     pub(super) fn set_result(
         &mut self,
-        result: Result<Vec<gpui_glint::components::DiffLine>, String>,
+        result: DiffResult,
         theme: ThemePreset,
         diff_style: gpui_glint::components::DiffStyle,
         fill_height: bool,
         cx: &mut App,
     ) {
+        use crate::workspace_diff::LoadError;
+        self.card = None;
+        self.error = None;
+        self.fallback = None;
         match result {
             Ok(lines) => {
                 let language = crate::edits::language(std::path::Path::new(&self.path));
@@ -141,7 +145,20 @@ impl CommitDiff {
                         .theme(theme)
                 }));
             }
-            Err(error) => self.error = Some(error),
+            Err(error) => {
+                let mut view = match error {
+                    LoadError::Binary(source) => source.fallback(true),
+                    LoadError::LargeFile(source) => source.fallback(false),
+                    LoadError::Other(error) => {
+                        self.error = Some(error);
+                        return;
+                    }
+                };
+                self.fallback = Some(cx.new(|cx| {
+                    view.set_theme(theme, cx);
+                    view
+                }));
+            }
         }
     }
 }
@@ -1229,6 +1246,9 @@ impl AgentWorkspace {
         self.git_ui
             .toasts
             .update(cx, |t, cx| t.set_theme(theme, cx));
+        if let Some(view) = self.git_ui.diff.as_ref().and_then(|d| d.fallback.as_ref()) {
+            view.update(cx, |view, cx| view.set_theme(theme, cx));
+        }
         if let Some(card) = self.git_ui.diff.as_ref().and_then(|d| d.card.as_ref()) {
             card.update(cx, |card, cx| card.set_theme(theme, cx));
         }
@@ -1263,7 +1283,13 @@ impl AgentWorkspace {
                 let Some(diff) = &mut this.git_ui.diff else {
                     return;
                 };
-                diff.set_result(result, this.theme, this.history.diff_style, false, cx);
+                diff.set_result(
+                    result.unwrap_or_else(|error| Err(error.into())),
+                    this.theme,
+                    this.history.diff_style,
+                    false,
+                    cx,
+                );
                 cx.notify();
             });
         })
@@ -1347,39 +1373,46 @@ impl AgentWorkspace {
                     .min_h_0()
                     .overflow_y_scroll()
                     .when_some(diff.card.clone(), |body, card| body.child(card))
+                    .when_some(diff.fallback.clone(), |body, view| body.child(view))
                     .when_some(diff.error.clone(), |body, error| {
                         body.child(div().p_3().child(error))
                     })
-                    .when(diff.card.is_none() && diff.error.is_none(), |body| {
-                        body.child(
-                            div()
-                                .p_4()
-                                .flex()
-                                .gap_4()
-                                .debug_selector(|| "commit-diff-loading-skeleton".into())
-                                .children((0..2usize).map(|index| {
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .flex()
-                                        .flex_col()
-                                        .gap_4()
-                                        .child(
-                                            Skeleton::new(("commit-diff-header-loading", index))
+                    .when(
+                        diff.card.is_none() && diff.error.is_none() && diff.fallback.is_none(),
+                        |body| {
+                            body.child(
+                                div()
+                                    .p_4()
+                                    .flex()
+                                    .gap_4()
+                                    .debug_selector(|| "commit-diff-loading-skeleton".into())
+                                    .children((0..2usize).map(|index| {
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .flex_col()
+                                            .gap_4()
+                                            .child(
+                                                Skeleton::new((
+                                                    "commit-diff-header-loading",
+                                                    index,
+                                                ))
                                                 .width(72.)
                                                 .height(10.)
                                                 .theme(self.theme),
-                                        )
-                                        .child(
-                                            Skeleton::new(("commit-diff-code-loading", index))
-                                                .lines(12)
-                                                .height(12.)
-                                                .gap(14.)
-                                                .theme(self.theme),
-                                        )
-                                })),
-                        )
-                    }),
+                                            )
+                                            .child(
+                                                Skeleton::new(("commit-diff-code-loading", index))
+                                                    .lines(12)
+                                                    .height(12.)
+                                                    .gap(14.)
+                                                    .theme(self.theme),
+                                            )
+                                    })),
+                            )
+                        },
+                    ),
             )
             .into_any_element()
     }
@@ -1586,6 +1619,7 @@ mod tests {
                 )
             });
             host.git_ui.diff = Some(CommitDiff {
+                fallback: None,
                 commit: "abcdef1234".into(),
                 base: None,
                 path: "src/main.rs".into(),

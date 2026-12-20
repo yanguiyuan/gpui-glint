@@ -41,6 +41,7 @@ mod edit_journal;
 mod edits;
 mod edits_ui;
 mod file_preview;
+mod preview_source;
 mod generation;
 mod git_changes_ui;
 mod git_project;
