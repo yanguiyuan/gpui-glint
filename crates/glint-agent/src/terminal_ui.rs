@@ -157,6 +157,11 @@ impl OpenFile {
 }
 
 impl gpui::EventEmitter<OpenFile> for TerminalView {}
+pub(super) struct SendToChat {
+    pub label: String,
+    pub content: String,
+}
+impl gpui::EventEmitter<SendToChat> for TerminalView {}
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         gpui::KeyBinding::new("ctrl-c", CopyOrInterrupt, Some("ProjectTerminal")),
@@ -784,6 +789,7 @@ pub(super) struct TerminalView {
     hover_cells: HashSet<(i32, usize)>,
     hover_revision: u64,
     hover_task: Option<Task<()>>,
+    owner: Option<gpui::WeakEntity<AgentWorkspace>>,
 }
 impl TerminalView {
     fn new(root: PathBuf, theme: ThemePreset, cx: &mut Context<Self>) -> Self {
@@ -883,7 +889,24 @@ impl TerminalView {
             hover_cells: HashSet::new(),
             hover_revision: 0,
             hover_task: None,
+            owner: None,
         }
+    }
+    pub(super) fn set_owner(&mut self, owner: gpui::WeakEntity<AgentWorkspace>) {
+        self.owner = Some(owner);
+    }
+    fn run_command(&mut self, command: &str, cx: &mut Context<Self>) {
+        let Some(session) = &self.session else {
+            return;
+        };
+        let command = command.trim();
+        if command.is_empty() {
+            return;
+        }
+        self.command_output = true;
+        cx.emit(WorkspaceActivity);
+        session.input(format!("{command}\r").into_bytes());
+        cx.notify();
     }
     pub(super) fn busy(&self) -> bool {
         self.error.is_none()
@@ -1116,6 +1139,158 @@ impl TerminalView {
             }
         })
         .detach();
+    }
+
+    fn open_context_menu(
+        &mut self,
+        position: gpui::Point<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use gpui_glint::components::{PopupMenuAction, PopupMenuEntry, open_context_popup};
+        let Some(session) = &self.session else {
+            return;
+        };
+        let (resolved, selected) = {
+            let term = session.term.lock();
+            let resolved = if !crate::ssh_project::is_remote(&self.root)
+                && self.bounds.contains(&position)
+            {
+                let point = self.grid_point(position);
+                let (text, offset) = terminal_logical_line(&term, point);
+                resolve_output_path(&text, offset, &self.root)
+            } else {
+                None
+            };
+            let selected = term.selection_to_string().filter(|s| !s.is_empty());
+            (resolved, selected)
+        };
+        let mut items: Vec<PopupMenuEntry> = Vec::new();
+        if let Some((path, line)) = resolved {
+            let reveal_path = path.clone();
+            let reveal_label = if cfg!(target_os = "macos") {
+                "在访达中显示"
+            } else if cfg!(target_os = "windows") {
+                "在文件资源管理器中显示"
+            } else {
+                "在文件管理器中显示"
+            };
+            items.push(
+                PopupMenuAction::new("terminal-ctx-reveal", reveal_label, move |_, cx| {
+                    cx.reveal_path(&reveal_path);
+                })
+                .into(),
+            );
+            let open_file = OpenFile {
+                path: path.clone(),
+                line,
+            };
+            if open_file.preview_target(&self.root).is_some() {
+                let emit_path = path.clone();
+                let entity = cx.entity().downgrade();
+                items.push(
+                    PopupMenuAction::new("terminal-ctx-open", "在编辑器中打开", move |_, cx| {
+                        let _ = entity.update(cx, |_, cx| {
+                            cx.emit(OpenFile {
+                                path: emit_path.clone(),
+                                line,
+                            })
+                        });
+                    })
+                    .into(),
+                );
+            }
+            let copy_path = path.to_string_lossy().into_owned();
+            items.push(
+                PopupMenuAction::new("terminal-ctx-copy-path", "复制路径", move |_, cx| {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy_path.clone()));
+                })
+                .into(),
+            );
+        }
+        if let Some(text) = &selected {
+            if !items.is_empty() {
+                items.push(PopupMenuEntry::Separator);
+            }
+            let copy_text = text.clone();
+            items.push(
+                PopupMenuAction::new("terminal-ctx-copy", "复制", move |_, cx| {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy_text.clone()));
+                })
+                .into(),
+            );
+            let send_text = text.clone();
+            let entity = cx.entity().downgrade();
+            items.push(
+                PopupMenuAction::new("terminal-ctx-send-to-chat", "发送到对话", move |_, cx| {
+                    let _ = entity.update(cx, |_, cx| {
+                        cx.emit(SendToChat {
+                            label: "终端输出.txt".into(),
+                            content: send_text.clone(),
+                        })
+                    });
+                })
+                .into(),
+            );
+        }
+        if !items.is_empty() {
+            items.push(PopupMenuEntry::Separator);
+        }
+        let entity = cx.entity().downgrade();
+        items.push(
+            PopupMenuAction::new("terminal-ctx-paste", "粘贴", move |window, cx| {
+                let _ = entity.update(cx, |this, cx| this.paste(&Paste, window, cx));
+            })
+            .into(),
+        );
+        if let Some(owner) = self.owner.clone() {
+            let saved = owner
+                .read_with(cx, |host, _| host.quick_commands_for_project(&self.root))
+                .unwrap_or_default();
+            items.push(PopupMenuEntry::Separator);
+            items.push(PopupMenuEntry::Heading("快捷指令".into()));
+            for (idx, (name, command)) in saved.into_iter().take(8).enumerate() {
+                let entity = cx.entity().downgrade();
+                let run_cmd = command.clone();
+                items.push(
+                    PopupMenuAction::new(
+                        format!("terminal-ctx-quick-run-{idx}"),
+                        name,
+                        move |_, cx| {
+                            let _ = entity.update(cx, |this, cx| this.run_command(&run_cmd, cx));
+                        },
+                    )
+                    .detail(command)
+                    .into(),
+                );
+            }
+            let single_line = selected
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !s.contains(['\0', '\n', '\r']))
+                .map(str::to_owned);
+            let save_label = if single_line.is_some() {
+                "保存为快捷指令…"
+            } else {
+                "新建快捷指令…"
+            };
+            let prefill = single_line.unwrap_or_default();
+            let root = self.root.clone();
+            items.push(
+                PopupMenuAction::new("terminal-ctx-quick-save", save_label, move |window, cx| {
+                    let _ = owner.update(cx, |host, cx| {
+                        host.edit_project_action_with_command(
+                            root.clone(),
+                            prefill.clone(),
+                            window,
+                            cx,
+                        );
+                    });
+                })
+                .into(),
+            );
+        }
+        open_context_popup(items, position, window, cx);
     }
 
     fn clear_path_hover(&mut self) {
@@ -1402,6 +1577,9 @@ impl Render for TerminalView {
             .flex_col()
             .overflow_hidden()
             .bg(rgb(colors.background))
+            .when(!self.hover_cells.is_empty(), |d| {
+                d.cursor(gpui::CursorStyle::PointingHand)
+            })
             .key_context("ProjectTerminal")
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::paste))
@@ -1434,6 +1612,14 @@ impl Render for TerminalView {
                     }
                     cx.stop_propagation();
                     cx.notify();
+                }),
+            )
+            .on_mouse_down(
+                gpui::MouseButton::Right,
+                cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
+                    window.focus(&this.focus, cx);
+                    this.open_context_menu(event.position, window, cx);
+                    cx.stop_propagation();
                 }),
             )
             .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
@@ -2791,7 +2977,12 @@ impl AgentWorkspace {
                 cx.notify();
                 return;
             }
-            let terminal = cx.new(|cx| TerminalView::new(root.clone(), self.theme, cx));
+            let owner = cx.entity().downgrade();
+        let terminal = cx.new(|cx| {
+            let mut view = TerminalView::new(root.clone(), self.theme, cx);
+            view.set_owner(owner);
+            view
+        });
             cx.subscribe(&terminal, |_, _, _: &StatusChanged, cx| cx.notify())
                 .detach();
             let project = root.clone();
@@ -2802,6 +2993,10 @@ impl AgentWorkspace {
             let project = root.clone();
             cx.subscribe(&terminal, move |this, _, event: &OpenFile, cx| {
                 this.open_terminal_output(&project, event, cx)
+            })
+            .detach();
+            cx.subscribe(&terminal, |this, _, event: &SendToChat, cx| {
+                this.send_context_to_chat(event.label.clone(), event.content.clone(), cx);
             })
             .detach();
             self.terminal_ui.terminals.insert(root.clone(), terminal);
@@ -2822,6 +3017,9 @@ impl AgentWorkspace {
         if !self.terminal_ui.bottom {
             self.file_preview.open = false;
             self.edits_ui.open = false;
+        } else {
+            self.project_files
+                .update(cx, |files, cx| files.close_git_log_bottom(cx));
         }
         self.git_ui.open = false;
         self.terminal_ui.open = true;
@@ -2885,7 +3083,12 @@ impl AgentWorkspace {
             });
             return;
         }
-        let terminal = cx.new(|cx| TerminalView::new(root.clone(), self.theme, cx));
+        let owner = cx.entity().downgrade();
+        let terminal = cx.new(|cx| {
+            let mut view = TerminalView::new(root.clone(), self.theme, cx);
+            view.set_owner(owner);
+            view
+        });
         cx.subscribe(&terminal, |_, _, _: &StatusChanged, cx| cx.notify())
             .detach();
         let project = root.clone();
@@ -2896,6 +3099,10 @@ impl AgentWorkspace {
         let project = root.clone();
         cx.subscribe(&terminal, move |this, _, event: &OpenFile, cx| {
             this.open_terminal_output(&project, event, cx)
+        })
+        .detach();
+        cx.subscribe(&terminal, |this, _, event: &SendToChat, cx| {
+            this.send_context_to_chat(event.label.clone(), event.content.clone(), cx);
         })
         .detach();
         if self.terminal_ui.terminals.contains_key(&root) {
@@ -3071,6 +3278,34 @@ impl AgentWorkspace {
                         }
                     })),
             )
+            .when(
+                !action_panel && self.terminal_ui.bottom && self.page == crate::Page::Projects,
+                |controls| {
+                    controls.child(
+                        gpui_glint::components::Tooltip::new(
+                            IconButton::new(Icon::Workflow, "切换到 Git 日志")
+                                .plain()
+                                .theme(self.theme)
+                                .render()
+                                .debug_selector(|| "project-terminal-switch-git-log".into())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.terminal_ui.open = false;
+                                    this.terminal_ui.bottom_closing_until = None;
+                                    this.terminal_ui.bottom_closing_task = None;
+                                    this.project_files.update(cx, |files, cx| {
+                                        if !files.is_git_log_bottom_open() {
+                                            files.toggle_git_log_bottom(cx);
+                                        }
+                                    });
+                                    cx.notify();
+                                })),
+                            "切换到 Git 日志",
+                        )
+                        .theme(self.theme)
+                        .render(cx),
+                    )
+                },
+            )
             .when(!action_panel, |controls| {
                 controls.child(
                     IconButton::new(
@@ -3186,6 +3421,14 @@ impl AgentWorkspace {
                 self.terminal_ui.bottom_closing_until = None;
                 self.terminal_ui.bottom_closing_task = None;
             }
+        }
+    }
+
+    pub(super) fn hide_bottom_terminal_immediately(&mut self) {
+        if self.terminal_ui.bottom && self.terminal_ui.open {
+            self.terminal_ui.open = false;
+            self.terminal_ui.bottom_closing_until = None;
+            self.terminal_ui.bottom_closing_task = None;
         }
     }
 

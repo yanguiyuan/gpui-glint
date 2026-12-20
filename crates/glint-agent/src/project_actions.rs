@@ -289,8 +289,12 @@ impl AgentWorkspace {
             return;
         }
         let command = action_command(&action);
-        let terminal = cx
-            .new(|cx| terminal_ui::TerminalView::new_action(root.clone(), command, self.theme, cx));
+        let owner = cx.entity().downgrade();
+        let terminal = cx.new(|cx| {
+            let mut view = terminal_ui::TerminalView::new_action(root.clone(), command, self.theme, cx);
+            view.set_owner(owner);
+            view
+        });
         cx.subscribe(&terminal, |_, _, _: &terminal_ui::StatusChanged, cx| {
             cx.notify()
         })
@@ -311,6 +315,13 @@ impl AgentWorkspace {
             },
         )
         .detach();
+        cx.subscribe(
+            &terminal,
+            |this, _, event: &terminal_ui::SendToChat, cx| {
+                this.send_context_to_chat(event.label.clone(), event.content.clone(), cx);
+            },
+        )
+        .detach();
         window.focus(&terminal.read(cx).focus_handle(cx), cx);
         self.select_terminal_tab(root.clone(), terminal.entity_id());
         self.project_actions
@@ -322,9 +333,54 @@ impl AgentWorkspace {
         self.project_actions.open = false;
         self.project_actions.panel = false;
         self.background_tasks(cx);
+        if self.terminal_ui.bottom {
+            self.project_files
+                .update(cx, |files, cx| files.close_git_log_bottom(cx));
+        }
         self.terminal_ui.open = true;
         cx.notify();
     }
+    pub(super) fn quick_commands_for_project(&self, root: &Path) -> Vec<(String, String)> {
+        self.project_actions
+            .config
+            .projects
+            .get(root)
+            .map(|actions| {
+                actions
+                    .iter()
+                    .map(|a| (a.name.clone(), action_command(a)))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub(super) fn edit_project_action_with_command(
+        &mut self,
+        root: PathBuf,
+        prefill_command: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let command = prefill_command.trim().to_owned();
+        let suggested_name = if command.is_empty() {
+            String::new()
+        } else {
+            command.chars().take(24).collect()
+        };
+        self.project_actions.name.update(cx, |input, cx| {
+            input.set_theme(self.theme, cx);
+            input.set_value(&suggested_name, cx);
+        });
+        self.project_actions.command.update(cx, |input, cx| {
+            input.set_theme(self.theme, cx);
+            input.set_value(&command, cx);
+        });
+        self.project_actions.editor = Some((root, None));
+        self.project_actions.open = false;
+        window.focus(&self.project_actions.name.focus_handle(cx), cx);
+        cx.notify();
+    }
+
     fn edit_project_action(
         &mut self,
         root: PathBuf,
@@ -707,6 +763,10 @@ impl AgentWorkspace {
                                 }
                             }
                             this.project_actions.panel = false;
+                            if this.terminal_ui.bottom {
+                                this.project_files
+                                    .update(cx, |files, cx| files.close_git_log_bottom(cx));
+                            }
                             this.terminal_ui.open = true;
                             this.project_actions.open = false;
                             cx.notify();

@@ -470,6 +470,19 @@ impl ProjectFiles {
         self.git_log_bottom
     }
 
+    pub fn close_git_log_bottom(&mut self, cx: &mut Context<Self>) {
+        if !self.git_log_bottom && self.git_log_closing_until.is_none() {
+            return;
+        }
+        self.git_log_bottom = false;
+        self.git_log_resize = None;
+        self.git_log_closing_until = None;
+        if let Some(graph) = &self.graph {
+            graph.update(cx, |g, cx| g.set_horizontal(false, cx));
+        }
+        cx.notify();
+    }
+
     pub fn toggle_git_log_bottom(&mut self, cx: &mut Context<Self>) {
         const CLOSE: std::time::Duration = std::time::Duration::from_millis(200);
         self.git_log_bottom = !self.git_log_bottom;
@@ -483,6 +496,14 @@ impl ProjectFiles {
                 self.mode = ExplorerMode::Tree;
             }
             self.refresh_graph(cx);
+            if let Some(owner) = self.owner.clone() {
+                cx.defer(move |cx| {
+                    let _ = owner.update(cx, |this, cx| {
+                        this.hide_bottom_terminal_immediately();
+                        cx.notify();
+                    });
+                });
+            }
         } else {
             self.git_log_resize = None;
             self.git_log_closing_until = Some(std::time::Instant::now() + CLOSE);
@@ -499,11 +520,11 @@ impl ProjectFiles {
                 });
             })
             .detach();
-        }
-        if let Some(owner) = self.owner.clone() {
-            cx.defer(move |cx| {
-                let _ = owner.update(cx, |_, cx| cx.notify());
-            });
+            if let Some(owner) = self.owner.clone() {
+                cx.defer(move |cx| {
+                    let _ = owner.update(cx, |_, cx| cx.notify());
+                });
+            }
         }
         cx.notify();
     }
@@ -3148,7 +3169,22 @@ impl ProjectFiles {
             .documents
             .iter()
             .position(|document| document.id == tab)?;
-        Some(
+        let mut entries: Vec<PopupMenuEntry> = Vec::new();
+        if self.owner.is_some() {
+            entries.push(
+                PopupMenuAction::in_context(
+                    "project-tab-send-to-chat",
+                    "发送到对话",
+                    cx,
+                    move |this, _, cx| {
+                        this.send_document_tab_to_chat(tab, cx);
+                    },
+                )
+                .into(),
+            );
+            entries.push(PopupMenuEntry::Separator);
+        }
+        entries.extend(
             [
                 (
                     "project-tab-close-others",
@@ -3176,9 +3212,61 @@ impl ProjectFiles {
                 })
                 .enabled(enabled)
                 .into()
-            })
-            .collect(),
-        )
+            }),
+        );
+        Some(entries)
+    }
+
+    fn send_document_tab_to_chat(&self, tab: u64, cx: &mut Context<Self>) {
+        let Some(owner) = self.owner.clone() else {
+            return;
+        };
+        let Some(document) = self.documents.iter().find(|doc| doc.id == tab) else {
+            return;
+        };
+        let display_path = self
+            .root
+            .as_ref()
+            .and_then(|root| Path::new(&document.path).strip_prefix(root).ok())
+            .map(|rel| rel.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|| document.path.clone());
+        let (label, content) = match &document.view {
+            DocumentView::File(_) => {
+                let name = Path::new(&document.path)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("file.txt")
+                    .to_owned();
+                let body = std::fs::read_to_string(&document.path)
+                    .ok()
+                    .filter(|s| s.len() <= 64 * 1024)
+                    .map(|s| format!("文件：{display_path}\n\n```\n{s}\n```"))
+                    .unwrap_or_else(|| format!("文件：{display_path}"));
+                (name, body)
+            }
+            DocumentView::Diff(diff) => {
+                let name = Path::new(&diff.path)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("diff")
+                    .to_owned();
+                let body = format!("变更对比（{}）：{display_path}", diff.commit);
+                (format!("{name}.diff"), body)
+            }
+            DocumentView::Conflict { .. } => {
+                let name = Path::new(&document.path)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("conflict")
+                    .to_owned();
+                (name, format!("合并冲突文件：{display_path}"))
+            }
+        };
+        cx.defer(move |cx| {
+            let _ = owner.update(cx, |host, cx| {
+                host.send_context_to_chat(label, content, cx);
+            });
+        });
     }
 
     fn tab_context_menu(
@@ -3965,10 +4053,22 @@ impl Render for ProjectFiles {
                     .flex()
                     .flex_col()
                     .child(div().flex_1().min_h_0().w_full().child(document_pane))
-                    .when(self.show_bottom_git_log(), |col| {
-                        col.children(self.bottom_git_log_panel(cx))
-                    })
-                    .children(self.bottom_panel.take()),
+                    .when_some(
+                        {
+                            let git_log_open = self.git_log_bottom;
+                            let git_log_closing = !git_log_open && self.show_bottom_git_log();
+                            let bottom_terminal = (!git_log_open)
+                                .then(|| self.bottom_panel.take())
+                                .flatten();
+                            if git_log_open || (git_log_closing && bottom_terminal.is_none()) {
+                                self.bottom_git_log_panel(cx)
+                                    .map(|panel| panel.into_any_element())
+                            } else {
+                                bottom_terminal
+                            }
+                        },
+                        |col, panel| col.child(panel),
+                    ),
             )
             .children(self.tab_context_menu(window, cx))
             .children(self.change_context_menu(window, cx))
@@ -4198,14 +4298,51 @@ impl ProjectFiles {
                     .gap_2()
                     .border_b_1()
                     .border_color(rgb(t.border))
-                    .child(Icon::Workflow.render(13.).text_color(rgb(t.accent)))
                     .child(
                         div()
-                            .text_size(px(12.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(t.text))
-                            .child("Git 日志"),
+                            .h(px(22.))
+                            .px_2()
+                            .rounded(px(5.))
+                            .bg(rgb(t.surface_subtle))
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .child(Icon::Workflow.render(12.).text_color(rgb(t.accent)))
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(t.text))
+                                    .child("Git 日志"),
+                            ),
                     )
+                    .when(self.owner.is_some(), |bar| {
+                        bar.child(
+                            div()
+                                .id("project-bottom-switch-terminal")
+                                .debug_selector(|| "project-bottom-switch-terminal".into())
+                                .h(px(22.))
+                                .px_2()
+                                .rounded(px(5.))
+                                .flex()
+                                .items_center()
+                                .gap_1p5()
+                                .cursor_pointer()
+                                .text_color(rgb(t.text_muted))
+                                .hover(|s| s.bg(rgb(t.surface_subtle)).text_color(rgb(t.text)))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.close_git_log_bottom(cx);
+                                    if let Some(owner) = this.owner.clone() {
+                                        let _ = owner.update(cx, |host, cx| {
+                                            host.terminal_ui.bottom = true;
+                                            host.open_project_terminal(window, cx);
+                                        });
+                                    }
+                                }))
+                                .child(Icon::Shell.render(12.))
+                                .child(div().text_size(px(11.5)).child("终端")),
+                        )
+                    })
                     .child(div().flex_1())
                     .child(kbd("单击", "查看提交"))
                     .child(kbd("点击文件", "打开差异"))

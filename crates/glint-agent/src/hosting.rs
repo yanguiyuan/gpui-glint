@@ -146,6 +146,21 @@ impl AgentWorkspace {
         self.active_run().busy()
     }
 
+    pub(super) fn send_context_to_chat(
+        &mut self,
+        label: String,
+        content: String,
+        cx: &mut Context<Self>,
+    ) {
+        let reference = gpui_glint::components::ComposerReference::pasted_text(label, &content);
+        self.composer
+            .update(cx, |composer, cx| composer.add_reference(reference, cx));
+        self.capture_draft(cx);
+        self.save_draft(cx);
+        self.page = Page::Chat;
+        cx.notify();
+    }
+
     pub fn attach_document_context(
         &mut self,
         title: &str,

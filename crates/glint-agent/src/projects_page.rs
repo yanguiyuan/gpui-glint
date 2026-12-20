@@ -581,16 +581,35 @@ impl AgentWorkspace {
                                                 .child(label),
                                         )
                                         .when(unsaved || has_changes, |row| {
+                                            let tip = match (unsaved, has_changes) {
+                                                (true, true) => "存在未保存文件和 Git 变更",
+                                                (true, false) => "存在未保存文件",
+                                                (false, true) => "存在 Git 变更",
+                                                (false, false) => unreachable!(),
+                                            };
                                             row.child(
-                                                div()
-                                                    .size(px(5.))
-                                                    .rounded_full()
-                                                    .flex_shrink_0()
-                                                    .bg(rgb(if unsaved {
-                                                        self.theme.color(0xd97706)
-                                                    } else {
-                                                        p.accent
-                                                    })),
+                                                gpui_glint::components::Tooltip::new(
+                                                    div()
+                                                        .id(("project-workspace-tab-status", idx))
+                                                        .p(px(2.))
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .child(
+                                                            div()
+                                                                .size(px(5.))
+                                                                .rounded_full()
+                                                                .flex_shrink_0()
+                                                                .bg(rgb(if unsaved {
+                                                                    self.theme.color(0xd97706)
+                                                                } else {
+                                                                    p.accent
+                                                                })),
+                                                        ),
+                                                    tip,
+                                                )
+                                                .theme(self.theme)
+                                                .render(cx),
                                             )
                                         })
                                         .child(
@@ -624,7 +643,27 @@ impl AgentWorkspace {
                     )
             })
             .when_some(self.browser_repositories.error.clone(), |bar, error| {
-                bar.child(div().truncate().text_color(rgb(p.text_muted)).child(error))
+                bar.child(
+                    gpui_glint::components::Tooltip::new(
+                        div()
+                            .id("browser-repository-error")
+                            .size(px(18.))
+                            .flex_shrink_0()
+                            .rounded_full()
+                            .border_1()
+                            .border_color(rgb(self.theme.color(0xd97706)))
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(self.theme.color(0xd97706)))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child("!"),
+                        error,
+                    )
+                    .theme(self.theme)
+                    .render(cx),
+                )
             })
             .child(window_drag_region())
             .child(self.command_palette_trigger(
@@ -662,18 +701,96 @@ impl AgentWorkspace {
             });
             body.child(self.project_files.clone())
         } else {
+            let p = self.theme.palette();
+            let recent: Vec<PathBuf> = self.history.projects.iter().take(6).cloned().collect();
             body.flex()
                 .flex_col()
                 .items_center()
                 .justify_center()
                 .gap_3()
-                .child("选择项目以浏览目录和文件")
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .text_color(rgb(p.text_muted))
+                        .child("选择项目以浏览目录和文件"),
+                )
                 .child(
                     Button::new("打开项目目录…")
                         .theme(self.theme)
                         .render()
                         .on_click(cx.listener(|this, _, _, cx| this.open_project(cx))),
                 )
+                .when(!recent.is_empty(), |col| {
+                    col.child(
+                        div()
+                            .w(px(360.))
+                            .mt_2()
+                            .flex()
+                            .flex_col()
+                            .gap_1p5()
+                            .child(
+                                div()
+                                    .px_1()
+                                    .text_size(px(11.))
+                                    .text_color(rgb(p.text_muted))
+                                    .child("最近项目"),
+                            )
+                            .children(recent.into_iter().enumerate().map(|(idx, root)| {
+                                let label = project_grouping::project_label(&self.history, &root);
+                                let icon = project_grouping::project_icon(&self.history, &root);
+                                let path_text = root.to_string_lossy().into_owned();
+                                let open_root = root.clone();
+                                div()
+                                    .id(("projects-empty-recent", idx))
+                                    .debug_selector(move || {
+                                        format!("projects-empty-recent:{idx}")
+                                    })
+                                    .w_full()
+                                    .px_2p5()
+                                    .py_2()
+                                    .rounded(px(8.))
+                                    .border_1()
+                                    .border_color(rgb(p.border))
+                                    .bg(rgb(p.surface))
+                                    .flex()
+                                    .items_center()
+                                    .gap_2p5()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(rgb(p.surface_subtle)))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.choose_project(open_root.clone(), cx);
+                                    }))
+                                    .child(
+                                        icon.render(14.)
+                                            .flex_shrink_0()
+                                            .text_color(rgb(p.text_muted)),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .flex_col()
+                                            .gap_0p5()
+                                            .child(
+                                                div()
+                                                    .truncate()
+                                                    .text_size(px(12.5))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(rgb(p.text))
+                                                    .child(label),
+                                            )
+                                            .child(
+                                                div()
+                                                    .truncate()
+                                                    .text_size(px(11.))
+                                                    .text_color(rgb(p.text_muted))
+                                                    .child(path_text),
+                                            ),
+                                    )
+                            })),
+                    )
+                })
         }
     }
 }
