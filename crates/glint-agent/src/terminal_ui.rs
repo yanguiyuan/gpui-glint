@@ -140,11 +140,11 @@ pub(super) struct OpenFile {
 
 impl OpenFile {
     fn preview_target(&self, root: &Path) -> Option<crate::file_preview::Target> {
-        if self
-            .path
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
-        {
+        if self.path.extension().is_some_and(|ext| {
+            ["exe", "dmg", "pkg", "app"]
+                .iter()
+                .any(|candidate| ext.eq_ignore_ascii_case(candidate))
+        }) {
             return None;
         }
         Some(crate::file_preview::Target {
@@ -1412,7 +1412,10 @@ impl Render for TerminalView {
                 gpui::MouseButton::Left,
                 cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
                     window.focus(&this.focus, cx);
-                    if event.modifiers.shift || event.modifiers.control {
+                    if event.modifiers.shift
+                        || event.modifiers.control
+                        || event.modifiers.platform
+                    {
                         this.reveal_output_path(event.position, cx);
                         cx.stop_propagation();
                         return;
@@ -1683,11 +1686,16 @@ mod tests {
     #[test]
     fn terminal_output_executables_are_revealed_instead_of_previewed() {
         let root = Path::new("output");
-        let executable = OpenFile {
-            path: root.join("Setup.EXE"),
-            line: None,
-        };
-        assert!(executable.preview_target(root).is_none());
+        for name in ["Setup.EXE", "Installer.dmg", "Package.pkg", "App.app"] {
+            let executable = OpenFile {
+                path: root.join(name),
+                line: None,
+            };
+            assert!(
+                executable.preview_target(root).is_none(),
+                "{name} should be revealed instead of previewed"
+            );
+        }
 
         let source = OpenFile {
             path: root.join("main.rs"),
