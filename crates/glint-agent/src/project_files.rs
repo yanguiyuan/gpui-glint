@@ -483,6 +483,7 @@ impl ProjectFiles {
         if self.mode == ExplorerMode::Graph {
             self.mode = ExplorerMode::Tree;
         }
+        self.load_commit(id, cx);
         self.refresh_graph(cx);
         if let Some(owner) = self.owner.clone() {
             cx.defer(move |cx| {

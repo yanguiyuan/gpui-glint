@@ -4196,7 +4196,7 @@ impl Render for AgentWorkspace {
                 root.child(self.ssh_project_dialog(cx))
             })
             .when(self.project_actions.editor.is_some(), |root| {
-                root.child(self.project_action_editor(cx))
+                root.child(self.project_action_editor(window, cx))
             })
             .when(self.git_ui.dialog.is_some(), |root| {
                 root.child(self.worktree_dialog(cx))

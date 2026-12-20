@@ -1151,15 +1151,12 @@ impl TerminalView {
         let Some(session) = &self.session else {
             return;
         };
+        // Compute grid_point before locking session.term because grid_point locks it too.
+        let point = (!crate::ssh_project::is_remote(&self.root) && self.bounds.contains(&position))
+            .then(|| self.grid_point(position));
         let (line_snapshot, selected) = {
             let term = session.term.lock();
-            let line_snapshot =
-                if !crate::ssh_project::is_remote(&self.root) && self.bounds.contains(&position) {
-                    let point = self.grid_point(position);
-                    Some(terminal_logical_line(&term, point))
-                } else {
-                    None
-                };
+            let line_snapshot = point.map(|point| terminal_logical_line(&term, point));
             let selected = term.selection_to_string().filter(|s| !s.is_empty());
             (line_snapshot, selected)
         };

@@ -1,6 +1,6 @@
 //! User-triggered, project-scoped commands. Discovery never evaluates Makefiles.
 use super::*;
-use gpui_glint::components::{Dialog, IconButton, InputField, MenuItem, Tooltip};
+use gpui_glint::components::{Dialog, Form, FormActions, FormField, IconButton, MenuItem, Tooltip};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -833,71 +833,110 @@ impl AgentWorkspace {
             .child(div().w(px(1.)).h(px(14.)).bg(rgb(p.border)))
             .child(run_button)
     }
-    pub(super) fn project_action_editor(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+    pub(super) fn project_action_editor(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let p = self.theme.palette();
         let root = self
             .project_actions
             .editor
             .as_ref()
             .map(|e| ssh_project::label(&e.0))
             .unwrap_or_default();
-        let shell = "项目终端默认 shell";
+        let name_focus = self.project_actions.name.focus_handle(cx);
+        let command_focus = self.project_actions.command.focus_handle(cx);
+        let weak_submit = cx.entity().downgrade();
+        let weak_cancel = cx.entity().downgrade();
+        let cancel = div()
+            .id("project-action-cancel")
+            .h(px(32.))
+            .px_3()
+            .rounded(px(8.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(px(12.5))
+            .text_color(rgb(p.text_muted))
+            .cursor_pointer()
+            .hover(move |s| s.bg(rgb(p.surface_subtle)).text_color(rgb(p.text)))
+            .on_click(move |_, _, cx| {
+                let _ = weak_cancel.update(cx, |this, cx| {
+                    this.project_actions.editor = None;
+                    cx.notify();
+                });
+            })
+            .child("取消");
+        let mut form = Form::new()
+            .id("project-action-form")
+            .theme(self.theme)
+            .submit_on_enter(true)
+            .child(
+                FormField::new(
+                    "project-action-name",
+                    "操作名称",
+                    self.project_actions.name.clone(),
+                )
+                .focused(name_focus.is_focused(window))
+                .required(true)
+                .theme(self.theme)
+                .render(),
+            )
+            .child(
+                FormField::new(
+                    "project-action-command",
+                    "命令",
+                    self.project_actions.command.clone(),
+                )
+                .focused(command_focus.is_focused(window))
+                .required(true)
+                .description("单行 shell 命令，在项目根目录执行")
+                .theme(self.theme)
+                .render(),
+            )
+            .actions(
+                FormActions::new("保存")
+                    .id("project-action-save")
+                    .theme(self.theme)
+                    .full_width(false)
+                    .secondary(cancel),
+            )
+            .on_submit(move |_, _, cx| {
+                let _ = weak_submit.update(cx, |this, cx| this.save_project_action(cx));
+            });
+        if let Some(error) = &self.project_actions.error {
+            form = form.error(error.clone());
+        }
         let body = div()
             .flex()
             .flex_col()
-            .gap_3()
-            .child(div().text_size(px(18.)).child("自定义项目操作"))
-            .child(
-                div()
-                    .text_color(rgb(self.theme.palette().text_muted))
-                    .child(format!("{root} · {shell} · 在项目根目录执行")),
-            )
-            .child(
-                InputField::new("操作名称")
-                    .label("操作名称")
-                    .control(self.project_actions.name.clone())
-                    .theme(self.theme)
-                    .render(),
-            )
-            .child(
-                InputField::new("命令")
-                    .label("命令")
-                    .control(self.project_actions.command.clone())
-                    .theme(self.theme)
-                    .render(),
-            )
-            .when_some(self.project_actions.error.clone(), |body, e| {
-                body.child(div().text_color(rgb(0xd9342b)).child(e))
-            })
+            .gap_4()
             .child(
                 div()
                     .flex()
-                    .justify_end()
-                    .gap_2()
+                    .flex_col()
+                    .gap_1()
                     .child(
-                        Button::new("取消")
-                            .kind(ButtonKind::Plain)
-                            .theme(self.theme)
-                            .render()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.project_actions.editor = None;
-                                cx.notify();
-                            })),
+                        div()
+                            .text_size(px(16.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(p.text))
+                            .child("自定义项目操作"),
                     )
                     .child(
-                        Button::new("保存")
-                            .theme(self.theme)
-                            .render()
-                            .on_click(cx.listener(|this, _, _, cx| this.save_project_action(cx))),
+                        div()
+                            .text_size(px(12.))
+                            .text_color(rgb(p.text_muted))
+                            .child(format!("{root} · 项目终端默认 shell")),
                     ),
-            );
+            )
+            .child(form.render());
         let weak = cx.entity().downgrade();
         Dialog::new("project-action-editor", body)
-            .width(560.)
+            .width(480.)
             .theme(self.theme)
-            .focus_handles([
-                self.project_actions.name.focus_handle(cx),
-                self.project_actions.command.focus_handle(cx),
-            ])
+            .focus_handles([name_focus, command_focus])
             .on_close(move |_, _, cx| {
                 let _ = weak.update(cx, |this, cx| {
                     this.project_actions.editor = None;

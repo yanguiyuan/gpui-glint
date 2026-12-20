@@ -2,8 +2,8 @@
 use super::{Button, ButtonKind, ButtonSize};
 use crate::theme::ThemePreset;
 use gpui::{
-    AnyElement, App, IntoElement, KeyDownEvent, ParentElement, SharedString, Styled, Window, div,
-    prelude::*, px, rgb, rgba,
+    AnyElement, App, FontWeight, IntoElement, KeyDownEvent, ParentElement, SharedString, Styled,
+    Window, div, prelude::*, px, rgb, rgba,
 };
 use std::rc::Rc;
 
@@ -86,8 +86,9 @@ impl FormField {
             .flex()
             .items_center()
             .gap(px(4.))
-            .text_size(px(11.))
-            .text_color(rgb(p.text_muted))
+            .text_size(px(12.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(rgb(p.text))
             .child(self.label)
             .when(self.required, |label| {
                 label.child(div().text_color(rgb(error_color)).child("*"))
@@ -119,9 +120,9 @@ impl FormField {
             })
             .child(self.control)
             .children(self.trailing);
-        let mut field = div().flex().flex_col().gap(px(6.)).child(label).child(
+        let mut field = div().flex().flex_col().gap(px(5.)).child(label).child(
             div()
-                .w_full()
+                .mx(px(-2.))
                 .p(px(2.))
                 .rounded(px(10.))
                 .bg(if self.focused {
@@ -292,7 +293,11 @@ impl FormActions {
         })
         .theme(self.theme)
         .kind(ButtonKind::Primary)
-        .size(ButtonSize::Large);
+        .size(if self.full_width {
+            ButtonSize::Large
+        } else {
+            ButtonSize::Regular
+        });
         if disabled {
             button = button.disabled();
         }
@@ -302,10 +307,21 @@ impl FormActions {
             .render()
             .id(self.id)
             .debug_selector(move || selector.to_string())
-            .h(px(36.))
-            .text_size(px(13.))
-            .shadow_sm()
-            .when(self.full_width, |button| button.flex_1().min_w_0())
+            .when(self.full_width, |button| {
+                button
+                    .h(px(36.))
+                    .text_size(px(13.))
+                    .shadow_sm()
+                    .flex_1()
+                    .min_w_0()
+            })
+            .when(!self.full_width, |button| {
+                button
+                    .h(px(32.))
+                    .min_w(px(72.))
+                    .px_4()
+                    .text_size(px(12.5))
+            })
             .on_click(move |_, window, cx| {
                 if !disabled {
                     if let Some(handler) = &handler {
@@ -315,8 +331,10 @@ impl FormActions {
             });
         div()
             .w_full()
+            .pt(px(4.))
             .flex()
             .items_center()
+            .when(!self.full_width, |row| row.justify_end())
             .gap(px(8.))
             .children(self.secondary)
             .child(primary)
