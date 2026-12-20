@@ -561,8 +561,11 @@ pub(super) fn render_commit_footer<V: gpui::Render>(
 
     let commit_for_undo = commit.downgrade();
     let root_for_undo = props.root.clone();
+    let owner_for_log = props.owner.clone();
     let last_commit_row = last_commit.map(|last| {
         let can_undo = last.can_undo_to_staged && !syncing_or_undoing && !submitting;
+        let commit_id = last.id.clone();
+        let owner_for_open = owner_for_log.clone();
         div()
             .id(ids.last_commit_bar)
             .debug_selector(move || ids.last_commit_bar.into())
@@ -578,10 +581,28 @@ pub(super) fn render_commit_footer<V: gpui::Render>(
             .text_size(px(11.))
             .child(
                 div()
+                    .id((ids.last_commit_bar, 0usize))
                     .flex_1()
                     .min_w_0()
                     .truncate()
                     .text_color(rgb(p.text_muted))
+                    .when(owner_for_open.is_some(), |label| {
+                        label
+                            .cursor_pointer()
+                            .hover(move |style| style.text_color(rgb(p.text)))
+                            .on_click(move |_, _, cx| {
+                                if let Some(owner) = &owner_for_open {
+                                    let id = commit_id.clone();
+                                    let _ = owner.update(cx, |host, cx| {
+                                        host.hide_bottom_terminal_immediately();
+                                        host.project_files.update(cx, |files, cx| {
+                                            files.show_bottom_git_log_at_commit(id.clone(), cx);
+                                        });
+                                        cx.notify();
+                                    });
+                                }
+                            })
+                    })
                     .child(format!("{} · {}", last.summary, last.date)),
             )
             .when(last.can_undo_to_staged, |row| {

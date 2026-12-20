@@ -1151,146 +1151,179 @@ impl TerminalView {
         let Some(session) = &self.session else {
             return;
         };
-        let (resolved, selected) = {
+        let (line_snapshot, selected) = {
             let term = session.term.lock();
-            let resolved = if !crate::ssh_project::is_remote(&self.root)
-                && self.bounds.contains(&position)
-            {
-                let point = self.grid_point(position);
-                let (text, offset) = terminal_logical_line(&term, point);
-                resolve_output_path(&text, offset, &self.root)
-            } else {
-                None
-            };
+            let line_snapshot =
+                if !crate::ssh_project::is_remote(&self.root) && self.bounds.contains(&position) {
+                    let point = self.grid_point(position);
+                    Some(terminal_logical_line(&term, point))
+                } else {
+                    None
+                };
             let selected = term.selection_to_string().filter(|s| !s.is_empty());
-            (resolved, selected)
+            (line_snapshot, selected)
         };
-        let mut items: Vec<PopupMenuEntry> = Vec::new();
-        if let Some((path, line)) = resolved {
-            let reveal_path = path.clone();
-            let reveal_label = if cfg!(target_os = "macos") {
-                "在访达中显示"
-            } else if cfg!(target_os = "windows") {
-                "在文件资源管理器中显示"
-            } else {
-                "在文件管理器中显示"
-            };
-            items.push(
-                PopupMenuAction::new("terminal-ctx-reveal", reveal_label, move |_, cx| {
-                    cx.reveal_path(&reveal_path);
-                })
-                .into(),
-            );
-            let open_file = OpenFile {
-                path: path.clone(),
-                line,
-            };
-            if open_file.preview_target(&self.root).is_some() {
-                let emit_path = path.clone();
-                let entity = cx.entity().downgrade();
+        let root = self.root.clone();
+        let owner = self.owner.clone();
+        let saved = owner
+            .as_ref()
+            .and_then(|owner| {
+                owner
+                    .read_with(cx, |host, _| host.quick_commands_for_project(&root))
+                    .ok()
+            })
+            .unwrap_or_default();
+        let handle = window.window_handle();
+        let resolve_root = root.clone();
+        let work = cx.background_executor().spawn(async move {
+            line_snapshot.and_then(|(text, offset)| resolve_output_path(&text, offset, &resolve_root))
+        });
+        cx.spawn(async move |weak, cx| {
+            let resolved = work.await;
+            let _ = cx.update_window(handle, |_, window, cx| {
+                let mut items: Vec<PopupMenuEntry> = Vec::new();
+                if let Some((path, line)) = resolved {
+                    let reveal_path = path.clone();
+                    let reveal_label = if cfg!(target_os = "macos") {
+                        "在访达中显示"
+                    } else if cfg!(target_os = "windows") {
+                        "在文件资源管理器中显示"
+                    } else {
+                        "在文件管理器中显示"
+                    };
+                    items.push(
+                        PopupMenuAction::new("terminal-ctx-reveal", reveal_label, move |_, cx| {
+                            cx.reveal_path(&reveal_path);
+                        })
+                        .into(),
+                    );
+                    let open_file = OpenFile {
+                        path: path.clone(),
+                        line,
+                    };
+                    if open_file.preview_target(&root).is_some() {
+                        let emit_path = path.clone();
+                        let entity = weak.clone();
+                        items.push(
+                            PopupMenuAction::new(
+                                "terminal-ctx-open",
+                                "在编辑器中打开",
+                                move |_, cx| {
+                                    let _ = entity.update(cx, |_, cx| {
+                                        cx.emit(OpenFile {
+                                            path: emit_path.clone(),
+                                            line,
+                                        })
+                                    });
+                                },
+                            )
+                            .into(),
+                        );
+                    }
+                    let copy_path = path.to_string_lossy().into_owned();
+                    items.push(
+                        PopupMenuAction::new("terminal-ctx-copy-path", "复制路径", move |_, cx| {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                copy_path.clone(),
+                            ));
+                        })
+                        .into(),
+                    );
+                }
+                if let Some(text) = &selected {
+                    if !items.is_empty() {
+                        items.push(PopupMenuEntry::Separator);
+                    }
+                    let copy_text = text.clone();
+                    items.push(
+                        PopupMenuAction::new("terminal-ctx-copy", "复制", move |_, cx| {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                copy_text.clone(),
+                            ));
+                        })
+                        .into(),
+                    );
+                    let send_text = text.clone();
+                    let entity = weak.clone();
+                    items.push(
+                        PopupMenuAction::new(
+                            "terminal-ctx-send-to-chat",
+                            "发送到对话",
+                            move |_, cx| {
+                                let _ = entity.update(cx, |_, cx| {
+                                    cx.emit(SendToChat {
+                                        label: "终端输出.txt".into(),
+                                        content: send_text.clone(),
+                                    })
+                                });
+                            },
+                        )
+                        .into(),
+                    );
+                }
+                if !items.is_empty() {
+                    items.push(PopupMenuEntry::Separator);
+                }
+                let entity = weak.clone();
                 items.push(
-                    PopupMenuAction::new("terminal-ctx-open", "在编辑器中打开", move |_, cx| {
-                        let _ = entity.update(cx, |_, cx| {
-                            cx.emit(OpenFile {
-                                path: emit_path.clone(),
-                                line,
-                            })
-                        });
+                    PopupMenuAction::new("terminal-ctx-paste", "粘贴", move |window, cx| {
+                        let _ = entity.update(cx, |this, cx| this.paste(&Paste, window, cx));
                     })
                     .into(),
                 );
-            }
-            let copy_path = path.to_string_lossy().into_owned();
-            items.push(
-                PopupMenuAction::new("terminal-ctx-copy-path", "复制路径", move |_, cx| {
-                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy_path.clone()));
-                })
-                .into(),
-            );
-        }
-        if let Some(text) = &selected {
-            if !items.is_empty() {
-                items.push(PopupMenuEntry::Separator);
-            }
-            let copy_text = text.clone();
-            items.push(
-                PopupMenuAction::new("terminal-ctx-copy", "复制", move |_, cx| {
-                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy_text.clone()));
-                })
-                .into(),
-            );
-            let send_text = text.clone();
-            let entity = cx.entity().downgrade();
-            items.push(
-                PopupMenuAction::new("terminal-ctx-send-to-chat", "发送到对话", move |_, cx| {
-                    let _ = entity.update(cx, |_, cx| {
-                        cx.emit(SendToChat {
-                            label: "终端输出.txt".into(),
-                            content: send_text.clone(),
-                        })
-                    });
-                })
-                .into(),
-            );
-        }
-        if !items.is_empty() {
-            items.push(PopupMenuEntry::Separator);
-        }
-        let entity = cx.entity().downgrade();
-        items.push(
-            PopupMenuAction::new("terminal-ctx-paste", "粘贴", move |window, cx| {
-                let _ = entity.update(cx, |this, cx| this.paste(&Paste, window, cx));
-            })
-            .into(),
-        );
-        if let Some(owner) = self.owner.clone() {
-            let saved = owner
-                .read_with(cx, |host, _| host.quick_commands_for_project(&self.root))
-                .unwrap_or_default();
-            items.push(PopupMenuEntry::Separator);
-            items.push(PopupMenuEntry::Heading("快捷指令".into()));
-            for (idx, (name, command)) in saved.into_iter().take(8).enumerate() {
-                let entity = cx.entity().downgrade();
-                let run_cmd = command.clone();
-                items.push(
-                    PopupMenuAction::new(
-                        format!("terminal-ctx-quick-run-{idx}"),
-                        name,
-                        move |_, cx| {
-                            let _ = entity.update(cx, |this, cx| this.run_command(&run_cmd, cx));
-                        },
-                    )
-                    .detail(command)
-                    .into(),
-                );
-            }
-            let single_line = selected
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty() && !s.contains(['\0', '\n', '\r']))
-                .map(str::to_owned);
-            let save_label = if single_line.is_some() {
-                "保存为快捷指令…"
-            } else {
-                "新建快捷指令…"
-            };
-            let prefill = single_line.unwrap_or_default();
-            let root = self.root.clone();
-            items.push(
-                PopupMenuAction::new("terminal-ctx-quick-save", save_label, move |window, cx| {
-                    let _ = owner.update(cx, |host, cx| {
-                        host.edit_project_action_with_command(
-                            root.clone(),
-                            prefill.clone(),
-                            window,
-                            cx,
+                if let Some(owner) = owner {
+                    items.push(PopupMenuEntry::Separator);
+                    items.push(PopupMenuEntry::Heading("快捷指令".into()));
+                    for (idx, (name, command)) in saved.into_iter().take(8).enumerate() {
+                        let entity = weak.clone();
+                        let run_cmd = command.clone();
+                        items.push(
+                            PopupMenuAction::new(
+                                format!("terminal-ctx-quick-run-{idx}"),
+                                name,
+                                move |_, cx| {
+                                    let _ =
+                                        entity.update(cx, |this, cx| this.run_command(&run_cmd, cx));
+                                },
+                            )
+                            .detail(command)
+                            .into(),
                         );
-                    });
-                })
-                .into(),
-            );
-        }
-        open_context_popup(items, position, window, cx);
+                    }
+                    let single_line = selected
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty() && !s.contains(['\0', '\n', '\r']))
+                        .map(str::to_owned);
+                    let save_label = if single_line.is_some() {
+                        "保存为快捷指令…"
+                    } else {
+                        "新建快捷指令…"
+                    };
+                    let prefill = single_line.unwrap_or_default();
+                    let action_root = root.clone();
+                    items.push(
+                        PopupMenuAction::new(
+                            "terminal-ctx-quick-save",
+                            save_label,
+                            move |window, cx| {
+                                let _ = owner.update(cx, |host, cx| {
+                                    host.edit_project_action_with_command(
+                                        action_root.clone(),
+                                        prefill.clone(),
+                                        window,
+                                        cx,
+                                    );
+                                });
+                            },
+                        )
+                        .into(),
+                    );
+                }
+                open_context_popup(items, position, window, cx);
+            });
+        })
+        .detach();
     }
 
     fn clear_path_hover(&mut self) {
@@ -2949,7 +2982,14 @@ impl AgentWorkspace {
         cx: &mut Context<Self>,
     ) {
         if let Some(target) = event.preview_target(root) {
-            self.open_file_preview(target, cx);
+            if self.page == crate::Page::Projects {
+                let path = event.path.to_string_lossy().into_owned();
+                let line = event.line;
+                self.project_files
+                    .update(cx, |files, cx| files.open_at(path, line, cx));
+            } else {
+                self.open_file_preview(target, cx);
+            }
         } else {
             cx.reveal_path(&event.path);
         }

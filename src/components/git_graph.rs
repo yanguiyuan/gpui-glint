@@ -755,12 +755,24 @@ impl GitGraph {
             .map(|&idx| &self.data.commits[idx])
             .collect()
     }
-    fn select_commit(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub fn select_commit(&mut self, id: &str, cx: &mut Context<Self>) {
         self.selected = Some(id.to_owned());
         self.details = None;
         self.commit_details = None;
         self.copied_hash = false;
         self.copied_message = false;
+        let (indices, _) = self.cached_visible_history();
+        if let Some(pos) = indices
+            .iter()
+            .position(|&idx| self.data.commits[idx].id == id)
+        {
+            if self.horizontal {
+                self.uniform_scroll
+                    .scroll_to_item(pos, gpui::ScrollStrategy::Nearest);
+            } else {
+                self.scroll.scroll_to_item(pos);
+            }
+        }
         cx.emit(GitGraphEvent::SelectCommit(id.to_owned()));
         cx.notify();
     }

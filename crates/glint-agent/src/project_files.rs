@@ -470,6 +470,31 @@ impl ProjectFiles {
         self.git_log_bottom
     }
 
+    pub fn show_bottom_git_log_at_commit(&mut self, id: String, cx: &mut Context<Self>) {
+        self.git_log_bottom = true;
+        self.git_log_closing_until = None;
+        self.ensure_git_graph(cx);
+        if let Some(graph) = self.graph.clone() {
+            graph.update(cx, |g, cx| {
+                g.set_horizontal(true, cx);
+                g.select_commit(&id, cx);
+            });
+        }
+        if self.mode == ExplorerMode::Graph {
+            self.mode = ExplorerMode::Tree;
+        }
+        self.refresh_graph(cx);
+        if let Some(owner) = self.owner.clone() {
+            cx.defer(move |cx| {
+                let _ = owner.update(cx, |this, cx| {
+                    this.hide_bottom_terminal_immediately();
+                    cx.notify();
+                });
+            });
+        }
+        cx.notify();
+    }
+
     pub fn close_git_log_bottom(&mut self, cx: &mut Context<Self>) {
         if !self.git_log_bottom && self.git_log_closing_until.is_none() {
             return;
