@@ -960,7 +960,8 @@ impl ProjectFiles {
                                 .child("关闭"),
                         ),
                 )
-                .child(list),
+                .child(list)
+                .when(islands, |el| el.child(gpui_glint::components::island_corners(self.theme))),
         )
     }
 

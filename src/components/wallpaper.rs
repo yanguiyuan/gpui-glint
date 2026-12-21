@@ -34,9 +34,28 @@ pub fn wallpaper(theme: ThemePreset) -> Div {
         .child(img(image.clone()).size_full().object_fit(ObjectFit::Fill))
 }
 
+const WIDTH: u32 = 1800;
+const HEIGHT: u32 = 1200;
+
+// The wallpaper fills the viewport. Sample the cached BGRA texture at the
+// corner rather than painting a solid canvas color over the gradient.
+pub(super) fn color_at(theme: ThemePreset, x: f32, y: f32) -> gpui::Rgba {
+    let cache = CACHE.lock().unwrap_or_else(|error| error.into_inner());
+    let Some(bytes) = cache.get(theme.id()).and_then(|image| image.as_bytes(0)) else {
+        return gpui::rgb(theme.palette().canvas);
+    };
+    let x = ((x * WIDTH as f32) as u32).min(WIDTH - 1);
+    let y = ((y * HEIGHT as f32) as u32).min(HEIGHT - 1);
+    let i = ((y * WIDTH + x) * 4) as usize;
+    gpui::rgb(u32::from_le_bytes([
+        bytes[i],
+        bytes[i + 1],
+        bytes[i + 2],
+        0,
+    ]))
+}
+
 fn render(theme: ThemePreset) -> Arc<RenderImage> {
-    const WIDTH: u32 = 1800;
-    const HEIGHT: u32 = 1200;
     let channels = |color: u32| {
         [
             ((color >> 16) & 255) as f32,

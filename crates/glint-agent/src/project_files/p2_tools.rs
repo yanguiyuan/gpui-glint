@@ -659,7 +659,8 @@ impl ProjectFiles {
                         .child(header_left)
                         .child(header_right),
                 )
-                .child(body),
+                .child(body)
+                .when(islands, |el| el.child(gpui_glint::components::island_corners(self.theme))),
         )
     }
 }

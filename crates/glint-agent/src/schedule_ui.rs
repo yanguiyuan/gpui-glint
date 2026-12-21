@@ -12,7 +12,36 @@ pub struct State {
     pub scheduler_task: Option<Task<()>>,
 }
 
+fn scheduled_on(task: &schedules::Schedule, date: chrono::NaiveDate) -> bool {
+    task.run_at.date_naive() == date
+        || task.last_run.is_some_and(|last| last.date_naive() == date)
+}
+
 impl State {
+    fn selected_date(&self, cx: &App) -> chrono::NaiveDate {
+        self.calendar
+            .read(cx)
+            .value()
+            .unwrap_or_else(|| Local::now().date_naive())
+    }
+
+    pub(super) fn status_bar(&self, cx: &App) -> gpui_glint::components::WorkspaceStatusBar {
+        let date = self.selected_date(cx);
+        let status = self
+            .schedules
+            .try_lock()
+            .map(|store| {
+                let count = store
+                    .tasks
+                    .iter()
+                    .filter(|task| scheduled_on(task, date))
+                    .count();
+                format!("当日 {count} 个任务")
+            })
+            .unwrap_or_else(|_| "正在读取任务".into());
+        gpui_glint::components::WorkspaceStatusBar::text(format!("日历  ›  {date}"), status)
+    }
+
     pub fn new(
         path: &std::path::Path,
         theme: ThemePreset,
@@ -267,12 +296,7 @@ impl AgentWorkspace {
 
     pub fn calendar_sidebar(&self, cx: &mut Context<Self>) -> gpui::Div {
         let p = self.theme.palette();
-        let date = self
-            .schedule
-            .calendar
-            .read(cx)
-            .value()
-            .unwrap_or_else(|| Local::now().date_naive());
+        let date = self.schedule.selected_date(cx);
         let mut list = div()
             .id("scheduled-tasks")
             .flex_1()
@@ -287,10 +311,7 @@ impl AgentWorkspace {
                 store
                     .tasks
                     .iter()
-                    .filter(|task| {
-                        task.run_at.date_naive() == date
-                            || task.last_run.is_some_and(|last| last.date_naive() == date)
-                    })
+                    .filter(|task| scheduled_on(task, date))
                     .cloned()
                     .collect::<Vec<_>>()
             })
@@ -365,11 +386,7 @@ impl AgentWorkspace {
                     .on_click(cx.listener(move |this, _, _, cx| this.edit_schedule(id, cx))),
             );
         }
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .bg(rgb(p.panel))
+        self.sidebar_column()
             .child(
                 div()
                     .px_4()
@@ -390,13 +407,6 @@ impl AgentWorkspace {
                     ),
             )
             .child(list)
-            .child(
-                div()
-                    .p_3()
-                    .text_size(px(10.))
-                    .text_color(rgb(p.text_muted))
-                    .child("应用运行时执行 · 自动保存到本机"),
-            )
     }
 
     pub fn calendar_page(&self, cx: &mut Context<Self>) -> gpui::Div {

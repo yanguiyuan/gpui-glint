@@ -7,8 +7,9 @@ use gpui::{
     AppContext, Context, Entity, SharedString, Subscription, Task, Window, div, prelude::*, px, rgb,
 };
 use gpui_glint::components::{
-    Button, ButtonKind, ButtonSize, Dialog, Icon, IconButton, ResizableDivider, SegmentOption,
-    SegmentedControl, ShellRenderer, TextEntry, Toast, ToastHost, ToastKind, WorkspaceSlots,
+    Button, ButtonKind, ButtonSize, Dialog, Icon, IconButton, ResizableDivider, SearchInput,
+    SegmentOption, SegmentedControl, ShellRenderer, TextEntry, Toast, ToastHost, ToastKind,
+    WorkspaceSlots,
 };
 use gpui_glint::theme::ThemePreset;
 use model::{
@@ -686,6 +687,7 @@ impl ReqWorkspace {
         }
         actions = actions.child(
             IconButton::new(Icon::Refresh, "刷新")
+                .plain()
                 .theme(self.theme)
                 .render()
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -730,7 +732,6 @@ impl ReqWorkspace {
                     .py_1p5()
                     .rounded(px(6.))
                     .cursor_pointer()
-                    .when(active, |el| el.bg(rgb(tokens.surface_muted)))
                     .hover(|el| el.bg(rgb(tokens.surface_muted)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.load_source(sid, cx);
@@ -751,9 +752,7 @@ impl ReqWorkspace {
                             )
                             .child(
                                 div()
-                                    .px_1()
-                                    .rounded(px(4.))
-                                    .bg(rgb(tokens.surface_subtle))
+                                    .flex_shrink_0()
                                     .text_size(px(10.))
                                     .text_color(rgb(tokens.text_muted))
                                     .child(kind_tag),
@@ -768,6 +767,7 @@ impl ReqWorkspace {
                                 "编辑数据源"
                             },
                         )
+                        .plain()
                         .theme(self.theme)
                         .render()
                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -808,8 +808,10 @@ impl ReqWorkspace {
                                 } else {
                                     tokens.text_muted
                                 }))
-                                .when(selected, |el| el.bg(rgb(tokens.surface_subtle)))
-                                .hover(|el| el.bg(rgb(tokens.surface_muted)))
+                                .when(selected, |el| el.bg(rgb(tokens.accent_tint)))
+                                .when(!selected, |el| {
+                                    el.hover(|el| el.bg(rgb(tokens.surface_muted)))
+                                })
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.load_view(sid, vid.clone(), cx);
                                 }))
@@ -826,8 +828,6 @@ impl ReqWorkspace {
             .flex()
             .flex_col()
             .bg(rgb(tokens.surface))
-            .border_r_1()
-            .border_color(rgb(tokens.border))
             .child(
                 div()
                     .flex()
@@ -846,6 +846,7 @@ impl ReqWorkspace {
                     )
                     .child(
                         IconButton::new(Icon::Plus, "添加数据源")
+                            .plain()
                             .theme(self.theme)
                             .render()
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -873,22 +874,32 @@ impl ReqWorkspace {
 
         div()
             .flex()
+            .flex_wrap()
+            .flex_shrink_0()
             .items_center()
-            .justify_between()
-            .gap_3()
+            .gap_2()
             .px_3()
             .py_2()
             .border_b_1()
             .border_color(rgb(tokens.border))
-            .bg(rgb(tokens.surface))
+            .child(
+                div().w(px(160.)).flex_grow(1.).max_w(px(280.)).child(
+                    SearchInput::new("")
+                        .pill()
+                        .full_width()
+                        .theme(self.theme)
+                        .control(self.search_input.clone())
+                        .render(),
+                ),
+            )
             .child(
                 div()
                     .flex()
+                    .flex_auto()
+                    .flex_wrap()
                     .items_center()
+                    .justify_between()
                     .gap_2()
-                    .flex_1()
-                    .min_w_0()
-                    .child(div().w(px(260.)).child(self.search_input.clone()))
                     .child(
                         SegmentedControl::new([
                             SegmentOption::new("全部"),
@@ -911,24 +922,27 @@ impl ReqWorkspace {
                                 cx.notify();
                             });
                         }),
+                    )
+                    .child(
+                        SegmentedControl::new([
+                            SegmentOption::new("列表"),
+                            SegmentOption::new("看板"),
+                        ])
+                        .id("req-layout-mode")
+                        .compact()
+                        .selected(layout_idx)
+                        .theme(self.theme)
+                        .on_change(move |idx, _, cx| {
+                            let _ = weak_layout.update(cx, |this, cx| {
+                                this.layout = if idx == 1 {
+                                    LayoutMode::Kanban
+                                } else {
+                                    LayoutMode::List
+                                };
+                                cx.notify();
+                            });
+                        }),
                     ),
-            )
-            .child(
-                SegmentedControl::new([SegmentOption::new("列表"), SegmentOption::new("看板")])
-                    .id("req-layout-mode")
-                    .compact()
-                    .selected(layout_idx)
-                    .theme(self.theme)
-                    .on_change(move |idx, _, cx| {
-                        let _ = weak_layout.update(cx, |this, cx| {
-                            this.layout = if idx == 1 {
-                                LayoutMode::Kanban
-                            } else {
-                                LayoutMode::List
-                            };
-                            cx.notify();
-                        });
-                    }),
             )
     }
 
@@ -941,15 +955,14 @@ impl ReqWorkspace {
             .overflow_y_scroll()
             .track_scroll(&self.list_scroll)
             .flex()
-            .flex_col()
-            .p_2()
-            .gap_1();
+            .flex_col();
 
         if items.is_empty() && !self.loading_list {
             return container.child(
                 div()
-                    .py_10()
+                    .flex_1()
                     .flex()
+                    .items_center()
                     .justify_center()
                     .text_size(px(13.))
                     .text_color(rgb(tokens.text_muted))
@@ -978,29 +991,11 @@ impl ReqWorkspace {
             };
 
             container = container.child(
-                div()
-                    .id(SharedString::from(format!("req-row-{}", item.id)))
-                    .flex_shrink_0()
+                work_item_row(format!("req-row-{}", item.id), selected, tokens)
                     .flex()
                     .items_center()
                     .justify_between()
                     .gap_2()
-                    .px_2p5()
-                    .py_2()
-                    .rounded(px(6.))
-                    .cursor_pointer()
-                    .border_1()
-                    .border_color(rgb(if selected {
-                        tokens.accent
-                    } else {
-                        tokens.border
-                    }))
-                    .bg(rgb(if selected {
-                        tokens.surface_muted
-                    } else {
-                        tokens.surface
-                    }))
-                    .hover(|el| el.bg(rgb(tokens.surface_muted)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.select_item(item_id.clone(), cx);
                     }))
@@ -1014,10 +1009,6 @@ impl ReqWorkspace {
                             .child(
                                 div()
                                     .flex_shrink_0()
-                                    .px_1p5()
-                                    .py_0p5()
-                                    .rounded(px(4.))
-                                    .bg(rgb(tokens.surface_subtle))
                                     .text_size(px(10.5))
                                     .text_color(rgb(prio_color))
                                     .child(prio_label),
@@ -1035,9 +1026,6 @@ impl ReqWorkspace {
                                 el.child(
                                     div()
                                         .flex_shrink_0()
-                                        .px_1()
-                                        .rounded(px(3.))
-                                        .bg(rgb(tokens.surface_subtle))
                                         .text_size(px(10.5))
                                         .text_color(rgb(tokens.text_muted))
                                         .child(item.item_type.clone()),
@@ -1077,10 +1065,6 @@ impl ReqWorkspace {
                             })
                             .child(
                                 div()
-                                    .px_2()
-                                    .py_0p5()
-                                    .rounded(px(99.))
-                                    .bg(rgb(tokens.surface_subtle))
                                     .text_size(px(11.))
                                     .text_color(rgb(status_color))
                                     .child(if item.status_name.is_empty() {
@@ -1108,10 +1092,8 @@ impl ReqWorkspace {
             .min_h_0()
             .w_full()
             .overflow_x_scroll()
-            .flex()
-            .gap_3()
-            .p_3();
-        for (cat, label, col_key) in columns {
+            .flex();
+        for (index, (cat, label, col_key)) in columns.into_iter().enumerate() {
             let col_items: Vec<&WorkItem> = items
                 .iter()
                 .copied()
@@ -1123,27 +1105,12 @@ impl ReqWorkspace {
                 .min_h_0()
                 .overflow_y_scroll()
                 .flex()
-                .flex_col()
-                .gap_2()
-                .pr_1();
+                .flex_col();
             for item in &col_items {
                 let item_id = item.id.clone();
                 let selected = self.selected_item_id.as_deref() == Some(item.id.as_str());
                 cards = cards.child(
-                    div()
-                        .id(SharedString::from(format!("req-card-{}", item.id)))
-                        .flex_shrink_0()
-                        .p_2p5()
-                        .rounded(px(6.))
-                        .bg(rgb(tokens.surface))
-                        .border_1()
-                        .border_color(if selected {
-                            rgb(tokens.accent)
-                        } else {
-                            rgb(tokens.border)
-                        })
-                        .cursor_pointer()
-                        .hover(|el| el.border_color(rgb(tokens.accent)))
+                    work_item_row(format!("req-card-{}", item.id), selected, tokens)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.select_item(item_id.clone(), cx);
                         }))
@@ -1179,11 +1146,7 @@ impl ReqWorkspace {
                 .min_h_0()
                 .flex()
                 .flex_col()
-                .gap_2()
-                .p_2()
-                .rounded(px(8.))
-                .bg(rgb(tokens.surface_subtle))
-                .border_1()
+                .when(index > 0, |col| col.border_l_1())
                 .border_color(rgb(tokens.border))
                 .child(
                     div()
@@ -1191,7 +1154,10 @@ impl ReqWorkspace {
                         .flex()
                         .items_center()
                         .justify_between()
-                        .px_1()
+                        .px_3()
+                        .py_2()
+                        .border_b_1()
+                        .border_color(rgb(tokens.border))
                         .child(
                             div()
                                 .text_size(px(12.))
@@ -1343,6 +1309,7 @@ impl ReqWorkspace {
         }
         header_actions = header_actions.child(
             IconButton::new(Icon::Close, "关闭详情")
+                .plain()
                 .theme(self.theme)
                 .render()
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -1438,9 +1405,6 @@ impl ReqWorkspace {
                 body = body.child(section_block(
                     "描述",
                     div()
-                        .p_2p5()
-                        .rounded(px(6.))
-                        .bg(rgb(tokens.surface_subtle))
                         .text_size(px(12.5))
                         .text_color(rgb(tokens.text))
                         .child(detail.description.clone()),
@@ -1482,7 +1446,6 @@ impl ReqWorkspace {
                             .px_2()
                             .py_1()
                             .rounded(px(5.))
-                            .bg(rgb(tokens.surface_subtle))
                             .cursor_pointer()
                             .hover(|el| el.bg(rgb(tokens.surface_muted)))
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -1503,9 +1466,9 @@ impl ReqWorkspace {
             for c in &detail.comments {
                 comments_col = comments_col.child(
                     div()
-                        .p_2()
-                        .rounded(px(6.))
-                        .bg(rgb(tokens.surface_subtle))
+                        .pb_2()
+                        .border_b_1()
+                        .border_color(rgb(tokens.border))
                         .flex()
                         .flex_col()
                         .gap_1()
@@ -1683,6 +1646,25 @@ impl ReqWorkspace {
     }
 }
 
+fn work_item_row(
+    id: String,
+    selected: bool,
+    tokens: gpui_glint::theme::ThemeTokens,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(SharedString::from(id))
+        .flex_shrink_0()
+        .px_3()
+        .py_2()
+        .border_b_1()
+        .border_color(rgb(tokens.border))
+        .cursor_pointer()
+        .when(selected, |row| row.bg(rgb(tokens.accent_tint)))
+        .when(!selected, |row| {
+            row.hover(|el| el.bg(rgb(tokens.surface_subtle)))
+        })
+}
+
 fn meta_chip(label: &str, value: &str, tokens: gpui_glint::theme::ThemeTokens) -> impl IntoElement {
     div()
         .px_2()
@@ -1718,6 +1700,27 @@ impl Render for ReqWorkspace {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = self.theme.tokens();
         let filtered = self.filtered_items(cx);
+        let source = self
+            .current_source()
+            .map(|source| source.name.as_str())
+            .unwrap_or("未选择数据源");
+        let status = if self.loading_meta || self.loading_list {
+            "加载中".to_owned()
+        } else if self.error.is_some() {
+            "操作失败".to_owned()
+        } else {
+            let layout = match self.layout {
+                LayoutMode::List => "列表",
+                LayoutMode::Kanban => "看板",
+            };
+            format!(
+                "{layout}  ·  显示 {} / {} 项",
+                filtered.len(),
+                self.items.len()
+            )
+        };
+        let status_bar =
+            gpui_glint::components::WorkspaceStatusBar::text(format!("需求  ›  {source}"), status);
         let main_view = match self.layout {
             LayoutMode::List => self.render_list_view(&filtered, cx).into_any_element(),
             LayoutMode::Kanban => self.render_kanban_view(&filtered, cx).into_any_element(),
@@ -1730,7 +1733,7 @@ impl Render for ReqWorkspace {
             .h_full()
             .flex()
             .flex_col()
-            .bg(rgb(tokens.canvas))
+            .bg(rgb(tokens.surface))
             .child(self.render_toolbar(cx));
 
         if let Some(err) = &self.error {
@@ -1828,6 +1831,7 @@ impl Render for ReqWorkspace {
 
         let sidebar = self.render_sidebar(cx).into_any_element();
         let resize_handle = ResizableDivider::horizontal("req-sidebar-resize")
+            .overlay(self.shell.is_some())
             .theme(self.theme)
             .dragging(self.sidebar_resize.is_some())
             .on_drag_start(cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
@@ -1842,6 +1846,7 @@ impl Render for ReqWorkspace {
                 topbar,
                 sidebar,
                 content: content.into_any_element(),
+                status_bar: Some(status_bar),
                 sidebar_width: self.sidebar_width,
                 sidebar_visible: true,
                 sidebar_resize_handle: Some(resize_handle),
@@ -1849,13 +1854,13 @@ impl Render for ReqWorkspace {
                 theme: self.theme,
             })
         } else {
-            div()
+            let row = div()
                 .size_full()
                 .flex()
                 .child(sidebar)
                 .child(resize_handle)
-                .child(content)
-                .into_any_element()
+                .child(content);
+            status_bar.below(row, self.theme).into_any_element()
         };
 
         div()

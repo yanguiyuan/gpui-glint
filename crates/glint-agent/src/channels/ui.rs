@@ -25,6 +25,14 @@ pub struct State {
     pub running: Option<(i64, Uuid, Uuid)>,
 }
 impl State {
+    pub(crate) fn status_bar(&self) -> gpui_glint::components::WorkspaceStatusBar {
+        let enabled = self.apps.iter().filter(|app| app.enabled).count();
+        gpui_glint::components::WorkspaceStatusBar::text(
+            "频道",
+            format!("{} 个应用 · 已启用 {enabled} 个", self.apps.len()),
+        )
+    }
+
     pub fn new(path: &std::path::Path, cx: &mut Context<AgentWorkspace>) -> Self {
         let repo = Repository::new(path);
         let loaded = repo.recover().and_then(|_| repo.applications());

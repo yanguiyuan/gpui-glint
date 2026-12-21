@@ -92,7 +92,6 @@ impl RenderOnce for WindowControls {
     }
 }
 
-/// Module-owned regions; the application host owns the outer window shell.
 const SIDEBAR_DURATION: std::time::Duration = std::time::Duration::from_millis(200);
 
 #[derive(Default)]
@@ -106,30 +105,111 @@ thread_local! {
     static SIDEBAR_TRANSITION: std::cell::RefCell<SidebarTransition> = Default::default();
 }
 
-/// Tracks sidebar visibility across renders so toggling slides it open or
-/// closed. Returns the transition generation and its remaining time while one
-/// is running. The first render never animates.
-fn sidebar_transition(visible: bool) -> Option<(u64, std::time::Duration)> {
-    SIDEBAR_TRANSITION.with(|state| {
-        let mut state = state.borrow_mut();
-        match state.last_visible {
-            None => state.last_visible = Some(visible),
-            Some(last) if last != visible => {
-                state.last_visible = Some(visible);
-                state.generation += 1;
-                state.started = Some(std::time::Instant::now());
-            }
-            _ => {}
+impl SidebarTransition {
+    fn active(&self) -> bool {
+        self.started
+            .is_some_and(|start| start.elapsed() < SIDEBAR_DURATION)
+    }
+
+    fn needs_content(&self, visible: bool) -> bool {
+        visible || self.last_visible == Some(true) || self.active()
+    }
+
+    fn update(&mut self, visible: bool) -> Option<u64> {
+        // The first render establishes visibility without animating.
+        if self
+            .last_visible
+            .replace(visible)
+            .is_some_and(|last| last != visible)
+        {
+            self.generation += 1;
+            self.started = Some(std::time::Instant::now());
         }
-        let elapsed = state.started?.elapsed();
-        (elapsed < SIDEBAR_DURATION).then(|| (state.generation, SIDEBAR_DURATION - elapsed))
-    })
+        self.active().then_some(self.generation)
+    }
 }
 
+/// A single workspace footer. The left side yields space to the right-hand
+/// indicators, but neither side can push the other outside a narrow window.
+pub struct WorkspaceStatusBar {
+    left: AnyElement,
+    right: AnyElement,
+}
+
+impl WorkspaceStatusBar {
+    pub fn new(left: impl IntoElement, right: impl IntoElement) -> Self {
+        Self {
+            left: left.into_any_element(),
+            right: right.into_any_element(),
+        }
+    }
+
+    pub fn text(context: impl Into<SharedString>, status: impl Into<SharedString>) -> Self {
+        Self::new(
+            div().min_w_0().truncate().child(context.into()),
+            div().min_w_0().truncate().child(status.into()),
+        )
+    }
+
+    pub fn render(self, theme: ThemePreset) -> gpui::Div {
+        let tokens = theme.tokens();
+        div()
+            .debug_selector(|| "workspace-status-bar".into())
+            .w_full()
+            .h(px(24.))
+            .flex_shrink_0()
+            .px_2p5()
+            .flex()
+            .items_center()
+            .gap_3()
+            .text_size(px(11.))
+            .text_color(rgb(tokens.text_muted))
+            .overflow_hidden()
+            .when(theme.is_jetbrains_islands(), |bar| bar.pt(px(2.)))
+            .when(!theme.is_jetbrains_islands(), |bar| {
+                bar.bg(rgb(theme.palette().panel))
+                    .border_t_1()
+                    .border_color(rgb(tokens.border_subtle))
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .overflow_hidden()
+                    .child(self.left),
+            )
+            .child(
+                div()
+                    .max_w(gpui::relative(0.65))
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .overflow_hidden()
+                    .child(self.right),
+            )
+    }
+
+    /// Reserve the footer outside the scrolling content and sidebar animation.
+    pub fn below(self, body: impl IntoElement, theme: ThemePreset) -> gpui::Div {
+        div()
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(div().w_full().flex_1().min_h_0().flex().child(body))
+            .child(self.render(theme))
+    }
+}
+
+/// Module-owned regions; the application host owns the outer window shell.
 pub struct WorkspaceSlots {
     pub topbar: AnyElement,
     pub sidebar: AnyElement,
     pub content: AnyElement,
+    pub status_bar: Option<WorkspaceStatusBar>,
     pub sidebar_width: f32,
     pub sidebar_visible: bool,
     pub sidebar_resize_handle: Option<AnyElement>,
@@ -146,6 +226,7 @@ pub struct AppLayout {
     navigation_rail: Option<AnyElement>,
     sidebar: AnyElement,
     content: AnyElement,
+    status_bar: Option<WorkspaceStatusBar>,
     navigation_rail_width: f32,
     sidebar_width: f32,
     sidebar_visible: bool,
@@ -155,7 +236,79 @@ pub struct AppLayout {
     theme: ThemePreset,
 }
 
+const ISLAND_RADIUS: f32 = 10.;
+
+// Below one diameter the two arcs would overlap. Finish the slide by
+// fading the narrowest frame while keeping both left corners stationary.
+fn island_reveal(full_width: f32, progress: f32) -> (f32, f32) {
+    let diameter = ISLAND_RADIUS * 2.;
+    let width = full_width * progress;
+    (width.max(diameter), (width / diameter).min(1.))
+}
+
+/// Last child of a bordered island. GPUI clips descendants to a rectangle,
+/// so opaque page backgrounds can otherwise extend past the curved border.
+pub fn island_corners(theme: ThemePreset) -> impl IntoElement {
+    island_mask(theme, false)
+}
+
+fn island_mask(theme: ThemePreset, over_content: bool) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let bounds = bounds.dilate(px(1.));
+            let viewport = window.viewport_size();
+            let r = ISLAND_RADIUS.min(f32::from(bounds.size.width.min(bounds.size.height)) / 2.);
+            if r <= 0. {
+                return;
+            }
+            for (corner, dx, dy) in [
+                (bounds.origin, 1., 1.),
+                (bounds.top_right(), -1., 1.),
+                (bounds.bottom_left(), 1., -1.),
+                (bounds.bottom_right(), -1., -1.),
+            ] {
+                let fill = if over_content && dx < 0. {
+                    rgb(theme.palette().workspace)
+                } else {
+                    super::wallpaper::color_at(
+                        theme,
+                        corner.x / viewport.width,
+                        corner.y / viewport.height,
+                    )
+                };
+                let at = |x: f32, y: f32| point(corner.x + px(dx * x), corner.y + px(dy * y));
+                let k = 0.552_284_8 * r;
+                let mut path = PathBuilder::fill();
+                path.move_to(corner);
+                path.line_to(at(r, 0.));
+                path.cubic_bezier_to(at(0., r), at(r - k, 0.), at(0., r - k));
+                path.close();
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, fill);
+                }
+            }
+            // The shader interpolates RGB as well as alpha at the inner edge.
+            // A transparent black fill would leave a dark fringe there.
+            let border = theme.glass_line();
+            window.paint_quad(
+                gpui::outline(bounds, rgba(border), Default::default())
+                    .background(rgba(border & 0xffffff00))
+                    .corner_radii(px(r)),
+            );
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+
 impl AppLayout {
+    /// Keep the outgoing content mounted through the last slide-out frame.
+    /// The first hidden render precedes the transition starting in `render`.
+    pub fn sidebar_needs_content(visible: bool) -> bool {
+        SIDEBAR_TRANSITION.with(|state| state.borrow().needs_content(visible))
+    }
+
     pub fn from_slots(slots: WorkspaceSlots) -> Self {
         let mut layout = Self::new(slots.topbar, slots.sidebar, slots.content)
             .sidebar_width(slots.sidebar_width)
@@ -163,6 +316,7 @@ impl AppLayout {
             .content_manages_islands(slots.content_manages_islands)
             .theme(slots.theme);
         layout.sidebar_resize_handle = slots.sidebar_resize_handle;
+        layout.status_bar = slots.status_bar;
         layout
     }
     /// Creates the shell from its three content regions.
@@ -176,6 +330,7 @@ impl AppLayout {
             navigation_rail: None,
             sidebar: sidebar.into_any_element(),
             content: content.into_any_element(),
+            status_bar: None,
             navigation_rail_width: 48.,
             sidebar_width: 248.,
             sidebar_visible: true,
@@ -184,6 +339,11 @@ impl AppLayout {
             window_controls: cfg!(target_os = "windows"),
             theme: ThemePreset::default(),
         }
+    }
+
+    pub fn status_bar(mut self, bar: WorkspaceStatusBar) -> Self {
+        self.status_bar = Some(bar);
+        self
     }
 
     /// Adds the narrow navigation rail outside the sidebar/content panel.
@@ -250,6 +410,12 @@ impl AppLayout {
             });
 
         let is_jetbrains_islands = self.theme.is_jetbrains_islands();
+        let sidebar_width = self.sidebar_width;
+        // A page without a sidebar has no outgoing content to animate.
+        let transition = SIDEBAR_TRANSITION
+            .with(|state| state.borrow_mut().update(self.sidebar_visible))
+            .filter(|_| sidebar_width > 0.);
+        let sliding_island = is_jetbrains_islands && transition.is_some();
         let sidebar = div()
             .relative()
             .w(px(self.sidebar_width))
@@ -257,7 +423,7 @@ impl AppLayout {
             .flex_shrink_0()
             .overflow_hidden()
             .when(is_jetbrains_islands, |el| {
-                el.rounded(px(10.))
+                el.rounded(px(ISLAND_RADIUS))
                     .bg(rgb(palette.panel))
                     .border_1()
                     .border_color(rgba(self.theme.glass_line()))
@@ -271,7 +437,20 @@ impl AppLayout {
                         rgb(palette.border)
                     })
             })
-            .child(self.sidebar)
+            // Anchor the frame at the rail. Only its child slides, at the same
+            // layout width as the fully open panel (minus the two borders).
+            .child(if sliding_island {
+                div()
+                    .absolute()
+                    .right_0()
+                    .top_0()
+                    .h_full()
+                    .w(px((sidebar_width - 2.).max(0.)))
+                    .child(self.sidebar)
+                    .into_any_element()
+            } else {
+                self.sidebar
+            })
             .when_some(self.sidebar_resize_handle, |sidebar, handle| {
                 sidebar.child(
                     div()
@@ -282,32 +461,43 @@ impl AppLayout {
                         .w(px(6.))
                         .child(handle),
                 )
+            })
+            .when(is_jetbrains_islands, |el| {
+                el.child(island_mask(self.theme, !self.sidebar_visible))
             });
 
-        let transition = sidebar_transition(self.sidebar_visible);
-        let sidebar_width = self.sidebar_width;
         // While animating, the content jumps once to its final width and the
         // sidebar slides over it, so a long document reflows one time instead of
         // on every animation frame.
         let (inline_sidebar, space, overlay) = match transition {
-            Some((generation, remaining)) => {
+            Some(generation) => {
                 let showing = self.sidebar_visible;
-                let overlay = div()
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .left_0()
-                    .w(px(sidebar_width))
-                    .when(!self.theme.is_dark(), |wrapper| {
-                        wrapper.bg(rgb(palette.workspace))
-                    })
-                    .child(sidebar)
+                let overlay = if is_jetbrains_islands {
+                    sidebar.absolute().top_0().left_0()
+                } else {
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left_0()
+                        .w(px(sidebar_width))
+                        .when(!self.theme.is_dark(), |wrapper| {
+                            wrapper.bg(rgb(palette.workspace))
+                        })
+                        .child(sidebar)
+                };
+                let overlay = overlay
                     .with_animation(
                         SharedString::from(format!("layout-sidebar-{generation}")),
-                        gpui::Animation::new(remaining).with_easing(gpui::ease_in_out),
+                        gpui::Animation::new(SIDEBAR_DURATION).with_easing(gpui::ease_in_out),
                         move |wrapper, t| {
                             let t = if showing { t } else { 1. - t };
-                            wrapper.left(px(-sidebar_width * (1. - t)))
+                            if is_jetbrains_islands {
+                                let (width, opacity) = island_reveal(sidebar_width, t);
+                                wrapper.w(px(width)).opacity(opacity)
+                            } else {
+                                wrapper.left(px(-sidebar_width * (1. - t)))
+                            }
                         },
                     )
                     .into_any_element();
@@ -318,7 +508,10 @@ impl AppLayout {
                         .flex_shrink_0()
                         .into_any_element()
                 });
-                (None, space, Some(overlay))
+                // Clip only the moving layer. Its negative left offset must never
+                // paint over the navigation rail or intercept its pointer events.
+                let viewport = div().absolute().inset_0().overflow_hidden().child(overlay);
+                (None, space, Some(viewport))
             }
             None => (
                 self.sidebar_visible.then(|| sidebar.into_any_element()),
@@ -327,18 +520,20 @@ impl AppLayout {
             ),
         };
 
+        let content_island = is_jetbrains_islands && !self.content_manages_islands;
         let content = div()
             .flex_1()
             .h_full()
             .min_w_0()
             .overflow_hidden()
-            .when(is_jetbrains_islands && !self.content_manages_islands, |el| {
-                el.rounded(px(10.))
+            .when(content_island, |el| {
+                el.rounded(px(ISLAND_RADIUS))
                     .bg(rgb(palette.workspace))
                     .border_1()
                     .border_color(rgba(self.theme.glass_line()))
             })
-            .child(self.content);
+            .child(self.content)
+            .when(content_island, |el| el.child(island_corners(self.theme)));
 
         // GPUI's overflow_hidden clips to a rectangle rather than border_radius.
         // Paint the outer top-left spandrel in the canvas color so square child
@@ -387,7 +582,9 @@ impl AppLayout {
             .flex()
             .when(is_jetbrains_islands, |el| {
                 el.mr(px(6.))
-                    .mb(px(if self.content_manages_islands && !self.sidebar_visible {
+                    .mb(px(if self.status_bar.is_some() {
+                        0.
+                    } else if self.content_manages_islands && !self.sidebar_visible {
                         2.
                     } else {
                         6.
@@ -434,7 +631,11 @@ impl AppLayout {
                     .child(rail),
             );
         }
-        body = body.child(workspace);
+        body = if let Some(bar) = self.status_bar {
+            body.child(bar.below(workspace, self.theme).flex_1())
+        } else {
+            body.child(workspace)
+        };
 
         div()
             .relative()
@@ -457,5 +658,76 @@ impl IntoElement for AppLayout {
 
     fn into_element(self) -> Self::Element {
         self.render()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct StatusLayout(ThemePreset);
+
+    impl gpui::Render for StatusLayout {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            let pane = |name: &'static str| div().size_full().debug_selector(move || name.into());
+            AppLayout::new(div(), pane("sidebar"), pane("content"))
+                .navigation_rail(pane("rail"))
+                .navigation_rail_width(46.)
+                .sidebar_width(150.)
+                .status_bar(WorkspaceStatusBar::text("长标题".repeat(200), "42 行"))
+                .theme(self.0)
+        }
+    }
+
+    #[gpui::test]
+    fn status_bar_spans_both_panes_without_covering_the_rail(cx: &mut gpui::TestAppContext) {
+        let (view, window) = cx.add_window_view(|_, _| StatusLayout(ThemePreset::Moonstone));
+        for theme in [ThemePreset::Moonstone, ThemePreset::JetBrainsLight] {
+            view.update(window, |view, cx| {
+                view.0 = theme;
+                cx.notify();
+            });
+            for width in [460., 1100.] {
+                window.simulate_resize(gpui::size(px(width), px(640.)));
+                window.run_until_parked();
+                let bar = window.debug_bounds("workspace-status-bar").unwrap();
+                let rail = window.debug_bounds("rail").unwrap();
+                assert_eq!(bar.size.height, px(24.));
+                assert_eq!(bar.bottom(), px(640.));
+                assert_eq!(bar.origin.x, rail.right());
+                assert_eq!(bar.right(), px(width));
+                for pane in ["sidebar", "content"] {
+                    let bounds = window.debug_bounds(pane).unwrap();
+                    assert!(bounds.bottom() <= bar.origin.y);
+                    assert!(bounds.size.height > px(550.));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn island_reveal_preserves_the_corner_diameter_until_invisible() {
+        assert_eq!(island_reveal(260., 1.), (260., 1.));
+        assert_eq!(island_reveal(260., 0.5), (130., 1.));
+        assert_eq!(island_reveal(200., 0.05), (20., 0.5));
+        assert_eq!(island_reveal(260., 0.), (20., 0.));
+    }
+
+    #[test]
+    fn sidebar_content_survives_the_entire_slide_out() {
+        let mut state = SidebarTransition::default();
+        assert!(!state.needs_content(false));
+        assert_eq!(state.update(true), None);
+        assert!(state.needs_content(false));
+        let closing = state.update(false);
+        assert!(closing.is_some());
+        assert!(state.needs_content(false));
+        assert_eq!(state.update(false), closing);
+
+        state.started = Some(std::time::Instant::now() - SIDEBAR_DURATION);
+        assert!(!state.needs_content(false));
+        assert_eq!(state.update(false), None);
+        assert!(state.needs_content(true));
+        assert_ne!(state.update(true), closing);
     }
 }

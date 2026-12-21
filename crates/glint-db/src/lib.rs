@@ -1220,6 +1220,7 @@ impl DbWorkspace {
             DataTable::new(cx, columns, rows)
                 .compact()
                 .document()
+                .embedded()
                 .empty_row("暂无记录")
                 .fill_height()
                 .page_size(page_size)
@@ -1264,6 +1265,7 @@ impl DbWorkspace {
             DataTable::new(cx, table_cols, rows)
                 .compact()
                 .document()
+                .embedded()
                 .fill_height()
                 .page_size(page_size)
                 .theme(theme)
@@ -1298,10 +1300,8 @@ impl DbWorkspace {
                     .id(SharedString::from(format!("db-conn-{}", conn.id)))
                     .px_2p5()
                     .py_2()
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(rgb(if active { p.accent } else { p.border }))
-                    .bg(rgb(if active { p.accent_tint } else { p.surface }))
+                    .rounded(px(6.))
+                    .when(active, |row| row.bg(rgb(p.accent_tint)))
                     .cursor_pointer()
                     .hover(move |s| {
                         if active {
@@ -1317,10 +1317,6 @@ impl DbWorkspace {
                             .gap_1p5()
                             .child(
                                 div()
-                                    .px_1p5()
-                                    .py(px(1.))
-                                    .rounded(px(4.))
-                                    .bg(rgb(p.accent_tint))
                                     .text_size(px(10.))
                                     .font_weight(gpui::FontWeight::MEDIUM)
                                     .text_color(rgb(p.accent))
@@ -1337,6 +1333,7 @@ impl DbWorkspace {
                             )
                             .child(
                                 IconButton::new(Icon::Pencil, "编辑连接")
+                                    .plain()
                                     .theme(self.theme)
                                     .render()
                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -1346,6 +1343,7 @@ impl DbWorkspace {
                             )
                             .child(
                                 IconButton::new(Icon::Trash, "删除连接")
+                                    .plain()
                                     .theme(self.theme)
                                     .render()
                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -1468,6 +1466,7 @@ impl DbWorkspace {
                     )
                     .child(
                         IconButton::new(Icon::Plus, "新建连接")
+                            .plain()
                             .theme(self.theme)
                             .render()
                             .debug_selector(|| "db-create-connection".into())
@@ -1500,6 +1499,7 @@ impl DbWorkspace {
                             )
                             .child(
                                 IconButton::new(Icon::Refresh, "刷新表列表")
+                                    .plain()
                                     .theme(self.theme)
                                     .render()
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -1549,6 +1549,49 @@ impl DbWorkspace {
                             .render(),
                     ),
             )
+    }
+
+    fn workspace_status(&self) -> gpui_glint::components::WorkspaceStatusBar {
+        let mut path = vec!["数据库"];
+        if let Some(connection) = self.active_config() {
+            path.push(&connection.name);
+        }
+        if let Some(database) = &self.selected_database {
+            path.push(database);
+        }
+        if self.tab != WorkspaceTab::Query
+            && let Some(table) = &self.selected_table
+        {
+            path.push(table);
+        }
+        let status = if self.loading {
+            "加载中".to_owned()
+        } else if self.error.is_some() {
+            "操作失败".to_owned()
+        } else if self.active_connection.is_none() {
+            "未选择连接".to_owned()
+        } else {
+            match self.tab {
+                WorkspaceTab::Browse => self.browse_result.as_ref().map_or_else(
+                    || format!("{} 张表", self.tables.len()),
+                    |result| format!("浏览  ·  本页 {} 行", result.rows.len()),
+                ),
+                WorkspaceTab::Structure => {
+                    format!("表结构  ·  {} 个字段", self.structure_columns.len())
+                }
+                WorkspaceTab::Query => self.query_result.as_ref().map_or_else(
+                    || "SQL 查询".to_owned(),
+                    |result| {
+                        format!(
+                            "SQL  ·  {} 行  ·  {} ms",
+                            result.rows.len(),
+                            result.elapsed_ms
+                        )
+                    },
+                ),
+            }
+        };
+        gpui_glint::components::WorkspaceStatusBar::text(path.join("  ›  "), status)
     }
 
     fn render_topbar(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -1622,7 +1665,7 @@ impl DbWorkspace {
             .items_center()
             .gap_2()
             .px_2()
-            .pt_2()
+            .py_2()
             .flex_shrink_0()
             .child(
                 div()
@@ -1680,7 +1723,7 @@ impl DbWorkspace {
             .items_center()
             .gap_2()
             .px_2()
-            .pt_2()
+            .py_2()
             .flex_shrink_0()
             .child(
                 div()
@@ -1815,7 +1858,7 @@ impl DbWorkspace {
                     content = content.child(self.browse_search_bar(cx));
                 }
                 if let Some(table) = &self.browse_table {
-                    content = content.child(div().flex_1().min_h_0().p_2().child(table.clone()));
+                    content = content.child(div().flex_1().min_h_0().child(table.clone()));
                     if let Some(res) = &self.browse_result {
                         let weak = cx.entity().downgrade();
                         let weak_size = cx.entity().downgrade();
@@ -1876,7 +1919,7 @@ impl DbWorkspace {
                             self.structure_columns.len(),
                             cx,
                         ))
-                        .child(div().flex_1().min_h_0().p_2().child(table.clone()))
+                        .child(div().flex_1().min_h_0().child(table.clone()))
                         .into_any_element()
                 } else {
                     div()
@@ -1955,11 +1998,12 @@ impl DbWorkspace {
                         let total = self.query_result.as_ref().map_or(0, |r| r.rows.len());
                         body.child(self.local_search_bar(&self.query_search, table, total, cx))
                     })
-                    .child(div().flex_1().min_h_0().p_2().child(
+                    .child(div().flex_1().min_h_0().child(
                         if let Some(table) = &self.query_table {
                             table.clone().into_any_element()
                         } else if let Some(err) = &self.error {
                             div()
+                                .m_2()
                                 .p_3()
                                 .rounded(px(8.))
                                 .bg(rgb(p.surface_subtle))
@@ -2002,6 +2046,7 @@ impl Render for DbWorkspace {
         let sidebar = self.render_sidebar(cx);
         let resize_handle = ResizableDivider::horizontal("db-sidebar-resize")
             .debug_selector("db-sidebar-resize")
+            .overlay(self.shell.is_some())
             .theme(self.theme)
             .dragging(self.sidebar_resize.is_some())
             .on_drag_start(cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
@@ -2010,11 +2055,13 @@ impl Render for DbWorkspace {
             }));
         let content = self.render_main(cx);
 
+        let status_bar = self.workspace_status();
         let main = if let Some(shell) = &self.shell {
             shell(WorkspaceSlots {
                 topbar: self.render_topbar(cx),
                 sidebar: sidebar.into_any_element(),
                 content: content.into_any_element(),
+                status_bar: Some(status_bar),
                 sidebar_width: self.sidebar_width,
                 sidebar_visible: true,
                 sidebar_resize_handle: Some(resize_handle.into_any_element()),
@@ -2022,15 +2069,15 @@ impl Render for DbWorkspace {
                 theme: self.theme,
             })
         } else {
-            div()
+            let row = div()
                 .size_full()
                 .flex()
                 .min_h_0()
                 .min_w_0()
                 .child(sidebar)
                 .child(resize_handle)
-                .child(content)
-                .into_any_element()
+                .child(content);
+            status_bar.below(row, self.theme).into_any_element()
         };
 
         let weak_kind = cx.entity().downgrade();
@@ -2350,6 +2397,13 @@ mod tests {
             );
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
+
+        // The grid shares the panel edges with its header, with no inset card.
+        let grid = window.debug_bounds("data-table").unwrap();
+        let header_row = window.debug_bounds("table-header").unwrap();
+        let divider = window.debug_bounds("db-sidebar-resize").unwrap();
+        assert_eq!(grid.left(), divider.right());
+        assert_eq!(header_row.origin, grid.origin);
 
         let header = window.debug_bounds("table-header-cell-1").unwrap();
         let cell_position = gpui::point(header.center().x, header.bottom() + px(8.));

@@ -508,7 +508,8 @@ impl ProjectFiles {
                                 ),
                         ),
                 )
-                .child(list),
+                .child(list)
+                .when(islands, |el| el.child(gpui_glint::components::island_corners(self.theme))),
         )
     }
 
@@ -724,7 +725,8 @@ impl ProjectFiles {
                                 .child("关闭"),
                         ),
                 )
-                .child(div().flex_1().min_h_0().flex().child(list).child(diff_pane)),
+                .child(div().flex_1().min_h_0().flex().child(list).child(diff_pane))
+                .when(islands, |el| el.child(gpui_glint::components::island_corners(self.theme))),
         )
     }
 }

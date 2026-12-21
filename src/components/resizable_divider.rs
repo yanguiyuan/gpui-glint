@@ -18,6 +18,7 @@ pub struct ResizableDivider {
     debug_selector: Option<&'static str>,
     axis: DividerAxis,
     dragging: bool,
+    overlay: bool,
     theme: ThemePreset,
     thickness: f32,
 }
@@ -29,6 +30,7 @@ impl ResizableDivider {
             debug_selector: None,
             axis: DividerAxis::Horizontal,
             dragging: false,
+            overlay: false,
             theme: ThemePreset::default(),
             thickness: 5.,
         }
@@ -40,6 +42,7 @@ impl ResizableDivider {
             debug_selector: None,
             axis: DividerAxis::Vertical,
             dragging: false,
+            overlay: false,
             theme: ThemePreset::default(),
             thickness: 5.,
         }
@@ -47,6 +50,12 @@ impl ResizableDivider {
 
     pub fn debug_selector(mut self, selector: &'static str) -> Self {
         self.debug_selector = Some(selector);
+        self
+    }
+
+    /// Hide the resting line when the handle overlays an existing border.
+    pub fn overlay(mut self, overlay: bool) -> Self {
+        self.overlay = overlay;
         self
     }
 
@@ -69,18 +78,25 @@ impl ResizableDivider {
         let p = self.theme.palette();
         let group_name = gpui::SharedString::from(format!("{}-group", self.id));
         let dragging = self.dragging;
+        let color = if dragging {
+            rgb(p.accent).into()
+        } else if self.overlay {
+            gpui::rgba(0)
+        } else {
+            rgb(p.border).into()
+        };
         let line = match self.axis {
             DividerAxis::Horizontal => div()
                 .h_full()
                 .w(px(if dragging { 2. } else { 1. }))
-                .bg(rgb(if dragging { p.accent } else { p.border }))
+                .bg(color)
                 .group_hover(group_name.clone(), move |style| {
                     style.w(px(2.)).bg(rgb(p.accent))
                 }),
             DividerAxis::Vertical => div()
                 .w_full()
                 .h(px(if dragging { 2. } else { 1. }))
-                .bg(rgb(if dragging { p.accent } else { p.border }))
+                .bg(color)
                 .group_hover(group_name.clone(), move |style| {
                     style.h(px(2.)).bg(rgb(p.accent))
                 }),

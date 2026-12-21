@@ -2072,25 +2072,6 @@ impl Workbench {
                     .overflow_y_scroll()
                     .child(list),
             )
-            .child(
-                div()
-                    .p_3()
-                    .border_t_1()
-                    .border_color(rgb(p.border))
-                    .text_size(px(10.))
-                    .text_color(rgb(p.text_muted))
-                    .child("全局当前环境")
-                    .child(
-                        div()
-                            .mt_2()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .text_color(rgb(p.text))
-                            .child(div().size(px(6.)).rounded_full().bg(rgb(p.accent)))
-                            .child(self.environment_name(applied).to_owned()),
-                    ),
-            )
     }
 }
 

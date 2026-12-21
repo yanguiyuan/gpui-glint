@@ -379,6 +379,7 @@ impl MarkdownWorkspace {
             let editor = cx.new(|cx| {
                 DocumentEditor::new(cx, &markdown)
                     .theme(self.theme)
+                    .status_bar_visible(false)
                     .rounded_corners(false)
                     .toc_collapsed(true)
                     .toc_style(self.toc_style)
@@ -1984,11 +1985,19 @@ impl Render for MarkdownWorkspace {
             );
 
         let mut content = div().relative().size_full().min_w_0();
+        let status_bar;
         if let Some(doc) = self.documents.iter().find(|d| Some(d.id) == self.active) {
+            let summary = if doc.mode == EditorMode::Visual {
+                let editor = doc.editor.read(cx);
+                format!("{} 个块  ·  {} 字符", editor.blocks().len(), editor.character_count())
+            } else {
+                format!("{} 行  ·  {} 字符", doc.markdown.split('\n').count(), doc.markdown.chars().count())
+            };
+            status_bar = gpui_glint::components::WorkspaceStatusBar::text(
+                format!("{}  ·  {}", storage::title(&doc.path), self.notice),
+                format!("{summary}  ·  UTF-8  ·  Markdown"),
+            );
             if doc.mode != EditorMode::Visual {
-                let lines = doc.markdown.split('\n').count();
-                let chars = doc.markdown.chars().count();
-                let status = (!self.notice.is_empty()).then(|| self.notice.clone());
                 let split_preview = (doc.mode == EditorMode::Split)
                     .then(|| doc.split_preview.clone())
                     .flatten();
@@ -2042,37 +2051,9 @@ impl Render for MarkdownWorkspace {
                                             .child(preview),
                                     )
                                 }),
-                        )
-                        .child(
-                            div()
-                                .h(px(28.))
-                                .flex_shrink_0()
-                                .px_4()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .text_size(px(10.))
-                                .text_color(rgb(self.theme.color(0x8e8e93)))
-                                .child(format!("{lines} 行"))
-                                .child(div().flex_1())
-                                .when_some(status, |bar, message| {
-                                    bar.child(
-                                        div()
-                                            .min_w_0()
-                                            .max_w(px(300.))
-                                            .text_ellipsis()
-                                            .child(message),
-                                    )
-                                    .child("·")
-                                })
-                                .child(format!("{chars} 字符 · UTF-8 · Markdown")),
                         ),
                 );
             } else {
-                let status_message = self.notice.clone();
-                doc.editor.update(cx, |editor, cx| {
-                    editor.set_status_message(Some(status_message), cx)
-                });
                 content = content.child(
                     div()
                         .size_full()
@@ -2161,6 +2142,7 @@ impl Render for MarkdownWorkspace {
                 );
             }
         } else {
+            status_bar = gpui_glint::components::WorkspaceStatusBar::text("Markdown", self.notice.clone());
             content = content.child(
                 div()
                     .size_full()
@@ -2271,6 +2253,7 @@ impl Render for MarkdownWorkspace {
                 shell(WorkspaceSlots {
                     topbar: topbar.into_any_element(),
                     sidebar: sidebar.into_any_element(),
+                    status_bar: Some(status_bar),
                     sidebar_width: self.sidebar_width,
                     sidebar_visible: self.sidebar_visible,
                     sidebar_resize_handle: Some(resize_handle.into_any_element()),
@@ -2280,6 +2263,7 @@ impl Render for MarkdownWorkspace {
                 })
             } else {
                 AppLayout::new(topbar, sidebar, content)
+                    .status_bar(status_bar)
                     .sidebar_width(self.sidebar_width)
                     .sidebar_visible(self.sidebar_visible)
                     .sidebar_resize_handle(resize_handle)

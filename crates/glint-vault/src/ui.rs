@@ -70,6 +70,19 @@ impl VaultPage {
         self.vault.as_ref().map(|vault| vault.entries().to_vec())
     }
 
+    pub fn status_bar(&self) -> gpui_glint::components::WorkspaceStatusBar {
+        let state = if !self.storage_ok {
+            "存储不可用"
+        } else if self.is_unlocked() {
+            "已解锁"
+        } else if self.is_initialized() {
+            "已锁定"
+        } else {
+            "尚未创建"
+        };
+        gpui_glint::components::WorkspaceStatusBar::text("密码箱", state)
+    }
+
     pub fn is_unlocked(&self) -> bool {
         self.vault.is_some()
     }

@@ -1851,6 +1851,46 @@ mod tests {
     use std::time::Duration;
 
     #[gpui::test]
+    fn git_log_switches_to_new_and_existing_terminal_without_reentering_files(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        cx.update(crate::initialize);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        std::fs::create_dir(&root).unwrap();
+        let (host, window) = cx.add_window_view(|_, cx| {
+            AgentWorkspace::with_path(dir.path().join("sessions.json"), cx)
+        });
+        window.simulate_resize(size(px(1440.), px(900.)));
+        host.update_in(window, |host, window, cx| {
+            host.set_host_theme(ThemePreset::JetBrainsLight, cx);
+            host.navigate(crate::Page::Projects, window, cx);
+            host.choose_project(root.clone(), cx);
+            host.toggle_project_git_log(window, cx);
+        });
+        let mut first = None;
+        for (selector, terminal_open) in [
+            ("project-bottom-switch-terminal", true),
+            ("project-terminal-switch-git-log", false),
+            ("project-bottom-switch-terminal", true),
+        ] {
+            window.run_until_parked();
+            let button = window.debug_bounds(selector).expect(selector);
+            window.update(|window, cx| window.simulate_mouse_move(button.center(), cx));
+            window.simulate_click(button.center(), Default::default());
+            window.run_until_parked();
+            host.read_with(window, |host, cx| {
+                assert_eq!(host.project_terminal_open(), terminal_open, "{selector}");
+                assert_eq!(host.project_git_log_open(cx), !terminal_open);
+                let id = host.terminal_ui.terminals[&root].entity_id();
+                assert_eq!(*first.get_or_insert(id), id);
+            });
+        }
+    }
+
+    #[gpui::test]
     fn project_page_terminal_stays_below_files_for_command_and_shortcut(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -3692,7 +3732,8 @@ pub(super) fn terminal_panel(
                 .when(!islands, |view| view.border_l_1())
         })
         .children(inner_resize)
-        .child(tabs);
+        .child(tabs)
+        .when(islands, |el| el.child(gpui_glint::components::island_corners(theme)));
     let panel = if islands && bottom {
         div()
             .w_full()

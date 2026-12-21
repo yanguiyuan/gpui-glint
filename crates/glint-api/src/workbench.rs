@@ -545,6 +545,15 @@ impl Workbench {
         let (registry, registry_sub) = registry_ui::State::new(cx);
         subscriptions.push(registry_sub);
         let proxy = proxy_ui::State::new(&workspace.storage, cx);
+        let host_owns_vault = vault.is_some();
+        let vault = vault.unwrap_or_else(|| {
+            cx.new(|cx| glint_vault::VaultPage::new(glint_vault::default_path(), ThemePreset::Moonstone, cx))
+        });
+        subscriptions.push(cx.observe(&vault, |this, _, cx| {
+            if this.page == crate::Page::Vault {
+                cx.notify();
+            }
+        }));
         let mut this = Self {
             workspace,
             request_editors: Default::default(),
@@ -559,16 +568,8 @@ impl Workbench {
             focus: cx.focus_handle(),
             theme: ThemePreset::Moonstone,
 
-            host_owns_vault: vault.is_some(),
-            vault: vault.unwrap_or_else(|| {
-                cx.new(|cx| {
-                    glint_vault::VaultPage::new(
-                        glint_vault::default_path(),
-                        ThemePreset::Moonstone,
-                        cx,
-                    )
-                })
-            }),
+            host_owns_vault,
+            vault,
             current_collection: 0,
             show_collection_menu: false,
             directory_settings: None,

@@ -132,7 +132,7 @@ pub use inputs::{
     Checkbox, InputField, RadioOption, SearchInput, SegmentOption, SegmentedControl, Slider,
     Stepper, Switch, TokenInput, checkbox_control, checkbox_control_themed,
 };
-pub use layout::{AppLayout, ShellRenderer, WorkspaceSlots, window_drag_region};
+pub use layout::{AppLayout, ShellRenderer, WorkspaceSlots, WorkspaceStatusBar, island_corners, window_drag_region};
 #[cfg(feature = "mermaid")]
 pub use mermaid::{MermaidDiagram, MermaidEvent, MermaidSvg, render_mermaid};
 pub use plugin_card::{

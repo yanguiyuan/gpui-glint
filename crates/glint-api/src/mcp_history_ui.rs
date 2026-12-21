@@ -1785,11 +1785,12 @@ mod tests {
         let path = directory.path().join("workspace.sqlite3");
         let vault_path = directory.path().join("vault.sqlite3");
         let host = cx.new(|cx| {
-            let store = storage::Store::open(&path).unwrap();
-            let data = store.load_without_saving().unwrap_or_default();
+            let mut store = storage::Store::open(&path).unwrap();
+            let data = store.load().unwrap();
             let vault = cx.new(|cx| {
                 glint_vault::VaultPage::new(vault_path, ThemePreset::Moonstone, cx)
             });
+            vault.update(cx, |vault, cx| vault.lock(cx));
             Workbench::with_workspace_vault(store, data, Some(vault), cx)
         });
         host.update(cx, |host, cx| {

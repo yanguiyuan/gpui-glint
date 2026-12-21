@@ -121,7 +121,7 @@ use gpui_glint::{
         ComposerContextEntry, ComposerContextSection, ComposerEvent, ComposerSubmission,
         GlintAssets, GroupList, GroupListEvent, Icon, IconButton, Popover, SearchInput,
         SegmentOption, SegmentedControl, ShimmerText, TextEntry, Tooltip, bind_composer_keys,
-        bind_prompt_editor_keys, bind_text_entry_keys, window_drag_region,
+        bind_prompt_editor_keys, bind_text_entry_keys, island_corners, window_drag_region,
     },
     theme::ThemePreset,
 };
@@ -948,6 +948,11 @@ impl AgentWorkspace {
                 let vault = vault.unwrap_or_else(|| {
                     cx.new(|cx| glint_vault::VaultPage::new(glint_vault::default_path(), theme, cx))
                 });
+                subscriptions.push(cx.observe(&vault, |this, _, cx| {
+                    if this.page == Page::Vault {
+                        cx.notify();
+                    }
+                }));
                 vault_environment::bind(vault.read(cx).environment());
                 vault
             },
@@ -2626,6 +2631,59 @@ impl AgentWorkspace {
             )
     }
 
+    fn workspace_status(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui_glint::components::WorkspaceStatusBar> {
+        use gpui_glint::components::WorkspaceStatusBar as Bar;
+        Some(match self.page {
+            Page::Chat => {
+                let session = self.history.active();
+                let title = session
+                    .project
+                    .as_deref()
+                    .and_then(|path| path.file_name())
+                    .map(|name| format!("{}  ›  {}", name.to_string_lossy(), session.title))
+                    .unwrap_or_else(|| session.title.clone());
+                let mut status = format!("{} 条消息", session.messages.len());
+                if self.active_session_busy() {
+                    status.push_str("  ·  生成中");
+                }
+                Bar::text(title, status)
+            }
+            // ProjectFiles owns the interactive cursor, diagnostics and branch controls.
+            Page::Projects if self.browser_project.is_some() => return None,
+            Page::Projects => Bar::text(
+                "项目",
+                format!("{} 个最近项目", self.history.projects.len()),
+            ),
+            Page::Partners => {
+                Bar::text("伙伴", format!("{} 个伙伴", self.cached_partners(cx).len()))
+            }
+            Page::Channels => self.channels.status_bar(),
+            Page::Calendar => self.schedule.status_bar(cx),
+            Page::Settings => Bar::text(
+                format!("设置  ›  {}", self.provider_settings.section.title()),
+                self.theme.name(),
+            ),
+            Page::Vault => self.vault.read(cx).status_bar(),
+        })
+    }
+
+    fn sidebar_column(&self) -> gpui::Div {
+        // AppLayout paints the rounded island. GPUI clips child backgrounds
+        // to a rectangle, so a second fill would cover the transparent corners.
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .when(!self.theme.is_jetbrains_islands(), |column| {
+                column
+                    .when(self.page != Page::Calendar, |el| el.rounded_tl(px(15.)))
+                    .bg(rgb(self.theme.palette().panel))
+            })
+    }
+
     fn sidebar(&self, cx: &mut Context<Self>) -> gpui::Div {
         let p = self.theme.palette();
         let partners = self.cached_partners(cx);
@@ -2654,7 +2712,7 @@ impl AgentWorkspace {
                 .map(|g| g.items.len() + count_group_items(&g.children))
                 .sum()
         }
-        let matched_count = count_group_items(&groups);
+        let matched_count = (!search_query.is_empty()).then(|| count_group_items(&groups));
         self.group_list.update(cx, |list, cx| {
             list.set_groups(groups, cx);
             list.set_selected(Some(self.history.active.to_string().into()), cx);
@@ -2662,7 +2720,7 @@ impl AgentWorkspace {
             list.set_theme(self.theme, cx);
         });
         let weak = cx.entity().downgrade();
-        let empty_search = !search_query.is_empty() && matched_count == 0;
+        let empty_search = matched_count == Some(0);
         let open_project_btn = IconButton::new(Icon::Folder, "打开项目")
             .plain()
             .theme(self.theme)
@@ -2697,12 +2755,7 @@ impl AgentWorkspace {
             .theme(self.theme)
             .render()
             .on_click(cx.listener(|this, _, window, cx| this.new_session(window, cx)));
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .rounded_tl(px(15.))
-            .bg(rgb(p.panel))
+        self.sidebar_column()
             .child(
                 div()
                     .h(px(44.))
@@ -2719,6 +2772,16 @@ impl AgentWorkspace {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child("会话"),
                     )
+                    .when_some(matched_count, |header, matched_count| {
+                        header.child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(10.))
+                                .text_color(rgb(p.text_muted))
+                                .child(format!("{matched_count} / {}", self.history.sessions.len())),
+                        )
+                    })
                     .child(
                         div()
                             .flex()
@@ -2837,23 +2900,6 @@ impl AgentWorkspace {
                                 .from_scroll(&self.layout.sessions_scroll)
                                 .height(16.)
                                 .render(),
-                        )
-                    }),
-            )
-            .child(
-                div()
-                    .px_3()
-                    .py_2()
-                    .border_t_1()
-                    .border_color(rgb(p.border))
-                    .text_size(px(10.))
-                    .text_color(rgb(p.text_muted))
-                    .child(if search_query.is_empty() {
-                        format!("{} 个会话 · 自动保存到本机", self.history.sessions.len())
-                    } else {
-                        format!(
-                            "匹配 {matched_count} / {} 个会话",
-                            self.history.sessions.len()
                         )
                     }),
             )
@@ -4052,18 +4098,11 @@ impl Render for AgentWorkspace {
                 cx.listener(|this, _: &SearchSessions, window, cx| this.open_commands(window, cx)),
             )
             .child({
-                let sidebar_visible = if self.page == crate::Page::Projects
-                    || self.page == crate::Page::Vault
-                    || self.page == crate::Page::Partners
-                    || self.page == crate::Page::Channels
-                {
-                    false
-                } else if self.page == crate::Page::Settings
-                    || self.page == crate::Page::Calendar
-                {
-                    self.layout.show_auxiliary_sidebar
-                } else {
-                    self.layout.show_sessions
+                let (sidebar_visible, sidebar_width) = match self.page {
+                    Page::Chat => (self.layout.show_sessions, 260.),
+                    Page::Calendar => (self.layout.show_auxiliary_sidebar, 260.),
+                    Page::Settings => (self.layout.show_auxiliary_sidebar, 280.),
+                    Page::Projects | Page::Vault | Page::Partners | Page::Channels => (false, 0.),
                 };
                 let has_right_drawer = self.file_preview.open
                     || self.edits_ui.open
@@ -4081,14 +4120,16 @@ impl Render for AgentWorkspace {
                 let panel_bg = self.theme.palette().panel;
                 let slots = gpui_glint::components::WorkspaceSlots {
                     topbar: self.topbar(f32::from(viewport.width), cx).into_any_element(),
-                    sidebar: if !sidebar_visible {
+                    sidebar: if !AppLayout::sidebar_needs_content(sidebar_visible) {
                         div().into_any_element()
                     } else if self.page == crate::Page::Settings {
                         self.settings_sidebar(cx).into_any_element()
                     } else if self.page == crate::Page::Calendar {
                         self.calendar_sidebar(cx).into_any_element()
-                    } else {
+                    } else if self.page == Page::Chat {
                         self.sidebar(cx).into_any_element()
+                    } else {
+                        div().into_any_element()
                     },
                     content: (if self.page == crate::Page::Projects {
                         self.expanded_project_panel(self.projects_page(cx), cx)
@@ -4149,7 +4190,8 @@ impl Render for AgentWorkspace {
                                             )
                                             .when(self.project_actions.panel, |body| {
                                                 body.child(self.project_action_panel(cx))
-                                            }),
+                                            })
+                                            .when(chat_multi_island, |el| el.child(island_corners(self.theme))),
                                     )
                                     .when(
                                         self.show_bottom_terminal()
@@ -4217,6 +4259,7 @@ impl Render for AgentWorkspace {
                                                 .border_color(island_border)
                                         })
                                         .child(self.file_preview_sidebar(cx))
+                                        .when(chat_multi_island, |el| el.child(island_corners(self.theme)))
                                         .with_animation(
                                             "agent-file-preview-enter",
                                             gpui::Animation::new(
@@ -4241,6 +4284,7 @@ impl Render for AgentWorkspace {
                                                 .border_color(island_border)
                                         })
                                         .child(self.edits_sidebar(window, cx))
+                                        .when(chat_multi_island, |el| el.child(island_corners(self.theme)))
                                         .with_animation(
                                             "agent-edits-sidebar-enter",
                                             gpui::Animation::new(
@@ -4274,6 +4318,7 @@ impl Render for AgentWorkspace {
                                                 .border_color(rgb(self.theme.palette().border))
                                         })
                                         .child(self.git_sidebar_content(cx))
+                                        .when(chat_multi_island, |el| el.child(island_corners(self.theme)))
                                         .with_animation(
                                             "agent-git-sidebar-enter",
                                             gpui::Animation::new(
@@ -4286,11 +4331,8 @@ impl Render for AgentWorkspace {
                             })
                     })
                     .into_any_element(),
-                    sidebar_width: if self.page == crate::Page::Settings {
-                        280.
-                    } else {
-                        260.
-                    },
+                    status_bar: self.workspace_status(cx),
+                    sidebar_width,
                     sidebar_visible,
                     sidebar_resize_handle: None,
                     content_manages_islands: self.page == crate::Page::Projects

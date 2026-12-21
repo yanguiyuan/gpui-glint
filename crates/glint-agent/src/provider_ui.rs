@@ -2232,24 +2232,7 @@ impl AgentWorkspace {
                     ),
             );
         }
-        navigation = navigation.child(
-            div()
-                .px_5()
-                .pt_3()
-                .text_size(px(10.))
-                .text_color(rgb(p.text_muted))
-                .child(if self.provider_file_state.connected() {
-                    "已合并供应商配置文件里的供应商，改动 2 秒内自动同步"
-                } else {
-                    "在 Magpie 中选择 Glint Workbench 即可注入供应商"
-                }),
-        );
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .rounded_tl(px(15.))
-            .bg(rgb(p.panel))
+        self.sidebar_column()
             .child(
                 div()
                     .px_5()

@@ -1186,6 +1186,10 @@ impl DocumentEditor {
         }
     }
 
+    pub fn character_count(&self) -> usize {
+        self.character_count
+    }
+
     pub fn blocks(&self) -> &[DocumentBlock] {
         &self.blocks
     }

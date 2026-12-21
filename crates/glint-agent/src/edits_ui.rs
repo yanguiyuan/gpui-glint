@@ -1856,27 +1856,6 @@ impl AgentWorkspace {
             .when(show_commit_footer, |body| {
                 body.children(self.git_commit_footer(cx))
             })
-            .child(
-                div()
-                    .debug_selector(|| "diff-panel-footer".into())
-                    .flex_shrink_0()
-                    .when(!workspace_mode, |footer| {
-                        footer
-                            .px_3()
-                            .py_2()
-                            .text_size(px(10.))
-                            .text_color(rgb(p.text_muted))
-                            .child(if self.edits_ui.single_mode {
-                                if self.edits_ui.turn_files.is_some() {
-                                    "仅显示这条回复记录的净变更，含子代理。"
-                                } else {
-                                    "单次工具调用的文件修改记录。"
-                                }
-                            } else {
-                                "会话内文件工具的累计净变更，含子代理。"
-                            })
-                    }),
-            )
     }
 
     fn expanded_edit_files(
@@ -6442,12 +6421,12 @@ mod tests {
                     .debug_bounds("diff-card-horizontal-scrollbar")
                     .is_none()
             );
-            let footer = window.debug_bounds("diff-panel-footer").unwrap();
+            let footer = window.debug_bounds("workspace-status-bar").unwrap();
             assert!(body.size.height > px(40.));
             assert!(body.bottom() <= detail.bottom() + px(1.));
             assert!(
                 body.bottom() <= footer.top() + px(1.),
-                "diff body stays above fixed footer"
+                "diff body stays above the workspace status bar"
             );
             assert!(
                 window
@@ -6470,7 +6449,7 @@ mod tests {
                 ..Default::default()
             });
             window.run_until_parked();
-            assert_eq!(window.debug_bounds("diff-panel-footer").unwrap(), footer);
+            assert_eq!(window.debug_bounds("workspace-status-bar").unwrap(), footer);
         }
     }
 

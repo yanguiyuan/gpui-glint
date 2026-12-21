@@ -4769,7 +4769,8 @@ impl Render for ProjectFiles {
                                 column
                                     .children(self.stash_section(cx))
                                     .children(self.commit_footer(cx))
-                            }),
+                            })
+                            .when(islands, |el| el.child(island_corners(self.theme))),
                     )
                     .child(
                         div()
@@ -4849,7 +4850,8 @@ impl Render for ProjectFiles {
                                             .bg(rgb(p.workspace))
                                             .overflow_hidden()
                                     })
-                                    .child(document_pane),
+                                    .child(document_pane)
+                                    .when(islands, |el| el.child(island_corners(self.theme))),
                             )
                             .children(self.render_split_pane(cx).map(|split| {
                                 if islands {
@@ -4864,6 +4866,7 @@ impl Render for ProjectFiles {
                                         .bg(rgb(p.workspace))
                                         .overflow_hidden()
                                         .child(split)
+                                        .child(island_corners(self.theme))
                                         .into_any_element()
                                 } else {
                                     split.into_any_element()
@@ -4874,39 +4877,16 @@ impl Render for ProjectFiles {
                     .children(self.render_test_runner_drawer(cx))
                     .children(self.render_branch_manager_drawer(cx))
                     .children(self.render_local_history_drawer(cx))
-                    .when_some(
-                        {
-                            let git_log_open = self.git_log_bottom;
-                            let git_log_closing = !git_log_open && self.show_bottom_git_log();
-                            let bottom_terminal = (!git_log_open)
-                                .then(|| self.bottom_panel.take())
-                                .flatten();
-                            if git_log_open || (git_log_closing && bottom_terminal.is_none()) {
-                                self.bottom_git_log_panel(cx)
-                                    .map(|panel| (true, panel.into_any_element()))
-                            } else {
-                                bottom_terminal.map(|panel| (false, panel))
-                            }
-                        },
-                        |col, (is_git_log, panel)| {
-                            if islands && is_git_log {
-                                col.child(
-                                    div()
-                                        .w_full()
-                                        .mt(px(6.))
-                                        .flex_shrink_0()
-                                        .rounded(px(10.))
-                                        .border_1()
-                                        .border_color(island_border)
-                                        .bg(rgb(p.panel))
-                                        .overflow_hidden()
-                                        .child(panel),
-                                )
-                            } else {
-                                col.child(panel)
-                            }
-                        },
-                    ),
+                    .children({
+                        let terminal = (!self.git_log_bottom)
+                            .then(|| self.bottom_panel.take())
+                            .flatten();
+                        if terminal.is_none() && self.show_bottom_git_log() {
+                            self.bottom_git_log_panel(cx).map(IntoElement::into_any_element)
+                        } else {
+                            terminal
+                        }
+                    }),
             ),
             )
             .child(self.render_status_bar(cx))
@@ -4921,10 +4901,7 @@ impl Render for ProjectFiles {
 
 impl ProjectFiles {
     fn render_status_bar(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
-        let p = self.theme.palette();
         let t = self.theme.tokens();
-        let islands = self.theme.is_jetbrains_islands();
-
         let mut breadcrumb_parts: Vec<String> = Vec::new();
         let mut cursor_label: Option<String> = None;
         let mut eol_label: Option<&'static str> = None;
@@ -5087,25 +5064,9 @@ impl ProjectFiles {
             );
         }
 
-        div()
+        gpui_glint::components::WorkspaceStatusBar::new(breadcrumbs, right)
+            .render(self.theme)
             .id("project-status-bar")
-            .w_full()
-            .h(px(24.))
-            .flex_shrink_0()
-            .px_2p5()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_3()
-            .text_size(px(11.))
-            .when(islands, |el| el.pt(px(2.)))
-            .when(!islands, |el| {
-                el.bg(rgb(p.panel))
-                    .border_t_1()
-                    .border_color(rgb(t.border_subtle))
-            })
-            .child(breadcrumbs)
-            .child(right)
     }
 
     fn diff_context_bar(&self, diff: &CommitDiff, cx: &mut Context<Self>) -> gpui::Div {
@@ -5284,6 +5245,7 @@ impl ProjectFiles {
         let graph = self.graph.clone()?;
         let t = self.theme.tokens();
         let open = self.git_log_bottom;
+        let islands = self.theme.is_jetbrains_islands();
         let dragging = self.git_log_resize.is_some();
         let panel_height = self
             .git_log_height
@@ -5314,7 +5276,7 @@ impl ProjectFiles {
             .debug_selector(|| "project-bottom-git-log-resize".into())
             .group("project-bottom-git-log-resize-group")
             .w_full()
-            .h(px(GIT_LOG_DIVIDER_HEIGHT))
+            .h(px(if islands { 6. } else { GIT_LOG_DIVIDER_HEIGHT }))
             .flex_shrink_0()
             .flex()
             .items_center()
@@ -5324,7 +5286,8 @@ impl ProjectFiles {
                 div()
                     .w_full()
                     .h(px(if dragging { 2. } else { 1. }))
-                    .bg(rgb(if dragging { t.accent } else { t.border }))
+                    .when(dragging, |el| el.bg(rgb(t.accent)))
+                    .when(!dragging && !islands, |el| el.bg(rgb(t.border)))
                     .group_hover("project-bottom-git-log-resize-group", move |style| {
                         style.h(px(2.)).bg(rgb(t.accent))
                     }),
@@ -5337,6 +5300,12 @@ impl ProjectFiles {
                     cx.notify();
                 }),
             );
+        // Islands use the gap above the card as their resize target.
+        let (outer_resize, inner_resize) = if islands {
+            (Some(resize_handle), None)
+        } else {
+            (None, Some(resize_handle))
+        };
         let panel = div()
             .debug_selector(|| "project-bottom-git-log".into())
             .w_full()
@@ -5345,7 +5314,7 @@ impl ProjectFiles {
             .flex()
             .flex_col()
             .bg(rgb(t.panel))
-            .child(resize_handle)
+            .children(inner_resize)
             .child(
                 div()
                     .h(px(30.))
@@ -5374,7 +5343,7 @@ impl ProjectFiles {
                                     .child("Git 日志"),
                             ),
                     )
-                    .when(self.bridge.is_some(), |bar| {
+                    .when_some(self.bridge.clone(), |bar, bridge| {
                         bar.child(
                             div()
                                 .id("project-bottom-switch-terminal")
@@ -5388,12 +5357,11 @@ impl ProjectFiles {
                                 .cursor_pointer()
                                 .text_color(rgb(t.text_muted))
                                 .hover(|s| s.bg(rgb(t.surface_subtle)).text_color(rgb(t.text)))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.close_git_log_bottom(cx);
-                                    if let Some(bridge) = this.bridge.clone() {
-                                        bridge.open_bottom_terminal(window, cx);
-                                    }
-                                }))
+                                // Opening the terminal reads ProjectFiles for background tasks
+                                // and closes the log on success. Don't lease it via cx.listener.
+                                .on_click(move |_, window, cx| {
+                                    bridge.open_bottom_terminal(window, cx);
+                                })
                                 .child(Icon::Shell.render(12.))
                                 .child(div().text_size(px(11.5)).child("终端")),
                         )
@@ -5438,7 +5406,24 @@ impl ProjectFiles {
                     view.h(px(panel_height * factor))
                 },
             );
-        Some(div().w_full().flex_shrink_0().child(animated))
+        let card = div()
+            .w_full()
+            .when(islands, |el| {
+                el.rounded(px(10.))
+                    .border_1()
+                    .border_color(gpui::rgba(self.theme.glass_line()))
+                    .bg(rgb(t.panel))
+                    .overflow_hidden()
+            })
+            .child(animated)
+            .when(islands, |el| el.child(island_corners(self.theme)));
+        Some(
+            div()
+                .w_full()
+                .flex_shrink_0()
+                .children(outer_resize)
+                .child(card),
+        )
     }
 }
 

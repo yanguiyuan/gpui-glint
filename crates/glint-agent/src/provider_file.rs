@@ -287,10 +287,6 @@ impl State {
         self.injected.contains(&id)
     }
 
-    pub fn connected(&self) -> bool {
-        !self.injected.is_empty()
-    }
-
     pub fn matches_signature(&self, signature: &[u8]) -> bool {
         self.signature.as_deref() == Some(signature)
     }

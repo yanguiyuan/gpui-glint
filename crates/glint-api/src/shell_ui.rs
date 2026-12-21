@@ -3,6 +3,58 @@
 use super::*;
 
 impl Workbench {
+    fn workspace_status(&self, cx: &App) -> gpui_glint::components::WorkspaceStatusBar {
+        use crate::Page;
+        use gpui_glint::components::WorkspaceStatusBar as Bar;
+        match self.page {
+            Page::Vault => self.vault.read(cx).status_bar(),
+            Page::Environments => Bar::text(
+                format!(
+                    "环境管理  ›  {}",
+                    self.environment_name(self.variables.editing_environment)
+                ),
+                format!("当前使用  ·  {}", self.environment_name(self.selected_environment(cx))),
+            ),
+            Page::Proxies => Bar::text(
+                "代理管理",
+                format!("{} 个代理", self.workspace.proxies.len()),
+            ),
+            Page::Plugins => Bar::text(
+                "插件管理",
+                format!("已安装 {} 个版本", self.plugins.catalog.len()),
+            ),
+            Page::Mcp => Bar::text(
+                "MCP 调用记录",
+                format!("共 {} 条记录", self.mcp_history.total),
+            ),
+            Page::History => match self.workspace.request(self.active) {
+                Some(request) => Bar::text(
+                    format!("请求历史  ›  {}", request.name),
+                    format!("{} 条记录", request.history.len()),
+                ),
+                None => Bar::text("请求历史", "未选择请求"),
+            },
+            Page::Requests => {
+                let context = self
+                    .workspace
+                    .request(self.active)
+                    .map(|request| format!("API  ›  {}", request.name))
+                    .unwrap_or_else(|| "API 请求".to_owned());
+                let environment = self.environment_name(self.selected_environment(cx));
+                let status = if self.sending.is_some() {
+                    format!("{environment}  ·  发送中")
+                } else if self.error.is_some() {
+                    format!("{environment}  ·  请求失败")
+                } else if let Some(code) = self.status {
+                    format!("{environment}  ·  HTTP {code}")
+                } else {
+                    format!("{environment}  ·  {} 个请求", self.workspace.len())
+                };
+                Bar::text(context, status)
+            }
+        }
+    }
+
     pub(super) fn topbar(&self, cx: &mut Context<Self>) -> gpui::Div {
         let request_controls = self.page != crate::Page::Vault
             && self.page != crate::Page::Proxies
@@ -738,6 +790,7 @@ impl Render for Workbench {
                 }
                 .into_any_element(),
                 content: content.into_any_element(),
+                status_bar: Some(self.workspace_status(cx)),
                 sidebar_width: self.sidebar_width,
                 sidebar_visible,
                 sidebar_resize_handle: Some(resize_handle.into_any_element()),

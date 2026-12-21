@@ -97,15 +97,6 @@ impl Workbench {
                 ),
             )
             .child(tree)
-            .child(
-                div()
-                    .border_t_1()
-                    .border_color(rgb(p.border))
-                    .p_3()
-                    .text_size(px(10.))
-                    .text_color(rgb(p.text_muted))
-                    .child("SQLite 存储 · 保存时生成版本快照"),
-            )
     }
 
     pub(super) fn collection_menu(&self, cx: &mut Context<Self>) -> gpui::Div {

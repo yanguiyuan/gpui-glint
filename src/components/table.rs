@@ -356,6 +356,7 @@ pub enum TableEvent {
 pub struct DataTable {
     max_height: Option<f32>,
     fill_height: bool,
+    embedded: bool,
     row_list: gpui::ListState,
     horizontal_scroll: gpui::ScrollHandle,
     horizontal_scrollbar_drag: super::ScrollbarState,
@@ -396,6 +397,7 @@ impl DataTable {
         Self {
             max_height: None,
             fill_height: false,
+            embedded: false,
             row_list: gpui::ListState::new(0, gpui::ListAlignment::Top, px(100.)),
             horizontal_scroll: gpui::ScrollHandle::new(),
             horizontal_scrollbar_drag: super::ScrollbarState::default(),
@@ -436,6 +438,11 @@ impl DataTable {
     /// the header and pagination stay visible; shorter tables keep their natural height.
     pub fn max_height(mut self, height: f32) -> Self {
         self.max_height = Some(height.max(0.));
+        self
+    }
+    /// Let the surrounding panel supply the frame and shadow.
+    pub fn embedded(mut self) -> Self {
+        self.embedded = true;
         self
     }
     pub fn fill_height(mut self) -> Self {
@@ -1303,7 +1310,7 @@ impl Render for DataTable {
         let width = self.columns.iter().map(|column| column.width).sum::<f32>()
             + if self.document { 0. } else { 80. };
         let outer_radius = if self.document { 10. } else { 12. };
-        let inner_radius = outer_radius - 1.;
+        let inner_radius = if self.embedded { 0. } else { outer_radius - 1. };
         let mut header = div()
             .debug_selector(|| "table-header".into())
             .h(px(if self.compact { 28. } else { 35. }))
@@ -1544,16 +1551,19 @@ impl Render for DataTable {
                     this.keyboard(&event.keystroke.key, cx);
                 }
             }))
-            .rounded(px(outer_radius))
             .overflow_hidden()
-            .border_1()
-            .border_color(rgb(palette.border))
+            .when(!self.embedded, |table| {
+                table
+                    .rounded(px(outer_radius))
+                    .border_1()
+                    .border_color(rgb(palette.border))
+                    .shadow_sm()
+            })
             .bg(rgb(if self.document {
                 palette.panel
             } else {
                 palette.surface
             }))
-            .shadow_sm()
             .child(
                 div()
                     .relative()

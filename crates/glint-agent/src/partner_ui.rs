@@ -781,17 +781,7 @@ impl AgentWorkspace {
                     .theme(self.theme)
                     .render()
                     .on_click(cx.listener(|this, _, _, cx| this.create_partner(cx))),
-                )
-                .when(!compact, |d| {
-                    d.child(
-                        div()
-                            .pl_3()
-                            .mt_1()
-                            .text_size(px(10.))
-                            .text_color(rgb(p.text_muted))
-                            .child("无需预设，慢慢长成。"),
-                    )
-                }),
+                ),
         )
     }
     fn partner_header(
