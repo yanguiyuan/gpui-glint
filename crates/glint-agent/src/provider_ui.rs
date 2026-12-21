@@ -2348,8 +2348,8 @@ impl AgentWorkspace {
             };
             let bar = |w: f32, color: u32| div().w(px(w)).h(px(2.5)).rounded_full().bg(rgb(color));
             let preview = div()
-                .w(px(120.))
-                .h(px(72.))
+                .w(px(108.))
+                .h(px(64.))
                 .p(px(2.))
                 .rounded(px(9.))
                 .when(is_selected, |el| el.border_2())
@@ -2365,65 +2365,65 @@ impl AgentWorkspace {
                         .p(px(4.))
                         .flex()
                         .flex_col()
-                        .gap(px(3.))
+                        .gap(px(2.5))
                         .child(
                             div()
                                 .h(px(4.))
                                 .flex()
                                 .items_center()
-                                .gap(px(2.5))
-                                .child(div().size(px(3.5)).rounded_full().bg(dot_color))
-                                .child(div().size(px(3.5)).rounded_full().bg(dot_color))
-                                .child(div().size(px(3.5)).rounded_full().bg(dot_color)),
+                                .gap(px(2.))
+                                .child(div().size(px(3.)).rounded_full().bg(dot_color))
+                                .child(div().size(px(3.)).rounded_full().bg(dot_color))
+                                .child(div().size(px(3.)).rounded_full().bg(dot_color)),
                         )
                         .child(
                             div()
                                 .flex_1()
                                 .min_h_0()
                                 .flex()
-                                .gap(px(3.5))
+                                .gap(px(3.))
                                 .child(
                                     div()
-                                        .w(px(30.))
+                                        .w(px(26.))
                                         .h_full()
-                                        .rounded(px(3.5))
+                                        .rounded(px(3.))
                                         .bg(rgb(tp.panel))
                                         .border_1()
                                         .border_color(rgb(tp.border))
-                                        .p(px(3.))
+                                        .p(px(2.5))
                                         .flex()
                                         .flex_col()
-                                        .gap(px(2.5))
-                                        .child(bar(12., tp.text_muted))
+                                        .gap(px(2.))
+                                        .child(bar(10., tp.text_muted))
                                         .child(
                                             div()
                                                 .w_full()
-                                                .px(px(2.))
+                                                .px(px(1.5))
                                                 .py(px(1.5))
                                                 .rounded(px(2.))
                                                 .bg(rgb(tp.accent_tint))
-                                                .child(bar(14., tp.accent)),
+                                                .child(bar(12., tp.accent)),
                                         )
-                                        .child(bar(16., tp.text_muted))
-                                        .child(bar(10., tp.text_muted))
-                                        .child(bar(13., td.added_marker)),
+                                        .child(bar(14., tp.text_muted))
+                                        .child(bar(9., tp.text_muted))
+                                        .child(bar(11., td.added_marker)),
                                 )
                                 .child(
                                     div()
                                         .flex_1()
                                         .h_full()
-                                        .rounded(px(3.5))
+                                        .rounded(px(3.))
                                         .bg(rgb(tc.surface))
                                         .border_1()
                                         .border_color(rgb(tp.border))
-                                        .p(px(3.))
+                                        .p(px(2.5))
                                         .flex()
                                         .flex_col()
-                                        .gap(px(2.5))
+                                        .gap(px(2.))
                                         .child(
                                             div()
-                                                .w(px(22.))
-                                                .h(px(4.))
+                                                .w(px(20.))
+                                                .h(px(3.5))
                                                 .rounded(px(1.5))
                                                 .bg(rgb(tp.surface_subtle))
                                                 .border_1()
@@ -2433,43 +2433,43 @@ impl AgentWorkspace {
                                             div()
                                                 .flex()
                                                 .items_center()
-                                                .gap(px(2.5))
-                                                .child(bar(10., tc.key))
-                                                .child(bar(15., tc.type_name))
-                                                .child(bar(9., tc.text)),
+                                                .gap(px(2.))
+                                                .child(bar(9., tc.key))
+                                                .child(bar(14., tc.type_name))
+                                                .child(bar(8., tc.text)),
                                         )
                                         .child(
                                             div()
                                                 .flex()
                                                 .items_center()
-                                                .gap(px(2.5))
-                                                .pl(px(5.))
-                                                .child(bar(8., tc.key))
-                                                .child(bar(16., tc.string))
-                                                .child(bar(8., tc.number)),
+                                                .gap(px(2.))
+                                                .pl(px(4.))
+                                                .child(bar(7., tc.key))
+                                                .child(bar(14., tc.string))
+                                                .child(bar(7., tc.number)),
                                         )
                                         .child(
                                             div()
                                                 .flex()
                                                 .items_center()
-                                                .gap(px(2.5))
-                                                .pl(px(5.))
-                                                .child(bar(12., tc.type_name))
-                                                .child(bar(10., tc.key))
-                                                .child(bar(12., tc.text)),
+                                                .gap(px(2.))
+                                                .pl(px(4.))
+                                                .child(bar(11., tc.type_name))
+                                                .child(bar(9., tc.key))
+                                                .child(bar(10., tc.text)),
                                         )
                                         .child(
                                             div()
                                                 .w_full()
-                                                .px(px(2.5))
-                                                .py(px(1.5))
+                                                .px(px(2.))
+                                                .py(px(1.))
                                                 .rounded(px(1.5))
                                                 .bg(rgb(td.added_row))
                                                 .flex()
                                                 .items_center()
-                                                .gap(px(2.5))
-                                                .child(bar(12., td.added_marker))
-                                                .child(bar(14., tc.string)),
+                                                .gap(px(2.))
+                                                .child(bar(10., td.added_marker))
+                                                .child(bar(12., tc.string)),
                                         ),
                                 ),
                         ),
@@ -2548,7 +2548,7 @@ impl AgentWorkspace {
                             }),
                     ),
             )
-            .child(div().flex().flex_wrap().gap_2p5().children(cards))
+            .child(div().flex().flex_wrap().gap_2().children(cards))
     }
 
     fn commit_prompt_settings(&self, cx: &mut Context<Self>) -> gpui::Div {

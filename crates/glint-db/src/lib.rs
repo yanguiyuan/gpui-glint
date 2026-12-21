@@ -67,6 +67,7 @@ pub struct DbWorkspace {
     storage_path: PathBuf,
     connections: Vec<ConnectionConfig>,
     active_connection: Option<Uuid>,
+    connection_select: Entity<Select>,
     databases: Vec<String>,
     selected_database: Option<String>,
     database_select: Entity<Select>,
@@ -128,10 +129,19 @@ impl DbWorkspace {
     ) -> Self {
         let saved = storage::load(&storage_path);
         let theme = ThemePreset::Moonstone;
+        let connection_select = cx.new(|cx| {
+            Select::new(Vec::<SelectOption>::new(), cx)
+                .placeholder("选择数据库连接")
+                .searchable(true)
+                .width(210.)
+                .theme(theme)
+        });
         let database_select = cx.new(|cx| {
-            let mut s = Select::new(Vec::<SelectOption>::new(), cx);
-            s.set_theme(theme, cx);
-            s
+            Select::new(Vec::<SelectOption>::new(), cx)
+                .placeholder("选择数据库")
+                .searchable(true)
+                .width(170.)
+                .theme(theme)
         });
         let table_filter = cx.new(|cx| {
             let mut e = TextEntry::new(cx, "过滤表或视图…", "");
@@ -162,6 +172,14 @@ impl DbWorkspace {
         });
 
         let subscriptions = vec![
+            cx.subscribe(&connection_select, |this, _, event: &SelectEvent, cx| {
+                let SelectEvent::Changed(value) = event;
+                if let Ok(id) = Uuid::parse_str(value.as_ref())
+                    && this.active_connection != Some(id)
+                {
+                    this.connect_and_load(id, cx);
+                }
+            }),
             cx.subscribe(&database_select, |this, _, event: &SelectEvent, cx| {
                 let SelectEvent::Changed(db) = event;
                 this.select_database(db.to_string(), cx);
@@ -204,6 +222,7 @@ impl DbWorkspace {
             storage_path,
             connections: saved.connections,
             active_connection,
+            connection_select,
             databases: Vec::new(),
             selected_database: None,
             database_select,
@@ -249,6 +268,7 @@ impl DbWorkspace {
             _subscriptions: subscriptions,
         };
 
+        workspace.sync_connection_select(cx);
         if let Some(id) = workspace.active_connection {
             workspace.connect_and_load(id, cx);
         }
@@ -282,6 +302,8 @@ impl DbWorkspace {
             return;
         }
         self.theme = theme;
+        self.connection_select
+            .update(cx, |s, cx| s.set_theme(theme, cx));
         self.database_select
             .update(cx, |s, cx| s.set_theme(theme, cx));
         for entry in [&self.row_search, &self.structure_search, &self.query_search] {
@@ -315,6 +337,26 @@ impl DbWorkspace {
     fn active_config(&self) -> Option<&ConnectionConfig> {
         let id = self.active_connection?;
         self.connections.iter().find(|c| c.id == id)
+    }
+
+    fn sync_connection_select(&self, cx: &mut Context<Self>) {
+        let options: Vec<SelectOption> = self
+            .connections
+            .iter()
+            .map(|conn| {
+                SelectOption::new(
+                    conn.id.to_string(),
+                    format!("{} ({})", conn.name, conn.kind.short_badge()),
+                )
+            })
+            .collect();
+        let selected = self
+            .active_connection
+            .map(|id| SharedString::from(id.to_string()));
+        self.connection_select.update(cx, |select, cx| {
+            select.set_options(options, cx);
+            select.set_selected(selected, cx);
+        });
     }
 
     fn persist(&self) {
@@ -418,6 +460,7 @@ impl DbWorkspace {
         self.dialog = None;
         self._test_task = None;
         self.active_connection = Some(id);
+        self.sync_connection_select(cx);
         self.persist();
         self.push_toast("连接已保存", ToastKind::Success, cx);
         self.connect_and_load(id, cx);
@@ -432,6 +475,10 @@ impl DbWorkspace {
             self.active_connection = self.connections.first().map(|c| c.id);
             self.databases.clear();
             self.selected_database = None;
+            self.database_select.update(cx, |select, cx| {
+                select.set_options(Vec::<SelectOption>::new(), cx);
+                select.set_selected(None, cx);
+            });
             self.tables.clear();
             self.selected_table = None;
             self.link_start = None;
@@ -440,9 +487,12 @@ impl DbWorkspace {
             self.browse_table = None;
             self.structure_columns.clear();
             self.structure_table = None;
+            self.sync_connection_select(cx);
             if let Some(next) = self.active_connection {
                 self.connect_and_load(next, cx);
             }
+        } else {
+            self.sync_connection_select(cx);
         }
         self.persist();
         cx.notify();
@@ -451,6 +501,7 @@ impl DbWorkspace {
     pub fn connect_and_load(&mut self, id: Uuid, cx: &mut Context<Self>) {
         self.invalidate_browse_edits();
         self.active_connection = Some(id);
+        self.sync_connection_select(cx);
         self.persist();
         let Some(config) = self.active_config().cloned() else {
             return;
@@ -1274,98 +1325,14 @@ impl DbWorkspace {
 
     fn render_sidebar(&self, cx: &mut Context<Self>) -> gpui::Div {
         let p = self.theme.palette();
+        let tokens = self.theme.tokens();
+        let islands = self.theme.is_jetbrains_islands();
         let filter = self.table_filter.read(cx).value().trim().to_lowercase();
         let filtered_tables: Vec<&TableInfo> = self
             .tables
             .iter()
             .filter(|t| filter.is_empty() || t.name.to_lowercase().contains(&filter))
             .collect();
-
-        let mut conn_list = div().flex().flex_col().gap_1().px_2().pb_2();
-        if self.connections.is_empty() {
-            conn_list = conn_list.child(
-                div()
-                    .px_2()
-                    .py_3()
-                    .text_size(px(11.))
-                    .text_color(rgb(p.text_muted))
-                    .child("暂无连接，点击右上角 + 新建 SQLite / MySQL / PostgreSQL 连接"),
-            );
-        }
-        for conn in &self.connections {
-            let active = Some(conn.id) == self.active_connection;
-            let conn_id = conn.id;
-            conn_list = conn_list.child(
-                div()
-                    .id(SharedString::from(format!("db-conn-{}", conn.id)))
-                    .px_2p5()
-                    .py_2()
-                    .rounded(px(6.))
-                    .when(active, |row| row.bg(rgb(p.accent_tint)))
-                    .cursor_pointer()
-                    .hover(move |s| {
-                        if active {
-                            s
-                        } else {
-                            s.bg(rgb(p.surface_subtle))
-                        }
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1p5()
-                            .child(
-                                div()
-                                    .text_size(px(10.))
-                                    .font_weight(gpui::FontWeight::MEDIUM)
-                                    .text_color(rgb(p.accent))
-                                    .child(conn.kind.short_badge()),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(px(12.))
-                                    .font_weight(gpui::FontWeight::MEDIUM)
-                                    .child(conn.name.clone()),
-                            )
-                            .child(
-                                IconButton::new(Icon::Pencil, "编辑连接")
-                                    .plain()
-                                    .theme(self.theme)
-                                    .render()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        this.open_edit_connection(conn_id, cx);
-                                    })),
-                            )
-                            .child(
-                                IconButton::new(Icon::Trash, "删除连接")
-                                    .plain()
-                                    .theme(self.theme)
-                                    .render()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        this.delete_connection(conn_id, cx);
-                                    })),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .mt_1()
-                            .font_family("Menlo")
-                            .text_size(px(10.))
-                            .text_color(rgb(p.text_muted))
-                            .truncate()
-                            .child(conn.summary()),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.connect_and_load(conn_id, cx);
-                    })),
-            );
-        }
 
         let mut table_list = div()
             .id("db-tables-scroll")
@@ -1378,22 +1345,31 @@ impl DbWorkspace {
             .flex_col()
             .gap_0p5();
 
-        if self.active_connection.is_some() && filtered_tables.is_empty() && !self.loading {
+        if self.active_connection.is_none() {
             table_list = table_list.child(
                 div()
                     .px_2()
                     .py_3()
-                    .text_size(px(11.))
+                    .text_size(px(11.5))
+                    .text_color(rgb(p.text_muted))
+                    .child("暂无连接，请在顶部选择或新建数据库连接"),
+            );
+        } else if filtered_tables.is_empty() && !self.loading {
+            table_list = table_list.child(
+                div()
+                    .px_2()
+                    .py_3()
+                    .text_size(px(11.5))
                     .text_color(rgb(p.text_muted))
                     .child(if self.tables.is_empty() {
                         "当前库暂无表或视图"
                     } else {
-                        "没有匹配的表"
+                        "没有匹配的表或视图"
                     }),
             );
         }
 
-        for table in filtered_tables {
+        for table in &filtered_tables {
             let selected = self.selected_table.as_deref() == Some(table.name.as_str());
             let name = table.name.clone();
             table_list = table_list.child(
@@ -1441,7 +1417,11 @@ impl DbWorkspace {
             );
         }
 
-        let islands = self.theme.is_jetbrains_islands();
+        let header_border = if islands {
+            tokens.border_subtle
+        } else {
+            p.border
+        };
         div()
             .w(px(self.sidebar_width))
             .h_full()
@@ -1455,85 +1435,74 @@ impl DbWorkspace {
                     .h(px(44.))
                     .flex_shrink_0()
                     .px_3()
+                    .border_b_1()
+                    .border_color(rgb(header_border))
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(
-                        div()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_size(px(13.))
-                            .child("数据库连接"),
-                    )
-                    .child(
-                        IconButton::new(Icon::Plus, "新建连接")
-                            .plain()
-                            .theme(self.theme)
-                            .render()
-                            .debug_selector(|| "db-create-connection".into())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.open_new_connection(DbKind::Sqlite, cx);
-                            })),
-                    ),
-            )
-            .child(conn_list)
-            .child(
-                div()
-                    .px_3()
-                    .py_2()
-                    .border_t_1()
-                    .border_color(rgb(p.border))
-                    .flex()
-                    .flex_col()
                     .gap_2()
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .justify_between()
+                            .gap_1p5()
+                            .min_w_0()
                             .child(
                                 div()
-                                    .text_size(px(11.))
-                                    .font_weight(gpui::FontWeight::MEDIUM)
-                                    .text_color(rgb(p.text_muted))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_size(px(13.))
+                                    .truncate()
                                     .child("数据表与视图"),
                             )
-                            .child(
-                                IconButton::new(Icon::Refresh, "刷新表列表")
-                                    .plain()
-                                    .theme(self.theme)
-                                    .render()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        if let Some(id) = this.active_connection {
-                                            this.connect_and_load(id, cx);
-                                        }
-                                    })),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(self.search_input(&self.table_filter)),
-                            )
-                            .when(!filter.is_empty(), |bar| {
-                                bar.child(
-                                    Button::new("清空")
-                                        .kind(ButtonKind::Glass)
-                                        .size(ButtonSize::Small)
-                                        .theme(self.theme)
-                                        .render()
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.table_filter
-                                                .update(cx, |e, cx| e.set_value("", cx))
-                                        })),
+                            .when(!self.tables.is_empty(), |el| {
+                                el.child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(rgb(p.text_muted))
+                                        .child(format!("{}", filtered_tables.len())),
                                 )
                             }),
+                    )
+                    .child(
+                        IconButton::new(Icon::Refresh, "刷新表列表")
+                            .plain()
+                            .theme(self.theme)
+                            .render()
+                            .debug_selector(|| "db-refresh-tables".into())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(id) = this.active_connection {
+                                    this.connect_and_load(id, cx);
+                                }
+                            })),
                     ),
+            )
+            .child(
+                div()
+                    .px_3()
+                    .py_2()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(self.search_input(&self.table_filter)),
+                    )
+                    .when(!filter.is_empty(), |bar| {
+                        bar.child(
+                            Button::new("清空")
+                                .kind(ButtonKind::Glass)
+                                .size(ButtonSize::Small)
+                                .theme(self.theme)
+                                .render()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.table_filter
+                                        .update(cx, |e, cx| e.set_value("", cx))
+                                })),
+                        )
+                    }),
             )
             .child(
                 div()
@@ -1596,33 +1565,59 @@ impl DbWorkspace {
 
     fn render_topbar(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let p = self.theme.palette();
-        let active_name = self
-            .active_config()
-            .map(|c| format!("{} ({})", c.name, c.kind.label()))
-            .unwrap_or_else(|| "未选择连接".into());
+        let active_id = self.active_connection;
 
         div()
             .size_full()
             .flex()
             .items_center()
-            .gap_3()
+            .gap_2()
             .pr_3()
             .text_size(px(12.))
+            .child(Icon::Database.render(15.).text_color(rgb(p.accent)).flex_shrink_0())
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(Icon::Database.render(15.).text_color(rgb(p.accent)))
-                    .child(
-                        div()
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(rgb(p.text))
-                            .child(active_name),
-                    ),
+                    .debug_selector(|| "db-connection-select".into())
+                    .w(px(210.))
+                    .flex_shrink_0()
+                    .child(self.connection_select.clone()),
             )
+            .when_some(active_id, |bar, conn_id| {
+                bar.child(
+                    IconButton::new(Icon::Pencil, "编辑当前连接")
+                        .plain()
+                        .theme(self.theme)
+                        .render()
+                        .debug_selector(|| "db-edit-connection".into())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_edit_connection(conn_id, cx);
+                        })),
+                )
+                .child(
+                    IconButton::new(Icon::Trash, "删除当前连接")
+                        .plain()
+                        .theme(self.theme)
+                        .render()
+                        .debug_selector(|| "db-delete-connection".into())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.delete_connection(conn_id, cx);
+                        })),
+                )
+            })
             .when(!self.databases.is_empty(), |bar| {
-                bar.child(div().w(px(180.)).child(self.database_select.clone()))
+                bar.child(
+                    div()
+                        .text_color(rgb(p.text_muted))
+                        .opacity(0.45)
+                        .child("/"),
+                )
+                .child(
+                    div()
+                        .debug_selector(|| "db-database-select".into())
+                        .w(px(170.))
+                        .flex_shrink_0()
+                        .child(self.database_select.clone()),
+                )
             })
             .child(gpui_glint::components::window_drag_region())
             .child(
@@ -1642,6 +1637,7 @@ impl DbWorkspace {
                     .size(ButtonSize::Small)
                     .theme(self.theme)
                     .render()
+                    .debug_selector(|| "db-create-connection".into())
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.open_new_connection(DbKind::Sqlite, cx);
                     })),
@@ -1796,12 +1792,17 @@ impl DbWorkspace {
         }
 
         let weak_tab = cx.entity().downgrade();
+        let header_border = if self.theme.is_jetbrains_islands() {
+            self.theme.tokens().border_subtle
+        } else {
+            p.border
+        };
         let header = div()
             .h(px(44.))
             .flex_shrink_0()
             .px_3()
             .border_b_1()
-            .border_color(rgb(p.border))
+            .border_color(rgb(header_border))
             .flex()
             .items_center()
             .justify_between()
@@ -2070,14 +2071,33 @@ impl Render for DbWorkspace {
             })
         } else {
             let row = div()
-                .size_full()
+                .flex_1()
+                .w_full()
                 .flex()
                 .min_h_0()
                 .min_w_0()
                 .child(sidebar)
                 .child(resize_handle)
                 .child(content);
-            status_bar.below(row, self.theme).into_any_element()
+            let frame = div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .min_h_0()
+                .min_w_0()
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(42.))
+                        .flex_shrink_0()
+                        .pl_3()
+                        .bg(rgb(p.canvas))
+                        .border_b_1()
+                        .border_color(rgb(p.border))
+                        .child(self.render_topbar(cx)),
+                )
+                .child(row);
+            status_bar.below(frame, self.theme).into_any_element()
         };
 
         let weak_kind = cx.entity().downgrade();
@@ -2539,5 +2559,79 @@ mod tests {
                 )
             });
         }
+    }
+
+    #[gpui::test]
+    async fn topbar_connection_select_switches_connections_and_sidebar_shows_tables(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let dir = TempDir::new().unwrap();
+        let db_a = dir.path().join("first.sqlite");
+        let db_b = dir.path().join("second.sqlite");
+        let storage_path = dir.path().join("connections.json");
+
+        let cfg_a = ConnectionConfig::sqlite("first", db_a.to_string_lossy().as_ref());
+        let cfg_b = ConnectionConfig::sqlite("second", db_b.to_string_lossy().as_ref());
+        driver::execute_query(&cfg_a, None, "CREATE TABLE alpha_tbl (id INTEGER PRIMARY KEY)")
+            .unwrap();
+        driver::execute_query(&cfg_b, None, "CREATE TABLE beta_tbl (id INTEGER PRIMARY KEY)")
+            .unwrap();
+        storage::save(
+            &storage_path,
+            &storage::SavedWorkspace {
+                links: Vec::new(),
+                connections: vec![cfg_a.clone(), cfg_b.clone()],
+                active_connection: Some(cfg_a.id),
+                sidebar_width: None,
+            },
+        )
+        .unwrap();
+
+        let (workspace, window) =
+            cx.add_window_view(|_, cx| DbWorkspace::new_with_storage(storage_path, None, cx));
+
+        let wait_for_table = |target: &str, window: &mut gpui::VisualTestContext| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                window.run_until_parked();
+                if workspace.read_with(window, |ws, _| {
+                    !ws.loading && ws.tables.iter().any(|t| t.name == target)
+                }) {
+                    break;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "timed out waiting for table {target}"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        };
+
+        wait_for_table("alpha_tbl", window);
+        assert!(window.debug_bounds("db-connection-select").is_some());
+        assert!(window.debug_bounds("db-edit-connection").is_some());
+        assert!(window.debug_bounds("db-delete-connection").is_some());
+        assert!(window.debug_bounds("db-refresh-tables").is_some());
+
+        workspace.update(window, |ws, cx| {
+            ws.connection_select.update(cx, |_, cx| {
+                cx.emit(SelectEvent::Changed(SharedString::from(
+                    cfg_b.id.to_string(),
+                )));
+            });
+        });
+
+        wait_for_table("beta_tbl", window);
+        workspace.read_with(window, |ws, cx| {
+            assert_eq!(ws.active_connection, Some(cfg_b.id));
+            assert_eq!(
+                ws.connection_select
+                    .read(cx)
+                    .value()
+                    .map(|v| v.as_ref()),
+                Some(cfg_b.id.to_string().as_str())
+            );
+        });
     }
 }
