@@ -913,7 +913,89 @@ impl AgentWorkspace {
             cx,
         );
     }
+    fn open_target_in_project(&mut self, target: Target, cx: &mut Context<Self>) {
+        let target_root = target
+            .root
+            .clone()
+            .or_else(|| self.project_files.read(cx).root().map(PathBuf::from))
+            .or_else(|| self.current_git_project());
+        let is_remote = target_root
+            .as_deref()
+            .is_some_and(crate::ssh_project::is_remote);
+        let open_path = if let Some(root) = &target_root {
+            if is_remote {
+                if target.path.starts_with("ssh://") {
+                    target.path.clone()
+                } else {
+                    match crate::ssh_project::Remote::from_path(root) {
+                        Ok(mut remote) => {
+                            let rel = target.path.trim_start_matches('/');
+                            let base = remote.directory.trim_end_matches('/');
+                            remote.directory = if rel.is_empty() {
+                                base.to_owned()
+                            } else {
+                                format!("{base}/{rel}")
+                            };
+                            remote.uri().to_string_lossy().into_owned()
+                        }
+                        Err(_) => target.path.clone(),
+                    }
+                }
+            } else {
+                let candidate = PathBuf::from(&target.path);
+                let resolved = if candidate.is_absolute() {
+                    candidate
+                } else {
+                    root.join(candidate)
+                };
+                let canonical = resolved.canonicalize().unwrap_or(resolved);
+                gpui_glint::paths::display_path(&canonical)
+            }
+        } else {
+            target.path.clone()
+        };
+
+        if !is_remote && Path::new(&open_path).is_dir() {
+            self.project_files.update(cx, |files, cx| {
+                files.explorer_visible = true;
+                files.mode = project_files::ExplorerMode::Tree;
+                files.select_tree_path(open_path, cx);
+            });
+            cx.notify();
+            return;
+        }
+
+        if let Some(root) = target_root {
+            let current_root = self.project_files.read(cx).root().map(PathBuf::from);
+            let same_root = current_root.as_ref().is_some_and(|current| {
+                if is_remote {
+                    current == &root
+                } else {
+                    let a = current.canonicalize().unwrap_or_else(|_| current.clone());
+                    let b = root.canonicalize().unwrap_or_else(|_| root.clone());
+                    a == b
+                }
+            });
+            if !same_root {
+                if self.select_browser_repository(&root, cx) {
+                    self.open_browser_directory(root, cx);
+                } else if current_root.is_none() {
+                    self.choose_project(root, cx);
+                }
+            }
+        }
+
+        self.project_files.update(cx, |files, cx| {
+            files.open_at_range(open_path, target.line, target.end_line, cx);
+        });
+        cx.notify();
+    }
+
     fn open_file_preview_mode(&mut self, target: Target, rendered: bool, cx: &mut Context<Self>) {
+        if self.page == crate::Page::Projects {
+            self.open_target_in_project(target, cx);
+            return;
+        }
         if !self.terminal_ui.bottom {
             self.terminal_ui.open = false;
         }

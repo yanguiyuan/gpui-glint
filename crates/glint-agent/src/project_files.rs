@@ -3114,7 +3114,17 @@ impl ProjectFiles {
     }
 
     pub(super) fn open_at(&mut self, path: String, line: Option<usize>, cx: &mut Context<Self>) {
-        self.jump_from(self.location(cx), path, line, cx);
+        self.open_at_range(path, line, None, cx);
+    }
+
+    pub(super) fn open_at_range(
+        &mut self,
+        path: String,
+        line: Option<usize>,
+        end_line: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        self.jump_from_range(self.location(cx), path, line, end_line, cx);
     }
 
     fn jump_from(
@@ -3124,12 +3134,23 @@ impl ProjectFiles {
         line: Option<usize>,
         cx: &mut Context<Self>,
     ) {
+        self.jump_from_range(origin, path, line, None, cx);
+    }
+
+    fn jump_from_range(
+        &mut self,
+        origin: Option<Location>,
+        path: String,
+        line: Option<usize>,
+        end_line: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(origin) = origin
             && (origin.path != path || line.is_some_and(|line| line != origin.line))
         {
             self.record_origin(origin);
         }
-        self.show_file(path, line, cx);
+        self.show_file_range(path, line, end_line, cx);
     }
 
     fn record_origin(&mut self, origin: Location) {
@@ -3143,14 +3164,36 @@ impl ProjectFiles {
     }
 
     fn show_file(&mut self, path: String, line: Option<usize>, cx: &mut Context<Self>) {
+        self.show_file_range(path, line, None, cx);
+    }
+
+    fn show_file_range(
+        &mut self,
+        path: String,
+        line: Option<usize>,
+        end_line: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        let same_path = |existing: &str| {
+            if existing == path {
+                return true;
+            }
+            if cfg!(windows) {
+                existing.replace('/', "\\").eq_ignore_ascii_case(&path.replace('/', "\\"))
+            } else {
+                false
+            }
+        };
         if let Some(index) = self.documents.iter().position(|document| {
-            document.path == path && matches!(document.view, DocumentView::File(_))
+            same_path(&document.path) && matches!(document.view, DocumentView::File(_))
         }) {
             self.activate(index, cx);
             if let Some(line) = line
                 && let DocumentView::File(view) = &self.documents[index].view
             {
-                view.update(cx, |view, cx| view.reveal_line(line, cx));
+                view.update(cx, |view, cx| {
+                    view.reveal_line_range(line, end_line.unwrap_or(line), cx)
+                });
             }
             return;
         }
@@ -3260,7 +3303,7 @@ impl ProjectFiles {
             view.set_content_only(true, cx);
             view.set_expanded(true, cx);
             if let Some(line) = line {
-                view.reveal_line(line, cx);
+                view.reveal_line_range(line, end_line.unwrap_or(line), cx);
             }
         });
         self.refresh_tree_git_status(cx);
