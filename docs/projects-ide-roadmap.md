@@ -43,25 +43,25 @@
 
 目标：充分利用现有 stdio LSP 基础设施，从「代码预览器」升级为语义感知 IDE。
 
-- [ ] **实时诊断波浪线与 Problems 面板**
-  - 订阅 LSP `textDocument/publishDiagnostics`，在代码行内绘制 Error / Warning 波浪线，悬停展示诊断详情。
-  - 底部面板新增「问题」标签页，按文件聚合错误/警告并支持点击定位。
-  - 涉及模块：`crates/glint-agent/src/go_definition.rs`、`src/components/code_card.rs`、`crates/glint-agent/src/projects_page.rs`
-- [ ] **Hover 类型文档与函数签名提示**
-  - 鼠标悬停标识符调用 `textDocument/hover` 渲染 Markdown 类型与注释浮窗。
-  - 编辑参数列表时调用 `textDocument/signatureHelp` 展示当前参数高亮提示。
-  - 涉及模块：`crates/glint-agent/src/go_definition.rs`、`src/components/code_card.rs`
-- [ ] **语义级智能补全**
-  - 将 `CodeCard` 补全列表接入 LSP `textDocument/completion`，支持自动导入（`additionalTextEdits`）与片段展开。
-  - 涉及模块：`crates/glint-agent/src/go_definition.rs`、`src/components/code_card.rs`
-- [ ] **语义级引用高亮升级**
-  - 有活跃 LSP 时优先使用 `textDocument/documentHighlight` 精准区分作用域与读/写引用；无 LSP 时平滑回退到词法整词高亮。
-  - 涉及模块：`crates/glint-agent/src/go_definition.rs`、`src/components/code_card.rs`
-- [ ] **安全重构与 Quick Fix**
-  - 接入 `textDocument/rename`（跨文件重命名预览与批量应用）。
-  - 接入 `textDocument/codeAction`（灯泡快捷修复、自动导包、提取变量/函数）。
-  - 接入 `textDocument/implementation` 与 `callHierarchy`（接口实现跳转与调用链查看）。
-  - 涉及模块：`crates/glint-agent/src/go_definition.rs`、`crates/glint-agent/src/project_files.rs`
+- [x] **实时诊断波浪线与 Problems 面板**
+  - 订阅 LSP `textDocument/publishDiagnostics`，在代码行内绘制 Error / Warning 波浪线，并在滚动条 Overview Ruler 标记错误/警告色块。
+  - 编辑器下方新增可切换的「问题 (Problems)」抽屉与顶栏计数徽章，按文件聚合错误/警告并支持点击定位。
+  - 涉及模块：`crates/glint-agent/src/go_definition.rs`、`crates/glint-agent/src/lsp/diagnostics.rs`、`src/components/code_card.rs`、`crates/glint-agent/src/project_files/lsp_ui.rs`
+- [x] **Hover 类型文档与函数签名提示**
+  - 支持 `Ctrl+Q` / 右键「查看类型文档」调用 `textDocument/hover` 展示类型与注释浮窗。
+  - 支持 `Ctrl+P` / 右键「查看函数签名」调用 `textDocument/signatureHelp` 展示参数签名与当前参数索引提示。
+  - 涉及模块：`crates/glint-agent/src/go_definition.rs`、`crates/glint-agent/src/lsp/intelligence.rs`、`crates/glint-agent/src/project_files/lsp_ui.rs`
+- [x] **语义级智能补全**
+  - 支持 `Ctrl+Space` / 右键「语义补全」调用 LSP `textDocument/completion`，展示带类型标签与详情的候选列表，点击后自动替换当前标识符前缀并支持撤销。
+  - 涉及模块：`crates/glint-agent/src/go_definition.rs`、`crates/glint-agent/src/lsp/intelligence.rs`、`src/components/code_card.rs`
+- [x] **语义级引用高亮升级**
+  - 有活跃 LSP 时优先使用 `textDocument/documentHighlight` 精准高亮语义作用域内的引用；无 LSP 或返回空时平滑回退到词法整词高亮。
+  - 涉及模块：`crates/glint-agent/src/go_definition.rs`、`crates/glint-agent/src/lsp/intelligence.rs`、`src/components/code_card.rs`
+- [x] **安全重构与 Quick Fix**
+  - 接入 `textDocument/rename`（`F2` 弹窗输入新名称，跨文件安全应用 `WorkspaceEdit` 并自动重载打开的未修改文件）。
+  - 接入 `textDocument/codeAction`（`Alt+Enter` 快捷修复选择器，应用 `WorkspaceEdit`）。
+  - 接入 `textDocument/implementation` 与 `callHierarchy/incomingCalls`（接口实现跳转与调用链查看）。
+  - 涉及模块：`crates/glint-agent/src/go_definition.rs`、`crates/glint-agent/src/lsp/intelligence.rs`、`crates/glint-agent/src/project_files/lsp_ui.rs`
 
 ### P2｜测试运行与 Git 深度闭环
 

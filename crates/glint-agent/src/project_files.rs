@@ -1,5 +1,6 @@
 //! Project-page layout owns a persistent explorer and independently loaded documents.
 mod lifecycle;
+mod lsp_ui;
 mod navigation;
 mod split;
 
@@ -15,6 +16,7 @@ use crate::git_ui::CommitDiff;
 use crate::lsp::{GoDefinitions, ProcessState, Server};
 use crate::project_changes::{ChangeSnapshot, ProjectChanges, StageSelection};
 use crate::shortcuts::DefinitionModifier;
+use lsp_ui::LspUiState;
 use navigation::QuickPickerState;
 use split::SplitPane;
 use gpui::EventEmitter;
@@ -189,6 +191,7 @@ pub(super) struct ProjectFiles {
     split_pane: Option<SplitPane>,
     quick_picker: Option<QuickPickerState>,
     symbol_outline_task: Option<Task<()>>,
+    lsp_ui: LspUiState,
     back: Vec<Location>,
     forward: Vec<Location>,
     active: Option<usize>,
@@ -397,6 +400,7 @@ impl ProjectFiles {
             split_pane: None,
             quick_picker: None,
             symbol_outline_task: None,
+            lsp_ui: LspUiState::default(),
             back: Vec::new(),
             forward: Vec::new(),
             active: None,
@@ -643,6 +647,7 @@ impl ProjectFiles {
         self.split_pane = None;
         self.quick_picker = None;
         self.symbol_outline_task = None;
+        self.lsp_ui.clear_all();
         self.back.clear();
         self.forward.clear();
         self.active = None;
@@ -2127,7 +2132,7 @@ impl ProjectFiles {
         Ok(session)
     }
 
-    fn warm_definitions(&mut self, cx: &App) {
+    fn warm_definitions(&mut self, cx: &mut Context<Self>) {
         if !crate::workbench_settings::active_feature_toggles(cx).lsp_enabled {
             return;
         }
@@ -2141,6 +2146,8 @@ impl ProjectFiles {
         {
             let path = PathBuf::from(&document.path);
             let _ = self.definitions(server, &path);
+            self.ensure_diagnostics_poller(cx);
+            self.push_diagnostics_to_active_editor(cx);
         }
     }
 
@@ -3253,14 +3260,7 @@ impl ProjectFiles {
                         }
                         let symbol =
                             Self::symbol(view.clone(), document.path.clone(), source, offset);
-                        match action {
-                            gpui_glint::components::SymbolAction::Definition => {
-                                files.jump_to_symbol(symbol, cx)
-                            }
-                            gpui_glint::components::SymbolAction::References => {
-                                files.find_references(symbol, cx)
-                            }
-                        }
+                        files.handle_symbol_action(action, symbol, None, cx);
                     });
                 });
             })
@@ -4107,6 +4107,43 @@ impl Render for ProjectFiles {
                                 .theme(self.theme)
                                 .render(cx),
                             )
+                            .child({
+                                let (errs, warns) = self.lsp_ui.diagnostics.counts();
+                                let problems_open = self.lsp_ui.problems_open;
+                                let label = if errs > 0 || warns > 0 {
+                                    format!("问题 {errs}/{warns}")
+                                } else {
+                                    "问题".to_owned()
+                                };
+                                let color = if errs > 0 {
+                                    0xef4444
+                                } else if warns > 0 {
+                                    0xf59e0b
+                                } else if problems_open {
+                                    p.accent
+                                } else {
+                                    p.text_muted
+                                };
+                                gpui_glint::components::Tooltip::new(
+                                    div()
+                                        .id("project-problems-toggle")
+                                        .px_1p5()
+                                        .py(px(3.))
+                                        .rounded(px(5.))
+                                        .cursor_pointer()
+                                        .text_size(px(11.))
+                                        .text_color(rgb(color))
+                                        .hover(|s| s.bg(rgb(p.surface_subtle)))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.lsp_ui.problems_open = !this.lsp_ui.problems_open;
+                                            cx.notify();
+                                        }))
+                                        .child(label),
+                                    "切换 LSP 诊断问题面板",
+                                )
+                                .theme(self.theme)
+                                .render(cx)
+                            })
                             .when(split_enabled, |row| {
                                 row.child(
                                     gpui_glint::components::Tooltip::new(
@@ -4354,6 +4391,62 @@ impl Render for ProjectFiles {
                 {
                     this.open_symbol_outline_picker(window, cx);
                     cx.stop_propagation();
+                    return;
+                }
+                if !primary && !mods.alt && !mods.shift && key.eq_ignore_ascii_case("f2") {
+                    this.trigger_lsp_action_at_cursor(
+                        gpui_glint::components::SymbolAction::Rename,
+                        Some(window),
+                        cx,
+                    );
+                    cx.stop_propagation();
+                    return;
+                }
+                if mods.alt && !primary && !mods.shift && key == "enter" {
+                    this.trigger_lsp_action_at_cursor(
+                        gpui_glint::components::SymbolAction::CodeAction,
+                        Some(window),
+                        cx,
+                    );
+                    cx.stop_propagation();
+                    return;
+                }
+                if primary && !mods.alt && !mods.shift && key.eq_ignore_ascii_case("q") {
+                    this.trigger_lsp_action_at_cursor(
+                        gpui_glint::components::SymbolAction::Hover,
+                        Some(window),
+                        cx,
+                    );
+                    cx.stop_propagation();
+                    return;
+                }
+                if primary && !mods.alt && !mods.shift && key.eq_ignore_ascii_case("p") {
+                    this.trigger_lsp_action_at_cursor(
+                        gpui_glint::components::SymbolAction::SignatureHelp,
+                        Some(window),
+                        cx,
+                    );
+                    cx.stop_propagation();
+                    return;
+                }
+                if primary && !mods.alt && !mods.shift && key == "space" {
+                    this.trigger_lsp_action_at_cursor(
+                        gpui_glint::components::SymbolAction::Completion,
+                        Some(window),
+                        cx,
+                    );
+                    cx.stop_propagation();
+                    return;
+                }
+                if key == "escape"
+                    && (this.lsp_ui.info_popup.is_some()
+                        || this.lsp_ui.completion_popup.is_some()
+                        || this.lsp_ui.code_action_popup.is_some()
+                        || this.lsp_ui.rename_modal.is_some())
+                {
+                    this.lsp_ui.clear_overlays();
+                    cx.stop_propagation();
+                    cx.notify();
                 }
             }))
             .on_mouse_down(
@@ -4562,6 +4655,7 @@ impl Render for ProjectFiles {
                             .child(div().flex_1().min_w_0().min_h_0().h_full().child(document_pane))
                             .children(self.render_split_pane(cx)),
                     )
+                    .children(self.render_problems_drawer(cx))
                     .when_some(
                         {
                             let git_log_open = self.git_log_bottom;
@@ -4584,6 +4678,7 @@ impl Render for ProjectFiles {
             .children(self.stash_context_menu(cx))
             .children(self.change_action_dialog(cx))
             .children(self.render_quick_picker(cx))
+            .children(self.render_lsp_overlays(cx))
     }
 }
 

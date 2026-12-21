@@ -115,7 +115,28 @@ pub struct CodeSelection {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SymbolAction {
     Definition,
+    Implementation,
     References,
+    CallHierarchy,
+    Hover,
+    SignatureHelp,
+    Completion,
+    Rename,
+    CodeAction,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CodeDiagnosticSeverity {
+    Error,
+    Warning,
+    Info,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CodeDiagnostic {
+    pub range: Range<usize>,
+    pub severity: CodeDiagnosticSeverity,
+    pub message: SharedString,
 }
 
 pub(super) type SymbolHandler = Rc<dyn Fn(SymbolAction, SharedString, usize, &mut gpui::App)>;
@@ -378,6 +399,8 @@ pub struct CodeCard {
     line_cache: Option<LineCache>,
     search_cache: Option<(SharedString, SharedString, Rc<Vec<Range<usize>>>)>,
     occurrence_cache: Option<(SharedString, SharedString, Rc<Vec<Range<usize>>>)>,
+    semantic_occurrences: Option<(SharedString, Range<usize>, Rc<Vec<Range<usize>>>)>,
+    diagnostics: Option<(SharedString, Rc<Vec<CodeDiagnostic>>)>,
     search_query: SharedString,
     active_search_match: Option<Range<usize>>,
     pending_reveal: Option<Range<usize>>,
@@ -755,6 +778,13 @@ impl CodeCard {
         if self.prose || !active_editor_settings(cx).highlight_symbol_occurrences {
             return Rc::new(Vec::new());
         }
+        if let Some((content, range, matches)) = &self.semantic_occurrences
+            && content == &self.content
+            && range == &self.selected_range
+            && !matches.is_empty()
+        {
+            return matches.clone();
+        }
         let symbol = active_symbol_for_occurrences(&self.content, &self.selected_range)
             .unwrap_or_default();
         if symbol.is_empty() {
@@ -838,6 +868,8 @@ impl CodeCard {
             line_cache: None,
             search_cache: None,
             occurrence_cache: None,
+            semantic_occurrences: None,
+            diagnostics: None,
             search_query: "".into(),
             active_search_match: None,
             pending_reveal: None,
@@ -1172,7 +1204,14 @@ impl CodeCard {
             items.push(PopupMenuEntry::Separator);
             for (id, label, action) in [
                 ("code-card-definition", "转到定义", SymbolAction::Definition),
+                ("code-card-implementation", "转到实现", SymbolAction::Implementation),
                 ("code-card-references", "查看引用", SymbolAction::References),
+                ("code-card-call-hierarchy", "查看调用层级", SymbolAction::CallHierarchy),
+                ("code-card-hover", "查看类型文档 (Ctrl+Q)", SymbolAction::Hover),
+                ("code-card-signature", "查看函数签名 (Ctrl+P)", SymbolAction::SignatureHelp),
+                ("code-card-completion", "语义补全 (Ctrl+Space)", SymbolAction::Completion),
+                ("code-card-rename", "重命名符号 (F2)", SymbolAction::Rename),
+                ("code-card-code-action", "快速修复 (Alt+Enter)", SymbolAction::CodeAction),
             ] {
                 let handler = handler.clone();
                 let source = self.content.clone();
@@ -1501,6 +1540,91 @@ impl CodeCard {
     ) {
         self.line_annotations = Some((content.to_owned().into(), Rc::new(lines)));
         cx.notify();
+    }
+
+    /// Attach LSP diagnostics (error/warning/info underlines and overview ruler ticks).
+    pub fn set_diagnostics(
+        &mut self,
+        content: &str,
+        items: Vec<CodeDiagnostic>,
+        cx: &mut Context<Self>,
+    ) {
+        if items.is_empty() {
+            if self.diagnostics.take().is_some() {
+                cx.notify();
+            }
+            return;
+        }
+        self.diagnostics = Some((content.to_owned().into(), Rc::new(items)));
+        cx.notify();
+    }
+
+    /// Supply LSP semantic `documentHighlight` ranges for the current selection.
+    /// When empty or stale, `CodeCard` falls back cleanly to lexical identifier occurrences.
+    pub fn set_semantic_occurrences(
+        &mut self,
+        content: &str,
+        selection: Range<usize>,
+        ranges: Vec<Range<usize>>,
+        cx: &mut Context<Self>,
+    ) {
+        if ranges.is_empty() {
+            if self.semantic_occurrences.take().is_some() {
+                cx.notify();
+            }
+            return;
+        }
+        self.semantic_occurrences = Some((content.to_owned().into(), selection, Rc::new(ranges)));
+        cx.notify();
+    }
+
+    pub fn clear_semantic_occurrences(&mut self, cx: &mut Context<Self>) {
+        if self.semantic_occurrences.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    pub fn selection_range(&self) -> Range<usize> {
+        self.selected_range.clone()
+    }
+
+    /// Insert a completion item at the caret, replacing any partial identifier prefix
+    /// immediately preceding the caret.
+    pub fn insert_completion(&mut self, insert_text: &str, cx: &mut Context<Self>) -> bool {
+        if self.read_only || insert_text.is_empty() {
+            return false;
+        }
+        let end = self.selected_range.end.min(self.content.len());
+        let mut start = self.selected_range.start.min(end);
+        if start == end {
+            let before = &self.content[..end];
+            let prefix_len = before
+                .chars()
+                .rev()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .map(char::len_utf8)
+                .sum::<usize>();
+            start = end.saturating_sub(prefix_len);
+        }
+        if !self.content.is_char_boundary(start) || !self.content.is_char_boundary(end) {
+            return false;
+        }
+        let mut updated = String::with_capacity(self.content.len() - (end - start) + insert_text.len());
+        updated.push_str(&self.content[..start]);
+        updated.push_str(insert_text);
+        updated.push_str(&self.content[end..]);
+        let new_cursor = start + insert_text.len();
+        self.history.push(Snapshot {
+            content: self.content.clone(),
+            selection: self.selected_range.clone(),
+        });
+        self.future.clear();
+        self.content = updated.into();
+        self.selected_range = new_cursor..new_cursor;
+        self.extra_selections.clear();
+        self.marked_range = None;
+        self.changed(cx);
+        true
     }
 
     fn can_format(&self) -> bool {
@@ -1999,7 +2123,7 @@ impl CodeCard {
         self.vertical(true, true, cx);
     }
 
-    fn cursor_offset(&self) -> usize {
+    pub fn cursor_offset(&self) -> usize {
         if self.selection_reversed {
             self.selected_range.start
         } else {
@@ -4001,6 +4125,7 @@ struct LinePaint {
     extra_cursors: Vec<gpui::PaintQuad>,
     selection: Vec<gpui::PaintQuad>,
     underline: Vec<gpui::PaintQuad>,
+    diagnostic_underlines: Vec<gpui::PaintQuad>,
 }
 
 impl IntoElement for CodeLine {
@@ -4315,6 +4440,58 @@ impl Element for CodeLine {
                 }
             })
             .unwrap_or_default();
+        let diagnostic_underlines: Vec<gpui::PaintQuad> = input
+            .diagnostics
+            .as_ref()
+            .filter(|(content, _)| content == &input.content)
+            .map(|(_, items)| {
+                let mut quads = Vec::new();
+                for diag in items.iter() {
+                    let d_start = diag.range.start.max(self.start);
+                    let d_end = diag.range.end.min(end);
+                    if d_start >= d_end {
+                        continue;
+                    }
+                    let color = match diag.severity {
+                        CodeDiagnosticSeverity::Error => {
+                            rgba(if input.dark { 0xf87171ee } else { 0xdc2626ee })
+                        }
+                        CodeDiagnosticSeverity::Warning => {
+                            rgba(if input.dark { 0xfbbf24ee } else { 0xd97706ee })
+                        }
+                        CodeDiagnosticSeverity::Info => {
+                            rgba(if input.dark { 0x60a5facc } else { 0x2563ebcc })
+                        }
+                    };
+                    for rect in self.line.selection_rects(
+                        d_start - self.start..d_end - self.start,
+                        bounds.origin,
+                        self.line_height,
+                        false,
+                    ) {
+                        // Draw segmented wavy-like diagnostic underline along bottom of token.
+                        let width = f32::from(rect.size.width).max(4.0);
+                        let step = 4.0_f32;
+                        let mut x = 0.0_f32;
+                        let mut high = false;
+                        while x < width {
+                            let seg_w = (step - 1.0).min(width - x).max(1.5);
+                            let y_off = if high { px(2.5) } else { px(1.5) };
+                            quads.push(fill(
+                                Bounds::new(
+                                    point(rect.left() + px(x), rect.bottom() - y_off),
+                                    size(px(seg_w), px(1.5)),
+                                ),
+                                color,
+                            ));
+                            x += step;
+                            high = !high;
+                        }
+                    }
+                }
+                quads
+            })
+            .unwrap_or_default();
         LinePaint {
             inline_code_backgrounds,
             #[cfg(feature = "markdown")]
@@ -4328,6 +4505,7 @@ impl Element for CodeLine {
             bracket_highlights,
             search_highlights,
             underline,
+            diagnostic_underlines,
         }
     }
 
@@ -4388,6 +4566,9 @@ impl Element for CodeLine {
             window.paint_quad(underline);
         }
         for underline in paint.underline.drain(..) {
+            window.paint_quad(underline);
+        }
+        for underline in paint.diagnostic_underlines.drain(..) {
             window.paint_quad(underline);
         }
         if let Some(cursor) = paint.cursor.take() {
@@ -4513,7 +4694,7 @@ impl CodeCard {
                             )
                         };
                         let hitbox = window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal);
-                        let mut ruler_ticks: Vec<(f32, bool)> = Vec::new();
+                        let mut ruler_ticks: Vec<(f32, u8)> = Vec::new();
                         if vertical && active_editor_settings(cx).overview_ruler {
                             let card = entity.read(cx);
                             let total_len = card.content.len().max(1) as f32;
@@ -4526,7 +4707,7 @@ impl CodeCard {
                                     let bucket = (ratio * f32::from(track.size.height) / 3.0) as i32;
                                     if last_bucket != Some(bucket) {
                                         last_bucket = Some(bucket);
-                                        ruler_ticks.push((ratio, false));
+                                        ruler_ticks.push((ratio, 0));
                                     }
                                 }
                             }
@@ -4541,7 +4722,25 @@ impl CodeCard {
                                     let bucket = (ratio * f32::from(track.size.height) / 3.0) as i32;
                                     if last_bucket != Some(bucket) {
                                         last_bucket = Some(bucket);
-                                        ruler_ticks.push((ratio, true));
+                                        ruler_ticks.push((ratio, 1));
+                                    }
+                                }
+                            }
+                            if let Some((content, diags)) = &card.diagnostics
+                                && content == &card.content
+                            {
+                                let mut last_bucket: Option<i32> = None;
+                                for diag in diags.iter() {
+                                    let ratio = (diag.range.start as f32 / total_len).clamp(0., 1.);
+                                    let bucket = (ratio * f32::from(track.size.height) / 3.0) as i32;
+                                    let kind = match diag.severity {
+                                        CodeDiagnosticSeverity::Error => 2,
+                                        CodeDiagnosticSeverity::Warning => 3,
+                                        CodeDiagnosticSeverity::Info => 0,
+                                    };
+                                    if last_bucket != Some(bucket) || kind == 2 {
+                                        last_bucket = Some(bucket);
+                                        ruler_ticks.push((ratio, kind));
                                     }
                                 }
                             }
@@ -4554,12 +4753,13 @@ impl CodeCard {
                         else {
                             return;
                         };
-                        for (ratio, is_search) in ruler_ticks {
+                        for (ratio, kind) in ruler_ticks {
                             let y = track.top() + track.size.height * ratio;
-                            let color = if is_search {
-                                rgba(if dark { 0xfbbf24cc } else { 0xd97706cc })
-                            } else {
-                                rgba(if dark { 0x60a5fabb } else { 0x2563ebaa })
+                            let color = match kind {
+                                2 => rgba(if dark { 0xf87171ee } else { 0xdc2626ee }),
+                                3 => rgba(if dark { 0xfbbf24dd } else { 0xd97706dd }),
+                                1 => rgba(if dark { 0xfbbf24cc } else { 0xd97706cc }),
+                                _ => rgba(if dark { 0x60a5fabb } else { 0x2563ebaa }),
                             };
                             window.paint_quad(gpui::fill(
                                 Bounds::new(point(track.left() + px(1.), y), size(px(6.), px(2.))),
@@ -9352,6 +9552,36 @@ impl Workbench {
             assert_eq!(card.extra_selections.len(), 1);
             card.apply_multi_cursor_edit(Some("total"), cx);
             assert_eq!(card.content(), "let value = 1;\nlet next = total + total;\n");
+        });
+    }
+
+    #[gpui::test]
+    fn code_card_diagnostics_semantic_occurrences_and_completion(cx: &mut gpui::TestAppContext) {
+        let card = cx.new(|cx| {
+            CodeCard::new(cx, "rust", "let count = 1;\nlet out = cou\n").read_only(false)
+        });
+        card.update(cx, |card, cx| {
+            let content = card.content().to_string();
+            card.set_diagnostics(
+                &content,
+                vec![CodeDiagnostic {
+                    range: 25..28,
+                    severity: CodeDiagnosticSeverity::Error,
+                    message: "cannot find value `cou`".into(),
+                }],
+                cx,
+            );
+            assert!(card.diagnostics.is_some());
+
+            // Semantic occurrences override lexical matching for the active range.
+            card.selected_range = 4..9;
+            card.set_semantic_occurrences(&content, 4..9, vec![4..9], cx);
+            assert_eq!(card.cached_symbol_occurrences(cx).as_ref(), &[4..9]);
+
+            // Insert completion replaces partial identifier prefix `cou`.
+            card.selected_range = 28..28;
+            assert!(card.insert_completion("count", cx));
+            assert_eq!(card.content(), "let count = 1;\nlet out = count\n");
         });
     }
 }

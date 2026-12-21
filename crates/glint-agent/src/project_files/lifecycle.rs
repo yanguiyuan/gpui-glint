@@ -20,6 +20,8 @@ impl ProjectFiles {
             self.definition_hover = None;
             self.definition_error = None;
             self.symbol_outline_task = None;
+            self.lsp_ui.clear_all();
+            self.push_diagnostics_to_active_editor(cx);
         } else {
             self.warm_definitions(cx);
         }

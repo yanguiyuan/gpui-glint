@@ -1,5 +1,10 @@
 //! Project-scoped language-server sessions (gopls, rust-analyzer) for the file preview.
-use crate::lsp::symbols::{DocumentSymbolItem, parse_document_symbols};
+use crate::lsp::{
+    CodeActionEntry, CompletionEntry, DiagnosticItem, DiagnosticsStore, DocumentSymbolItem,
+    HoverInfo, SignatureInfo, WorkspaceEdit, parse_code_actions, parse_completion,
+    parse_document_highlights, parse_document_symbols, parse_hover, parse_publish_diagnostics,
+    parse_signature_help, parse_workspace_edit,
+};
 use gpui::SharedString;
 use notify::{EventKind, RecursiveMode, Watcher};
 use reqwest::Url;
@@ -60,11 +65,19 @@ impl Server {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 enum LookupKind {
     Definition,
+    Implementation,
     References,
     DocumentSymbols,
+    Hover,
+    SignatureHelp,
+    Completion,
+    DocumentHighlight,
+    Rename(String),
+    CodeAction,
+    CallHierarchy,
 }
 
 struct Lookup {
@@ -81,6 +94,8 @@ pub(super) struct GoDefinitions {
     lookups: mpsc::Sender<Lookup>,
     worker: JoinHandle<()>,
     status: watch::Receiver<ProcessState>,
+    diagnostics: Arc<Mutex<DiagnosticsStore>>,
+    diagnostics_revision: watch::Receiver<u64>,
 }
 
 #[derive(Clone)]
@@ -93,25 +108,39 @@ pub(super) enum ProcessState {
 
 impl GoDefinitions {
     pub fn start(server: Server, root: PathBuf, first_file: PathBuf) -> Result<Self, String> {
-        let (lookups, receiver) = mpsc::channel(4);
+        let (lookups, receiver) = mpsc::channel(16);
         let (status_sender, status) = watch::channel(ProcessState::Starting);
+        let diagnostics = Arc::new(Mutex::new(DiagnosticsStore::default()));
+        let (diag_rev_tx, diagnostics_revision) = watch::channel(0u64);
         let worker = crate::provider::runtime()?.spawn(run(
             server.clone(),
             root,
             first_file,
             receiver,
             status_sender,
+            diagnostics.clone(),
+            diag_rev_tx,
         ));
         Ok(Self {
             server,
             lookups,
             worker,
             status,
+            diagnostics,
+            diagnostics_revision,
         })
     }
 
     pub fn process_state(&self) -> ProcessState {
         self.status.borrow().clone()
+    }
+
+    pub fn diagnostics_revision(&self) -> u64 {
+        *self.diagnostics_revision.borrow()
+    }
+
+    pub fn diagnostics_snapshot(&self) -> Vec<(PathBuf, Vec<DiagnosticItem>)> {
+        self.diagnostics.lock().unwrap().all_entries()
     }
 
     pub fn lookup(
@@ -160,6 +189,134 @@ impl GoDefinitions {
             0,
             LookupKind::DocumentSymbols,
             |message| async move { Ok(parse_document_symbols(message)) },
+        )
+    }
+
+    pub fn implementation(
+        &self,
+        path: String,
+        source: SharedString,
+        offset: usize,
+    ) -> Result<crate::provider::Job<(String, usize)>, String> {
+        self.query(
+            path,
+            source,
+            offset,
+            LookupKind::Implementation,
+            parse_definition,
+        )
+    }
+
+    pub fn hover(
+        &self,
+        path: String,
+        source: SharedString,
+        offset: usize,
+    ) -> Result<crate::provider::Job<Option<HoverInfo>>, String> {
+        self.query(path, source, offset, LookupKind::Hover, |message| async move {
+            Ok(parse_hover(message))
+        })
+    }
+
+    pub fn signature_help(
+        &self,
+        path: String,
+        source: SharedString,
+        offset: usize,
+    ) -> Result<crate::provider::Job<Option<SignatureInfo>>, String> {
+        self.query(
+            path,
+            source,
+            offset,
+            LookupKind::SignatureHelp,
+            |message| async move { Ok(parse_signature_help(message)) },
+        )
+    }
+
+    pub fn completion(
+        &self,
+        path: String,
+        source: SharedString,
+        offset: usize,
+    ) -> Result<crate::provider::Job<Vec<CompletionEntry>>, String> {
+        self.query(
+            path,
+            source,
+            offset,
+            LookupKind::Completion,
+            |message| async move { Ok(parse_completion(message)) },
+        )
+    }
+
+    pub fn document_highlight(
+        &self,
+        path: String,
+        source: SharedString,
+        offset: usize,
+    ) -> Result<crate::provider::Job<Vec<std::ops::Range<usize>>>, String> {
+        let source_copy = source.clone();
+        self.query(
+            path,
+            source,
+            offset,
+            LookupKind::DocumentHighlight,
+            move |message| async move { Ok(parse_document_highlights(message, &source_copy)) },
+        )
+    }
+
+    pub fn rename(
+        &self,
+        path: String,
+        source: SharedString,
+        offset: usize,
+        new_name: String,
+    ) -> Result<crate::provider::Job<WorkspaceEdit>, String> {
+        self.query(
+            path,
+            source,
+            offset,
+            LookupKind::Rename(new_name),
+            |message| async move {
+                if let Some(error) = message.pointer("/error/message").and_then(Value::as_str) {
+                    return Err(error.to_owned());
+                }
+                Ok(parse_workspace_edit(&message["result"]))
+            },
+        )
+    }
+
+    pub fn code_actions(
+        &self,
+        path: String,
+        source: SharedString,
+        offset: usize,
+    ) -> Result<crate::provider::Job<Vec<CodeActionEntry>>, String> {
+        self.query(
+            path,
+            source,
+            offset,
+            LookupKind::CodeAction,
+            |message| async move { Ok(parse_code_actions(message)) },
+        )
+    }
+
+    pub fn incoming_calls(
+        &self,
+        path: String,
+        source: SharedString,
+        offset: usize,
+        root: PathBuf,
+    ) -> Result<crate::provider::Job<crate::project_search::TextSearchOutput>, String> {
+        self.query(
+            path,
+            source,
+            offset,
+            LookupKind::CallHierarchy,
+            move |message| async move {
+                tokio::task::spawn_blocking(move || parse_incoming_calls(message, &root))
+                    .await
+                    .map_err(|_| "读取调用层级已中断".to_owned())?
+            },
         )
     }
 
@@ -224,9 +381,12 @@ async fn run(
     first_file: PathBuf,
     mut lookups: mpsc::Receiver<Lookup>,
     status: watch::Sender<ProcessState>,
+    diagnostics: Arc<Mutex<DiagnosticsStore>>,
+    diag_rev: watch::Sender<u64>,
 ) {
     let initial = async {
-        let mut server = Session::start(&root, &server_kind).await?;
+        let mut server =
+            Session::start(&root, &server_kind, diagnostics.clone(), diag_rev.clone()).await?;
         let file = root.join(first_file);
         if tokio::fs::metadata(&file)
             .await
@@ -270,7 +430,9 @@ async fn run(
             Some(Err(error)) => Err(error),
             _ => {
                 status.send_replace(ProcessState::Starting);
-                let result = Session::start(&root, &server_kind).await;
+                let result =
+                    Session::start(&root, &server_kind, diagnostics.clone(), diag_rev.clone())
+                        .await;
                 report_start(&result, &status);
                 result
             }
@@ -327,6 +489,8 @@ struct Session {
     document: Option<(Url, SharedString)>,
     watcher: Option<notify::RecommendedWatcher>,
     changes: Changes,
+    diagnostics: Arc<Mutex<DiagnosticsStore>>,
+    diag_rev: watch::Sender<u64>,
 }
 
 impl Drop for Session {
@@ -336,7 +500,12 @@ impl Drop for Session {
 }
 
 impl Session {
-    async fn start(root: &Path, kind: &Server) -> Result<Self, String> {
+    async fn start(
+        root: &Path,
+        kind: &Server,
+        diagnostics: Arc<Mutex<DiagnosticsStore>>,
+        diag_rev: watch::Sender<u64>,
+    ) -> Result<Self, String> {
         let root = tokio::fs::canonicalize(root)
             .await
             .map_err(|_| "无法打开项目目录")?;
@@ -379,6 +548,8 @@ impl Session {
             document: None,
             watcher,
             changes,
+            diagnostics,
+            diag_rev,
         };
         let result = tokio::time::timeout(
             TIMEOUT,
@@ -386,9 +557,21 @@ impl Session {
                 "initialize",
                 json!({
                     "processId": std::process::id(),
-                "rootUri": root_uri.as_str(),
-                    "capabilities": {},
-                    "initializationOptions": if kind.binary() == "gopls" { json!({ "diagnosticsTrigger": "Save" }) } else { json!({}) },
+                    "rootUri": root_uri.as_str(),
+                    "capabilities": {
+                        "textDocument": {
+                            "publishDiagnostics": { "relatedInformation": true },
+                            "hover": { "contentFormat": ["markdown", "plaintext"] },
+                            "signatureHelp": { "signatureInformation": { "documentationFormat": ["markdown", "plaintext"] } },
+                            "completion": { "completionItem": { "snippetSupport": false } },
+                            "documentHighlight": {},
+                            "implementation": {},
+                            "rename": { "prepareSupport": false },
+                            "codeAction": { "codeActionLiteralSupport": { "codeActionKind": { "valueSet": ["quickfix", "refactor", "source"] } } },
+                            "callHierarchy": {}
+                        }
+                    },
+                    "initializationOptions": if kind.binary() == "gopls" { json!({ "diagnosticsTrigger": "Edit" }) } else { json!({}) },
                 }),
             ),
         )
@@ -457,8 +640,9 @@ impl Session {
             "textDocument": { "uri": lookup.uri.as_str() },
             "position": { "line": lookup.line, "character": lookup.character }
         });
-        let method = match lookup.action {
+        let method = match &lookup.action {
             LookupKind::Definition => "textDocument/definition",
+            LookupKind::Implementation => "textDocument/implementation",
             LookupKind::References => {
                 params["context"] = json!({"includeDeclaration": false});
                 "textDocument/references"
@@ -466,6 +650,37 @@ impl Session {
             LookupKind::DocumentSymbols => {
                 params = json!({ "textDocument": { "uri": lookup.uri.as_str() } });
                 "textDocument/documentSymbol"
+            }
+            LookupKind::Hover => "textDocument/hover",
+            LookupKind::SignatureHelp => "textDocument/signatureHelp",
+            LookupKind::Completion => "textDocument/completion",
+            LookupKind::DocumentHighlight => "textDocument/documentHighlight",
+            LookupKind::Rename(new_name) => {
+                params["newName"] = json!(new_name);
+                "textDocument/rename"
+            }
+            LookupKind::CodeAction => {
+                params = json!({
+                    "textDocument": { "uri": lookup.uri.as_str() },
+                    "range": {
+                        "start": { "line": lookup.line, "character": lookup.character },
+                        "end": { "line": lookup.line, "character": lookup.character }
+                    },
+                    "context": { "diagnostics": [] }
+                });
+                "textDocument/codeAction"
+            }
+            LookupKind::CallHierarchy => {
+                let prepared = self
+                    .request("textDocument/prepareCallHierarchy", params)
+                    .await?;
+                let Some(first_item) = prepared["result"].as_array().and_then(|arr| arr.first())
+                else {
+                    return Ok(json!({ "result": [] }));
+                };
+                return self
+                    .request("callHierarchy/incomingCalls", json!({ "item": first_item }))
+                    .await;
             }
         };
         self.request(method, params).await
@@ -525,13 +740,22 @@ impl Session {
         message: Option<io::Result<Value>>,
     ) -> io::Result<Option<Value>> {
         let message = message.ok_or(io::ErrorKind::UnexpectedEof)??;
-        if message.get("method").is_some() {
+        if let Some(method) = message.get("method").and_then(Value::as_str) {
             if let Some(id) = message.get("id") {
                 self.send(json!({
                     "jsonrpc": "2.0", "id": id,
                     "error": { "code": -32601, "message": "Unsupported client request" }
                 }))
                 .await?;
+            } else if method == "textDocument/publishDiagnostics"
+                && let Some(params) = message.get("params")
+                && let Some((path, items)) = parse_publish_diagnostics(params)
+            {
+                self.diagnostics
+                    .lock()
+                    .unwrap()
+                    .set_file_diagnostics(path, items);
+                self.diag_rev.send_modify(|rev| *rev = rev.wrapping_add(1));
             }
             return Ok(None);
         }
@@ -863,6 +1087,61 @@ fn parse_references(
                 match_range: (!range.is_empty()).then_some(range),
             });
         }
+    }
+    Ok(output)
+}
+
+fn parse_incoming_calls(
+    message: Value,
+    root: &Path,
+) -> Result<crate::project_search::TextSearchOutput, String> {
+    use crate::project_search::{TextMatch, TextSearchOutput};
+    let mut output = TextSearchOutput::default();
+    let Some(calls) = message["result"].as_array() else {
+        return Ok(output);
+    };
+    let root = root.canonicalize().map_err(|e| e.to_string())?;
+    for call in calls.iter().take(200) {
+        let Some(from) = call.get("from") else {
+            continue;
+        };
+        let Some(uri_str) = from.get("uri").and_then(Value::as_str) else {
+            continue;
+        };
+        let Ok(path) = Url::parse(uri_str)
+            .ok()
+            .and_then(|u| u.to_file_path().ok())
+            .ok_or(())
+        else {
+            continue;
+        };
+        let Ok(path) = path.canonicalize() else {
+            continue;
+        };
+        let Ok(relative) = path.strip_prefix(&root) else {
+            continue;
+        };
+        let line = call
+            .pointer("/fromRanges/0/start/line")
+            .or_else(|| from.pointer("/selectionRange/start/line"))
+            .or_else(|| from.pointer("/range/start/line"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0) as usize;
+        let caller_name = from
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("caller");
+        let excerpt = crate::atomic_file::current(&path)
+            .ok()
+            .flatten()
+            .and_then(|text| text.lines().nth(line).map(ToOwned::to_owned))
+            .unwrap_or_else(|| format!("caller: {caller_name}"));
+        output.matches.push(TextMatch {
+            path: relative.to_string_lossy().into_owned(),
+            line: line + 1,
+            excerpt,
+            match_range: None,
+        });
     }
     Ok(output)
 }

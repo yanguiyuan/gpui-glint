@@ -1073,6 +1073,71 @@ impl FilePreview {
         }
     }
 
+    /// Forward LSP diagnostics to the open code editor.
+    pub fn set_diagnostics(
+        &mut self,
+        content: &str,
+        items: Vec<super::CodeDiagnostic>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Page::File(Some(editor)) = &self.page {
+            editor.update(cx, |editor, cx| editor.set_diagnostics(content, items, cx));
+        }
+    }
+
+    /// Forward LSP semantic `documentHighlight` ranges to the open code editor.
+    pub fn set_semantic_occurrences(
+        &mut self,
+        content: &str,
+        selection: std::ops::Range<usize>,
+        ranges: Vec<std::ops::Range<usize>>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Page::File(Some(editor)) = &self.page {
+            editor.update(cx, |editor, cx| {
+                editor.set_semantic_occurrences(content, selection, ranges, cx)
+            });
+        }
+    }
+
+    pub fn clear_semantic_occurrences(&mut self, cx: &mut Context<Self>) {
+        if let Page::File(Some(editor)) = &self.page {
+            editor.update(cx, |editor, cx| editor.clear_semantic_occurrences(cx));
+        }
+    }
+
+    pub fn current_content(&self, cx: &gpui::App) -> SharedString {
+        if let Page::File(Some(editor)) = &self.page {
+            editor.read(cx).content().to_owned().into()
+        } else {
+            self.saved_content.clone().into()
+        }
+    }
+
+    pub fn cursor_offset(&self, cx: &gpui::App) -> Option<usize> {
+        if let Page::File(Some(editor)) = &self.page {
+            Some(editor.read(cx).cursor_offset())
+        } else {
+            None
+        }
+    }
+
+    pub fn selection_range(&self, cx: &gpui::App) -> Option<std::ops::Range<usize>> {
+        if let Page::File(Some(editor)) = &self.page {
+            Some(editor.read(cx).selection_range())
+        } else {
+            None
+        }
+    }
+
+    pub fn insert_completion(&mut self, insert_text: &str, cx: &mut Context<Self>) -> bool {
+        if let Page::File(Some(editor)) = &self.page {
+            editor.update(cx, |editor, cx| editor.insert_completion(insert_text, cx))
+        } else {
+            false
+        }
+    }
+
     pub fn set_file(
         &mut self,
         path: String,
