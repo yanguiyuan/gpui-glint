@@ -352,6 +352,7 @@ impl AppLayout {
                 .h(px(16.))
             });
 
+        let is_jetbrains_islands = self.theme == ThemePreset::JetBrainsDark;
         let workspace = div()
             .relative()
             .flex_1()
@@ -359,10 +360,13 @@ impl AppLayout {
             .min_w_0()
             .flex()
             .overflow_hidden()
-            .rounded_tl(px(16.))
+            .when(is_jetbrains_islands, |el| {
+                el.rounded(px(12.)).mr(px(6.)).mb(px(6.))
+            })
+            .when(!is_jetbrains_islands, |el| el.rounded_tl(px(16.)))
             .border_1()
             .border_color(rgba(self.theme.glass_line()))
-            .bg(if self.theme.is_dark() && self.theme != ThemePreset::DarkMidnight {
+            .bg(if self.theme.is_dark() && !self.theme.is_solid_ide_dark() {
                 rgba(0x00000000)
             } else {
                 rgb(palette.workspace)

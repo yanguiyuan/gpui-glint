@@ -3012,6 +3012,7 @@ impl TokenKind {
     fn color(self, colors: CodeColors) -> u32 {
         match self {
             Self::Field if colors == CodeColors::DARK_MIDNIGHT => crate::theme::midnight::FIELD,
+            Self::Field if colors == CodeColors::JETBRAINS_DARK => crate::theme::jetbrains::FIELD,
             Self::Plain | Self::Field => colors.text,
             Self::Key => colors.key,
             Self::String => colors.string,

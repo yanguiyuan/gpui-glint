@@ -6,6 +6,14 @@ pub(crate) mod midnight {
     pub const OPPOSITE_DELETION: u32 = 0x251b1f;
 }
 
+/// sRGB details shared by the JetBrains New UI Dark editor and workbench chrome.
+pub(crate) mod jetbrains {
+    pub const ACTIVE_TAB: u32 = 0x2e436e;
+    pub const FIELD: u32 = 0xc77dbb;
+    pub const OPPOSITE_ADDITION: u32 = 0x222f26;
+    pub const OPPOSITE_DELETION: u32 = 0x332225;
+}
+
 /// A cohesive set of neutral surface colors used by the Glint UI playground.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ThemePalette {
@@ -179,6 +187,19 @@ impl CodeColors {
         selection: 0x2b2c47,
     };
 
+    pub const JETBRAINS_DARK: Self = Self {
+        surface: 0x1e1f22,
+        head: 0x25272b,
+        border: 0x393b40,
+        text: 0xcfd2d8,
+        key: 0xcf8e6d,
+        string: 0x6aab73,
+        number: 0x2aacb8,
+        type_name: 0x56a8f5,
+        comment: 0x7a7e85,
+        selection: 0x214283,
+    };
+
     pub const fn for_theme(theme: ThemePreset) -> Self {
         theme.code_colors()
     }
@@ -275,6 +296,21 @@ impl DiffColors {
         whitespace_row: 0x202024,
         whitespace_marker: 0x6e6e78,
         whitespace_text: 0xa1a1aa,
+    };
+
+    pub const JETBRAINS_DARK: Self = Self {
+        deleted_row: 0x3c2629,
+        added_row: 0x253627,
+        deleted_word: 0x5e343a,
+        added_word: 0x335238,
+        deleted_marker: 0xf7768e,
+        added_marker: 0x6aab73,
+        number: 0x7a7e85,
+        expander_bg: 0x25272b,
+        expander_border: 0x393b40,
+        whitespace_row: 0x232529,
+        whitespace_marker: 0x6f737a,
+        whitespace_text: 0x9ea3ad,
     };
 
     pub const fn for_theme(theme: ThemePreset) -> Self {
@@ -393,12 +429,30 @@ impl DiffBridgeColors {
         fold_border: 0x333339,
     };
 
+    pub const JETBRAINS_DARK: Self = Self {
+        added_row: DiffColors::JETBRAINS_DARK.added_row,
+        added_word: DiffColors::JETBRAINS_DARK.added_word,
+        added_border: 0x3f6b47,
+        added_accent: DiffColors::JETBRAINS_DARK.added_marker,
+        deleted_row: DiffColors::JETBRAINS_DARK.deleted_row,
+        deleted_word: DiffColors::JETBRAINS_DARK.deleted_word,
+        deleted_border: 0x7a424a,
+        deleted_accent: DiffColors::JETBRAINS_DARK.deleted_marker,
+        modified_row: 0x24344d,
+        modified_word: jetbrains::ACTIVE_TAB,
+        modified_border: 0x45679e,
+        modified_accent: 0x548af7,
+        gutter_bg: 0x1e1f22,
+        fold_bg: 0x25272b,
+        fold_border: 0x393b40,
+    };
+
     pub const fn for_theme(theme: ThemePreset) -> Self {
         theme.diff_bridge_colors()
     }
 }
 
-/// Six light surface palettes and eight dark appearances.
+/// Six light surface palettes and nine dark appearances.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ThemePreset {
     FogWhite,
@@ -416,13 +470,14 @@ pub enum ThemePreset {
     DarkAmber,
     DarkIndigo,
     DarkMidnight,
+    JetBrainsDark,
 }
 
 impl ThemePreset {
     pub const DEFAULT_LIGHT: Self = Self::Moonstone;
     pub const DEFAULT_DARK: Self = Self::DarkMidnight;
 
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::FogWhite,
         Self::ShallowBay,
         Self::Sage,
@@ -437,7 +492,22 @@ impl ThemePreset {
         Self::DarkAmber,
         Self::DarkIndigo,
         Self::DarkMidnight,
+        Self::JetBrainsDark,
     ];
+
+    /// Whether this theme uses opaque, flat IDE dark chrome (no translucent wallpaper glass).
+    pub const fn is_solid_ide_dark(self) -> bool {
+        matches!(self, Self::DarkMidnight | Self::JetBrainsDark)
+    }
+
+    /// Dedicated active-tab background fill for solid IDE dark themes.
+    pub const fn active_tab_bg(self) -> Option<u32> {
+        match self {
+            Self::DarkMidnight => Some(midnight::ACTIVE_TAB),
+            Self::JetBrainsDark => Some(jetbrains::ACTIVE_TAB),
+            _ => None,
+        }
+    }
 
     pub fn name(self) -> &'static str {
         self.name_in(crate::locale::GlintLocale::ZhCn)
@@ -460,6 +530,7 @@ impl ThemePreset {
                 Self::DarkAmber => "琥珀黑",
                 Self::DarkIndigo => "靛夜黑",
                 Self::DarkMidnight => "午夜黑",
+                Self::JetBrainsDark => "JetBrains Dark",
             },
             crate::locale::GlintLocale::EnUs => match self {
                 Self::FogWhite => "Fog White",
@@ -476,6 +547,7 @@ impl ThemePreset {
                 Self::DarkAmber => "Amber",
                 Self::DarkIndigo => "Indigo",
                 Self::DarkMidnight => "Midnight",
+                Self::JetBrainsDark => "JetBrains Dark",
             },
         }
     }
@@ -501,6 +573,9 @@ impl ThemePreset {
                 Self::DarkAmber => "深焙棕黑底色配暖琥珀强调，柔和低眩光的暗色工作区。",
                 Self::DarkIndigo => "中性深灰底色配柔和靛蓝强调与薄荷绿状态点，克制而清晰。",
                 Self::DarkMidnight => "冷黑底色、浅蓝选区与薄荷绿标记，适合阅读代码和审阅改动。",
+                Self::JetBrainsDark => {
+                    "JetBrains New UI 暗灰工作区、蓝灰激活标签与暖橙关键字配色，贴近 JetBrains IDE 体验。"
+                }
             },
             crate::locale::GlintLocale::EnUs => match self {
                 Self::FogWhite => "Ultra-light neutral backdrop suited for long sessions.",
@@ -521,11 +596,31 @@ impl ThemePreset {
                 Self::DarkMidnight => {
                     "Cool black surfaces, soft blue selections and mint diff markers."
                 }
+                Self::JetBrainsDark => {
+                    "JetBrains New UI charcoal panels, blue active tabs, and warm Darcula syntax."
+                }
             },
         }
     }
 
     pub const fn palette(self) -> ThemePalette {
+        if matches!(self, Self::JetBrainsDark) {
+            return ThemePalette {
+                canvas: 0x191a1c,
+                workspace: 0x1e1f22,
+                panel: 0x1e1f22,
+                surface: 0x25272b,
+                surface_subtle: 0x2b2d30,
+                preview_start: 0x1e1f22,
+                preview_end: jetbrains::ACTIVE_TAB,
+                border: 0x393b40,
+                text: 0xcfd2d8,
+                text_muted: 0x9ea3ad,
+                accent: 0x548af7,
+                accent_tint: jetbrains::ACTIVE_TAB,
+                green_tint: 0x253627,
+            };
+        }
         if matches!(self, Self::DarkMidnight) {
             return ThemePalette {
                 canvas: 0x0a0b0d,
@@ -723,6 +818,7 @@ impl ThemePreset {
                 | Self::DarkAmber
                 | Self::DarkIndigo
                 | Self::DarkMidnight
+                | Self::JetBrainsDark
         )
     }
 
@@ -752,6 +848,7 @@ impl ThemePreset {
             Self::DarkAmber => CodeColors::DARK_AMBER,
             Self::DarkIndigo => CodeColors::DARK_INDIGO,
             Self::DarkMidnight => CodeColors::DARK_MIDNIGHT,
+            Self::JetBrainsDark => CodeColors::JETBRAINS_DARK,
         }
     }
 
@@ -771,6 +868,7 @@ impl ThemePreset {
             Self::DarkAmber => DiffColors::DARK_AMBER,
             Self::DarkIndigo => DiffColors::DARK_INDIGO,
             Self::DarkMidnight => DiffColors::DARK_MIDNIGHT,
+            Self::JetBrainsDark => DiffColors::JETBRAINS_DARK,
         }
     }
 
@@ -790,6 +888,7 @@ impl ThemePreset {
             Self::DarkAmber => DiffBridgeColors::DARK_AMBER,
             Self::DarkIndigo => DiffBridgeColors::DARK_INDIGO,
             Self::DarkMidnight => DiffBridgeColors::DARK_MIDNIGHT,
+            Self::JetBrainsDark => DiffBridgeColors::JETBRAINS_DARK,
         }
     }
 
@@ -802,6 +901,7 @@ impl ThemePreset {
             Self::DarkSilverGray => [0x2b2e34, 0x303237, 0x333231, 0x292f31],
             Self::DarkObsidian => [0x242429, 0x2b2b30, 0x222226, 0x1e1e23],
             Self::DarkMidnight => [self.palette().canvas; 4],
+            Self::JetBrainsDark => [0x422e64, 0x272f4d, 0x1f2e3e, 0x231f2f],
             Self::DarkIndigo => [self.palette().canvas; 4],
             Self::DarkAmber => [0x261f1a, 0x2c241d, 0x231d18, 0x1e1915],
             Self::FogWhite
@@ -825,6 +925,7 @@ impl ThemePreset {
             Self::DarkAmber => 0x1e191570,
             Self::DarkIndigo => 0x1a1a1eff,
             Self::DarkMidnight => 0x101115ff,
+            Self::JetBrainsDark => 0x1e1f22ff,
             Self::DarkFogWhite | Self::DarkShallowBay | Self::DarkLinen | Self::DarkSilverGray => {
                 0x1e202670
             }
@@ -850,6 +951,7 @@ impl ThemePreset {
             Self::DarkAmber => 0x221c18f2,
             Self::DarkIndigo => 0x232327f2,
             Self::DarkMidnight => 0x1c1d20f2,
+            Self::JetBrainsDark => 0x2b2d30f2,
             Self::FogWhite
             | Self::ShallowBay
             | Self::Sage
@@ -862,6 +964,8 @@ impl ThemePreset {
     pub const fn glass_line(self) -> u32 {
         if matches!(self, Self::DarkMidnight) {
             0x1e1f22ff
+        } else if matches!(self, Self::JetBrainsDark) {
+            0x2e3035ff
         } else if matches!(self, Self::DarkIndigo) {
             0x333339ff
         } else if self.is_dark() {
@@ -887,6 +991,7 @@ impl ThemePreset {
             Self::DarkAmber => "dark-amber",
             Self::DarkIndigo => "dark-indigo",
             Self::DarkMidnight => "dark-midnight",
+            Self::JetBrainsDark => "jetbrains-dark",
         }
     }
 
@@ -898,6 +1003,43 @@ impl ThemePreset {
     pub const fn tokens(self) -> ThemeTokens {
         let p = self.palette();
         let dark = self.is_dark();
+        if matches!(self, Self::JetBrainsDark) {
+            return ThemeTokens {
+                canvas: p.canvas,
+                workspace: p.workspace,
+                panel: p.panel,
+                surface: p.surface,
+                surface_subtle: p.surface_subtle,
+                surface_hover: 0x323438,
+                surface_muted: 0x222428,
+                preview_start: p.preview_start,
+                preview_end: p.preview_end,
+                border: p.border,
+                border_subtle: 0x2e3035,
+                border_strong: 0x4b4e55,
+                text: p.text,
+                text_secondary: 0xb5b9c2,
+                text_muted: p.text_muted,
+                text_on_accent: 0xffffff,
+                accent: p.accent,
+                accent_hover: 0x70a0ff,
+                accent_border: 0x3574f0,
+                accent_tint: p.accent_tint,
+                accent_tint_hover: 0x375185,
+                success: DiffColors::JETBRAINS_DARK.added_marker,
+                success_tint: p.green_tint,
+                warning: 0xd9a343,
+                warning_bright: 0xf2c55c,
+                warning_tint: 0x3d3221,
+                danger: DiffColors::JETBRAINS_DARK.deleted_marker,
+                danger_hover: 0xff94a8,
+                danger_tint: DiffColors::JETBRAINS_DARK.deleted_row,
+                danger_tint_hover: DiffColors::JETBRAINS_DARK.deleted_word,
+                panel_material: self.panel_material(),
+                menu_material: self.menu_material(),
+                glass_line: self.glass_line(),
+            };
+        }
         if matches!(self, Self::DarkMidnight) {
             return ThemeTokens {
                 canvas: p.canvas,
@@ -1106,10 +1248,33 @@ mod tests {
             assert!(ids.insert(theme.id()));
             assert_eq!(ThemePreset::from_id(theme.id()), Some(theme));
         }
-        assert_eq!(ids.len(), 14);
+        assert_eq!(ids.len(), 15);
+        assert_eq!(ThemePreset::from_id("jetbrains-dark"), Some(ThemePreset::JetBrainsDark));
         assert_eq!(ThemePreset::from_id("dark-sage"), None);
         assert_eq!(ThemePreset::from_id("dark-unknown"), None);
         assert_eq!(ThemePreset::default(), ThemePreset::Sage);
+    }
+
+    #[test]
+    fn jetbrains_dark_matches_new_ui_palette() {
+        let theme = ThemePreset::JetBrainsDark;
+        assert!(theme.is_dark());
+        assert!(theme.is_solid_ide_dark());
+        assert_eq!(theme.active_tab_bg(), Some(jetbrains::ACTIVE_TAB));
+        let t = theme.tokens();
+        let code = theme.code_colors();
+        assert_eq!(
+            (t.canvas, t.workspace, t.surface, t.accent, t.accent_tint),
+            (0x191a1c, 0x1e1f22, 0x25272b, 0x548af7, jetbrains::ACTIVE_TAB)
+        );
+        assert_eq!(code.surface, t.workspace);
+        assert_eq!(code.key, 0xcf8e6d);
+        assert_eq!(code.string, 0x6aab73);
+        assert_eq!(code.type_name, 0x56a8f5);
+        assert_eq!(
+            theme.wallpaper_colors(),
+            [0x422e64, 0x272f4d, 0x1f2e3e, 0x231f2f]
+        );
     }
 
     #[test]
@@ -1168,7 +1333,7 @@ mod tests {
             assert_eq!(material & 0xff, 0xf2, "{} alpha", theme.id());
             dark_hues.insert(material >> 8);
         }
-        assert_eq!(dark_hues.len(), 8, "every dark preset needs its own hue");
+        assert_eq!(dark_hues.len(), 9, "every dark preset needs its own hue");
         for theme in ThemePreset::ALL
             .into_iter()
             .filter(|theme| !theme.is_dark())

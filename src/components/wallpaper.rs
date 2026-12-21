@@ -48,12 +48,22 @@ fn render(theme: ThemePreset) -> Arc<RenderImage> {
     let colors = theme.wallpaper_colors().map(channels);
     // HTML's wallpaper extends 25% beyond each edge. Keep the glow centers
     // near/outside those edges rather than drawing four closed ellipses inside.
-    let fields = [
-        (-0.01, 0.05, 0.22, 0.24),
-        (0.98, -0.04, 0.20, 0.25),
-        (0.86, 0.98, 0.25, 0.28),
-        (0.05, 1.04, 0.21, 0.22),
-    ];
+    // JetBrains Dark concentrates an aurora band along the top bar and left rail.
+    let fields = if theme == ThemePreset::JetBrainsDark {
+        [
+            (0.12, 0.03, 0.28, 0.18),
+            (0.44, 0.01, 0.30, 0.14),
+            (0.88, 0.04, 0.26, 0.16),
+            (0.04, 0.72, 0.18, 0.32),
+        ]
+    } else {
+        [
+            (-0.01, 0.05, 0.22, 0.24),
+            (0.98, -0.04, 0.20, 0.25),
+            (0.86, 0.98, 0.25, 0.28),
+            (0.05, 1.04, 0.21, 0.22),
+        ]
+    };
     let mut pixels = Vec::with_capacity((WIDTH * HEIGHT * 4) as usize);
     for y in 0..HEIGHT {
         for x in 0..WIDTH {

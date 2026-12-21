@@ -531,7 +531,7 @@ impl GroupList {
         } else {
             rgb(p.surface_subtle)
         };
-        let selected_bg = if theme == ThemePreset::DarkMidnight {
+        let selected_bg = if theme.is_solid_ide_dark() {
             rgb(p.accent_tint)
         } else if dark {
             rgba(0xffffff1f)

@@ -214,7 +214,7 @@ impl Tabs {
                 .justify_center()
                 .rounded(px(16.))
                 .when(active, |tab| {
-                    tab.bg(rgb(if self.theme == ThemePreset::DarkMidnight {
+                    tab.bg(rgb(if self.theme.is_solid_ide_dark() {
                         palette.accent_tint
                     } else {
                         palette.surface_subtle

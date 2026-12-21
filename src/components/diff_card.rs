@@ -1318,6 +1318,12 @@ impl DiffCard {
                 } else {
                     crate::theme::midnight::OPPOSITE_DELETION
                 }
+            } else if self.theme == ThemePreset::JetBrainsDark {
+                if old {
+                    crate::theme::jetbrains::OPPOSITE_ADDITION
+                } else {
+                    crate::theme::jetbrains::OPPOSITE_DELETION
+                }
             } else {
                 palette.expander_bg
             };

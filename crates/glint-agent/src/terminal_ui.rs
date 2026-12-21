@@ -105,6 +105,14 @@ impl TerminalColors {
                 code.type_name, t.text_secondary, 0x828995, t.danger_hover, code.string,
                 0xffe8a6, code.key, 0xe0c5ff, 0x9af3ef, t.text,
             ]
+        } else if theme == ThemePreset::JetBrainsDark {
+            let t = theme.tokens();
+            let code = theme.code_colors();
+            [
+                t.surface, t.danger, code.string, t.warning_bright, code.type_name, 0xc77dbb,
+                code.number, t.text_secondary, 0x6f737a, t.danger_hover, 0x7ec687,
+                0xf7d674, t.accent_hover, 0xda9bd0, 0x4cc9d4, t.text,
+            ]
         } else if theme.is_dark() {
             [
                 0x1d2028, 0xe06c75, 0x98c379, 0xe5c07b, 0x61afef, 0xc678dd, 0x56b6c2, 0xd0d6df,

@@ -176,7 +176,7 @@ fn file_status_style(
     theme: ThemePreset,
 ) -> (&'static str, u32) {
     use crate::workspace_diff::FileStatus;
-    if theme == ThemePreset::DarkMidnight {
+    if theme.is_solid_ide_dark() {
         let t = theme.tokens();
         return match status {
             FileStatus::Added => ("新增", t.success),
