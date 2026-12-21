@@ -663,6 +663,7 @@ impl ProjectFiles {
             }
         }
 
+        let islands = self.theme == ThemePreset::JetBrainsDark;
         Some(
             div()
                 .w_full()
@@ -670,9 +671,19 @@ impl ProjectFiles {
                 .flex_shrink_0()
                 .flex()
                 .flex_col()
-                .bg(rgb(p.surface))
-                .border_t_1()
-                .border_color(rgb(p.border))
+                .when(islands, |el| {
+                    el.mt(px(6.))
+                        .rounded(px(10.))
+                        .bg(rgb(p.panel))
+                        .border_1()
+                        .border_color(gpui::rgba(self.theme.glass_line()))
+                        .overflow_hidden()
+                })
+                .when(!islands, |el| {
+                    el.bg(rgb(p.surface))
+                        .border_t_1()
+                        .border_color(rgb(p.border))
+                })
                 .child(
                     div()
                         .h(px(30.))

@@ -238,18 +238,27 @@ impl AppLayout {
                 bar.child(WindowControls(self.theme))
             });
 
+        let is_jetbrains_islands = self.theme == ThemePreset::JetBrainsDark;
         let sidebar = div()
             .relative()
             .w(px(self.sidebar_width))
             .h_full()
             .flex_shrink_0()
             .overflow_hidden()
-            .rounded_tl(px(15.))
-            .border_r_1()
-            .border_color(if self.theme.is_dark() {
-                rgba(0xffffff14)
-            } else {
-                rgb(palette.border)
+            .when(is_jetbrains_islands, |el| {
+                el.rounded(px(10.))
+                    .bg(rgb(palette.panel))
+                    .border_1()
+                    .border_color(rgba(self.theme.glass_line()))
+            })
+            .when(!is_jetbrains_islands, |el| {
+                el.rounded_tl(px(15.))
+                    .border_r_1()
+                    .border_color(if self.theme.is_dark() {
+                        rgba(0xffffff14)
+                    } else {
+                        rgb(palette.border)
+                    })
             })
             .child(self.sidebar)
             .when_some(self.sidebar_resize_handle, |sidebar, handle| {
@@ -312,6 +321,12 @@ impl AppLayout {
             .h_full()
             .min_w_0()
             .overflow_hidden()
+            .when(is_jetbrains_islands && self.sidebar_visible, |el| {
+                el.rounded(px(10.))
+                    .bg(rgb(palette.workspace))
+                    .border_1()
+                    .border_color(rgba(self.theme.glass_line()))
+            })
             .child(self.content);
 
         // GPUI's overflow_hidden clips to a rectangle rather than border_radius.
@@ -352,26 +367,29 @@ impl AppLayout {
                 .h(px(16.))
             });
 
-        let is_jetbrains_islands = self.theme == ThemePreset::JetBrainsDark;
         let workspace = div()
             .relative()
             .flex_1()
             .h_full()
             .min_w_0()
             .flex()
-            .overflow_hidden()
             .when(is_jetbrains_islands, |el| {
-                el.rounded(px(12.)).mr(px(6.)).mb(px(6.))
+                el.mr(px(6.))
+                    .mb(px(if self.sidebar_visible { 6. } else { 2. }))
+                    .when(self.sidebar_visible, |el| el.gap(px(6.)))
             })
-            .when(!is_jetbrains_islands, |el| el.rounded_tl(px(16.)))
-            .border_1()
-            .border_color(rgba(self.theme.glass_line()))
-            .bg(if self.theme.is_dark() && !self.theme.is_solid_ide_dark() {
-                rgba(0x00000000)
-            } else {
-                rgb(palette.workspace)
+            .when(!is_jetbrains_islands, |el| {
+                el.overflow_hidden()
+                    .rounded_tl(px(16.))
+                    .border_1()
+                    .border_color(rgba(self.theme.glass_line()))
+                    .bg(if self.theme.is_dark() && !self.theme.is_solid_ide_dark() {
+                        rgba(0x00000000)
+                    } else {
+                        rgb(palette.workspace)
+                    })
+                    .shadow_md()
             })
-            .shadow_md()
             .children(inline_sidebar)
             .children(space)
             .child(content)

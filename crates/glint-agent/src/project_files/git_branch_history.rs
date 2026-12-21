@@ -147,14 +147,16 @@ impl ProjectFiles {
         cx.notify();
     }
 
-    fn refresh_branch_list(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn refresh_branch_list(&mut self, cx: &mut Context<Self>) {
         let Some(root) = self.root.clone() else {
             return;
         };
         if ssh_project::is_remote(&root) {
-            self.branch_history.branch_status =
-                Some(Err("远程 SSH 项目暂不支持此分支管理面板".to_owned()));
-            cx.notify();
+            if self.branch_history.branch_panel_open {
+                self.branch_history.branch_status =
+                    Some(Err("远程 SSH 项目暂不支持此分支管理面板".to_owned()));
+                cx.notify();
+            }
             return;
         }
         self.branch_history.branch_task = Some(cx.spawn(async move |this, cx| {
@@ -170,7 +172,9 @@ impl ProjectFiles {
                         this.branch_history.local_branches = branches;
                     }
                     Err(err) => {
-                        this.branch_history.branch_status = Some(Err(err));
+                        if this.branch_history.branch_panel_open {
+                            this.branch_history.branch_status = Some(Err(err));
+                        }
                     }
                 }
                 cx.notify();
@@ -388,6 +392,7 @@ impl ProjectFiles {
             }
         }
 
+        let islands = self.theme == ThemePreset::JetBrainsDark;
         Some(
             div()
                 .w_full()
@@ -395,9 +400,19 @@ impl ProjectFiles {
                 .flex_shrink_0()
                 .flex()
                 .flex_col()
-                .bg(rgb(p.surface))
-                .border_t_1()
-                .border_color(rgb(p.border))
+                .when(islands, |el| {
+                    el.mt(px(6.))
+                        .rounded(px(10.))
+                        .bg(rgb(p.panel))
+                        .border_1()
+                        .border_color(gpui::rgba(self.theme.glass_line()))
+                        .overflow_hidden()
+                })
+                .when(!islands, |el| {
+                    el.bg(rgb(p.surface))
+                        .border_t_1()
+                        .border_color(rgb(p.border))
+                })
                 .child(
                     div()
                         .h(px(30.))
@@ -655,6 +670,7 @@ impl ProjectFiles {
                     .child("点击左侧快照的「对比」查看与当前内容的差异，或点击「回滚」恢复。")
             });
 
+        let islands = self.theme == ThemePreset::JetBrainsDark;
         Some(
             div()
                 .w_full()
@@ -662,9 +678,19 @@ impl ProjectFiles {
                 .flex_shrink_0()
                 .flex()
                 .flex_col()
-                .bg(rgb(p.surface))
-                .border_t_1()
-                .border_color(rgb(p.border))
+                .when(islands, |el| {
+                    el.mt(px(6.))
+                        .rounded(px(10.))
+                        .bg(rgb(p.panel))
+                        .border_1()
+                        .border_color(gpui::rgba(self.theme.glass_line()))
+                        .overflow_hidden()
+                })
+                .when(!islands, |el| {
+                    el.bg(rgb(p.surface))
+                        .border_t_1()
+                        .border_color(rgb(p.border))
+                })
                 .child(
                     div()
                         .h(px(30.))

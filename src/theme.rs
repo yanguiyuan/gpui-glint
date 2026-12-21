@@ -965,7 +965,7 @@ impl ThemePreset {
         if matches!(self, Self::DarkMidnight) {
             0x1e1f22ff
         } else if matches!(self, Self::JetBrainsDark) {
-            0x2e3035ff
+            0x34373dff
         } else if matches!(self, Self::DarkIndigo) {
             0x333339ff
         } else if self.is_dark() {

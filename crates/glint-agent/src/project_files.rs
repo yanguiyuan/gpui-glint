@@ -666,6 +666,7 @@ impl ProjectFiles {
         self.change_menu = None;
         self.change_action = None;
         self.refresh(cx);
+        self.refresh_branch_list(cx);
         match self.mode {
             ExplorerMode::Graph => self.show_git_graph(cx),
             ExplorerMode::Changes => self.show_changes(cx),
@@ -4517,6 +4518,8 @@ impl Render for ProjectFiles {
             ExplorerMode::Tree => Some(self.tree.clone().into_any_element()),
         };
         let weak = cx.entity().downgrade();
+        let islands = self.theme == ThemePreset::JetBrainsDark;
+        let island_border = gpui::rgba(self.theme.glass_line());
         let explorer_width = self
             .explorer_width
             .clamp(EXPLORER_MIN_WIDTH, self.explorer_maximum.get());
@@ -4524,6 +4527,7 @@ impl Render for ProjectFiles {
             .relative()
             .size_full()
             .flex()
+            .flex_col()
             .min_h_0()
             .min_w_0()
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
@@ -4667,11 +4671,19 @@ impl Render for ProjectFiles {
                     this.git_log_resize = None;
                 }),
             )
-            .when(self.show_explorer_panel(), |root| {
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .w_full()
+                    .flex()
+                    .when(self.show_explorer_panel(), |root| {
                 use gpui::AnimationExt as _;
                 let dragging = self.explorer_resize.is_some();
                 let explorer_open = self.explorer_visible;
-                let total_w = explorer_width + EXPLORER_DIVIDER_WIDTH;
+                let divider_w = if islands { 6. } else { EXPLORER_DIVIDER_WIDTH };
+                let total_w = explorer_width + divider_w;
                 let sidebar = div()
                     .h_full()
                     .min_h_0()
@@ -4686,7 +4698,13 @@ impl Render for ProjectFiles {
                             .flex_shrink_0()
                             .flex()
                             .flex_col()
-                            .rounded_tl(px(15.))
+                            .overflow_hidden()
+                            .when(islands, |el| {
+                                el.rounded(px(10.))
+                                    .border_1()
+                                    .border_color(island_border)
+                            })
+                            .when(!islands, |el| el.rounded_tl(px(15.)))
                             .bg(rgb(p.panel))
                             .child(
                                 div()
@@ -4697,7 +4715,11 @@ impl Render for ProjectFiles {
                                     .gap_2()
                                     .px_3()
                                     .border_b_1()
-                                    .border_color(rgb(p.border))
+                                    .border_color(rgb(if islands {
+                                        self.theme.tokens().border_subtle
+                                    } else {
+                                        p.border
+                                    }))
                                     .child(
                                         div()
                                             .debug_selector(|| "project-explorer-title".into())
@@ -4755,7 +4777,7 @@ impl Render for ProjectFiles {
                             .id("project-explorer-resize")
                             .debug_selector(|| "project-explorer-resize".into())
                             .group("project-explorer-resize-group")
-                            .w(px(EXPLORER_DIVIDER_WIDTH))
+                            .w(px(divider_w))
                             .h_full()
                             .flex_shrink_0()
                             .flex()
@@ -4766,7 +4788,8 @@ impl Render for ProjectFiles {
                                 div()
                                     .h_full()
                                     .w(px(if dragging { 2. } else { 1. }))
-                                    .bg(rgb(if dragging { p.accent } else { p.border }))
+                                    .when(dragging, |el| el.bg(rgb(p.accent)))
+                                    .when(!dragging && !islands, |el| el.bg(rgb(p.border)))
                                     .group_hover("project-explorer-resize-group", move |style| {
                                         style.w(px(2.)).bg(rgb(p.accent))
                                     }),
@@ -4813,8 +4836,40 @@ impl Render for ProjectFiles {
                             .min_h_0()
                             .w_full()
                             .flex()
-                            .child(div().flex_1().min_w_0().min_h_0().h_full().child(document_pane))
-                            .children(self.render_split_pane(cx)),
+                            .when(islands, |row| row.gap(px(6.)))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .min_h_0()
+                                    .h_full()
+                                    .when(islands, |el| {
+                                        el.rounded(px(10.))
+                                            .border_1()
+                                            .border_color(island_border)
+                                            .bg(rgb(p.workspace))
+                                            .overflow_hidden()
+                                    })
+                                    .child(document_pane),
+                            )
+                            .children(self.render_split_pane(cx).map(|split| {
+                                if islands {
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .min_h_0()
+                                        .h_full()
+                                        .rounded(px(10.))
+                                        .border_1()
+                                        .border_color(island_border)
+                                        .bg(rgb(p.workspace))
+                                        .overflow_hidden()
+                                        .child(split)
+                                        .into_any_element()
+                                } else {
+                                    split.into_any_element()
+                                }
+                            })),
                     )
                     .children(self.render_problems_drawer(cx))
                     .children(self.render_test_runner_drawer(cx))
@@ -4829,14 +4884,33 @@ impl Render for ProjectFiles {
                                 .flatten();
                             if git_log_open || (git_log_closing && bottom_terminal.is_none()) {
                                 self.bottom_git_log_panel(cx)
-                                    .map(|panel| panel.into_any_element())
+                                    .map(|panel| (true, panel.into_any_element()))
                             } else {
-                                bottom_terminal
+                                bottom_terminal.map(|panel| (false, panel))
                             }
                         },
-                        |col, panel| col.child(panel),
+                        |col, (is_git_log, panel)| {
+                            if islands && is_git_log {
+                                col.child(
+                                    div()
+                                        .w_full()
+                                        .mt(px(6.))
+                                        .flex_shrink_0()
+                                        .rounded(px(10.))
+                                        .border_1()
+                                        .border_color(island_border)
+                                        .bg(rgb(p.panel))
+                                        .overflow_hidden()
+                                        .child(panel),
+                                )
+                            } else {
+                                col.child(panel)
+                            }
+                        },
                     ),
+            ),
             )
+            .child(self.render_status_bar(cx))
             .children(self.tab_context_menu(window, cx))
             .children(self.change_context_menu(window, cx))
             .children(self.stash_context_menu(cx))
@@ -4847,6 +4921,194 @@ impl Render for ProjectFiles {
 }
 
 impl ProjectFiles {
+    fn render_status_bar(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let p = self.theme.palette();
+        let t = self.theme.tokens();
+        let islands = self.theme == ThemePreset::JetBrainsDark;
+
+        let mut breadcrumb_parts: Vec<String> = Vec::new();
+        let mut cursor_label: Option<String> = None;
+        let mut eol_label: Option<&'static str> = None;
+        let mut lang_label: Option<&'static str> = None;
+
+        if let Some(root) = &self.root
+            && let Some(root_name) = root.file_name().and_then(|s| s.to_str())
+        {
+            breadcrumb_parts.push(root_name.to_owned());
+        }
+
+        if let Some(doc) = self.active.and_then(|idx| self.documents.get(idx)) {
+            let rel = self
+                .root
+                .as_ref()
+                .and_then(|root| Path::new(&doc.path).strip_prefix(root).ok())
+                .map(|path| path.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_else(|| doc.path.replace('\\', "/"));
+            for seg in rel.split('/').filter(|s| !s.is_empty()) {
+                breadcrumb_parts.push(seg.to_owned());
+            }
+
+            if let DocumentView::File(view) = &doc.view {
+                let source = view.read(cx).current_content(cx);
+                let offset = view.read(cx).cursor_offset(cx).unwrap_or(0).min(source.len());
+                let prefix = &source[..offset];
+                let line = prefix.bytes().filter(|&b| b == b'\n').count() + 1;
+                let col = prefix
+                    .rsplit_once('\n')
+                    .map(|(_, tail)| tail.chars().count() + 1)
+                    .unwrap_or_else(|| prefix.chars().count() + 1);
+                cursor_label = Some(format!("{line}:{col}"));
+                eol_label = Some(if source.contains("\r\n") { "CRLF" } else { "LF" });
+                lang_label = Some(
+                    match Path::new(&doc.path)
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .map(|s| s.to_ascii_lowercase())
+                        .as_deref()
+                    {
+                        Some("go") => "Go",
+                        Some("rs") => "Rust",
+                        Some("ts") | Some("tsx") => "TypeScript",
+                        Some("js") | Some("jsx") | Some("mjs") => "JavaScript",
+                        Some("py") => "Python",
+                        Some("md") | Some("markdown") => "Markdown",
+                        Some("json") => "JSON",
+                        Some("toml") => "TOML",
+                        Some("yaml") | Some("yml") => "YAML",
+                        Some("sql") => "SQL",
+                        Some("html") | Some("htm") => "HTML",
+                        Some("css") | Some("scss") => "CSS",
+                        Some("sh") | Some("bash") | Some("zsh") => "Shell",
+                        Some("c") | Some("h") => "C",
+                        Some("cc") | Some("cpp") | Some("hpp") => "C++",
+                        Some("java") => "Java",
+                        Some("kt") => "Kotlin",
+                        _ => "Plain Text",
+                    },
+                );
+            }
+        }
+
+        let mut breadcrumbs = div()
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
+            .flex()
+            .items_center()
+            .gap_1();
+        let total = breadcrumb_parts.len();
+        for (idx, part) in breadcrumb_parts.into_iter().enumerate() {
+            let is_last = idx + 1 == total;
+            if idx > 0 {
+                breadcrumbs = breadcrumbs.child(
+                    div()
+                        .flex_shrink_0()
+                        .text_color(rgb(t.text_muted))
+                        .child("›"),
+                );
+            }
+            breadcrumbs = breadcrumbs.child(
+                div()
+                    .when(is_last, |el| {
+                        el.font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(rgb(t.text))
+                    })
+                    .when(!is_last, |el| el.text_color(rgb(t.text_muted)))
+                    .truncate()
+                    .child(part),
+            );
+        }
+
+        let lsp_enabled = crate::workbench_settings::active_feature_toggles(cx).lsp_enabled;
+        let (errs, warns) = self.lsp_ui.diagnostics.counts();
+        let branch = (!self.branch_history.current_branch.is_empty())
+            .then(|| self.branch_history.current_branch.clone());
+
+        let mut right = div().flex_shrink_0().flex().items_center().gap_3();
+
+        if lsp_enabled && (errs > 0 || warns > 0) {
+            right = right.child(
+                div()
+                    .id("status-bar-diagnostics")
+                    .px_1p5()
+                    .py(px(1.))
+                    .rounded(px(4.))
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .hover(|s| s.bg(rgb(t.surface_hover)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.lsp_ui.problems_open = !this.lsp_ui.problems_open;
+                        cx.notify();
+                    }))
+                    .when(errs > 0, |el| {
+                        el.child(div().text_color(rgb(t.danger)).child(format!("✕ {errs}")))
+                    })
+                    .when(warns > 0, |el| {
+                        el.child(div().text_color(rgb(t.warning)).child(format!("△ {warns}")))
+                    }),
+            );
+        }
+
+        if let Some(pos) = cursor_label {
+            right = right.child(div().text_color(rgb(t.text_muted)).child(pos));
+        }
+        if let Some(eol) = eol_label {
+            right = right.child(div().text_color(rgb(t.text_muted)).child(eol));
+        }
+        if lang_label.is_some() {
+            right = right.child(div().text_color(rgb(t.text_muted)).child("UTF-8"));
+        }
+        if let Some(lang) = lang_label {
+            right = right.child(div().text_color(rgb(t.text_muted)).child(lang));
+        }
+        if let Some(branch_name) = branch {
+            right = right.child(
+                div()
+                    .id("status-bar-branch")
+                    .px_1p5()
+                    .py(px(1.))
+                    .rounded(px(4.))
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .text_color(rgb(t.text_secondary))
+                    .hover(|s| s.bg(rgb(t.surface_hover)).text_color(rgb(t.text)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.toggle_branch_panel(cx);
+                    }))
+                    .child(
+                        gpui_glint::components::Icon::GitBranch
+                            .render(11.)
+                            .text_color(rgb(t.accent)),
+                    )
+                    .child(branch_name),
+            );
+        }
+
+        div()
+            .id("project-status-bar")
+            .w_full()
+            .h(px(24.))
+            .flex_shrink_0()
+            .px_2p5()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .text_size(px(11.))
+            .when(islands, |el| el.pt(px(2.)))
+            .when(!islands, |el| {
+                el.bg(rgb(p.panel))
+                    .border_t_1()
+                    .border_color(rgb(t.border_subtle))
+            })
+            .child(breadcrumbs)
+            .child(right)
+    }
+
     fn diff_context_bar(&self, diff: &CommitDiff, cx: &mut Context<Self>) -> gpui::Div {
         let t = self.theme.tokens();
         let is_stash = diff.stash_untracked.is_some();

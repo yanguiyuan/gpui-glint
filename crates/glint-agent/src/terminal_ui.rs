@@ -3535,6 +3535,7 @@ impl AgentWorkspace {
         let bottom = action_panel || self.terminal_ui.bottom;
         let height = self.terminal_ui.bottom_height();
         let dragging = self.terminal_ui.bottom_resize.is_some();
+        let islands = self.theme == ThemePreset::JetBrainsDark;
         let resize_handle = bottom.then(|| {
             let p = self.theme.palette();
             div()
@@ -3542,7 +3543,7 @@ impl AgentWorkspace {
                 .debug_selector(|| "project-terminal-resize".into())
                 .group("project-terminal-resize-group")
                 .w_full()
-                .h(px(TERMINAL_DIVIDER_HEIGHT))
+                .h(px(if islands { 6. } else { TERMINAL_DIVIDER_HEIGHT }))
                 .flex_shrink_0()
                 .flex()
                 .items_center()
@@ -3552,7 +3553,8 @@ impl AgentWorkspace {
                     div()
                         .w_full()
                         .h(px(if dragging { 2. } else { 1. }))
-                        .bg(rgb(if dragging { p.accent } else { p.border }))
+                        .when(dragging, |el| el.bg(rgb(p.accent)))
+                        .when(!dragging && !islands, |el| el.bg(rgb(p.border)))
                         .group_hover("project-terminal-resize-group", move |style| {
                             style.h(px(2.)).bg(rgb(p.accent))
                         }),
@@ -3650,21 +3652,58 @@ pub(super) fn terminal_panel(
     use gpui::AnimationExt as _;
     let p = theme.palette();
     let has_resize = resize_handle.is_some();
-    let panel = div()
+    let islands = theme == ThemePreset::JetBrainsDark;
+    let (outer_resize, inner_resize) = if islands && bottom {
+        (resize_handle, None)
+    } else {
+        (None, resize_handle)
+    };
+    let panel_card = div()
         .min_h_0()
         .flex_shrink_0()
         .flex()
         .flex_col()
         .bg(rgb(p.panel))
-        .border_color(rgb(p.border))
-        .when(bottom, |view| {
+        .when(islands && bottom, |view| {
+            let card_h = (height - if has_resize { 6. } else { 0. }).max(80.);
+            view.w_full()
+                .h(px(card_h))
+                .rounded(px(10.))
+                .border_1()
+                .border_color(gpui::rgba(theme.glass_line()))
+                .overflow_hidden()
+        })
+        .when(!islands && bottom, |view| {
             view.w_full()
                 .h(px(height))
+                .border_color(rgb(p.border))
                 .when(!has_resize, |view| view.border_t_1())
         })
-        .when(!bottom, |view| view.w(px(width)).h_full().border_l_1())
-        .children(resize_handle)
+        .when(!bottom, |view| {
+            view.w(px(width))
+                .h_full()
+                .border_color(rgb(p.border))
+                .when(islands, |view| {
+                    view.rounded(px(10.))
+                        .border_1()
+                        .border_color(gpui::rgba(theme.glass_line()))
+                        .overflow_hidden()
+                })
+                .when(!islands, |view| view.border_l_1())
+        })
+        .children(inner_resize)
         .child(tabs);
+    let panel = if islands && bottom {
+        div()
+            .w_full()
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .children(outer_resize)
+            .child(panel_card)
+    } else {
+        panel_card
+    };
     // Element state starts when the panel first appears or starts closing, so
     // opening slides it in once and closing slides it back down before unmount.
     let reveal = div()
