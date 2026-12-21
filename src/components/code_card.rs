@@ -1074,6 +1074,34 @@ impl CodeCard {
         cx.notify();
     }
 
+    fn apply_text_transform(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.read_only || self.selected_range.is_empty() {
+            return;
+        }
+        let range = self.selected_range.clone();
+        let Some(selected) = self.content.get(range.clone()) else {
+            return;
+        };
+        let Ok(formatted) = crate::text_transform::apply(id, selected) else {
+            return;
+        };
+        if formatted == selected {
+            return;
+        }
+        self.remember();
+        self.content = format!(
+            "{}{}{}",
+            &self.content[..range.start],
+            formatted,
+            &self.content[range.end..]
+        )
+        .into();
+        let end = range.start + formatted.len();
+        self.selected_range = range.start..end;
+        self.marked_range = None;
+        self.changed(cx);
+    }
+
     fn context_menu_entries(&self, cx: &Context<Self>) -> Vec<super::PopupMenuEntry> {
         use super::{PopupMenuAction, PopupMenuEntry};
 
@@ -1127,6 +1155,31 @@ impl CodeCard {
                 })
                 .into(),
             );
+        }
+        if !self.read_only
+            && selected
+            && let Some(selected_text) = self.content.get(self.selected_range.clone())
+        {
+            let transforms = crate::text_transform::list_for_text(selected_text);
+            if !transforms.is_empty() {
+                items.push(PopupMenuEntry::Separator);
+                for transform in transforms {
+                    let transform_id = transform.id.clone();
+                    let action_id = format!("code-card-transform-{}", transform.id);
+                    items.push(
+                        PopupMenuAction::in_context(
+                            action_id,
+                            transform.title,
+                            cx,
+                            move |this, _, cx| {
+                                this.context_menu = None;
+                                this.apply_text_transform(&transform_id, cx);
+                            },
+                        )
+                        .into(),
+                    );
+                }
+            }
         }
         items.extend([
             PopupMenuEntry::Separator,

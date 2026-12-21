@@ -960,6 +960,107 @@ impl PromptEditor {
         }
     }
 
+    fn apply_text_transform(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.selected_range.is_empty() {
+            return;
+        }
+        let range = self.selected_range.clone();
+        let Some(selected) = self.content.get(range.clone()) else {
+            return;
+        };
+        let Ok(formatted) = crate::text_transform::apply(id, selected) else {
+            return;
+        };
+        if formatted == selected {
+            return;
+        }
+        self.content = format!(
+            "{}{}{}",
+            &self.content[..range.start],
+            formatted,
+            &self.content[range.end..]
+        )
+        .into();
+        let end = range.start + formatted.len();
+        self.selected_range = range.start..end;
+        self.marked_range = None;
+        self.selection_reversed = false;
+        cx.notify();
+    }
+
+    fn on_context_menu(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use super::{PopupMenuAction, PopupMenuEntry};
+
+        self.close_reference_preview(cx);
+        window.focus(&self.focus_handle, cx);
+        let offset = self.index_for_mouse_position(event.position);
+        if !self.selected_range.contains(&offset) {
+            self.move_to(offset, cx);
+        }
+        let selected = !self.selected_range.is_empty();
+        let mut items: Vec<PopupMenuEntry> = vec![
+            PopupMenuAction::in_context("prompt-editor-cut", "剪切", cx, |this, window, cx| {
+                this.cut(&Cut, window, cx);
+            })
+            .enabled(selected)
+            .command_key('x')
+            .into(),
+            PopupMenuAction::in_context("prompt-editor-copy", "复制", cx, |this, window, cx| {
+                this.copy(&Copy, window, cx);
+            })
+            .enabled(selected)
+            .command_key('c')
+            .into(),
+            PopupMenuAction::in_context("prompt-editor-paste", "粘贴", cx, |this, window, cx| {
+                this.paste(&Paste, window, cx);
+            })
+            .command_key('v')
+            .into(),
+            PopupMenuEntry::Separator,
+            PopupMenuAction::in_context(
+                "prompt-editor-select-all",
+                "全选",
+                cx,
+                |this, window, cx| {
+                    this.select_all(&SelectAll, window, cx);
+                },
+            )
+            .command_key('a')
+            .into(),
+        ];
+        if selected
+            && let Some(selected_text) = self.content.get(self.selected_range.clone())
+        {
+            let transforms = crate::text_transform::list_for_text(selected_text);
+            if !transforms.is_empty() {
+                items.push(PopupMenuEntry::Separator);
+                for transform in transforms {
+                    let transform_id = transform.id.clone();
+                    let action_id = format!("prompt-editor-transform-{}", transform.id);
+                    items.push(
+                        PopupMenuAction::in_context(
+                            action_id,
+                            transform.title,
+                            cx,
+                            move |this, _, cx| {
+                                this.apply_text_transform(&transform_id, cx);
+                            },
+                        )
+                        .into(),
+                    );
+                }
+            }
+        }
+        let _ = super::open_context_popup(items, event.position, window, cx);
+        cx.stop_propagation();
+        cx.notify();
+    }
+
     fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
         self.is_selecting = false;
     }
@@ -1645,6 +1746,7 @@ impl Render for PromptEditor {
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::copy))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::on_context_menu))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))

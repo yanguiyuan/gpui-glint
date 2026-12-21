@@ -51,6 +51,7 @@ struct Workbench {
     terminal_running: bool,
     synced_syntax_plugins: Vec<gpui_glint::syntax::PluginSyntaxSpec>,
     synced_language_servers: Vec<glint_api::ResolvedLanguageServer>,
+    synced_text_transforms: Vec<gpui_glint::text_transform::TextTransformSpec>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -231,6 +232,7 @@ impl Workbench {
             terminal_running: false,
             synced_syntax_plugins: Vec::new(),
             synced_language_servers: Vec::new(),
+            synced_text_transforms: Vec::new(),
             _subscriptions: subscriptions,
         };
         workbench.sync_language_plugins(cx);
@@ -238,11 +240,12 @@ impl Workbench {
     }
 
     fn sync_language_plugins(&mut self, cx: &mut Context<Self>) {
-        let (syntax_specs, language_servers) = {
+        let (syntax_specs, language_servers, text_transforms) = {
             let api_ref = self.api.read(cx);
             (
                 api_ref.syntax_language_plugins(),
                 api_ref.language_server_plugins(),
+                api_ref.text_transform_plugins(),
             )
         };
         if syntax_specs != self.synced_syntax_plugins {
@@ -265,6 +268,10 @@ impl Workbench {
             self.agent.update(cx, |agent, cx| {
                 agent.set_plugin_language_tools(tools, cx)
             });
+        }
+        if text_transforms != self.synced_text_transforms {
+            gpui_glint::text_transform::set_plugin_transforms(&text_transforms);
+            self.synced_text_transforms = text_transforms;
         }
     }
 

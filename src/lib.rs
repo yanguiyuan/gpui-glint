@@ -20,6 +20,7 @@ pub mod desktop;
 pub mod locale;
 pub mod paths;
 pub mod syntax;
+pub mod text_transform;
 pub mod theme;
 pub use locale::{GlintLocale, UiLabels};
 

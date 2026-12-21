@@ -30,6 +30,8 @@ pub const REQUIREMENTS_ENRICHER: &str = "requirements.enricher";
 pub const SYNTAX_LANGUAGE: &str = "syntax.language";
 /// Declarative LSP language server / formatter registration for project files.
 pub const LANGUAGE_SERVER: &str = "language.server";
+/// Declarative or command-backed text transform (map) action for selected text.
+pub const TEXT_TRANSFORM: &str = "text.transform";
 /// Declarative plugin-level setting: manifest supplies defaults, plugin detail page edits overrides.
 pub const PLUGIN_SETTING: &str = "plugin.setting";
 const SETTING_IPC_PREFIX: &str = "\0glint-setting::";
@@ -206,6 +208,79 @@ fn resolve_command_template(
         }
     }
     Some(resolved)
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct TextTransformContribution {
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub pattern: Option<String>,
+    #[serde(default)]
+    pub replacement: Option<String>,
+    #[serde(default)]
+    pub rules: Vec<gpui_glint::text_transform::TextTransformRule>,
+    #[serde(default)]
+    pub command: Vec<String>,
+    #[serde(default)]
+    pub trim: bool,
+    #[serde(default)]
+    pub match_pattern: Option<String>,
+}
+
+impl TextTransformContribution {
+    pub fn parse(contribution: &gpui_glint::plugins::Contribution) -> Result<Self, PluginError> {
+        let invalid = || PluginError("Invalid text transform configuration".into());
+        if !contribution.hook.is_empty()
+            || contribution.id.trim().is_empty()
+            || contribution.title.trim().is_empty()
+        {
+            return Err(invalid());
+        }
+        let spec: Self = serde_json::from_value(contribution.data.clone().ok_or_else(invalid)?)
+            .map_err(|_| invalid())?;
+        if !spec.command.is_empty() && !validate_command_template(&spec.command, false) {
+            return Err(invalid());
+        }
+        let probe = gpui_glint::text_transform::TextTransformSpec {
+            id: contribution.id.clone(),
+            title: contribution.title.clone(),
+            description: spec.description.clone(),
+            pattern: spec.pattern.clone(),
+            replacement: spec.replacement.clone(),
+            rules: spec.rules.clone(),
+            command: spec.command.clone(),
+            trim: spec.trim,
+            match_pattern: spec.match_pattern.clone(),
+        };
+        gpui_glint::text_transform::validate(&probe).map_err(|_| invalid())?;
+        Ok(spec)
+    }
+
+    pub fn resolve(
+        self,
+        plugin_id: &str,
+        contribution: &gpui_glint::plugins::Contribution,
+        plugin_dir: Option<&std::path::Path>,
+    ) -> Option<gpui_glint::text_transform::TextTransformSpec> {
+        let command = if self.command.is_empty() {
+            Vec::new()
+        } else {
+            resolve_command_template(&self.command, plugin_dir)?
+        };
+        Some(gpui_glint::text_transform::TextTransformSpec {
+            id: format!("{plugin_id}:{}", contribution.id),
+            title: contribution.title.clone(),
+            description: self.description,
+            pattern: self.pattern,
+            replacement: self.replacement,
+            rules: self.rules,
+            command,
+            trim: self.trim,
+            match_pattern: self.match_pattern,
+        })
+    }
 }
 
 impl LanguageServerSpec {
@@ -1024,6 +1099,9 @@ pub fn validate_manifest(manifest: &gpui_glint::plugins::Manifest) -> Result<(),
             }
             LANGUAGE_SERVER => {
                 LanguageServerSpec::parse(contribution)?;
+            }
+            TEXT_TRANSFORM => {
+                TextTransformContribution::parse(contribution)?;
             }
             REQUIREMENTS_PROVIDER | REQUIREMENTS_ENRICHER if !contribution.hook.is_empty() => {}
             _ => return Err(PluginError("Unsupported API plugin contribution".into())),

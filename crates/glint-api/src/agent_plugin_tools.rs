@@ -157,6 +157,40 @@ impl Workbench {
         servers
     }
 
+    /// Returns resolved text transform (map) entries from all enabled plugins.
+    pub fn text_transform_plugins(&self) -> Vec<gpui_glint::text_transform::TextTransformSpec> {
+        let mut transforms = Vec::new();
+        for plugin in &self.plugins.catalog {
+            if !self.plugin_enabled(plugin) {
+                continue;
+            }
+            let has_transform = plugin
+                .manifest
+                .contributions
+                .iter()
+                .any(|c| c.kind == plugins::TEXT_TRANSFORM);
+            if !has_transform {
+                continue;
+            }
+            let plugin_dir = plugins::local_plugin_directory(plugin);
+            for contribution in &plugin.manifest.contributions {
+                if contribution.kind != plugins::TEXT_TRANSFORM {
+                    continue;
+                }
+                if let Ok(parsed) = plugins::TextTransformContribution::parse(contribution)
+                    && let Some(resolved) = parsed.resolve(
+                        &plugin.manifest.id,
+                        contribution,
+                        plugin_dir.as_deref(),
+                    )
+                {
+                    transforms.push(resolved);
+                }
+            }
+        }
+        transforms
+    }
+
     /// Resolve against current permissions on the UI thread, then run the owned job off-thread.
     pub fn prepare_agent_plugin_tool(
         &self,
