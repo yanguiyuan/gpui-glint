@@ -238,6 +238,7 @@ pub(super) struct ProjectFiles {
     git_log_height: f32,
     git_log_resize: Option<(gpui::Pixels, f32)>,
     bottom_panel: Option<gpui::AnyElement>,
+    external_status_bar: bool,
     next_document_id: u64,
 }
 
@@ -451,6 +452,7 @@ impl ProjectFiles {
             git_log_height: GIT_LOG_DEFAULT_HEIGHT,
             git_log_resize: None,
             bottom_panel: None,
+            external_status_bar: false,
             next_document_id: 0,
         };
         this.bind_commit_state(commit_state, cx);
@@ -4889,7 +4891,7 @@ impl Render for ProjectFiles {
                     }),
             ),
             )
-            .child(self.render_status_bar(cx))
+            .when(!self.external_status_bar, |el| el.child(self.render_status_bar(cx)))
             .children(self.tab_context_menu(window, cx))
             .children(self.change_context_menu(window, cx))
             .children(self.stash_context_menu(cx))
@@ -4900,7 +4902,14 @@ impl Render for ProjectFiles {
 }
 
 impl ProjectFiles {
-    fn render_status_bar(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+    pub(crate) fn set_external_status_bar(&mut self, external: bool) {
+        self.external_status_bar = external;
+    }
+
+    pub(crate) fn status_bar(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> gpui_glint::components::WorkspaceStatusBar {
         let t = self.theme.tokens();
         let mut breadcrumb_parts: Vec<String> = Vec::new();
         let mut cursor_label: Option<String> = None;
@@ -5065,6 +5074,10 @@ impl ProjectFiles {
         }
 
         gpui_glint::components::WorkspaceStatusBar::new(breadcrumbs, right)
+    }
+
+    fn render_status_bar(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        self.status_bar(cx)
             .render(self.theme)
             .id("project-status-bar")
     }

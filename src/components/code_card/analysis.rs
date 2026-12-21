@@ -1,7 +1,95 @@
 //! Lexical code-analysis helpers for `CodeCard`:
-//! identifier occurrence scanning, word selection, bracket matching, and auto-closing pairs.
+//! identifier occurrence scanning, word/line click selection, bracket matching, and auto-closing pairs.
 
 use std::ops::Range;
+use unicode_segmentation::UnicodeSegmentation;
+
+/// Granularity of pointer-driven text selection shared across code and diff views.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ClickSelectionMode {
+    /// Single click: character-level caret and drag selection.
+    #[default]
+    Char,
+    /// Double click: word-level selection and word-wise drag extension.
+    Word,
+    /// Triple click (or more): full-line selection and line-wise drag extension.
+    Line,
+}
+
+impl ClickSelectionMode {
+    pub fn from_click_count(click_count: usize) -> Self {
+        match click_count {
+            0 | 1 => Self::Char,
+            2 => Self::Word,
+            _ => Self::Line,
+        }
+    }
+}
+
+/// Unicode word boundaries keep selection inside UTF-8 characters, including
+/// identifiers with underscores, CJK text, emoji, punctuation, and whitespace runs.
+pub fn line_word_range_at(line: &str, offset: usize) -> Range<usize> {
+    let offset = offset.min(line.len());
+    line.split_word_bound_indices()
+        .find_map(|(start, segment)| {
+            let end = start + segment.len();
+            (offset < end || (offset == line.len() && end == offset)).then_some(start..end)
+        })
+        .unwrap_or(0..0)
+}
+
+/// Compute the selected byte range within a single line (without trailing `\n`)
+/// for a click at `offset` with `mode`.
+pub fn line_click_selection(line: &str, offset: usize, mode: ClickSelectionMode) -> Range<usize> {
+    let mut clamped = offset.min(line.len());
+    while clamped > 0 && !line.is_char_boundary(clamped) {
+        clamped -= 1;
+    }
+    match mode {
+        ClickSelectionMode::Char => clamped..clamped,
+        ClickSelectionMode::Word => line_word_range_at(line, clamped),
+        ClickSelectionMode::Line => 0..line.len(),
+    }
+}
+
+/// Compute the selected byte range within multi-line text for a click at `offset` with `mode`.
+///
+/// - `Char`: empty caret range `offset..offset`
+/// - `Word`: word/token range restricted to the clicked source line
+/// - `Line`: entire source line including its trailing `\n` when present
+pub fn text_click_selection(content: &str, offset: usize, mode: ClickSelectionMode) -> Range<usize> {
+    let mut clamped = offset.min(content.len());
+    while clamped > 0 && !content.is_char_boundary(clamped) {
+        clamped -= 1;
+    }
+    if mode == ClickSelectionMode::Char {
+        return clamped..clamped;
+    }
+    let start = content[..clamped].rfind('\n').map_or(0, |index| index + 1);
+    let end = content[clamped..]
+        .find('\n')
+        .map_or(content.len(), |index| clamped + index);
+    match mode {
+        ClickSelectionMode::Char => clamped..clamped,
+        ClickSelectionMode::Word => {
+            let range = line_word_range_at(&content[start..end], clamped - start);
+            start + range.start..start + range.end
+        }
+        ClickSelectionMode::Line => start..(end + 1).min(content.len()),
+    }
+}
+
+/// Extend an anchor selection unit (char, word, or line) to the current pointer unit,
+/// returning `(selected_range, selection_reversed)`.
+pub fn extend_click_selection(anchor: Range<usize>, head: Range<usize>) -> (Range<usize>, bool) {
+    if head.start < anchor.start {
+        (head.start..anchor.end, true)
+    } else if head.end > anchor.end {
+        (anchor.start..head.end, false)
+    } else {
+        (anchor, false)
+    }
+}
 
 pub(super) fn is_ident_start(ch: char) -> bool {
     ch.is_alphabetic() || ch == '_' || ch == '$'

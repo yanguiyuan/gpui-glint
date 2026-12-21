@@ -6,8 +6,10 @@
 mod api_tools;
 mod app_icon;
 mod background_tasks;
+mod cli_open;
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 mod desktop_adapter;
+mod md_association;
 mod navigation;
 
 use gpui::{
@@ -32,6 +34,13 @@ impl ShellTasksSlot {
         self.0.borrow().clone()
     }
 }
+
+struct LaunchMarkdownQueue {
+    initial: Vec<std::path::PathBuf>,
+    rx: Option<async_channel::Receiver<Vec<std::path::PathBuf>>>,
+}
+
+impl gpui::Global for LaunchMarkdownQueue {}
 
 struct Workbench {
     vault: Entity<glint_vault::VaultPage>,
@@ -347,6 +356,18 @@ impl Workbench {
                     agent.attach_document_context(&title, &content, window, cx);
                 });
             }));
+            #[cfg(target_os = "windows")]
+            markdown.set_register_default_app(std::rc::Rc::new(|_, _| {
+                match md_association::register_current_exe(true)? {
+                    md_association::RegisterOutcome::Registered => {
+                        Ok("已将 Glint Workbench 绑定为 .md / .markdown 默认打开方式".to_owned())
+                    }
+                    md_association::RegisterOutcome::RegisteredNeedsUserChoice => Ok(
+                        "已注册 .md 文件关联，请在打开的 Windows 默认应用设置中确认设为默认"
+                            .to_owned(),
+                    ),
+                }
+            }));
             markdown
         });
         let sub = cx.observe(&markdown, |this, _, cx| {
@@ -416,6 +437,27 @@ impl Workbench {
         self._subscriptions.push(sub);
         self.req = Some(req.clone());
         req
+    }
+
+    fn open_markdown_files(
+        &mut self,
+        paths: Vec<std::path::PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !paths.is_empty() {
+            self.route = Route::Markdown;
+            let markdown = self.ensure_markdown(cx);
+            for path in paths {
+                glint_mdeditor::open_external(&markdown, path, cx);
+            }
+            let focus = markdown.read(cx).focus.clone();
+            window.focus(&focus, cx);
+            self.sync_navigation(cx);
+            cx.notify();
+        }
+        window.activate_window();
+        cx.activate(true);
     }
 
     fn dispatch(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
@@ -596,14 +638,52 @@ fn main() {
     if glint_api::handle_background_command() {
         return;
     }
-    if std::env::args().nth(1).as_deref() == Some("--version") {
-        println!("Glint Workbench {}", env!("CARGO_PKG_VERSION"));
-        return;
-    }
+    let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let initial_md_files = match cli_open::parse_cli_args(std::env::args(), &cwd) {
+        cli_open::CliAction::Help => {
+            cli_open::print_help();
+            return;
+        }
+        cli_open::CliAction::Version => {
+            println!("Glint Workbench {}", env!("CARGO_PKG_VERSION"));
+            return;
+        }
+        cli_open::CliAction::RegisterMd => {
+            match md_association::register_current_exe(true) {
+                Ok(md_association::RegisterOutcome::Registered) => {
+                    println!("已将 Glint Workbench 注册为 .md / .markdown 默认打开方式。");
+                }
+                Ok(md_association::RegisterOutcome::RegisteredNeedsUserChoice) => {
+                    println!(
+                        "已注册 Glint Workbench 文件关联，已打开 Windows 默认应用设置以便确认 .md 默认程序。"
+                    );
+                }
+                Err(err) => {
+                    eprintln!("{err}");
+                    std::process::exit(1);
+                }
+            }
+            return;
+        }
+        cli_open::CliAction::UnregisterMd => {
+            if let Err(err) = md_association::unregister_current_exe() {
+                eprintln!("{err}");
+                std::process::exit(1);
+            }
+            println!("已取消 Glint Workbench 的 .md / .markdown 文件关联。");
+            return;
+        }
+        cli_open::CliAction::Launch { markdown_files } => markdown_files,
+    };
+
     glint_runtime::logging::init("glint-workbench");
+    let ipc_endpoint = cli_open::ipc_endpoint_path();
     let _instance = match glint_api::workbench_guard() {
         Ok(Some(guard)) => guard,
         Ok(None) => {
+            if cli_open::try_forward_to_running(&ipc_endpoint, &initial_md_files) {
+                return;
+            }
             tracing::warn!("api workspace lock already held by another instance");
             eprintln!("API 工作区已由 Glint API 或 Glint Workbench 打开。");
             return;
@@ -614,11 +694,35 @@ fn main() {
             std::process::exit(1);
         }
     };
+    let (_ipc_guard, ipc_tx, ipc_rx) = match cli_open::start_ipc_listener(ipc_endpoint) {
+        Ok((guard, tx, rx)) => (Some(guard), Some(tx), Some(rx)),
+        Err(error) => {
+            tracing::warn!(error = %error, "failed to start single-instance open IPC");
+            (None, None, None)
+        }
+    };
     let app = gpui_platform::application().with_assets(GlintAssets);
     #[cfg(target_os = "macos")]
     app.on_reopen(glint_agent::macos_desktop::reopen);
-    app.run(|cx: &mut App| {
+    if let Some(tx) = ipc_tx {
+        app.on_open_urls(move |urls| {
+            let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+            let paths: Vec<std::path::PathBuf> = urls
+                .iter()
+                .filter_map(|url| cli_open::normalize_cli_path(url, &cwd))
+                .filter(|path| cli_open::is_markdown_path(path))
+                .collect();
+            if !paths.is_empty() {
+                let _ = tx.send_blocking(paths);
+            }
+        });
+    }
+    app.run(move |cx: &mut App| {
         app_icon::install();
+        cx.set_global(LaunchMarkdownQueue {
+            initial: initial_md_files,
+            rx: ipc_rx,
+        });
         gpui_glint::desktop::install_appearance_preferences(cx);
         glint_api::initialize(cx);
         glint_agent::initialize(cx);
@@ -670,6 +774,12 @@ fn open_workbench_window(cx: &mut App) -> gpui::WindowHandle<Workbench> {
             ..Default::default()
         },
         |window, cx| {
+            let (initial_md_files, ipc_rx) = if cx.has_global::<LaunchMarkdownQueue>() {
+                let queue = cx.global_mut::<LaunchMarkdownQueue>();
+                (std::mem::take(&mut queue.initial), queue.rx.clone())
+            } else {
+                (Vec::new(), None)
+            };
             let app = cx.new(|cx| Workbench::new(window, cx));
             let api = app.read(cx).api.downgrade();
             let workbench = app.downgrade();
@@ -684,12 +794,30 @@ fn open_workbench_window(cx: &mut App) -> gpui::WindowHandle<Workbench> {
                     .unwrap_or(true)
             });
             app.update(cx, |app, cx| {
-                app.dispatch(
-                    Action::Navigate(Route::Agent(glint_agent::Page::Chat)),
-                    window,
-                    cx,
-                );
+                if !initial_md_files.is_empty() {
+                    app.open_markdown_files(initial_md_files, window, cx);
+                } else {
+                    app.dispatch(
+                        Action::Navigate(Route::Agent(glint_agent::Page::Chat)),
+                        window,
+                        cx,
+                    );
+                }
             });
+            if let Some(rx) = ipc_rx {
+                let weak_app = app.downgrade();
+                window
+                    .spawn(cx, async move |cx| {
+                        while let Ok(paths) = rx.recv().await {
+                            let _ = cx.update(|window, cx| {
+                                let _ = weak_app.update(cx, |workbench, cx| {
+                                    workbench.open_markdown_files(paths, window, cx);
+                                });
+                            });
+                        }
+                    })
+                    .detach();
+            }
             app
         },
     )

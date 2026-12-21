@@ -227,6 +227,7 @@ pub struct AgentWorkspace {
     project_files: Entity<project_files::ProjectFiles>,
     project_workspaces: Vec<projects_page::ProjectWorkspaceTab>,
     project_workspace_seq: u64,
+    project_tabs_ui: projects_page::ProjectTabsUiState,
     terminal_ui: terminal_ui::State,
     background_tasks: background_tasks_ui::State,
     project_actions: project_actions::State,
@@ -930,6 +931,7 @@ impl AgentWorkspace {
                 .map(projects_page::ProjectWorkspaceTab::deferred)
                 .collect(),
             project_workspace_seq: 0,
+            project_tabs_ui: projects_page::ProjectTabsUiState::default(),
             terminal_ui: terminal_ui::State::new(history.terminal_default_position),
             background_tasks: Default::default(),
             project_actions: project_actions::State::new(&path, cx),
@@ -2639,8 +2641,12 @@ impl AgentWorkspace {
                 }
                 Bar::text(title, status)
             }
-            // ProjectFiles owns the interactive cursor, diagnostics and branch controls.
-            Page::Projects if self.browser_project.is_some() => return None,
+            Page::Projects if self.browser_project.is_some() => {
+                self.project_files.update(cx, |files, cx| {
+                    files.set_external_status_bar(true);
+                    files.status_bar(cx)
+                })
+            }
             Page::Projects => Bar::text(
                 "项目",
                 format!("{} 个最近项目", self.history.projects.len()),
@@ -4197,6 +4203,7 @@ impl Render for AgentWorkspace {
                                         .group("agent-right-sidebar-resize-group")
                                         .w(px(if chat_multi_island { 6. } else { 5. }))
                                         .h_full()
+                                        .when(chat_multi_island, |el| el.py(px(6.)))
                                         .flex_shrink_0()
                                         .flex()
                                         .items_center()
@@ -4212,6 +4219,7 @@ impl Render for AgentWorkspace {
                                                 } else {
                                                     1.
                                                 }))
+                                                .rounded_full()
                                                 .when(dragging, |d| d.bg(rgb(p.accent)))
                                                 .group_hover(
                                                     "agent-right-sidebar-resize-group",
@@ -4356,6 +4364,8 @@ impl Render for AgentWorkspace {
             })
             .child(self.diff_file_overlays(window, cx))
             .children(self.session_list_context_menu(window, cx))
+            .children(self.project_workspace_tab_context_menu(cx))
+            .children(self.project_workspace_tabs_overflow_menu(cx))
             .children(command_overlay)
             .children(image_lightbox)
             .child(self.git_ui.toasts.clone())

@@ -235,16 +235,37 @@ pub struct DiffCard {
 
 type DiffCursor = (usize, usize); // Display row and source byte offset.
 
+use super::code_card::{ClickSelectionMode, line_click_selection};
+
 struct DiffSelection {
     old: bool,
-    anchor: DiffCursor,
-    head: DiffCursor,
+    anchor: (DiffCursor, DiffCursor),
+    head: (DiffCursor, DiffCursor),
+    mode: ClickSelectionMode,
     dragging: bool,
 }
 
 impl DiffSelection {
+    fn unit_for(
+        row: usize,
+        offset: usize,
+        source: &str,
+        mode: ClickSelectionMode,
+    ) -> (DiffCursor, DiffCursor) {
+        let range = line_click_selection(source, offset, mode);
+        ((row, range.start), (row, range.end))
+    }
+
     fn span(&self) -> (DiffCursor, DiffCursor) {
-        (self.anchor.min(self.head), self.anchor.max(self.head))
+        (
+            self.anchor.0.min(self.head.0),
+            self.anchor.1.max(self.head.1),
+        )
+    }
+
+    fn is_empty(&self) -> bool {
+        let (start, end) = self.span();
+        start == end
     }
 
     fn range(&self, row: usize, len: usize) -> Option<Range<usize>> {
@@ -252,7 +273,7 @@ impl DiffSelection {
         (start.0..=end.0).contains(&row).then(|| {
             let start = if row == start.0 { start.1 } else { 0 };
             let end = if row == end.0 { end.1 } else { len };
-            start..end
+            start.min(len)..end.min(len)
         })
     }
 }
@@ -1312,9 +1333,83 @@ impl DiffCard {
         }
     }
 
+    fn handle_selection_key_down(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let key = &event.keystroke;
+        if key.key == "c"
+            && (key.modifiers.control || key.modifiers.platform)
+            && !key.modifiers.alt
+            && !key.modifiers.shift
+            && let Some(text) = self.selected_text()
+        {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+            cx.stop_propagation();
+        }
+    }
+
+    fn handle_selection_mouse_down(
+        &mut self,
+        hits: &DiffTextHits,
+        event: &gpui::MouseDownEvent,
+        selection_focus: &FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mode = ClickSelectionMode::from_click_count(event.click_count);
+        self.selection =
+            hit_diff_text(hits, event.position, None).map(|(old, (row, offset), source)| {
+                selection_focus.focus(window, cx);
+                let unit = DiffSelection::unit_for(row, offset, &source, mode);
+                if mode == ClickSelectionMode::Char
+                    && event.modifiers.shift
+                    && let Some(existing) = &self.selection
+                    && existing.old == old
+                {
+                    DiffSelection {
+                        old,
+                        anchor: existing.anchor,
+                        head: unit,
+                        mode: ClickSelectionMode::Char,
+                        dragging: true,
+                    }
+                } else {
+                    DiffSelection {
+                        old,
+                        anchor: unit,
+                        head: unit,
+                        mode,
+                        dragging: true,
+                    }
+                }
+            });
+        cx.notify();
+    }
+
+    fn handle_selection_mouse_move(
+        &mut self,
+        hits: &DiffTextHits,
+        event: &gpui::MouseMoveEvent,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(selection) = &mut self.selection
+            && selection.dragging
+            && let Some((_, (row, offset), source)) =
+                hit_diff_text(hits, event.position, Some(selection.old))
+        {
+            let unit = DiffSelection::unit_for(row, offset, &source, selection.mode);
+            if selection.head != unit {
+                selection.head = unit;
+                cx.notify();
+            }
+        }
+    }
+
     fn selected_text(&self) -> Option<String> {
         let selection = self.selection.as_ref()?;
-        if selection.anchor == selection.head {
+        if selection.is_empty() {
             return None;
         }
         let (start, end) = selection.span();
@@ -1383,7 +1478,7 @@ impl DiffCard {
         let range = self
             .selection
             .as_ref()
-            .filter(|selection| selection.old == old && selection.anchor != selection.head)
+            .filter(|selection| selection.old == old && !selection.is_empty())
             .and_then(|selection| selection.range(row, source.len()));
         Some(DiffLineSelection {
             hits: hits.clone(),
@@ -1781,44 +1876,23 @@ impl Render for DiffCard {
             let body = div()
                 .track_focus(&selection_focus)
                 .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-                    let key = &event.keystroke;
-                    if key.key == "c"
-                        && (key.modifiers.control || key.modifiers.platform)
-                        && !key.modifiers.alt
-                        && !key.modifiers.shift
-                        && let Some(text) = this.selected_text()
-                    {
-                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
-                        cx.stop_propagation();
-                    }
+                    this.handle_selection_key_down(event, cx);
                 }))
                 .on_mouse_down(
                     gpui::MouseButton::Left,
                     cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
-                        this.selection =
-                            hit_diff_text(&down_hits, event.position, None).map(|(old, cursor)| {
-                                selection_focus.focus(window, cx);
-                                DiffSelection {
-                                    old,
-                                    anchor: cursor,
-                                    head: cursor,
-                                    dragging: true,
-                                }
-                            });
-                        cx.notify();
+                        this.handle_selection_mouse_down(
+                            &down_hits,
+                            event,
+                            &selection_focus,
+                            window,
+                            cx,
+                        );
                     }),
                 )
                 .on_mouse_move(
                     cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
-                        if let Some(selection) = &mut this.selection
-                            && selection.dragging
-                            && let Some((_, cursor)) =
-                                hit_diff_text(&move_hits, event.position, Some(selection.old))
-                            && selection.head != cursor
-                        {
-                            selection.head = cursor;
-                            cx.notify();
-                        }
+                        this.handle_selection_mouse_move(&move_hits, event, cx);
                     }),
                 )
                 .on_mouse_up(
@@ -2346,7 +2420,7 @@ fn hit_diff_text(
     hits: &DiffTextHits,
     position: Point<Pixels>,
     old_column: Option<bool>,
-) -> Option<(bool, DiffCursor)> {
+) -> Option<(bool, DiffCursor, SharedString)> {
     let hits = hits.borrow();
     let (&(row, old), hit) = hits
         .iter()
@@ -2369,7 +2443,11 @@ fn hit_diff_text(
         gpui::point(position.x - hit.origin_x, position.y - hit.bounds.top()),
         px(LINE_HEIGHT),
     );
-    Some((old, (row, offset_in(&hit.display, &hit.source, offset))))
+    Some((
+        old,
+        (row, offset_in(&hit.display, &hit.source, offset)),
+        hit.source.clone(),
+    ))
 }
 
 struct DiffLineSelection {
@@ -3468,5 +3546,92 @@ mod tests {
         window.simulate_click(expand_all.center(), gpui::Modifiers::default());
         window.run_until_parked();
         assert_eq!(card.read_with(window, |card, _| hidden_count(card)), None);
+    }
+
+    #[gpui::test]
+    fn double_and_triple_click_select_word_and_line_across_diff_styles(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let old = "    external_status_bar: bool,\n    next_document_id: u64,\n";
+        let new = "    external_status_bar: bool,\n    next_document_id: usize,\n";
+        let (card, window) = cx.add_window_view(|_, cx| {
+            DiffCard::new(cx, "rust", old, new).header_visible(false)
+        });
+        window.simulate_resize(gpui::size(px(1000.), px(400.)));
+
+        for style in [DiffStyle::Classic, DiffStyle::Split, DiffStyle::Bridge] {
+            card.update(window, |card, cx| {
+                card.set_diff_style(style, cx);
+                card.selection = None;
+            });
+            window.run_until_parked();
+
+            let body = window.debug_bounds("glass-diff-card-body").unwrap();
+            let line0_y = body.top() + px(LINE_HEIGHT / 2.);
+            let line1_y = line0_y + px(LINE_HEIGHT);
+            let text_x = match style {
+                DiffStyle::Classic => body.left() + px(130.),
+                DiffStyle::Split => body.left() + px(95.),
+                DiffStyle::Bridge => body.left() + px(55.),
+            };
+
+            // Double click on `external_status_bar` selects the whole identifier.
+            window.simulate_event(gpui::MouseDownEvent {
+                position: gpui::point(text_x, line0_y),
+                button: gpui::MouseButton::Left,
+                click_count: 2,
+                ..Default::default()
+            });
+            window.simulate_mouse_up(
+                gpui::point(text_x, line0_y),
+                gpui::MouseButton::Left,
+                Default::default(),
+            );
+            window.run_until_parked();
+            let selected_word = card.read_with(window, |card, _| card.selected_text());
+            assert_eq!(
+                selected_word.as_deref(),
+                Some("external_status_bar"),
+                "double-click should select identifier in {style:?}"
+            );
+            window.simulate_keystrokes("cmd-c");
+            assert_eq!(
+                window.read_from_clipboard().unwrap().text().unwrap(),
+                "external_status_bar"
+            );
+
+            // Triple click on row 0 selects the full row; dragging to row 1 extends to both full rows.
+            window.simulate_event(gpui::MouseDownEvent {
+                position: gpui::point(text_x, line0_y),
+                button: gpui::MouseButton::Left,
+                click_count: 3,
+                ..Default::default()
+            });
+            window.run_until_parked();
+            let selected_line = card.read_with(window, |card, _| card.selected_text());
+            assert_eq!(
+                selected_line.as_deref(),
+                Some("    external_status_bar: bool,"),
+                "triple-click should select full line in {style:?}"
+            );
+
+            window.simulate_mouse_move(
+                gpui::point(text_x, line1_y),
+                gpui::MouseButton::Left,
+                Default::default(),
+            );
+            window.simulate_mouse_up(
+                gpui::point(text_x, line1_y),
+                gpui::MouseButton::Left,
+                Default::default(),
+            );
+            window.run_until_parked();
+            let selected_lines = card.read_with(window, |card, _| card.selected_text());
+            assert_eq!(
+                selected_lines.as_deref(),
+                Some("    external_status_bar: bool,\n    next_document_id: u64,"),
+                "triple-click + drag should extend by full lines in {style:?}"
+            );
+        }
     }
 }

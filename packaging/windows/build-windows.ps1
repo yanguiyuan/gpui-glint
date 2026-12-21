@@ -30,11 +30,13 @@ if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw 'Use a stable major.minor.patc
 $stage = Join-Path $repo "target\$($config.BuildDirectory)\stage"
 $output = Join-Path $repo "target\$($config.BuildDirectory)\output"
 $installer = Join-Path $output "$($config.FilePrefix)-$Version-windows-x64-setup.exe"
+$associateMarkdown = if ($config.AssociateMarkdown) { '1' } else { '0' }
 $defines = @(
     "/DAppVersion=$Version", "/DStageDir=$stage", "/DOutputDir=$output",
     "/DProductName=$($config.Name)", "/DProductId=$($config.Id)",
     "/DModelId=$($config.ModelId)", "/DExecutable=$executable",
-    "/DIconName=$iconName", "/DFilePrefix=$($config.FilePrefix)"
+    "/DIconName=$iconName", "/DFilePrefix=$($config.FilePrefix)",
+    "/DAssociateMarkdown=$associateMarkdown"
 )
 if ($Plan) {
     return [pscustomobject]@{

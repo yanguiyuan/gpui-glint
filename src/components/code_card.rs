@@ -1,6 +1,10 @@
 mod analysis;
 mod settings;
 mod source_syntax;
+pub use analysis::{
+    ClickSelectionMode, extend_click_selection, line_click_selection, line_word_range_at,
+    text_click_selection,
+};
 use analysis::{
     active_symbol_for_occurrences, auto_closing_pair, find_identifier_occurrences,
     find_matching_bracket, is_closing_delimiter, is_empty_auto_pair, opening_pair_close,
@@ -456,6 +460,8 @@ pub struct CodeCard {
     marked_range: Option<Range<usize>>,
     last_lines: Vec<(usize, EditorLine, Bounds<Pixels>)>,
     is_selecting: bool,
+    selection_mode: ClickSelectionMode,
+    selection_anchor_range: Range<usize>,
     document_selection: Option<Range<usize>>,
     source_highlight: Option<Range<usize>>,
     source_underline: Option<Range<usize>>,
@@ -924,6 +930,8 @@ impl CodeCard {
             marked_range: None,
             last_lines: Vec::new(),
             is_selecting: false,
+            selection_mode: ClickSelectionMode::Char,
+            selection_anchor_range: end..end,
             document_selection: None,
             source_highlight: None,
             source_underline: None,
@@ -2646,36 +2654,36 @@ impl CodeCard {
                 extend: event.modifiers.shift,
             });
         }
-        if event.click_count >= 2 {
-            // Limit word boundaries to this source line, including clicks past its end.
-            let start = self.content[..offset]
-                .rfind('\n')
-                .map_or(0, |index| index + 1);
-            let end = self.content[offset..]
-                .find('\n')
-                .map_or(self.content.len(), |index| offset + index);
-            self.selected_range = if event.click_count >= 3 {
-                // Triple click selects the whole line, including its line break.
-                start..(end + 1).min(self.content.len())
-            } else {
-                let range =
-                    super::text_entry::word_range_at(&self.content[start..end], offset - start);
-                start + range.start..start + range.end
-            };
+        let mode = ClickSelectionMode::from_click_count(event.click_count);
+        self.selection_mode = mode;
+        if mode != ClickSelectionMode::Char {
+            let range = text_click_selection(&self.content, offset, mode);
+            self.selection_anchor_range = range.clone();
+            self.selected_range = range;
             self.selection_reversed = false;
-            self.is_selecting = false;
+            self.extra_selections.clear();
             self.reveal_cursor = true;
             cx.notify();
         } else if event.modifiers.shift {
+            let anchor = if self.selection_reversed {
+                self.selected_range.end
+            } else {
+                self.selected_range.start
+            };
+            self.selection_anchor_range = anchor..anchor;
             self.select_to(offset, cx);
         } else {
+            self.selection_anchor_range = offset..offset;
             self.move_to(offset, cx);
         }
     }
 
     fn on_mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let click = self.is_selecting && self.selected_range.is_empty();
+        let click = self.is_selecting
+            && self.selection_mode == ClickSelectionMode::Char
+            && self.selected_range.is_empty();
         self.is_selecting = false;
+        self.selection_mode = ClickSelectionMode::Char;
         #[cfg(feature = "markdown")]
         if click && self.read_only && self.preview_links {
             if let Some(url) = self.link_url_at(event.position) {
@@ -2753,7 +2761,28 @@ impl CodeCard {
             cx.notify();
         }
         if self.is_selecting {
-            self.select_to(self.index_for_mouse_position(event.position), cx);
+            let offset = self.index_for_mouse_position(event.position);
+            if self.selection_mode == ClickSelectionMode::Char {
+                self.select_to(offset, cx);
+            } else {
+                let head = text_click_selection(&self.content, offset, self.selection_mode);
+                let (range, reversed) =
+                    extend_click_selection(self.selection_anchor_range.clone(), head);
+                self.selected_range = range;
+                self.selection_reversed = reversed;
+                if self.track_selected_line {
+                    let start_line = self.source_line_at_offset(self.selected_range.start);
+                    let end_offset = self
+                        .selected_range
+                        .end
+                        .saturating_sub(1)
+                        .max(self.selected_range.start);
+                    let end_line = self.source_line_at_offset(end_offset);
+                    self.selected_lines = Some((start_line, end_line));
+                }
+                self.reveal_cursor = true;
+                cx.notify();
+            }
         }
     }
 
@@ -9666,6 +9695,99 @@ impl Workbench {
             card.selected_range = 28..28;
             assert!(card.insert_completion("count", cx));
             assert_eq!(card.content(), "let count = 1;\nlet out = count\n");
+        });
+    }
+
+    #[test]
+    fn shared_click_selection_helpers_cover_word_line_and_drag_extension() {
+        let line = "    external_status_bar: bool,";
+        let word_off = line.find("status").unwrap();
+        let word = line_click_selection(line, word_off, ClickSelectionMode::Word);
+        assert_eq!(&line[word.clone()], "external_status_bar");
+        assert_eq!(
+            line_click_selection(line, word_off, ClickSelectionMode::Line),
+            0..line.len()
+        );
+        let bool_off = line.find("bool").unwrap();
+        let bool_word = line_click_selection(line, bool_off, ClickSelectionMode::Word);
+        let (extended_right, rev_right) = extend_click_selection(word.clone(), bool_word);
+        assert_eq!(&line[extended_right], "external_status_bar: bool");
+        assert!(!rev_right);
+        let lead = line_click_selection(line, 1, ClickSelectionMode::Word);
+        let (extended_left, rev_left) = extend_click_selection(word, lead);
+        assert_eq!(&line[extended_left], "    external_status_bar");
+        assert!(rev_left);
+
+        let doc = "alpha beta\ngamma delta\n";
+        let line0 = text_click_selection(doc, 2, ClickSelectionMode::Line);
+        assert_eq!(&doc[line0.clone()], "alpha beta\n");
+        let line1 = text_click_selection(doc, 14, ClickSelectionMode::Line);
+        assert_eq!(&doc[line1.clone()], "gamma delta\n");
+        let (two_lines, rev) = extend_click_selection(line0, line1);
+        assert_eq!(&doc[two_lines], "alpha beta\ngamma delta\n");
+        assert!(!rev);
+    }
+
+    #[gpui::test]
+    fn code_card_double_and_triple_click_support_drag_extension(cx: &mut gpui::TestAppContext) {
+        let source = "let external_status_bar = true;\nlet next_document_id = 0;\n";
+        let (editor, window) = cx.add_window_view(|_, cx| CodeCard::new(cx, "rust", source));
+        window.simulate_resize(size(px(800.), px(300.)));
+        window.run_until_parked();
+
+        let position_at = |offset: usize, window: &mut gpui::VisualTestContext| {
+            editor.read_with(window, |editor, _| {
+                let (start, line, bounds) = editor
+                    .last_lines
+                    .iter()
+                    .find(|(start, line, _)| offset >= *start && offset <= *start + line.len())
+                    .expect("line for offset");
+                point(
+                    bounds.left() + line.x_for_index(offset - *start) + px(1.),
+                    bounds.center().y,
+                )
+            })
+        };
+
+        // Double-click `external_status_bar` and drag onto `true` -> extends by word.
+        let p_word = position_at(source.find("status").unwrap(), window);
+        let p_true = position_at(source.find("true").unwrap() + 1, window);
+        window.simulate_event(MouseDownEvent {
+            position: p_word,
+            button: MouseButton::Left,
+            click_count: 2,
+            ..Default::default()
+        });
+        window.simulate_mouse_move(p_true, MouseButton::Left, gpui::Modifiers::default());
+        window.simulate_mouse_up(p_true, MouseButton::Left, gpui::Modifiers::default());
+        window.run_until_parked();
+        editor.read_with(window, |editor, _| {
+            assert_eq!(
+                &editor.content[editor.selected_range.clone()],
+                "external_status_bar = true"
+            );
+        });
+
+        // Triple-click line 0 -> selects whole line 0; drag to line 1 -> selects both lines.
+        let p_line0 = position_at(4, window);
+        let p_line1 = position_at(source.find("next_document_id").unwrap(), window);
+        window.simulate_event(MouseDownEvent {
+            position: p_line0,
+            button: MouseButton::Left,
+            click_count: 3,
+            ..Default::default()
+        });
+        editor.read_with(window, |editor, _| {
+            assert_eq!(
+                &editor.content[editor.selected_range.clone()],
+                "let external_status_bar = true;\n"
+            );
+        });
+        window.simulate_mouse_move(p_line1, MouseButton::Left, gpui::Modifiers::default());
+        window.simulate_mouse_up(p_line1, MouseButton::Left, gpui::Modifiers::default());
+        window.run_until_parked();
+        editor.read_with(window, |editor, _| {
+            assert_eq!(&editor.content[editor.selected_range.clone()], source);
         });
     }
 }

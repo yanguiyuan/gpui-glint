@@ -1124,45 +1124,23 @@ impl DiffCard {
         let body = div()
             .track_focus(&selection_focus)
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-                let key = &event.keystroke;
-                if key.key == "c"
-                    && (key.modifiers.control || key.modifiers.platform)
-                    && !key.modifiers.alt
-                    && !key.modifiers.shift
-                    && let Some(text) = this.selected_text()
-                {
-                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
-                    cx.stop_propagation();
-                }
+                this.handle_selection_key_down(event, cx);
             }))
             .on_mouse_down(
                 gpui::MouseButton::Left,
                 cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
-                    this.selection = super::hit_diff_text(&down_hits, event.position, None).map(
-                        |(old, cursor)| {
-                            selection_focus.focus(window, cx);
-                            super::DiffSelection {
-                                old,
-                                anchor: cursor,
-                                head: cursor,
-                                dragging: true,
-                            }
-                        },
+                    this.handle_selection_mouse_down(
+                        &down_hits,
+                        event,
+                        &selection_focus,
+                        window,
+                        cx,
                     );
-                    cx.notify();
                 }),
             )
             .on_mouse_move(
                 cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
-                    if let Some(selection) = &mut this.selection
-                        && selection.dragging
-                        && let Some((_, cursor)) =
-                            super::hit_diff_text(&move_hits, event.position, Some(selection.old))
-                        && selection.head != cursor
-                    {
-                        selection.head = cursor;
-                        cx.notify();
-                    }
+                    this.handle_selection_mouse_move(&move_hits, event, cx);
                 }),
             )
             .on_mouse_up(

@@ -11,6 +11,9 @@ if ($api.Id -ne '7D39F166-C38C-45EA-B253-053B92032909' -or
 if ($api.Stage -eq $workbench.Stage -or $api.Output -eq $workbench.Output -or $api.ModelId -eq $workbench.ModelId) {
     throw 'Products must have independent staging, output and Windows identities.'
 }
+if (($api.Defines -notcontains '/DAssociateMarkdown=0') -or ($workbench.Defines -notcontains '/DAssociateMarkdown=1')) {
+    throw 'Only Glint Workbench should enable Markdown file association in the Windows installer.'
+}
 foreach ($plan in @($api, $workbench)) {
     # Match the verbatim path used by agent terminal working directories on Windows.
     $extendedScript = if ($repo.StartsWith('\\')) {

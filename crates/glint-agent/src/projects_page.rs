@@ -1,6 +1,9 @@
 //! Project browsing shares the persisted catalog with chat, but never selects a session.
 use super::*;
-use gpui_glint::components::{Select, SelectEvent, SelectOption};
+use gpui_glint::components::{
+    MenuItem, Select, SelectEvent, SelectOption, context_menu_surface_with_preferences,
+    menu_separator,
+};
 use std::path::Path;
 
 const MAX_LIVE_PROJECT_WORKSPACES: usize = 8;
@@ -39,6 +42,39 @@ impl ProjectWorkspaceTab {
             files: None,
             _subscription: None,
             last_used: 0,
+        }
+    }
+}
+
+pub(super) struct ProjectTabMenu {
+    pub(super) root: PathBuf,
+    pub(super) position: gpui::Point<gpui::Pixels>,
+    pub(super) focus: gpui::FocusHandle,
+}
+
+pub(super) struct ProjectTabsOverflowMenu {
+    pub(super) position: gpui::Point<gpui::Pixels>,
+    pub(super) focus: gpui::FocusHandle,
+}
+
+pub(super) struct ProjectTabsUiState {
+    pub(super) scroll: gpui::ScrollHandle,
+    pub(super) scroll_anim: Option<Task<()>>,
+    pub(super) scroll_state: std::cell::Cell<(bool, bool)>,
+    pub(super) pending_reveal: std::cell::Cell<Option<PathBuf>>,
+    pub(super) tab_menu: Option<ProjectTabMenu>,
+    pub(super) overflow_menu: Option<ProjectTabsOverflowMenu>,
+}
+
+impl Default for ProjectTabsUiState {
+    fn default() -> Self {
+        Self {
+            scroll: gpui::ScrollHandle::new(),
+            scroll_anim: None,
+            scroll_state: std::cell::Cell::new((false, false)),
+            pending_reveal: std::cell::Cell::new(None),
+            tab_menu: None,
+            overflow_menu: None,
         }
     }
 }
@@ -277,6 +313,7 @@ impl AgentWorkspace {
     }
 
     fn activate_project_workspace(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+        self.project_tabs_ui.pending_reveal.set(Some(root.clone()));
         self.project_workspace_seq = self.project_workspace_seq.wrapping_add(1);
         let seq = self.project_workspace_seq;
         let visible = self.page == crate::Page::Projects;
@@ -376,7 +413,70 @@ impl AgentWorkspace {
         self.sync_open_project_workspaces_history(cx);
     }
 
+    fn animate_project_tabs_scroll_to(&mut self, target_x: f32, cx: &mut Context<Self>) {
+        let max_x = f32::from(self.project_tabs_ui.scroll.max_offset().x).max(0.);
+        let target_x = target_x.clamp(-max_x, 0.);
+        let start_x = f32::from(self.project_tabs_ui.scroll.offset().x);
+        if (target_x - start_x).abs() < 0.5 {
+            self.project_tabs_ui.scroll_anim = None;
+            self.project_tabs_ui
+                .scroll
+                .set_offset(gpui::point(px(target_x), px(0.)));
+            cx.notify();
+            return;
+        }
+        let duration = std::time::Duration::from_millis(180);
+        let frame = std::time::Duration::from_millis(16);
+        let started = std::time::Instant::now();
+        self.project_tabs_ui.scroll_anim = Some(cx.spawn(async move |weak, cx| {
+            loop {
+                cx.background_executor().timer(frame).await;
+                let progress =
+                    (started.elapsed().as_secs_f32() / duration.as_secs_f32()).clamp(0., 1.);
+                let eased = 1.0 - (1.0 - progress).powi(3);
+                let next_x = start_x + (target_x - start_x) * eased;
+                let keep_going = weak
+                    .update(cx, |this, cx| {
+                        let max_now =
+                            f32::from(this.project_tabs_ui.scroll.max_offset().x).max(0.);
+                        let clamped = next_x.clamp(-max_now, 0.);
+                        this.project_tabs_ui
+                            .scroll
+                            .set_offset(gpui::point(px(clamped), px(0.)));
+                        if progress >= 1.0 {
+                            this.project_tabs_ui.scroll_anim = None;
+                        }
+                        cx.notify();
+                        progress < 1.0
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        }));
+    }
+
+    fn scroll_project_tabs_by_step(&mut self, direction: f32, cx: &mut Context<Self>) {
+        let max_x = f32::from(self.project_tabs_ui.scroll.max_offset().x).max(0.);
+        if max_x <= 1.0 {
+            return;
+        }
+        let viewport_w = f32::from(self.project_tabs_ui.scroll.bounds().size.width).max(160.);
+        let step = (viewport_w * 0.72).clamp(140., 420.);
+        let cur_x = f32::from(self.project_tabs_ui.scroll.offset().x);
+        let mut target = (cur_x + direction * step).clamp(-max_x, 0.);
+        if target > -28. {
+            target = 0.;
+        } else if target < -(max_x - 28.) {
+            target = -max_x;
+        }
+        self.animate_project_tabs_scroll_to(target, cx);
+    }
+
     pub(super) fn switch_project_workspace(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+        self.project_tabs_ui.tab_menu = None;
+        self.project_tabs_ui.overflow_menu = None;
         if self.select_browser_repository(&root, cx) {
             self.open_browser_directory(root, cx);
         } else {
@@ -388,27 +488,62 @@ impl AgentWorkspace {
         }
     }
 
-    pub(super) fn close_project_workspace(&mut self, root: &Path, cx: &mut Context<Self>) {
-        let Some(index) = self
-            .project_workspaces
-            .iter()
-            .position(|tab| tab.root == root)
-        else {
+    fn close_project_workspaces(
+        &mut self,
+        roots: &[PathBuf],
+        preferred_active: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        self.project_tabs_ui.tab_menu = None;
+        self.project_tabs_ui.overflow_menu = None;
+        if roots.is_empty() {
             return;
-        };
-        let removed = self.project_workspaces.remove(index);
-        let was_active = self.project_files.read(cx).root() == Some(root)
-            || self.browser_project.as_deref() == Some(root);
-        if let Some(files) = removed.files {
-            files.update(cx, |files, cx| files.set_visible(false, cx));
         }
+        let active_root = self.project_files.read(cx).root().map(PathBuf::from);
+        let was_active = active_root
+            .as_ref()
+            .is_some_and(|root| roots.iter().any(|target| target == root))
+            || self
+                .browser_project
+                .as_ref()
+                .is_some_and(|root| roots.iter().any(|target| target == root));
+
+        let mut kept = Vec::with_capacity(self.project_workspaces.len());
+        let mut removed_any = false;
+        for tab in std::mem::take(&mut self.project_workspaces) {
+            if roots.iter().any(|target| target == &tab.root) {
+                removed_any = true;
+                if let Some(files) = tab.files {
+                    files.update(cx, |files, cx| files.set_visible(false, cx));
+                }
+            } else {
+                kept.push(tab);
+            }
+        }
+        self.project_workspaces = kept;
+        if !removed_any {
+            return;
+        }
+        if self.project_workspaces.len() <= 1 {
+            self.project_tabs_ui.scroll_anim = None;
+            self.project_tabs_ui.scroll_state.set((false, false));
+        }
+
         if was_active {
-            let next_index = self
-                .project_workspaces
-                .iter()
-                .enumerate()
-                .max_by_key(|(_, tab)| tab.last_used)
-                .map(|(idx, _)| idx);
+            let next_index = preferred_active
+                .as_ref()
+                .and_then(|preferred| {
+                    self.project_workspaces
+                        .iter()
+                        .position(|tab| &tab.root == preferred)
+                })
+                .or_else(|| {
+                    self.project_workspaces
+                        .iter()
+                        .enumerate()
+                        .max_by_key(|(_, tab)| tab.last_used)
+                        .map(|(idx, _)| idx)
+                });
             if let Some(next_index) = next_index {
                 let next_root = self.project_workspaces[next_index].root.clone();
                 if let Some(existing) = self.project_workspaces[next_index].files.clone() {
@@ -433,6 +568,217 @@ impl AgentWorkspace {
             self.sync_open_project_workspaces_history(cx);
             cx.notify();
         }
+    }
+
+    pub(super) fn close_project_workspace(&mut self, root: &Path, cx: &mut Context<Self>) {
+        self.close_project_workspaces(&[root.to_path_buf()], None, cx);
+    }
+
+    fn close_project_workspaces_to_left(&mut self, anchor: &Path, cx: &mut Context<Self>) {
+        let Some(index) = self
+            .project_workspaces
+            .iter()
+            .position(|tab| tab.root == anchor)
+        else {
+            return;
+        };
+        let roots: Vec<PathBuf> = self.project_workspaces[..index]
+            .iter()
+            .map(|tab| tab.root.clone())
+            .collect();
+        self.close_project_workspaces(&roots, Some(anchor.to_path_buf()), cx);
+    }
+
+    fn close_project_workspaces_to_right(&mut self, anchor: &Path, cx: &mut Context<Self>) {
+        let Some(index) = self
+            .project_workspaces
+            .iter()
+            .position(|tab| tab.root == anchor)
+        else {
+            return;
+        };
+        let roots: Vec<PathBuf> = self.project_workspaces[index + 1..]
+            .iter()
+            .map(|tab| tab.root.clone())
+            .collect();
+        self.close_project_workspaces(&roots, Some(anchor.to_path_buf()), cx);
+    }
+
+    fn close_other_project_workspaces(&mut self, keep: &Path, cx: &mut Context<Self>) {
+        let roots: Vec<PathBuf> = self
+            .project_workspaces
+            .iter()
+            .filter(|tab| tab.root != keep)
+            .map(|tab| tab.root.clone())
+            .collect();
+        self.close_project_workspaces(&roots, Some(keep.to_path_buf()), cx);
+    }
+
+    pub(super) fn project_workspace_tab_context_menu(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        if self.page != crate::Page::Projects {
+            return None;
+        }
+        let state = self.project_tabs_ui.tab_menu.as_ref()?;
+        let anchor_root = state.root.clone();
+        let anchor_index = self
+            .project_workspaces
+            .iter()
+            .position(|tab| tab.root == anchor_root)?;
+        let has_left = anchor_index > 0;
+        let has_right = anchor_index + 1 < self.project_workspaces.len();
+        let has_others = self.project_workspaces.len() > 1;
+        let close_root = anchor_root.clone();
+        let left_root = anchor_root.clone();
+        let right_root = anchor_root.clone();
+        let others_root = anchor_root;
+        let menu = context_menu_surface_with_preferences("project-tab-menu", self.theme, 168., cx)
+            .debug_selector(|| "project-tab-menu".into())
+            .track_focus(&state.focus)
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.project_tabs_ui.tab_menu = None;
+                cx.notify();
+            }))
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" {
+                    this.project_tabs_ui.tab_menu = None;
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                MenuItem::new("project-tab-menu-close", "关闭当前")
+                    .icon(Icon::Close)
+                    .theme(self.theme)
+                    .render()
+                    .debug_selector(|| "project-tab-menu-close".into())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.project_tabs_ui.tab_menu = None;
+                        this.close_project_workspace(&close_root, cx);
+                    })),
+            )
+            .child(menu_separator(self.theme))
+            .child(
+                MenuItem::new("project-tab-menu-close-left", "关闭左侧")
+                    .icon(Icon::ArrowLeft)
+                    .disabled(!has_left)
+                    .theme(self.theme)
+                    .render()
+                    .debug_selector(|| "project-tab-menu-close-left".into())
+                    .when(has_left, |item| {
+                        item.on_click(cx.listener(move |this, _, _, cx| {
+                            this.project_tabs_ui.tab_menu = None;
+                            this.close_project_workspaces_to_left(&left_root, cx);
+                        }))
+                    }),
+            )
+            .child(
+                MenuItem::new("project-tab-menu-close-right", "关闭右侧")
+                    .icon(Icon::ChevronRight)
+                    .disabled(!has_right)
+                    .theme(self.theme)
+                    .render()
+                    .debug_selector(|| "project-tab-menu-close-right".into())
+                    .when(has_right, |item| {
+                        item.on_click(cx.listener(move |this, _, _, cx| {
+                            this.project_tabs_ui.tab_menu = None;
+                            this.close_project_workspaces_to_right(&right_root, cx);
+                        }))
+                    }),
+            )
+            .child(
+                MenuItem::new("project-tab-menu-close-others", "关闭其他")
+                    .icon(Icon::Close)
+                    .disabled(!has_others)
+                    .theme(self.theme)
+                    .render()
+                    .debug_selector(|| "project-tab-menu-close-others".into())
+                    .when(has_others, |item| {
+                        item.on_click(cx.listener(move |this, _, _, cx| {
+                            this.project_tabs_ui.tab_menu = None;
+                            this.close_other_project_workspaces(&others_root, cx);
+                        }))
+                    }),
+            );
+        Some(
+            gpui::deferred(
+                gpui::anchored()
+                    .position(state.position)
+                    .snap_to_window_with_margin(px(8.))
+                    .child(menu),
+            )
+            .with_priority(80)
+            .into_any_element(),
+        )
+    }
+
+    pub(super) fn project_workspace_tabs_overflow_menu(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        if self.page != crate::Page::Projects || self.project_workspaces.len() <= 1 {
+            return None;
+        }
+        let state = self.project_tabs_ui.overflow_menu.as_ref()?;
+        let active_root = self.project_files.read(cx).root().map(PathBuf::from);
+        let mut menu = context_menu_surface_with_preferences(
+            "project-tabs-overflow-menu",
+            self.theme,
+            224.,
+            cx,
+        )
+        .debug_selector(|| "project-tabs-overflow-menu".into())
+        .max_h(px(320.))
+        .overflow_y_scroll()
+        .track_focus(&state.focus)
+        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+            this.project_tabs_ui.overflow_menu = None;
+            cx.notify();
+        }))
+        .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+            if event.keystroke.key == "escape" {
+                this.project_tabs_ui.overflow_menu = None;
+                cx.stop_propagation();
+                cx.notify();
+            }
+        }))
+        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation());
+
+        for (idx, tab) in self.project_workspaces.iter().enumerate() {
+            let root = tab.root.clone();
+            let is_active = active_root.as_ref() == Some(&tab.root);
+            let label = project_grouping::project_label(&self.history, &tab.root);
+            let icon = if is_active {
+                Icon::CheckCircle
+            } else {
+                project_grouping::project_icon(&self.history, &tab.root)
+            };
+            menu = menu.child(
+                MenuItem::new(("project-tabs-overflow-item", idx), label)
+                    .icon(icon)
+                    .theme(self.theme)
+                    .render()
+                    .debug_selector(move || format!("project-tabs-overflow-item:{idx}"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.project_tabs_ui.overflow_menu = None;
+                        this.switch_project_workspace(root.clone(), cx);
+                    })),
+            );
+        }
+
+        Some(
+            gpui::deferred(
+                gpui::anchored()
+                    .position(state.position)
+                    .snap_to_window_with_margin(px(8.))
+                    .child(menu),
+            )
+            .with_priority(80)
+            .into_any_element(),
+        )
     }
 
     pub(super) fn open_browser_directory(&mut self, root: PathBuf, cx: &mut Context<Self>) {
@@ -602,149 +948,433 @@ impl AgentWorkspace {
             .children(branch_selector)
             .when(self.project_workspaces.len() > 1, |bar| {
                 let active_root = self.project_files.read(cx).root().map(PathBuf::from);
+                let max_x = f32::from(self.project_tabs_ui.scroll.max_offset().x).max(0.);
+                let cur_x = f32::from(self.project_tabs_ui.scroll.offset().x);
+                let can_scroll_left = max_x > 1.0 && -cur_x > 1.0;
+                let can_scroll_right = max_x > 1.0 && -cur_x < max_x - 1.0;
+                let has_overflow = can_scroll_left || can_scroll_right;
+                self.project_tabs_ui
+                    .scroll_state
+                    .set((can_scroll_left, can_scroll_right));
+                let weak_prepaint = cx.entity().downgrade();
+                let tabs_scroll_for_prepaint = self.project_tabs_ui.scroll.clone();
                 bar.child(div().w(px(1.)).h(px(14.)).flex_shrink_0().bg(rgb(p.border)))
+                    .when(can_scroll_left, |bar| {
+                        bar.child(
+                            gpui_glint::components::Tooltip::new(
+                                div()
+                                    .id("project-workspace-tabs-prev")
+                                    .debug_selector(|| "project-workspace-tabs-prev".into())
+                                    .size(px(22.))
+                                    .flex_shrink_0()
+                                    .rounded(px(5.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .text_color(rgb(p.text_muted))
+                                    .hover(|s| {
+                                        s.bg(rgb(p.surface_subtle)).text_color(rgb(p.text))
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.scroll_project_tabs_by_step(1., cx);
+                                    }))
+                                    .child(
+                                        Icon::ChevronRight
+                                            .render(13.)
+                                            .with_transformation(gpui::Transformation::rotate(
+                                                gpui::percentage(0.5),
+                                            )),
+                                    ),
+                                "向左滚动项目标签",
+                            )
+                            .theme(self.theme)
+                            .render(cx),
+                        )
+                    })
                     .child(
                         div()
                             .id("project-workspace-tabs")
                             .debug_selector(|| "project-workspace-tabs".into())
+                            .track_scroll(&self.project_tabs_ui.scroll)
                             .flex()
                             .items_center()
                             .gap_1()
                             .min_w_0()
+                            .flex_shrink_1()
                             .overflow_x_scroll()
-                            .children(self.project_workspaces.iter().enumerate().map(
-                                |(idx, tab)| {
-                                    let is_active = active_root.as_ref() == Some(&tab.root);
-                                    let label =
-                                        project_grouping::project_label(&self.history, &tab.root);
-                                    let icon =
-                                        project_grouping::project_icon(&self.history, &tab.root);
-                                    let (unsaved, has_changes) = tab
-                                        .files
-                                        .as_ref()
-                                        .map(|files| {
-                                            let f = files.read(cx);
-                                            (f.has_unsaved_files(cx), f.has_git_changes())
-                                        })
-                                        .unwrap_or((false, false));
-                                    let switch_root = tab.root.clone();
-                                    let close_root = tab.root.clone();
-                                    div()
-                                        .id(("project-workspace-tab", idx))
-                                        .debug_selector(move || {
-                                            format!("project-workspace-tab:{idx}")
-                                        })
-                                        .h(px(24.))
-                                        .px_2()
-                                        .rounded(px(6.))
-                                        .border_1()
-                                        .border_color(if is_active {
-                                            if self.theme == ThemePreset::JetBrainsDark {
-                                                gpui::rgba(0xffffff14)
-                                            } else {
-                                                rgb(p.border).into()
-                                            }
-                                        } else {
-                                            gpui::rgba(0x00000000)
-                                        })
-                                        .bg(if is_active {
-                                            if self.theme == ThemePreset::JetBrainsDark {
-                                                gpui::rgba(0xffffff0c)
-                                            } else {
-                                                rgb(p.surface_subtle).into()
-                                            }
-                                        } else {
-                                            gpui::rgba(0x00000000)
-                                        })
-                                        .flex_shrink_0()
-                                        .flex()
-                                        .items_center()
-                                        .gap_1p5()
-                                        .cursor_pointer()
-                                        .hover(|s| s.bg(rgb(p.surface_subtle)))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.switch_project_workspace(switch_root.clone(), cx);
-                                        }))
-                                        .child(
-                                            icon.render(12.).flex_shrink_0().text_color(rgb(
-                                                if is_active { p.text } else { p.text_muted },
-                                            )),
+                            .on_scroll_wheel(cx.listener(
+                                |this, event: &gpui::ScrollWheelEvent, _, cx| {
+                                    let max_x = f32::from(
+                                        this.project_tabs_ui.scroll.max_offset().x,
+                                    )
+                                    .max(0.);
+                                    if max_x <= 1.0 {
+                                        return;
+                                    }
+                                    let delta = event.delta.pixel_delta(px(28.));
+                                    this.project_tabs_ui.scroll_anim = None;
+                                    if delta.x.abs() <= px(0.01) && delta.y.abs() > px(0.01) {
+                                        let cur_x =
+                                            f32::from(this.project_tabs_ui.scroll.offset().x);
+                                        let next_x =
+                                            (cur_x + f32::from(delta.y)).clamp(-max_x, 0.);
+                                        this.project_tabs_ui
+                                            .scroll
+                                            .set_offset(gpui::point(px(next_x), px(0.)));
+                                        cx.stop_propagation();
+                                    }
+                                    cx.notify();
+                                },
+                            ))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .on_children_prepainted(move |children, _, cx| {
+                                        let max_x = f32::from(
+                                            tabs_scroll_for_prepaint.max_offset().x,
                                         )
-                                        .child(
+                                        .max(0.);
+                                        let cur_x =
+                                            f32::from(tabs_scroll_for_prepaint.offset().x);
+                                        let next_state = (
+                                            max_x > 1.0 && -cur_x > 1.0,
+                                            max_x > 1.0 && -cur_x < max_x - 1.0,
+                                        );
+                                        let viewport = tabs_scroll_for_prepaint.bounds();
+                                        let mut reveal_target: Option<f32> = None;
+                                        let mut needs_notify = false;
+                                        if let Some(entity) = weak_prepaint.upgrade() {
+                                            let ws = entity.read(cx);
+                                            if ws.project_tabs_ui.scroll_state.get() != next_state {
+                                                ws.project_tabs_ui.scroll_state.set(next_state);
+                                                needs_notify = true;
+                                            }
+                                            if let Some(target_root) =
+                                                ws.project_tabs_ui.pending_reveal.take()
+                                                && max_x > 1.0
+                                                && let Some(idx) = ws
+                                                    .project_workspaces
+                                                    .iter()
+                                                    .position(|tab| tab.root == target_root)
+                                                && let Some(item) = children.get(idx)
+                                            {
+                                                if item.left() < viewport.left() {
+                                                    reveal_target = Some(
+                                                        (cur_x
+                                                            + f32::from(
+                                                                viewport.left() - item.left(),
+                                                            )
+                                                            + 8.)
+                                                            .clamp(-max_x, 0.),
+                                                    );
+                                                } else if item.right() > viewport.right() {
+                                                    reveal_target = Some(
+                                                        (cur_x
+                                                            - f32::from(
+                                                                item.right() - viewport.right(),
+                                                            )
+                                                            - 8.)
+                                                            .clamp(-max_x, 0.),
+                                                    );
+                                                }
+                                            }
+                                        }
+                                        if let Some(target_x) = reveal_target {
+                                            let weak = weak_prepaint.clone();
+                                            cx.defer(move |cx| {
+                                                let _ = weak.update(cx, |this, cx| {
+                                                    this.animate_project_tabs_scroll_to(
+                                                        target_x, cx,
+                                                    );
+                                                });
+                                            });
+                                        } else if needs_notify {
+                                            let weak = weak_prepaint.clone();
+                                            cx.defer(move |cx| {
+                                                let _ = weak.update(cx, |_, cx| cx.notify());
+                                            });
+                                        }
+                                    })
+                                    .children(self.project_workspaces.iter().enumerate().map(
+                                        |(idx, tab)| {
+                                            let is_active =
+                                                active_root.as_ref() == Some(&tab.root);
+                                            let label = project_grouping::project_label(
+                                                &self.history,
+                                                &tab.root,
+                                            );
+                                            let icon = project_grouping::project_icon(
+                                                &self.history,
+                                                &tab.root,
+                                            );
+                                            let (unsaved, has_changes) = tab
+                                                .files
+                                                .as_ref()
+                                                .map(|files| {
+                                                    let f = files.read(cx);
+                                                    (
+                                                        f.has_unsaved_files(cx),
+                                                        f.has_git_changes(),
+                                                    )
+                                                })
+                                                .unwrap_or((false, false));
+                                            let switch_root = tab.root.clone();
+                                            let middle_close_root = tab.root.clone();
+                                            let menu_root = tab.root.clone();
+                                            let close_root = tab.root.clone();
                                             div()
-                                                .max_w(px(120.))
-                                                .truncate()
-                                                .text_size(px(11.5))
-                                                .when(is_active, |d| {
-                                                    d.font_weight(FontWeight::MEDIUM)
-                                                        .text_color(rgb(p.text))
+                                                .id(("project-workspace-tab", idx))
+                                                .debug_selector(move || {
+                                                    format!("project-workspace-tab:{idx}")
                                                 })
-                                                .when(!is_active, |d| {
-                                                    d.text_color(rgb(p.text_muted))
+                                                .h(px(24.))
+                                                .px_2()
+                                                .rounded(px(6.))
+                                                .border_1()
+                                                .border_color(if is_active {
+                                                    if self.theme == ThemePreset::JetBrainsDark {
+                                                        gpui::rgba(0xffffff14)
+                                                    } else {
+                                                        rgb(p.border).into()
+                                                    }
+                                                } else {
+                                                    gpui::rgba(0x00000000)
                                                 })
-                                                .child(label),
-                                        )
-                                        .when(unsaved || has_changes, |row| {
-                                            let tip = match (unsaved, has_changes) {
-                                                (true, true) => "存在未保存文件和 Git 变更",
-                                                (true, false) => "存在未保存文件",
-                                                (false, true) => "存在 Git 变更",
-                                                (false, false) => unreachable!(),
-                                            };
-                                            row.child(
-                                                gpui_glint::components::Tooltip::new(
+                                                .bg(if is_active {
+                                                    if self.theme == ThemePreset::JetBrainsDark {
+                                                        gpui::rgba(0xffffff0c)
+                                                    } else {
+                                                        rgb(p.surface_subtle).into()
+                                                    }
+                                                } else {
+                                                    gpui::rgba(0x00000000)
+                                                })
+                                                .flex_shrink_0()
+                                                .flex()
+                                                .items_center()
+                                                .gap_1p5()
+                                                .cursor_pointer()
+                                                .hover(|s| s.bg(rgb(p.surface_subtle)))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.switch_project_workspace(
+                                                        switch_root.clone(),
+                                                        cx,
+                                                    );
+                                                }))
+                                                .on_mouse_down(
+                                                    gpui::MouseButton::Middle,
+                                                    cx.listener(move |this, _, _, cx| {
+                                                        cx.stop_propagation();
+                                                        this.close_project_workspace(
+                                                            &middle_close_root,
+                                                            cx,
+                                                        );
+                                                    }),
+                                                )
+                                                .on_mouse_down(
+                                                    gpui::MouseButton::Right,
+                                                    cx.listener(
+                                                        move |this,
+                                                              event: &gpui::MouseDownEvent,
+                                                              window,
+                                                              cx| {
+                                                            cx.stop_propagation();
+                                                            this.session_context_menu = None;
+                                                            this.project_tabs_ui.overflow_menu =
+                                                                None;
+                                                            let focus = cx.focus_handle();
+                                                            window.focus(&focus, cx);
+                                                            this.project_tabs_ui.tab_menu =
+                                                                Some(ProjectTabMenu {
+                                                                    root: menu_root.clone(),
+                                                                    position: event.position,
+                                                                    focus,
+                                                                });
+                                                            cx.notify();
+                                                        },
+                                                    ),
+                                                )
+                                                .child(
+                                                    icon.render(12.).flex_shrink_0().text_color(
+                                                        rgb(if is_active {
+                                                            p.text
+                                                        } else {
+                                                            p.text_muted
+                                                        }),
+                                                    ),
+                                                )
+                                                .child(
                                                     div()
-                                                        .id(("project-workspace-tab-status", idx))
-                                                        .p(px(2.))
+                                                        .max_w(px(120.))
+                                                        .truncate()
+                                                        .text_size(px(11.5))
+                                                        .when(is_active, |d| {
+                                                            d.font_weight(FontWeight::MEDIUM)
+                                                                .text_color(rgb(p.text))
+                                                        })
+                                                        .when(!is_active, |d| {
+                                                            d.text_color(rgb(p.text_muted))
+                                                        })
+                                                        .child(label),
+                                                )
+                                                .when(unsaved || has_changes, |row| {
+                                                    let tip = match (unsaved, has_changes) {
+                                                        (true, true) => {
+                                                            "存在未保存文件和 Git 变更"
+                                                        }
+                                                        (true, false) => "存在未保存文件",
+                                                        (false, true) => "存在 Git 变更",
+                                                        (false, false) => unreachable!(),
+                                                    };
+                                                    row.child(
+                                                        gpui_glint::components::Tooltip::new(
+                                                            div()
+                                                                .id((
+                                                                    "project-workspace-tab-status",
+                                                                    idx,
+                                                                ))
+                                                                .p(px(2.))
+                                                                .flex()
+                                                                .items_center()
+                                                                .justify_center()
+                                                                .child(
+                                                                    div()
+                                                                        .size(px(5.))
+                                                                        .rounded_full()
+                                                                        .flex_shrink_0()
+                                                                        .bg(rgb(if unsaved {
+                                                                            self.theme
+                                                                                .color(0xd97706)
+                                                                        } else {
+                                                                            p.accent
+                                                                        })),
+                                                                ),
+                                                            tip,
+                                                        )
+                                                        .theme(self.theme)
+                                                        .render(cx),
+                                                    )
+                                                })
+                                                .child(
+                                                    div()
+                                                        .id(("project-workspace-tab-close", idx))
+                                                        .debug_selector(move || {
+                                                            format!(
+                                                                "project-workspace-tab-close:{idx}"
+                                                            )
+                                                        })
+                                                        .size(px(16.))
+                                                        .flex_shrink_0()
+                                                        .rounded(px(4.))
                                                         .flex()
                                                         .items_center()
                                                         .justify_center()
-                                                        .child(
-                                                            div()
-                                                                .size(px(5.))
-                                                                .rounded_full()
-                                                                .flex_shrink_0()
-                                                                .bg(rgb(if unsaved {
-                                                                    self.theme.color(0xd97706)
-                                                                } else {
-                                                                    p.accent
-                                                                })),
-                                                        ),
-                                                    tip,
+                                                        .text_color(rgb(p.text_muted))
+                                                        .hover(|s| {
+                                                            s.bg(rgb(p.border))
+                                                                .text_color(rgb(p.text))
+                                                        })
+                                                        .on_mouse_down(
+                                                            gpui::MouseButton::Left,
+                                                            |_, _, cx| cx.stop_propagation(),
+                                                        )
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                cx.stop_propagation();
+                                                                this.close_project_workspace(
+                                                                    &close_root,
+                                                                    cx,
+                                                                );
+                                                            },
+                                                        ))
+                                                        .child(Icon::Close.render(10.)),
                                                 )
-                                                .theme(self.theme)
-                                                .render(cx),
-                                            )
-                                        })
-                                        .child(
-                                            div()
-                                                .id(("project-workspace-tab-close", idx))
-                                                .debug_selector(move || {
-                                                    format!("project-workspace-tab-close:{idx}")
-                                                })
-                                                .size(px(16.))
-                                                .flex_shrink_0()
-                                                .rounded(px(4.))
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .text_color(rgb(p.text_muted))
-                                                .hover(|s| {
-                                                    s.bg(rgb(p.border)).text_color(rgb(p.text))
-                                                })
-                                                .on_mouse_down(
-                                                    gpui::MouseButton::Left,
-                                                    |_, _, cx| cx.stop_propagation(),
-                                                )
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    cx.stop_propagation();
-                                                    this.close_project_workspace(&close_root, cx);
-                                                }))
-                                                .child(Icon::Close.render(10.)),
-                                        )
-                                },
-                            )),
+                                        },
+                                    )),
+                            ),
                     )
+                    .when(can_scroll_right, |bar| {
+                        bar.child(
+                            gpui_glint::components::Tooltip::new(
+                                div()
+                                    .id("project-workspace-tabs-next")
+                                    .debug_selector(|| "project-workspace-tabs-next".into())
+                                    .size(px(22.))
+                                    .flex_shrink_0()
+                                    .rounded(px(5.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .text_color(rgb(p.text_muted))
+                                    .hover(|s| {
+                                        s.bg(rgb(p.surface_subtle)).text_color(rgb(p.text))
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.scroll_project_tabs_by_step(-1., cx);
+                                    }))
+                                    .child(Icon::ChevronRight.render(13.)),
+                                "向右滚动项目标签",
+                            )
+                            .theme(self.theme)
+                            .render(cx),
+                        )
+                    })
+                    .when(has_overflow, |bar| {
+                        bar.child(
+                            gpui_glint::components::Tooltip::new(
+                                div()
+                                    .id("project-workspace-tabs-overflow")
+                                    .debug_selector(|| "project-workspace-tabs-overflow".into())
+                                    .size(px(22.))
+                                    .flex_shrink_0()
+                                    .rounded(px(5.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .text_color(rgb(p.text_muted))
+                                    .hover(|s| {
+                                        s.bg(rgb(p.surface_subtle)).text_color(rgb(p.text))
+                                    })
+                                    .on_mouse_down(
+                                        gpui::MouseButton::Left,
+                                        cx.listener(
+                                            |this,
+                                             event: &gpui::MouseDownEvent,
+                                             window,
+                                             cx| {
+                                                cx.stop_propagation();
+                                                this.session_context_menu = None;
+                                                this.project_tabs_ui.tab_menu = None;
+                                                if this.project_tabs_ui.overflow_menu.is_some() {
+                                                    this.project_tabs_ui.overflow_menu = None;
+                                                } else {
+                                                    let focus = cx.focus_handle();
+                                                    window.focus(&focus, cx);
+                                                    this.project_tabs_ui.overflow_menu =
+                                                        Some(ProjectTabsOverflowMenu {
+                                                            position: gpui::point(
+                                                                event.position.x,
+                                                                event.position.y + px(14.),
+                                                            ),
+                                                            focus,
+                                                        });
+                                                }
+                                                cx.notify();
+                                            },
+                                        ),
+                                    )
+                                    .child(Icon::ChevronDown.render(12.)),
+                                "查看全部已打开项目",
+                            )
+                            .theme(self.theme)
+                            .render(cx),
+                        )
+                    })
             })
             .when_some(self.browser_repositories.error.clone(), |bar, error| {
                 bar.child(
@@ -904,6 +1534,9 @@ impl AgentWorkspace {
 
     fn project_agent_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.theme.palette();
+        let tokens = self.theme.tokens();
+        let islands = self.theme.is_jetbrains_islands();
+        let island_border = gpui::rgba(self.theme.glass_line());
         let new_session = IconButton::new(Icon::Plus, "新建会话")
             .plain()
             .theme(self.theme)
@@ -937,25 +1570,38 @@ impl AgentWorkspace {
                 this.layout.project_agent_open = false;
                 cx.notify();
             }));
-        div()
+        let card = div()
             .id("project-agent-sidebar")
             .debug_selector(|| "project-agent-sidebar".into())
-            .w(px(self.layout.right_sidebar_width))
-            .min_w(px(320.))
-            .h_full()
-            .flex_shrink_0()
-            .border_l_1()
-            .border_color(rgb(p.border))
-            .bg(rgb(p.workspace))
+            .relative()
+            .w_full()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .when(islands, |el| {
+                el.rounded(px(10.))
+                    .border_1()
+                    .border_color(island_border)
+                    .bg(rgb(p.panel))
+            })
+            .when(!islands, |el| {
+                el.border_l_1()
+                    .border_color(rgb(p.border))
+                    .bg(rgb(p.workspace))
+            })
             .flex()
             .flex_col()
             .child(
                 div()
-                    .h(px(36.))
+                    .h(px(if islands { 44. } else { 36. }))
                     .flex_shrink_0()
-                    .px_2p5()
+                    .px(px(if islands { 12. } else { 10. }))
                     .border_b_1()
-                    .border_color(rgb(p.border))
+                    .border_color(rgb(if islands {
+                        tokens.border_subtle
+                    } else {
+                        p.border
+                    }))
                     .flex()
                     .items_center()
                     .gap_1()
@@ -978,6 +1624,18 @@ impl AgentWorkspace {
                     ),
             )
             .child(div().flex_1().min_h_0().w_full().child(self.content(cx)))
+            .when(islands, |el| {
+                el.child(gpui_glint::components::island_corners(self.theme))
+            });
+        div()
+            .w(px(self.layout.right_sidebar_width))
+            .min_w(px(320.))
+            .h_full()
+            .min_h_0()
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .child(card)
     }
 
     pub(super) fn projects_page(&self, cx: &mut Context<Self>) -> gpui::Div {
@@ -988,13 +1646,28 @@ impl AgentWorkspace {
                 .then(|| self.project_terminal_sidebar(cx).into_any_element());
             self.project_files.update(cx, |files, cx| {
                 files.set_theme(self.theme, cx);
+                files.set_external_status_bar(true);
                 files.set_bottom_panel(bottom_terminal);
             });
             main.child(self.project_files.clone())
         } else {
             let p = self.theme.palette();
+            let islands = self.theme.is_jetbrains_islands();
+            let island_border = gpui::rgba(self.theme.glass_line());
             let recent: Vec<PathBuf> = self.history.projects.iter().take(6).cloned().collect();
-            main.flex()
+            let empty_panel = div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .overflow_hidden()
+                .when(islands, |el| {
+                    el.rounded(px(10.))
+                        .border_1()
+                        .border_color(island_border)
+                        .bg(rgb(p.workspace))
+                })
+                .flex()
                 .flex_col()
                 .items_center()
                 .justify_center()
@@ -1082,6 +1755,10 @@ impl AgentWorkspace {
                             })),
                     )
                 })
+                .when(islands, |el| {
+                    el.child(gpui_glint::components::island_corners(self.theme))
+                });
+            main.flex().flex_col().child(empty_panel)
         };
         div()
             .size_full()
@@ -1091,14 +1768,16 @@ impl AgentWorkspace {
             .child(main)
             .when(self.layout.project_agent_open, |row| {
                 let p = self.theme.palette();
+                let islands = self.theme.is_jetbrains_islands();
                 let dragging = self.layout.right_sidebar_resize.is_some();
                 row.child(
                     div()
                         .id("project-agent-sidebar-resize")
                         .debug_selector(|| "project-agent-sidebar-resize".into())
                         .group("project-agent-sidebar-resize-group")
-                        .w(px(5.))
+                        .w(px(if islands { 6. } else { 5. }))
                         .h_full()
+                        .when(islands, |el| el.py(px(6.)))
                         .flex_shrink_0()
                         .flex()
                         .items_center()
@@ -1107,7 +1786,14 @@ impl AgentWorkspace {
                         .child(
                             div()
                                 .h_full()
-                                .w(px(if dragging { 2. } else { 1. }))
+                                .w(px(if dragging {
+                                    2.
+                                } else if islands {
+                                    0.
+                                } else {
+                                    1.
+                                }))
+                                .rounded_full()
                                 .when(dragging, |d| d.bg(rgb(p.accent)))
                                 .group_hover("project-agent-sidebar-resize-group", move |s| {
                                     s.w(px(2.)).bg(rgb(p.accent))
@@ -1417,5 +2103,270 @@ path = "../repo"
         assert!(!projects_topbar_has_metrics_space(1280.0, true, false, true, 4));
         assert!(projects_topbar_has_metrics_space(1600.0, true, false, true, 4));
         assert!(projects_topbar_has_metrics_space(900.0, false, false, false, 1));
+    }
+
+    #[gpui::test]
+    fn project_agent_sidebar_adapts_to_jetbrains_islands(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("demo");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(
+            dir.path().join("providers.json"),
+            r#"{"providers":[],"active":null,"active_model":""}"#,
+        )
+        .unwrap();
+        let (host, window) = cx.add_window_view(|_, cx| {
+            AgentWorkspace::with_path(dir.path().join("sessions.json"), cx)
+        });
+        host.update_in(window, |host, window, cx| {
+            host.set_host_theme(ThemePreset::JetBrainsLight, cx);
+            host.choose_project(project.clone(), cx);
+            host.navigate(crate::Page::Projects, window, cx);
+            host.toggle_project_agent_sidebar(Some(window), cx);
+        });
+        window.simulate_resize(size(px(1440.), px(900.)));
+        window.run_until_parked();
+
+        let explorer = window.debug_bounds("project-explorer-sidebar").unwrap();
+        let resize = window.debug_bounds("project-agent-sidebar-resize").unwrap();
+        let agent = window.debug_bounds("project-agent-sidebar").unwrap();
+        let status_bar = window.debug_bounds("workspace-status-bar").unwrap();
+        assert_eq!(resize.size.width, px(6.));
+        assert_eq!(agent.left(), resize.right());
+        assert_eq!(agent.top(), explorer.top());
+        assert_eq!(agent.bottom(), explorer.bottom());
+        assert!(status_bar.top() >= agent.bottom());
+        assert!(status_bar.right() >= agent.right());
+    }
+
+    #[gpui::test]
+    fn project_workspace_tabs_overflow_arrows_wheel_and_dropdown_work(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("providers.json"),
+            r#"{"providers":[],"active":null,"active_model":""}"#,
+        )
+        .unwrap();
+        let projects: Vec<PathBuf> = (0..7)
+            .map(|i| {
+                let p = dir.path().join(format!("workspace-project-long-{i}"));
+                std::fs::create_dir_all(&p).unwrap();
+                p
+            })
+            .collect();
+
+        let (host, window) = cx.add_window_view(|_, cx| {
+            AgentWorkspace::with_path(dir.path().join("sessions.json"), cx)
+        });
+        window.simulate_resize(size(px(1080.), px(800.)));
+
+        host.update_in(window, |host, window, cx| {
+            host.choose_project(projects[0].clone(), cx);
+            host.navigate(crate::Page::Projects, window, cx);
+            for project in &projects[1..] {
+                host.choose_project(project.clone(), cx);
+            }
+        });
+        window.run_until_parked();
+        window.refresh().unwrap();
+
+        let tabs_bounds = window
+            .debug_bounds("project-workspace-tabs")
+            .expect("project workspace tabs should render");
+        assert!(
+            window
+                .debug_bounds("project-workspace-tabs-overflow")
+                .is_some(),
+            "overflow dropdown should appear when project tabs overflow"
+        );
+
+        // Reset scroll to left edge so right arrow is visible, then verify vertical wheel scrolls horizontally.
+        host.update(window, |host, cx| {
+            host.project_tabs_ui.scroll_anim = None;
+            host.project_tabs_ui
+                .scroll
+                .set_offset(gpui::point(px(0.), px(0.)));
+            cx.notify();
+        });
+        window.run_until_parked();
+        window.refresh().unwrap();
+
+        assert!(
+            window.debug_bounds("project-workspace-tabs-next").is_some(),
+            "right scroll arrow should render at left edge"
+        );
+        assert!(
+            window.debug_bounds("project-workspace-tabs-prev").is_none(),
+            "left scroll arrow should stay hidden at left edge"
+        );
+
+        window.simulate_event(gpui::ScrollWheelEvent {
+            position: tabs_bounds.center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-160.))),
+            modifiers: gpui::Modifiers::default(),
+            touch_phase: gpui::TouchPhase::Moved,
+        });
+        window.run_until_parked();
+        window.refresh().unwrap();
+
+        let offset_after_wheel =
+            host.read_with(window, |host, _| f32::from(host.project_tabs_ui.scroll.offset().x));
+        assert!(
+            offset_after_wheel < -10.0,
+            "vertical mouse wheel should scroll project tabs horizontally, got {offset_after_wheel}"
+        );
+        assert!(
+            window.debug_bounds("project-workspace-tabs-prev").is_some(),
+            "left scroll arrow should appear after scrolling right"
+        );
+
+        // Open overflow dropdown and switch to the first project.
+        let overflow_btn = window
+            .debug_bounds("project-workspace-tabs-overflow")
+            .expect("overflow button should render");
+        window.simulate_click(overflow_btn.center(), Default::default());
+        window.run_until_parked();
+        window.refresh().unwrap();
+
+        assert!(
+            window.debug_bounds("project-tabs-overflow-menu").is_some(),
+            "overflow dropdown menu should open"
+        );
+        let item0 = window
+            .debug_bounds("project-tabs-overflow-item:0")
+            .expect("first overflow menu item should render");
+        window.simulate_click(item0.center(), Default::default());
+        window.run_until_parked();
+
+        host.read_with(window, |host, cx| {
+            assert_eq!(host.browser_project.as_ref(), Some(&projects[0]));
+            assert_eq!(
+                host.project_files.read(cx).root(),
+                Some(projects[0].as_path())
+            );
+            assert!(host.project_tabs_ui.overflow_menu.is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn project_workspace_tab_context_menu_closes_left_right_and_others(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("providers.json"),
+            r#"{"providers":[],"active":null,"active_model":""}"#,
+        )
+        .unwrap();
+        let projects: Vec<PathBuf> = (0..5)
+            .map(|i| {
+                let p = dir.path().join(format!("p{i}"));
+                std::fs::create_dir_all(&p).unwrap();
+                p
+            })
+            .collect();
+
+        let (host, window) = cx.add_window_view(|_, cx| {
+            AgentWorkspace::with_path(dir.path().join("sessions.json"), cx)
+        });
+        window.simulate_resize(size(px(1600.), px(800.)));
+
+        host.update_in(window, |host, window, cx| {
+            host.choose_project(projects[0].clone(), cx);
+            host.navigate(crate::Page::Projects, window, cx);
+            for project in &projects[1..] {
+                host.choose_project(project.clone(), cx);
+            }
+        });
+        window.run_until_parked();
+
+        // Right-click tab 2 (p2) -> 关闭左侧 -> closes p0, p1; keeps [p2, p3, p4], active stays p4.
+        let tab2 = window
+            .debug_bounds("project-workspace-tab:2")
+            .expect("tab 2 should render");
+        window.simulate_mouse_down(
+            tab2.center(),
+            gpui::MouseButton::Right,
+            gpui::Modifiers::default(),
+        );
+        window.run_until_parked();
+        let close_left = window
+            .debug_bounds("project-tab-menu-close-left")
+            .expect("close-left menu item should render");
+        window.simulate_click(close_left.center(), Default::default());
+        window.run_until_parked();
+
+        host.read_with(window, |host, _| {
+            let roots: Vec<PathBuf> = host
+                .project_workspaces
+                .iter()
+                .map(|tab| tab.root.clone())
+                .collect();
+            assert_eq!(roots, vec![projects[2].clone(), projects[3].clone(), projects[4].clone()]);
+            assert_eq!(host.browser_project.as_ref(), Some(&projects[4]));
+        });
+
+        // Right-click tab 0 (p2) -> 关闭右侧 -> closes p3, p4; keeps [p2], active becomes p2.
+        let tab0 = window
+            .debug_bounds("project-workspace-tab:0")
+            .expect("tab 0 should render");
+        window.simulate_mouse_down(
+            tab0.center(),
+            gpui::MouseButton::Right,
+            gpui::Modifiers::default(),
+        );
+        window.run_until_parked();
+        let close_right = window
+            .debug_bounds("project-tab-menu-close-right")
+            .expect("close-right menu item should render");
+        window.simulate_click(close_right.center(), Default::default());
+        window.run_until_parked();
+
+        host.read_with(window, |host, _| {
+            let roots: Vec<PathBuf> = host
+                .project_workspaces
+                .iter()
+                .map(|tab| tab.root.clone())
+                .collect();
+            assert_eq!(roots, vec![projects[2].clone()]);
+            assert_eq!(host.browser_project.as_ref(), Some(&projects[2]));
+        });
+
+        // Re-open p3 and p4, right-click p3 (tab 1) -> 关闭其他 -> keeps [p3], active becomes p3.
+        host.update(window, |host, cx| {
+            host.choose_project(projects[3].clone(), cx);
+            host.choose_project(projects[4].clone(), cx);
+        });
+        window.run_until_parked();
+
+        let tab1 = window
+            .debug_bounds("project-workspace-tab:1")
+            .expect("tab 1 should render");
+        window.simulate_mouse_down(
+            tab1.center(),
+            gpui::MouseButton::Right,
+            gpui::Modifiers::default(),
+        );
+        window.run_until_parked();
+        let close_others = window
+            .debug_bounds("project-tab-menu-close-others")
+            .expect("close-others menu item should render");
+        window.simulate_click(close_others.center(), Default::default());
+        window.run_until_parked();
+
+        host.read_with(window, |host, _| {
+            let roots: Vec<PathBuf> = host
+                .project_workspaces
+                .iter()
+                .map(|tab| tab.root.clone())
+                .collect();
+            assert_eq!(roots, vec![projects[3].clone()]);
+            assert_eq!(host.browser_project.as_ref(), Some(&projects[3]));
+            assert_eq!(host.history.open_project_workspaces, vec![projects[3].clone()]);
+        });
     }
 }

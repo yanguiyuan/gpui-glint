@@ -2,7 +2,6 @@ use super::text_completion::{CompletionKey, CompletionState, TextCompletion, com
 use super::text_reference::{TextReferenceResolver, reference_colors, references};
 use crate::theme::ThemePreset;
 use std::ops::Range;
-use unicode_segmentation::UnicodeSegmentation;
 
 use gpui::{
     App, Bounds, Context, Element, ElementId, ElementInputHandler, Entity, EntityInputHandler,
@@ -1226,13 +1225,7 @@ impl Focusable for TextEntry {
 /// Unicode word boundaries keep selection inside UTF-8 characters, including
 /// punctuation and whitespace when those are double-clicked.
 pub(super) fn word_range_at(text: &str, offset: usize) -> Range<usize> {
-    let offset = offset.min(text.len());
-    text.split_word_bound_indices()
-        .find_map(|(start, segment)| {
-            let end = start + segment.len();
-            (offset < end || (offset == text.len() && end == offset)).then_some(start..end)
-        })
-        .unwrap_or(0..0)
+    super::code_card::line_word_range_at(text, offset)
 }
 
 /// Keep paint runs inside the UTF-8 string even when an IME reports stale offsets.

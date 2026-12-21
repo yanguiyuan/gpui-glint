@@ -24,6 +24,7 @@ use std::{
 };
 
 pub type SendToAgentHandler = Rc<dyn Fn(String, String, &mut Window, &mut App)>;
+pub type RegisterDefaultAppHandler = Rc<dyn Fn(&mut Window, &mut App) -> Result<String, String>>;
 
 const SIDEBAR_DEFAULT_WIDTH: f32 = 256.;
 const SIDEBAR_MIN_WIDTH: f32 = 240.;
@@ -71,6 +72,11 @@ struct SidebarMenu {
     confirm_delete: bool,
 }
 
+struct TabMenu {
+    doc_id: u64,
+    position: gpui::Point<gpui::Pixels>,
+}
+
 pub struct MarkdownWorkspace {
     pub focus: gpui::FocusHandle,
     shell: Option<ShellRenderer>,
@@ -83,7 +89,14 @@ pub struct MarkdownWorkspace {
     sidebar_width: f32,
     sidebar_resize: Option<(gpui::Pixels, f32)>,
     sidebar_menu: Option<SidebarMenu>,
+    tab_menu: Option<TabMenu>,
+    tabs_overflow_menu: Option<gpui::Point<gpui::Pixels>>,
+    tabs_scroll: gpui::ScrollHandle,
+    tabs_scroll_anim: Option<gpui::Task<()>>,
+    tabs_scroll_state: std::cell::Cell<(bool, bool)>,
+    pending_reveal_tab: std::cell::Cell<Option<u64>>,
     send_to_agent: Option<SendToAgentHandler>,
+    register_default_app: Option<RegisterDefaultAppHandler>,
     documents: Vec<OpenDoc>,
     active: Option<u64>,
     next_id: u64,
@@ -204,7 +217,14 @@ impl MarkdownWorkspace {
             sidebar_width: SIDEBAR_DEFAULT_WIDTH,
             sidebar_resize: None,
             sidebar_menu: None,
+            tab_menu: None,
+            tabs_overflow_menu: None,
+            tabs_scroll: gpui::ScrollHandle::new(),
+            tabs_scroll_anim: None,
+            tabs_scroll_state: std::cell::Cell::new((false, false)),
+            pending_reveal_tab: std::cell::Cell::new(None),
             send_to_agent: None,
+            register_default_app: None,
             documents: Vec::new(),
             active: None,
             next_id: 1,
@@ -272,23 +292,32 @@ impl MarkdownWorkspace {
                     .filter(|path| path.is_file())
                     .collect();
             }
-            if let Some(tabs) = session["tabs"].as_array() {
+            let resolve_session_path = |raw: &str, recent: &[PathBuf]| -> Option<PathBuf> {
+                let candidate = PathBuf::from(raw);
+                recent
+                    .iter()
+                    .find(|p| **p == candidate)
+                    .or_else(|| {
+                        recent
+                            .iter()
+                            .find(|p| p.file_name().is_some_and(|n| n == raw))
+                    })
+                    .cloned()
+                    .or_else(|| candidate.is_file().then_some(candidate))
+            };
+            // Only restore tabs explicitly persisted by the topbar tab strip.
+            // Older sessions accumulated every ever-viewed file into legacy `tabs`;
+            // migrate those by restoring only the single last active document.
+            if let Some(tabs) = session["topbar_tabs"].as_array() {
                 for tab in tabs.iter().filter_map(|v| v.as_str()) {
-                    let tab_path = PathBuf::from(tab);
-                    let resolved = this
-                        .recent
-                        .iter()
-                        .find(|p| **p == tab_path)
-                        .or_else(|| {
-                            this.recent
-                                .iter()
-                                .find(|p| p.file_name().is_some_and(|n| n == tab))
-                        })
-                        .cloned();
-                    if let Some(path) = resolved {
+                    if let Some(path) = resolve_session_path(tab, &this.recent) {
                         this.open_path(path, cx);
                     }
                 }
+            } else if let Some(active) = session["active"].as_str()
+                && let Some(path) = resolve_session_path(active, &this.recent)
+            {
+                this.open_path(path, cx);
             }
             if let Some(active) = session["active"].as_str() {
                 let active_path = PathBuf::from(active);
@@ -340,7 +369,7 @@ impl MarkdownWorkspace {
             "recent": self.recent.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>(),
             "pinned": self.pinned.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>(),
             "sidebar_filter": self.sidebar_filter,
-            "tabs": self.documents.iter().map(|d| d.path.to_string_lossy().into_owned()).collect::<Vec<_>>(),
+            "topbar_tabs": self.documents.iter().map(|d| d.path.to_string_lossy().into_owned()).collect::<Vec<_>>(),
             "active": self.documents.iter().find(|d| Some(d.id) == self.active).map(|d| d.path.to_string_lossy().into_owned()),
         });
         if let Err(error) =
@@ -353,6 +382,7 @@ impl MarkdownWorkspace {
     fn open_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         if let Some(doc) = self.documents.iter().find(|d| d.path == path) {
             self.active = Some(doc.id);
+            self.pending_reveal_tab.set(Some(doc.id));
         } else {
             let markdown = match fs::read_to_string(&path) {
                 Ok(source) => source,
@@ -463,6 +493,7 @@ impl MarkdownWorkspace {
             self.refresh_modified(&path);
             self.touch_recent(path);
             self.active = Some(id);
+            self.pending_reveal_tab.set(Some(id));
         }
         self.persist_session();
         cx.notify();
@@ -823,6 +854,10 @@ impl MarkdownWorkspace {
         self.send_to_agent = Some(handler);
     }
 
+    pub fn set_register_default_app(&mut self, handler: RegisterDefaultAppHandler) {
+        self.register_default_app = Some(handler);
+    }
+
     fn refresh_modified(&mut self, path: &Path) {
         match fs::metadata(path).and_then(|meta| meta.modified()) {
             Ok(time) => {
@@ -1064,6 +1099,202 @@ impl MarkdownWorkspace {
         )
     }
 
+    fn tab_context_menu(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let state = self.tab_menu.as_ref()?;
+        let anchor_id = state.doc_id;
+        let anchor_index = self.documents.iter().position(|d| d.id == anchor_id)?;
+        let has_left = anchor_index > 0;
+        let has_right = anchor_index + 1 < self.documents.len();
+        let has_others = self.documents.len() > 1;
+        let menu = context_menu_surface_with_preferences("markdown-tab-menu", self.theme, 168., cx)
+            .debug_selector(|| "markdown-tab-menu".into())
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.tab_menu = None;
+                cx.notify();
+            }))
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                MenuItem::new("tab-menu-close", "关闭当前")
+                    .icon(Icon::Close)
+                    .theme(self.theme)
+                    .render()
+                    .debug_selector(|| "tab-menu-close".into())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.tab_menu = None;
+                        this.close_document(anchor_id, cx);
+                    })),
+            )
+            .child(menu_separator(self.theme))
+            .child(
+                MenuItem::new("tab-menu-close-left", "关闭左侧")
+                    .icon(Icon::ArrowLeft)
+                    .disabled(!has_left)
+                    .theme(self.theme)
+                    .render()
+                    .debug_selector(|| "tab-menu-close-left".into())
+                    .when(has_left, |item| {
+                        item.on_click(cx.listener(move |this, _, _, cx| {
+                            this.tab_menu = None;
+                            this.close_documents_to_left(anchor_id, cx);
+                        }))
+                    }),
+            )
+            .child(
+                MenuItem::new("tab-menu-close-right", "关闭右侧")
+                    .icon(Icon::ChevronRight)
+                    .disabled(!has_right)
+                    .theme(self.theme)
+                    .render()
+                    .debug_selector(|| "tab-menu-close-right".into())
+                    .when(has_right, |item| {
+                        item.on_click(cx.listener(move |this, _, _, cx| {
+                            this.tab_menu = None;
+                            this.close_documents_to_right(anchor_id, cx);
+                        }))
+                    }),
+            )
+            .child(
+                MenuItem::new("tab-menu-close-others", "关闭其他")
+                    .icon(Icon::Close)
+                    .disabled(!has_others)
+                    .theme(self.theme)
+                    .render()
+                    .debug_selector(|| "tab-menu-close-others".into())
+                    .when(has_others, |item| {
+                        item.on_click(cx.listener(move |this, _, _, cx| {
+                            this.tab_menu = None;
+                            this.close_other_documents(anchor_id, cx);
+                        }))
+                    }),
+            );
+        Some(
+            gpui::deferred(
+                gpui::anchored()
+                    .position(state.position)
+                    .snap_to_window_with_margin(px(8.))
+                    .child(menu),
+            )
+            .with_priority(80)
+            .into_any_element(),
+        )
+    }
+
+    fn tabs_overflow_context_menu(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let pos = self.tabs_overflow_menu?;
+        let mut menu =
+            context_menu_surface_with_preferences("markdown-tabs-overflow-menu", self.theme, 224., cx)
+                .debug_selector(|| "markdown-tabs-overflow-menu".into())
+                .max_h(px(320.))
+                .overflow_y_scroll()
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                    this.tabs_overflow_menu = None;
+                    cx.notify();
+                }))
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        for (idx, doc) in self.documents.iter().enumerate() {
+            let doc_id = doc.id;
+            let is_active = self.active == Some(doc_id);
+            let title = storage::title(&doc.path);
+            menu = menu.child(
+                MenuItem::new(("tabs-overflow-item", doc_id), title)
+                    .icon(if is_active {
+                        Icon::CheckCircle
+                    } else {
+                        Icon::Text
+                    })
+                    .theme(self.theme)
+                    .render()
+                    .debug_selector(move || format!("tabs-overflow-item:{idx}"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.tabs_overflow_menu = None;
+                        this.activate_document(doc_id, cx);
+                    })),
+            );
+        }
+        Some(
+            gpui::deferred(
+                gpui::anchored()
+                    .position(pos)
+                    .snap_to_window_with_margin(px(8.))
+                    .child(menu),
+            )
+            .with_priority(80)
+            .into_any_element(),
+        )
+    }
+
+    fn animate_tabs_scroll_to(&mut self, target_x: f32, cx: &mut Context<Self>) {
+        let max_x = f32::from(self.tabs_scroll.max_offset().x).max(0.);
+        let target_x = target_x.clamp(-max_x, 0.);
+        let start_x = f32::from(self.tabs_scroll.offset().x);
+        if (target_x - start_x).abs() < 0.5 {
+            self.tabs_scroll_anim = None;
+            self.tabs_scroll.set_offset(gpui::point(px(target_x), px(0.)));
+            cx.notify();
+            return;
+        }
+        let duration = std::time::Duration::from_millis(180);
+        let frame = std::time::Duration::from_millis(16);
+        let started = std::time::Instant::now();
+        self.tabs_scroll_anim = Some(cx.spawn(async move |weak, cx| {
+            loop {
+                cx.background_executor().timer(frame).await;
+                let progress = (started.elapsed().as_secs_f32() / duration.as_secs_f32()).clamp(0., 1.);
+                let eased = 1.0 - (1.0 - progress).powi(3);
+                let next_x = start_x + (target_x - start_x) * eased;
+                let keep_going = weak
+                    .update(cx, |this, cx| {
+                        let max_now = f32::from(this.tabs_scroll.max_offset().x).max(0.);
+                        let clamped = next_x.clamp(-max_now, 0.);
+                        this.tabs_scroll.set_offset(gpui::point(px(clamped), px(0.)));
+                        if progress >= 1.0 {
+                            this.tabs_scroll_anim = None;
+                        }
+                        cx.notify();
+                        progress < 1.0
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        }));
+    }
+
+    fn scroll_tabs_by_step(&mut self, direction: f32, cx: &mut Context<Self>) {
+        let max_x = f32::from(self.tabs_scroll.max_offset().x).max(0.);
+        if max_x <= 1.0 {
+            return;
+        }
+        let viewport_w = f32::from(self.tabs_scroll.bounds().size.width).max(160.);
+        let step = (viewport_w * 0.72).clamp(140., 420.);
+        let cur_x = f32::from(self.tabs_scroll.offset().x);
+        let mut target = (cur_x + direction * step).clamp(-max_x, 0.);
+        if target > -28. {
+            target = 0.;
+        } else if target < -(max_x - 28.) {
+            target = -max_x;
+        }
+        self.animate_tabs_scroll_to(target, cx);
+    }
+
+    fn activate_document(&mut self, id: u64, cx: &mut Context<Self>) {
+        if !self.documents.iter().any(|d| d.id == id) {
+            return;
+        }
+        self.pending_reveal_tab.set(Some(id));
+        if self.active == Some(id) {
+            cx.notify();
+            return;
+        }
+        self.active = Some(id);
+        if self.doc_search_open {
+            self.sync_doc_search(false, cx);
+        }
+        self.persist_session();
+        cx.notify();
+    }
+
     fn close_document(&mut self, id: u64, cx: &mut Context<Self>) {
         if !self.save(id) {
             cx.notify();
@@ -1081,6 +1312,68 @@ impl MarkdownWorkspace {
         self.refresh_search(cx);
         self.persist_session();
         cx.notify();
+    }
+
+    fn close_documents(&mut self, ids: Vec<u64>, fallback_active: Option<u64>, cx: &mut Context<Self>) {
+        if ids.is_empty() {
+            return;
+        }
+        let mut closed_any = false;
+        for id in ids {
+            if !self.save(id) {
+                continue;
+            }
+            if let Some(index) = self.documents.iter().position(|d| d.id == id) {
+                self.documents.remove(index);
+                closed_any = true;
+            }
+        }
+        if let Some(active) = self.active
+            && !self.documents.iter().any(|d| d.id == active)
+        {
+            self.active = fallback_active
+                .filter(|id| self.documents.iter().any(|d| d.id == *id))
+                .or_else(|| self.documents.last().map(|d| d.id));
+        }
+        if closed_any {
+            if self.doc_search_open {
+                self.sync_doc_search(false, cx);
+            }
+            self.refresh_search(cx);
+            self.persist_session();
+        }
+        cx.notify();
+    }
+
+    fn close_documents_to_left(&mut self, anchor_id: u64, cx: &mut Context<Self>) {
+        let Some(index) = self.documents.iter().position(|d| d.id == anchor_id) else {
+            return;
+        };
+        let ids: Vec<u64> = self.documents[..index].iter().map(|d| d.id).collect();
+        self.close_documents(ids, Some(anchor_id), cx);
+    }
+
+    fn close_documents_to_right(&mut self, anchor_id: u64, cx: &mut Context<Self>) {
+        let Some(index) = self.documents.iter().position(|d| d.id == anchor_id) else {
+            return;
+        };
+        let ids: Vec<u64> = self.documents[index + 1..].iter().map(|d| d.id).collect();
+        self.close_documents(ids, Some(anchor_id), cx);
+    }
+
+    fn close_other_documents(&mut self, keep_id: u64, cx: &mut Context<Self>) {
+        let ids: Vec<u64> = self
+            .documents
+            .iter()
+            .filter(|d| d.id != keep_id)
+            .map(|d| d.id)
+            .collect();
+        self.close_documents(ids, Some(keep_id), cx);
+        if self.documents.iter().any(|d| d.id == keep_id) {
+            self.active = Some(keep_id);
+            self.persist_session();
+            cx.notify();
+        }
     }
 
     fn rename_title(&mut self, id: u64, name: &str, cx: &mut Context<Self>) {
@@ -1358,6 +1651,29 @@ impl MarkdownWorkspace {
             "打开 Markdown…" => self.open_local_documents(cx),
             "导入副本到工作区…" => self.import_documents(cx),
             "打开文档库" => cx.reveal_path(&self.root),
+            "设为 .md 默认打开方式" => {
+                if let Some(handler) = self.register_default_app.clone() {
+                    match handler(window, cx) {
+                        Ok(msg) => {
+                            self.notice = msg.clone();
+                            self.toasts.update(cx, |host, cx| {
+                                host.push(Toast::new(msg).kind(ToastKind::Success), cx);
+                            });
+                        }
+                        Err(err) => {
+                            self.notice = err.clone();
+                            self.toasts.update(cx, |host, cx| {
+                                host.push(
+                                    Toast::new("关联失败")
+                                        .kind(ToastKind::Error)
+                                        .description(err),
+                                    cx,
+                                );
+                            });
+                        }
+                    }
+                }
+            }
             "从磁盘重新加载" => {
                 if let Some(id) = self.active {
                     self.reload_document(id, cx);
@@ -1433,13 +1749,16 @@ impl Render for MarkdownWorkspace {
         let active_path = active_doc.map(|d| d.path.clone());
         let has_document = active_path.is_some();
         let can_send = self.send_to_agent.is_some();
-        let mut groups = vec![
-            DropdownGroup::new("工作区")
-                .item(DropdownItem::new("新建文档").icon(Icon::Plus))
-                .item(DropdownItem::new("打开 Markdown…").icon(Icon::Folders))
-                .item(DropdownItem::new("导入副本到工作区…").icon(Icon::Upload))
-                .item(DropdownItem::new("打开文档库").icon(Icon::FolderOpen)),
-        ];
+        let mut workspace_group = DropdownGroup::new("工作区")
+            .item(DropdownItem::new("新建文档").icon(Icon::Plus))
+            .item(DropdownItem::new("打开 Markdown…").icon(Icon::Folders))
+            .item(DropdownItem::new("导入副本到工作区…").icon(Icon::Upload))
+            .item(DropdownItem::new("打开文档库").icon(Icon::FolderOpen));
+        if self.register_default_app.is_some() {
+            workspace_group =
+                workspace_group.item(DropdownItem::new("设为 .md 默认打开方式").icon(Icon::Settings));
+        }
+        let mut groups = vec![workspace_group];
         if has_document {
             groups.push(
                 DropdownGroup::new("当前文档")
@@ -1504,16 +1823,29 @@ impl Render for MarkdownWorkspace {
         } else {
             self.root.clone()
         };
-        let reveal_tooltip = if cfg!(target_os = "macos") {
-            "在访达中显示"
+        let reveal_tooltip = if external_active {
+            let path_text = active_doc
+                .map(|doc| display_path(&doc.path))
+                .unwrap_or_default();
+            if cfg!(target_os = "macos") {
+                format!("在访达中显示：{path_text}")
+            } else if cfg!(target_os = "windows") {
+                format!("在文件资源管理器中显示：{path_text}")
+            } else {
+                format!("在文件管理器中显示：{path_text}")
+            }
+        } else if cfg!(target_os = "macos") {
+            "在访达中显示本机工作区".to_owned()
         } else if cfg!(target_os = "windows") {
-            "在文件资源管理器中显示"
+            "在文件资源管理器中显示本机工作区".to_owned()
         } else {
-            "在文件管理器中显示"
+            "在文件管理器中显示本机工作区".to_owned()
         };
         let search_open = self.doc_search_open;
         let disk_conflict = active_doc.is_some_and(|d| d.disk_conflict);
         let active_id = active_doc.map(|d| d.id);
+        let has_tabs = !self.documents.is_empty();
+        let is_jb_dark = self.theme == ThemePreset::JetBrainsDark;
         let topbar = topbar
             .child(
                 Tooltip::new(
@@ -1539,30 +1871,386 @@ impl Render for MarkdownWorkspace {
                         "展开文档列表"
                     },
                 )
+                .theme(self.theme)
                 .render(cx),
             )
             .child(
                 Tooltip::new(
                     div()
                         .id("markdown-reveal-location")
-                        .min_w_0()
-                        .max_w(px(420.))
-                        .px_2()
-                        .py_1()
-                        .rounded(px(6.))
-                        .truncate()
-                        .text_size(px(12.))
-                        .text_color(rgb(p.text_muted))
+                        .flex_shrink_0()
+                        .when(has_tabs, |el| {
+                            el.size(px(26.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(6.))
+                                .child(Icon::FolderOpen.render(14.).text_color(rgb(p.text_muted)))
+                        })
+                        .when(!has_tabs, |el| {
+                            el.min_w_0()
+                                .max_w(px(240.))
+                                .px_2()
+                                .py_1()
+                                .rounded(px(6.))
+                                .truncate()
+                                .text_size(px(12.))
+                                .text_color(rgb(p.text_muted))
+                                .child(location_label)
+                        })
                         .cursor_pointer()
                         .hover(|style| style.bg(rgb(p.surface_subtle)).text_color(rgb(p.text)))
                         .on_click(cx.listener(move |_, _, _, cx| {
                             cx.reveal_path(&reveal_target);
-                        }))
-                        .child(location_label),
+                        })),
                     reveal_tooltip,
                 )
+                .theme(self.theme)
                 .render(cx),
             )
+            .when(has_tabs, |bar| {
+                let max_x = f32::from(self.tabs_scroll.max_offset().x).max(0.);
+                let cur_x = f32::from(self.tabs_scroll.offset().x);
+                let can_scroll_left = max_x > 1.0 && -cur_x > 1.0;
+                let can_scroll_right = max_x > 1.0 && -cur_x < max_x - 1.0;
+                let has_overflow = can_scroll_left || can_scroll_right;
+                self.tabs_scroll_state.set((can_scroll_left, can_scroll_right));
+                let weak_prepaint = cx.entity().downgrade();
+                let tabs_scroll_for_prepaint = self.tabs_scroll.clone();
+                bar.child(div().w(px(1.)).h(px(14.)).flex_shrink_0().bg(rgb(p.border)))
+                    .when(can_scroll_left, |bar| {
+                        bar.child(
+                            Tooltip::new(
+                                div()
+                                    .id("markdown-topbar-tabs-prev")
+                                    .debug_selector(|| "markdown-topbar-tabs-prev".into())
+                                    .size(px(22.))
+                                    .flex_shrink_0()
+                                    .rounded(px(5.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .text_color(rgb(p.text_muted))
+                                    .hover(|s| {
+                                        s.bg(rgb(p.surface_subtle)).text_color(rgb(p.text))
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.scroll_tabs_by_step(1., cx);
+                                    }))
+                                    .child(
+                                        Icon::ChevronRight
+                                            .render(13.)
+                                            .with_transformation(gpui::Transformation::rotate(
+                                                gpui::percentage(0.5),
+                                            )),
+                                    ),
+                                "向左滚动标签",
+                            )
+                            .theme(self.theme)
+                            .render(cx),
+                        )
+                    })
+                    .child(
+                        div()
+                            .id("markdown-topbar-tabs")
+                            .debug_selector(|| "markdown-topbar-tabs".into())
+                            .track_scroll(&self.tabs_scroll)
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .min_w_0()
+                            .flex_shrink_1()
+                            .overflow_x_scroll()
+                            .on_scroll_wheel(cx.listener(
+                                |this, event: &gpui::ScrollWheelEvent, _, cx| {
+                                    let max_x =
+                                        f32::from(this.tabs_scroll.max_offset().x).max(0.);
+                                    if max_x <= 1.0 {
+                                        return;
+                                    }
+                                    let delta = event.delta.pixel_delta(px(28.));
+                                    this.tabs_scroll_anim = None;
+                                    if delta.x.abs() <= px(0.01) && delta.y.abs() > px(0.01) {
+                                        let cur_x = f32::from(this.tabs_scroll.offset().x);
+                                        let next_x =
+                                            (cur_x + f32::from(delta.y)).clamp(-max_x, 0.);
+                                        this.tabs_scroll
+                                            .set_offset(gpui::point(px(next_x), px(0.)));
+                                        cx.stop_propagation();
+                                    }
+                                    cx.notify();
+                                },
+                            ))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .on_children_prepainted(move |children, _, cx| {
+                                let max_x = f32::from(tabs_scroll_for_prepaint.max_offset().x).max(0.);
+                                let cur_x = f32::from(tabs_scroll_for_prepaint.offset().x);
+                                let next_state = (
+                                    max_x > 1.0 && -cur_x > 1.0,
+                                    max_x > 1.0 && -cur_x < max_x - 1.0,
+                                );
+                                let viewport = tabs_scroll_for_prepaint.bounds();
+                                let mut reveal_target: Option<f32> = None;
+                                let mut needs_notify = false;
+                                if let Some(entity) = weak_prepaint.upgrade() {
+                                    let ws = entity.read(cx);
+                                    if ws.tabs_scroll_state.get() != next_state {
+                                        ws.tabs_scroll_state.set(next_state);
+                                        needs_notify = true;
+                                    }
+                                    if let Some(target_id) = ws.pending_reveal_tab.take()
+                                        && max_x > 1.0
+                                        && let Some(idx) =
+                                            ws.documents.iter().position(|d| d.id == target_id)
+                                        && let Some(item) = children.get(idx)
+                                    {
+                                        if item.left() < viewport.left() {
+                                            reveal_target = Some(
+                                                (cur_x + f32::from(viewport.left() - item.left()) + 8.)
+                                                    .clamp(-max_x, 0.),
+                                            );
+                                        } else if item.right() > viewport.right() {
+                                            reveal_target = Some(
+                                                (cur_x - f32::from(item.right() - viewport.right()) - 8.)
+                                                    .clamp(-max_x, 0.),
+                                            );
+                                        }
+                                    }
+                                }
+                                if let Some(target_x) = reveal_target {
+                                    let weak = weak_prepaint.clone();
+                                    cx.defer(move |cx| {
+                                        let _ = weak.update(cx, |this, cx| {
+                                            this.animate_tabs_scroll_to(target_x, cx);
+                                        });
+                                    });
+                                } else if needs_notify {
+                                    let weak = weak_prepaint.clone();
+                                    cx.defer(move |cx| {
+                                        let _ = weak.update(cx, |_, cx| cx.notify());
+                                    });
+                                }
+                            })
+                                    .children(self.documents.iter().enumerate().map(|(idx, doc)| {
+                                let doc_id = doc.id;
+                                let is_active = self.active == Some(doc_id);
+                                let title = storage::title(&doc.path);
+                                let path_tip = display_path(&doc.path);
+                                let is_external = !doc.path.starts_with(&self.root);
+                                let has_pending = doc.autosave.is_some() || doc.disk_conflict;
+                                let tab = div()
+                                    .id(("markdown-topbar-tab", doc_id))
+                                    .debug_selector(move || format!("markdown-topbar-tab:{idx}"))
+                                    .h(px(24.))
+                                    .px_2()
+                                    .rounded(px(6.))
+                                    .border_1()
+                                    .border_color(if is_active {
+                                        if is_jb_dark {
+                                            gpui::rgba(0xffffff14)
+                                        } else {
+                                            rgb(p.border).into()
+                                        }
+                                    } else {
+                                        gpui::rgba(0x00000000)
+                                    })
+                                    .bg(if is_active {
+                                        if is_jb_dark {
+                                            gpui::rgba(0xffffff0c)
+                                        } else {
+                                            rgb(p.surface_subtle).into()
+                                        }
+                                    } else {
+                                        gpui::rgba(0x00000000)
+                                    })
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(rgb(p.surface_subtle)))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.activate_document(doc_id, cx);
+                                    }))
+                                    .on_mouse_down(
+                                        gpui::MouseButton::Middle,
+                                        cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.tab_menu = None;
+                                            this.close_document(doc_id, cx);
+                                        }),
+                                    )
+                                    .on_mouse_down(
+                                        gpui::MouseButton::Right,
+                                        cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                                            cx.stop_propagation();
+                                            this.sidebar_menu = None;
+                                            this.tab_menu = Some(TabMenu {
+                                                doc_id,
+                                                position: event.position,
+                                            });
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .child(Icon::Text.render(12.).flex_shrink_0().text_color(rgb(
+                                        if is_active {
+                                            if is_external { p.accent } else { p.text }
+                                        } else {
+                                            p.text_muted
+                                        },
+                                    )))
+                                    .child(
+                                        div()
+                                            .max_w(px(140.))
+                                            .truncate()
+                                            .text_size(px(11.5))
+                                            .when(is_active, |d| {
+                                                d.font_weight(FontWeight::MEDIUM)
+                                                    .text_color(rgb(p.text))
+                                            })
+                                            .when(!is_active, |d| d.text_color(rgb(p.text_muted)))
+                                            .child(title),
+                                    )
+                                    .when(has_pending, |row| {
+                                        row.child(
+                                            div()
+                                                .size(px(5.))
+                                                .rounded_full()
+                                                .flex_shrink_0()
+                                                .bg(rgb(self.theme.color(0xd97706))),
+                                        )
+                                    })
+                                    .child(
+                                        div()
+                                            .id(("markdown-topbar-tab-close", doc_id))
+                                            .debug_selector(move || {
+                                                format!("markdown-topbar-tab-close:{idx}")
+                                            })
+                                            .size(px(16.))
+                                            .flex_shrink_0()
+                                            .rounded(px(4.))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .text_color(rgb(p.text_muted))
+                                            .hover(|s| {
+                                                s.bg(rgb(p.border)).text_color(rgb(p.text))
+                                            })
+                                            .on_mouse_down(
+                                                gpui::MouseButton::Left,
+                                                |_, _, cx| cx.stop_propagation(),
+                                            )
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.close_document(doc_id, cx);
+                                            }))
+                                            .child(Icon::Close.render(10.)),
+                                    );
+                                Tooltip::new(tab, path_tip).theme(self.theme).render(cx)
+                            })),
+                            ),
+                    )
+                    .when(can_scroll_right, |bar| {
+                        bar.child(
+                            Tooltip::new(
+                                div()
+                                    .id("markdown-topbar-tabs-next")
+                                    .debug_selector(|| "markdown-topbar-tabs-next".into())
+                                    .size(px(22.))
+                                    .flex_shrink_0()
+                                    .rounded(px(5.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .text_color(rgb(p.text_muted))
+                                    .hover(|s| {
+                                        s.bg(rgb(p.surface_subtle)).text_color(rgb(p.text))
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.scroll_tabs_by_step(-1., cx);
+                                    }))
+                                    .child(Icon::ChevronRight.render(13.)),
+                                "向右滚动标签",
+                            )
+                            .theme(self.theme)
+                            .render(cx),
+                        )
+                    })
+                    .when(has_overflow, |bar| {
+                        bar.child(
+                            Tooltip::new(
+                                div()
+                                    .id("markdown-topbar-tabs-overflow")
+                                    .debug_selector(|| "markdown-topbar-tabs-overflow".into())
+                                    .size(px(22.))
+                                    .flex_shrink_0()
+                                    .rounded(px(5.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .text_color(rgb(p.text_muted))
+                                    .hover(|s| {
+                                        s.bg(rgb(p.surface_subtle)).text_color(rgb(p.text))
+                                    })
+                                    .on_mouse_down(
+                                        gpui::MouseButton::Left,
+                                        cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                                            cx.stop_propagation();
+                                            this.sidebar_menu = None;
+                                            this.tab_menu = None;
+                                            this.tabs_overflow_menu =
+                                                if this.tabs_overflow_menu.is_some() {
+                                                    None
+                                                } else {
+                                                    Some(gpui::point(
+                                                        event.position.x,
+                                                        event.position.y + px(14.),
+                                                    ))
+                                                };
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .child(Icon::ChevronDown.render(12.)),
+                                "查看全部已打开标签",
+                            )
+                            .theme(self.theme)
+                            .render(cx),
+                        )
+                    })
+                    .child(
+                        Tooltip::new(
+                            div()
+                                .id("markdown-topbar-new-tab")
+                                .debug_selector(|| "markdown-topbar-new-tab".into())
+                                .size(px(24.))
+                                .flex_shrink_0()
+                                .rounded(px(6.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .text_color(rgb(p.text_muted))
+                                .hover(|s| {
+                                    s.bg(rgb(p.surface_subtle)).text_color(rgb(p.text))
+                                })
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.create_document(cx);
+                                    this.focus_active_title(window, cx);
+                                }))
+                                .child(Icon::Plus.render(12.)),
+                            "新建文档 · ⌘/Ctrl N",
+                        )
+                        .theme(self.theme)
+                        .render(cx),
+                    )
+            })
             .child(gpui_glint::components::window_drag_region())
             .when(has_document, |bar| {
                 bar.child(
@@ -2212,6 +2900,8 @@ impl Render for MarkdownWorkspace {
                 gpui::MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
                     this.sidebar_menu = None;
+                    this.tab_menu = None;
+                    this.tabs_overflow_menu = None;
                     this.more_menu.update(cx, |menu, cx| {
                         menu.close();
                         cx.notify();
@@ -2221,6 +2911,8 @@ impl Render for MarkdownWorkspace {
             .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" {
                     this.sidebar_menu = None;
+                    this.tab_menu = None;
+                    this.tabs_overflow_menu = None;
                     this.more_menu.update(cx, |menu, cx| {
                         menu.close();
                         cx.notify();
@@ -2272,6 +2964,8 @@ impl Render for MarkdownWorkspace {
             })
             .child(self.toasts.clone())
             .children(self.sidebar_context_menu(cx))
+            .children(self.tab_context_menu(cx))
+            .children(self.tabs_overflow_context_menu(cx))
     }
 }
 
@@ -2761,6 +3455,223 @@ mod tests {
         window2.run_until_parked();
         reopened.read_with(window2, |ws, _| {
             assert_eq!(ws.sidebar_width, SIDEBAR_MIN_WIDTH);
+        });
+    }
+
+    #[gpui::test]
+    fn topbar_document_tabs_switch_create_and_close_files(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let first = storage::create(dir.path(), "文档一", "# 第一篇").unwrap();
+        let second = storage::create(dir.path(), "文档二", "# 第二篇").unwrap();
+        let (workspace, window) =
+            cx.add_window_view(|_, cx| MarkdownWorkspace::new(dir.path().to_path_buf(), cx));
+        window.simulate_resize(gpui::size(px(1280.), px(800.)));
+        workspace.update(window, |ws, cx| {
+            ws.open_path(first.clone(), cx);
+            ws.open_path(second.clone(), cx);
+        });
+        window.run_until_parked();
+
+        assert!(window.debug_bounds("markdown-topbar-tabs").is_some());
+        let tab0 = window.debug_bounds("markdown-topbar-tab:0").unwrap();
+        let _tab1 = window.debug_bounds("markdown-topbar-tab:1").unwrap();
+
+        // Click first tab to switch active document
+        window.simulate_click(tab0.center(), gpui::Modifiers::default());
+        window.run_until_parked();
+        workspace.read_with(window, |ws, _| {
+            let active = ws
+                .documents
+                .iter()
+                .find(|d| Some(d.id) == ws.active)
+                .unwrap();
+            assert_eq!(active.path, first);
+        });
+
+        // Close first tab via its close button
+        let close0 = window.debug_bounds("markdown-topbar-tab-close:0").unwrap();
+        window.simulate_click(close0.center(), gpui::Modifiers::default());
+        window.run_until_parked();
+        workspace.read_with(window, |ws, _| {
+            assert_eq!(ws.documents.len(), 1);
+            assert_eq!(ws.documents[0].path, second);
+            assert_eq!(ws.active, Some(ws.documents[0].id));
+        });
+
+        // Create a new tab via the topbar '+' button
+        let new_tab = window.debug_bounds("markdown-topbar-new-tab").unwrap();
+        window.simulate_click(new_tab.center(), gpui::Modifiers::default());
+        window.run_until_parked();
+        workspace.read_with(window, |ws, _| {
+            assert_eq!(ws.documents.len(), 2);
+            assert_eq!(ws.active, Some(ws.documents[1].id));
+        });
+    }
+
+    #[gpui::test]
+    fn legacy_session_does_not_open_all_files_and_tab_context_menu_closes_sides_and_others(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let a = storage::create(dir.path(), "A", "# A").unwrap();
+        let b = storage::create(dir.path(), "B", "# B").unwrap();
+        let c = storage::create(dir.path(), "C", "# C").unwrap();
+        let d = storage::create(dir.path(), "D", "# D").unwrap();
+
+        // Simulate a legacy session.json that had accumulated all files under `tabs`
+        let legacy = serde_json::json!({
+            "recent": [
+                a.to_string_lossy(),
+                b.to_string_lossy(),
+                c.to_string_lossy(),
+                d.to_string_lossy(),
+            ],
+            "tabs": [
+                a.to_string_lossy(),
+                b.to_string_lossy(),
+                c.to_string_lossy(),
+                d.to_string_lossy(),
+            ],
+            "active": b.to_string_lossy(),
+        });
+        fs::write(dir.path().join("session.json"), legacy.to_string()).unwrap();
+
+        let (workspace, window) =
+            cx.add_window_view(|_, cx| MarkdownWorkspace::new(dir.path().to_path_buf(), cx));
+        window.simulate_resize(gpui::size(px(1280.), px(800.)));
+        window.run_until_parked();
+
+        // Legacy `tabs` are not bulk-opened; only the single active document opens initially.
+        workspace.read_with(window, |ws, _| {
+            assert_eq!(ws.documents.len(), 1);
+            assert_eq!(ws.documents[0].path, b);
+        });
+
+        // Manually open A, C, D (giving order B, A, C, D)
+        workspace.update(window, |ws, cx| {
+            ws.open_path(a.clone(), cx);
+            ws.open_path(c.clone(), cx);
+            ws.open_path(d.clone(), cx);
+        });
+        window.run_until_parked();
+
+        // Right-click tab 1 (A) -> Close Left (closes B)
+        let tab1 = window.debug_bounds("markdown-topbar-tab:1").unwrap();
+        window.simulate_mouse_down(
+            tab1.center(),
+            gpui::MouseButton::Right,
+            gpui::Modifiers::default(),
+        );
+        window.run_until_parked();
+        let close_left = window.debug_bounds("tab-menu-close-left").unwrap();
+        window.simulate_click(close_left.center(), gpui::Modifiers::default());
+        window.run_until_parked();
+        workspace.read_with(window, |ws, _| {
+            let paths: Vec<_> = ws.documents.iter().map(|doc| doc.path.clone()).collect();
+            assert_eq!(paths, vec![a.clone(), c.clone(), d.clone()]);
+        });
+
+        // Right-click tab 1 (C) -> Close Right (closes D)
+        let tab1 = window.debug_bounds("markdown-topbar-tab:1").unwrap();
+        window.simulate_mouse_down(
+            tab1.center(),
+            gpui::MouseButton::Right,
+            gpui::Modifiers::default(),
+        );
+        window.run_until_parked();
+        let close_right = window.debug_bounds("tab-menu-close-right").unwrap();
+        window.simulate_click(close_right.center(), gpui::Modifiers::default());
+        window.run_until_parked();
+        workspace.read_with(window, |ws, _| {
+            let paths: Vec<_> = ws.documents.iter().map(|doc| doc.path.clone()).collect();
+            assert_eq!(paths, vec![a.clone(), c.clone()]);
+        });
+
+        // Right-click tab 0 (A) -> Close Others (keeps only A and activates it)
+        let tab0 = window.debug_bounds("markdown-topbar-tab:0").unwrap();
+        window.simulate_mouse_down(
+            tab0.center(),
+            gpui::MouseButton::Right,
+            gpui::Modifiers::default(),
+        );
+        window.run_until_parked();
+        let close_others = window.debug_bounds("tab-menu-close-others").unwrap();
+        window.simulate_click(close_others.center(), gpui::Modifiers::default());
+        window.run_until_parked();
+        workspace.read_with(window, |ws, _| {
+            assert_eq!(ws.documents.len(), 1);
+            assert_eq!(ws.documents[0].path, a);
+            assert_eq!(ws.active, Some(ws.documents[0].id));
+        });
+    }
+
+    #[gpui::test]
+    fn topbar_tabs_overflow_arrows_wheel_and_dropdown_work(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut docs = Vec::new();
+        for i in 1..=8 {
+            docs.push(storage::create(dir.path(), &format!("长标题文档编号 {i}"), "# 内容").unwrap());
+        }
+        let (workspace, window) =
+            cx.add_window_view(|_, cx| MarkdownWorkspace::new(dir.path().to_path_buf(), cx));
+        window.simulate_resize(gpui::size(px(960.), px(720.)));
+        workspace.update(window, |ws, cx| {
+            for path in &docs {
+                ws.open_path(path.clone(), cx);
+            }
+            // Reset scroll to left edge to test right arrow & wheel scrolling deterministically
+            ws.tabs_scroll_anim = None;
+            ws.pending_reveal_tab.set(None);
+            ws.tabs_scroll.set_offset(gpui::point(px(0.), px(0.)));
+            cx.notify();
+        });
+        window.run_until_parked();
+        window.run_until_parked();
+
+        workspace.read_with(window, |ws, _| {
+            assert!(
+                ws.tabs_scroll.max_offset().x > px(10.),
+                "8 long tabs in 960px window should overflow horizontally"
+            );
+        });
+        assert!(window.debug_bounds("markdown-topbar-tabs-prev").is_none());
+        assert!(window.debug_bounds("markdown-topbar-tabs-next").is_some());
+        assert!(window.debug_bounds("markdown-topbar-tabs-overflow").is_some());
+
+        // Vertical wheel over tab strip translates to horizontal scroll
+        let strip = window.debug_bounds("markdown-topbar-tabs").unwrap();
+        window.simulate_event(gpui::ScrollWheelEvent {
+            position: strip.center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-120.))),
+            ..Default::default()
+        });
+        window.run_until_parked();
+        window.run_until_parked();
+        workspace.read_with(window, |ws, _| {
+            assert!(ws.tabs_scroll.offset().x < px(0.));
+        });
+        assert!(window.debug_bounds("markdown-topbar-tabs-prev").is_some());
+
+        // Overflow dropdown lists all tabs and switches to tab 0 on click
+        let overflow = window.debug_bounds("markdown-topbar-tabs-overflow").unwrap();
+        window.simulate_mouse_down(
+            overflow.center(),
+            gpui::MouseButton::Left,
+            gpui::Modifiers::default(),
+        );
+        window.run_until_parked();
+        assert!(window.debug_bounds("markdown-tabs-overflow-menu").is_some());
+        let item0 = window.debug_bounds("tabs-overflow-item:0").unwrap();
+        window.simulate_click(item0.center(), gpui::Modifiers::default());
+        window.run_until_parked();
+        workspace.read_with(window, |ws, _| {
+            let active = ws
+                .documents
+                .iter()
+                .find(|d| Some(d.id) == ws.active)
+                .unwrap();
+            assert_eq!(active.path, docs[0]);
+            assert!(ws.tabs_overflow_menu.is_none());
         });
     }
 }

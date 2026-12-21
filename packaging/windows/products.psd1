@@ -7,6 +7,7 @@
         FilePrefix = 'Glint-API'
         BuildDirectory = 'windows-installer'
         Icon = 'crates/glint-api/assets/glint-api-icon.ico'
+        AssociateMarkdown = $false
     }
     workbench = @{
         Package = 'glint-workbench'
@@ -16,5 +17,6 @@
         FilePrefix = 'Glint-Workbench'
         BuildDirectory = 'windows-workbench-installer'
         Icon = 'crates/glint-api/assets/glint-api-icon.ico'
+        AssociateMarkdown = $true
     }
 }
