@@ -482,8 +482,13 @@ impl AgentWorkspace {
     }
 
     pub(super) fn sync_system_metrics(&mut self, cx: &mut Context<Self>) {
-        if self.page != crate::Page::Projects {
+        if self.page != crate::Page::Projects
+            || !crate::workbench_settings::active_feature_toggles(cx).system_metrics_bar
+        {
             self.system_metrics.task = None;
+            if !crate::workbench_settings::active_feature_toggles(cx).system_metrics_bar {
+                self.system_metrics.snapshot = None;
+            }
             return;
         }
         if self.system_metrics.task.is_some() {
@@ -546,13 +551,15 @@ impl AgentWorkspace {
         let p = self.theme.palette();
         let explorer_visible = self.project_files.read(cx).is_explorer_visible();
         let branch_selector = self.git_branch_selector(cx);
-        let show_system_metrics = projects_topbar_has_metrics_space(
-            viewport_width,
-            self.host_shell.is_some(),
-            self.browser_repositories.select.is_some(),
-            branch_selector.is_some(),
-            self.project_workspaces.len(),
-        );
+        let show_system_metrics =
+            crate::workbench_settings::active_feature_toggles(cx).system_metrics_bar
+                && projects_topbar_has_metrics_space(
+                    viewport_width,
+                    self.host_shell.is_some(),
+                    self.browser_repositories.select.is_some(),
+                    branch_selector.is_some(),
+                    self.project_workspaces.len(),
+                );
         div()
             .size_full()
             .flex()

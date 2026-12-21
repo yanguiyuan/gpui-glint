@@ -156,7 +156,8 @@ pub use tree_list_item::{TreeDrop, TreeDropPlacement, TreeListItem};
 pub use wallpaper::wallpaper;
 
 pub use code_card::{
-    CodeCard, CodeCardEvent, CodeColors, CodeSelection, SymbolAction, bind_code_card_keys,
+    CodeCard, CodeCardEvent, CodeColors, CodeSelection, EditorFeatureSettings, SymbolAction,
+    bind_code_card_keys,
 };
 
 mod table;

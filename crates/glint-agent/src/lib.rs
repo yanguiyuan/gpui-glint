@@ -49,6 +49,8 @@ mod git_project;
 mod git_ui;
 mod go_definition;
 mod images;
+mod lsp;
+pub mod workbench_settings;
 mod mcp;
 mod mcp_ui;
 mod memory;
@@ -399,6 +401,22 @@ impl AgentWorkspace {
         self.file_preview
             .view
             .update(cx, |view, cx| view.set_toc_style(style, cx));
+        cx.notify();
+    }
+
+    pub(crate) fn apply_workbench_settings(&mut self, cx: &mut Context<Self>) {
+        let settings = self.history.workbench_settings.clone();
+        cx.set_global(settings.editor);
+        cx.set_global(settings.clone());
+        let features = settings.features;
+        self.for_each_project_files(
+            |files, cx| {
+                files.update(cx, |files, cx| files.apply_feature_toggles(&features, cx));
+            },
+            cx,
+        );
+        self.sync_system_metrics(cx);
+        self.save(cx);
         cx.notify();
     }
 
@@ -885,6 +903,8 @@ impl AgentWorkspace {
             file_preview: file_preview::State::new(cx),
             git_commit: git_commit.clone(),
             project_files: {
+                cx.set_global(history.workbench_settings.editor);
+                cx.set_global(history.workbench_settings.clone());
                 let owner = cx.entity().downgrade();
                 let diff_style = history.diff_style;
                 let toc_style = history.toc_style;

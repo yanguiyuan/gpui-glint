@@ -1,4 +1,13 @@
+mod analysis;
+mod settings;
 mod source_syntax;
+use analysis::{
+    active_symbol_for_occurrences, auto_closing_pair, find_identifier_occurrences,
+    find_matching_bracket, is_closing_delimiter, is_empty_auto_pair, opening_pair_close,
+    word_range_at_offset,
+};
+pub use settings::EditorFeatureSettings;
+use settings::active_editor_settings;
 #[cfg(feature = "markdown")]
 use super::rich_text::{Format, RichText, file_link_color};
 use super::text_completion::{CompletionKey, CompletionState, TextCompletion, completion_menu};
@@ -742,8 +751,8 @@ impl CodeCard {
         self.search_cache.as_ref().unwrap().2.clone()
     }
 
-    fn cached_symbol_occurrences(&mut self) -> Rc<Vec<Range<usize>>> {
-        if self.prose {
+    fn cached_symbol_occurrences(&mut self, cx: &App) -> Rc<Vec<Range<usize>>> {
+        if self.prose || !active_editor_settings(cx).highlight_symbol_occurrences {
             return Rc::new(Vec::new());
         }
         let symbol = active_symbol_for_occurrences(&self.content, &self.selected_range)
@@ -2269,7 +2278,7 @@ impl CodeCard {
     /// Select the word under the caret (when nothing is selected) or add the next
     /// matching occurrence to the multi-cursor selection list (IDEA Alt+J / Ctrl+D).
     pub fn select_next_occurrence(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.read_only || self.prose {
+        if self.read_only || self.prose || !active_editor_settings(cx).multi_cursor {
             return false;
         }
         if self.selected_range.is_empty() {
@@ -2387,7 +2396,10 @@ impl CodeCard {
         }
         if self.selected_range.is_empty() {
             let offset = self.cursor_offset();
-            if !self.prose && is_empty_auto_pair(&self.content, offset) {
+            if !self.prose
+                && active_editor_settings(cx).auto_close_pairs
+                && is_empty_auto_pair(&self.content, offset)
+            {
                 self.selected_range = (offset - 1)..(offset + 1);
                 self.selection_reversed = false;
             } else {
@@ -2707,7 +2719,11 @@ impl EntityInputHandler for CodeCard {
             .map(|range| self.range_from_utf16(range))
             .or_else(|| self.marked_range.clone())
             .unwrap_or_else(|| self.selected_range.clone());
-        if !self.prose && range_utf16.is_none() && self.marked_range.is_none() {
+        if !self.prose
+            && active_editor_settings(cx).auto_close_pairs
+            && range_utf16.is_none()
+            && self.marked_range.is_none()
+        {
             // Skip over an already-present closing delimiter right after the caret.
             if range.is_empty()
                 && is_closing_delimiter(new_text)
@@ -3827,330 +3843,6 @@ impl EditorLine {
     }
 }
 
-fn is_ident_start(ch: char) -> bool {
-    ch.is_alphabetic() || ch == '_' || ch == '$'
-}
-
-fn is_ident_continue(ch: char) -> bool {
-    ch.is_alphanumeric() || ch == '_' || ch == '$'
-}
-
-fn is_valid_identifier(text: &str) -> bool {
-    let mut chars = text.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    is_ident_start(first) && chars.all(is_ident_continue)
-}
-
-fn is_common_keyword(word: &str) -> bool {
-    matches!(
-        word,
-        "if" | "else"
-            | "for"
-            | "while"
-            | "loop"
-            | "match"
-            | "switch"
-            | "case"
-            | "default"
-            | "break"
-            | "continue"
-            | "return"
-            | "func"
-            | "function"
-            | "fn"
-            | "def"
-            | "class"
-            | "struct"
-            | "enum"
-            | "trait"
-            | "impl"
-            | "interface"
-            | "type"
-            | "package"
-            | "import"
-            | "export"
-            | "from"
-            | "use"
-            | "mod"
-            | "pub"
-            | "let"
-            | "var"
-            | "const"
-            | "mut"
-            | "static"
-            | "async"
-            | "await"
-            | "defer"
-            | "go"
-            | "select"
-            | "range"
-            | "chan"
-            | "map"
-            | "in"
-            | "as"
-            | "is"
-            | "new"
-            | "try"
-            | "catch"
-            | "finally"
-            | "throw"
-            | "true"
-            | "false"
-            | "nil"
-            | "null"
-            | "None"
-            | "Some"
-            | "Ok"
-            | "Err"
-            | "void"
-            | "bool"
-            | "int"
-            | "int32"
-            | "int64"
-            | "uint"
-            | "uint32"
-            | "uint64"
-            | "string"
-            | "byte"
-            | "error"
-            | "any"
-            | "self"
-            | "Self"
-            | "this"
-            | "super"
-    )
-}
-
-fn active_symbol_for_occurrences<'a>(
-    content: &'a str,
-    selected_range: &Range<usize>,
-) -> Option<&'a str> {
-    let start = selected_range.start.min(content.len());
-    let end = selected_range.end.min(content.len());
-    if !content.is_char_boundary(start) || !content.is_char_boundary(end) {
-        return None;
-    }
-    if start < end {
-        let slice = &content[start..end];
-        if !is_valid_identifier(slice) {
-            return None;
-        }
-        let before_ok = start == 0
-            || !content[..start]
-                .chars()
-                .next_back()
-                .is_some_and(is_ident_continue);
-        let after_ok = end == content.len()
-            || !content[end..].chars().next().is_some_and(is_ident_continue);
-        return (before_ok && after_ok).then_some(slice);
-    }
-    if start == 0 {
-        return None;
-    }
-    let anchor = if content[start..].chars().next().is_some_and(is_ident_continue) {
-        start
-    } else if let Some(prev) = content[..start].chars().next_back()
-        && is_ident_continue(prev)
-    {
-        start - prev.len_utf8()
-    } else {
-        return None;
-    };
-    let mut word_start = anchor;
-    while word_start > 0 {
-        let Some(prev) = content[..word_start].chars().next_back() else {
-            break;
-        };
-        if !is_ident_continue(prev) {
-            break;
-        }
-        word_start -= prev.len_utf8();
-    }
-    let mut word_end = anchor;
-    while word_end < content.len() {
-        let Some(next) = content[word_end..].chars().next() else {
-            break;
-        };
-        if !is_ident_continue(next) {
-            break;
-        }
-        word_end += next.len_utf8();
-    }
-    let word = &content[word_start..word_end];
-    (word.len() >= 2 && is_valid_identifier(word) && !is_common_keyword(word)).then_some(word)
-}
-
-fn word_range_at_offset(content: &str, offset: usize) -> Option<Range<usize>> {
-    let offset = offset.min(content.len());
-    if !content.is_char_boundary(offset) {
-        return None;
-    }
-    let anchor = if content[offset..].chars().next().is_some_and(is_ident_continue) {
-        offset
-    } else if let Some(prev) = content[..offset].chars().next_back()
-        && is_ident_continue(prev)
-    {
-        offset - prev.len_utf8()
-    } else {
-        return None;
-    };
-    let mut start = anchor;
-    while start > 0 {
-        let Some(prev) = content[..start].chars().next_back() else {
-            break;
-        };
-        if !is_ident_continue(prev) {
-            break;
-        }
-        start -= prev.len_utf8();
-    }
-    let mut end = anchor;
-    while end < content.len() {
-        let Some(next) = content[end..].chars().next() else {
-            break;
-        };
-        if !is_ident_continue(next) {
-            break;
-        }
-        end += next.len_utf8();
-    }
-    (start < end).then_some(start..end)
-}
-
-fn opening_pair_close(open: &str) -> Option<&'static str> {
-    match open {
-        "(" => Some(")"),
-        "[" => Some("]"),
-        "{" => Some("}"),
-        "\"" => Some("\""),
-        "'" => Some("'"),
-        "`" => Some("`"),
-        _ => None,
-    }
-}
-
-fn is_closing_delimiter(text: &str) -> bool {
-    matches!(text, ")" | "]" | "}" | "\"" | "'" | "`")
-}
-
-fn auto_closing_pair(content: &str, offset: usize, open: &str) -> Option<&'static str> {
-    let close = opening_pair_close(open)?;
-    let next = content.get(offset..)?.chars().next();
-    let after_ok = match next {
-        None => true,
-        Some(ch) => ch.is_whitespace() || matches!(ch, ')' | ']' | '}' | ',' | ';' | ':' | '.'),
-    };
-    if !after_ok {
-        return None;
-    }
-    // Avoid auto-closing quotes directly after an identifier character (e.g. Rust lifetimes / contractions).
-    if matches!(open, "'" | "\"" | "`")
-        && content
-            .get(..offset)
-            .and_then(|s| s.chars().next_back())
-            .is_some_and(is_ident_continue)
-    {
-        return None;
-    }
-    Some(close)
-}
-
-fn is_empty_auto_pair(content: &str, offset: usize) -> bool {
-    if offset == 0 || offset >= content.len() {
-        return false;
-    }
-    let bytes = content.as_bytes();
-    matches!(
-        (bytes[offset - 1], bytes[offset]),
-        (b'(', b')')
-            | (b'[', b']')
-            | (b'{', b'}')
-            | (b'"', b'"')
-            | (b'\'', b'\'')
-            | (b'`', b'`')
-    )
-}
-
-fn find_matching_bracket(content: &str, cursor: usize) -> Option<(usize, usize)> {
-    const MAX_SCAN: usize = 65_536;
-    let bytes = content.as_bytes();
-    let probe = if cursor < bytes.len() && matches!(bytes[cursor], b'(' | b')' | b'[' | b']' | b'{' | b'}') {
-        cursor
-    } else if cursor > 0 && cursor <= bytes.len() && matches!(bytes[cursor - 1], b'(' | b')' | b'[' | b']' | b'{' | b'}') {
-        cursor - 1
-    } else {
-        return None;
-    };
-    let (target, forward) = match bytes[probe] {
-        b'(' => (b')', true),
-        b'[' => (b']', true),
-        b'{' => (b'}', true),
-        b')' => (b'(', false),
-        b']' => (b'[', false),
-        b'}' => (b'{', false),
-        _ => return None,
-    };
-    let open = bytes[probe];
-    let mut depth = 0usize;
-    if forward {
-        let limit = (probe + MAX_SCAN).min(bytes.len());
-        for (i, &b) in bytes.iter().enumerate().take(limit).skip(probe + 1) {
-            if b == open {
-                depth += 1;
-            } else if b == target {
-                if depth == 0 {
-                    return Some((probe, i));
-                }
-                depth -= 1;
-            }
-        }
-    } else {
-        let start = probe.saturating_sub(MAX_SCAN);
-        for i in (start..probe).rev() {
-            let b = bytes[i];
-            if b == open {
-                depth += 1;
-            } else if b == target {
-                if depth == 0 {
-                    return Some((i, probe));
-                }
-                depth -= 1;
-            }
-        }
-    }
-    None
-}
-
-fn find_identifier_occurrences(content: &str, symbol: &str) -> Vec<Range<usize>> {
-    const MAX_OCCURRENCES: usize = 2_000;
-    if symbol.is_empty() {
-        return Vec::new();
-    }
-    let mut matches = Vec::new();
-    for (idx, _) in content.match_indices(symbol) {
-        let end = idx + symbol.len();
-        let before_ok = idx == 0
-            || !content[..idx]
-                .chars()
-                .next_back()
-                .is_some_and(is_ident_continue);
-        let after_ok = end == content.len()
-            || !content[end..].chars().next().is_some_and(is_ident_continue);
-        if before_ok && after_ok {
-            matches.push(idx..end);
-            if matches.len() >= MAX_OCCURRENCES {
-                break;
-            }
-        }
-    }
-    if matches.len() < 2 {
-        matches.clear();
-    }
-    matches
-}
-
 fn overlapping_ranges(sorted: &[Range<usize>], start: usize, end: usize) -> Vec<Range<usize>> {
     if sorted.is_empty() || start >= end {
         return Vec::new();
@@ -4441,6 +4133,7 @@ impl Element for CodeLine {
         let mut bracket_highlights = Vec::new();
         if focused
             && !input.prose
+            && active_editor_settings(cx).match_brackets
             && input.document_selection.is_none()
             && input.selected_range.is_empty()
             && let Some((left_b, right_b)) =
@@ -4821,7 +4514,7 @@ impl CodeCard {
                         };
                         let hitbox = window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal);
                         let mut ruler_ticks: Vec<(f32, bool)> = Vec::new();
-                        if vertical {
+                        if vertical && active_editor_settings(cx).overview_ruler {
                             let card = entity.read(cx);
                             let total_len = card.content.len().max(1) as f32;
                             if let Some((content, _, matches)) = &card.occurrence_cache
@@ -5542,7 +5235,7 @@ impl CodeCard {
         let gutter_width =
             viewport_gutter_width(source_count) + if folding { px(16.) } else { px(0.) };
         let search_matches = self.cached_search_matches();
-        let occurrence_matches = self.cached_symbol_occurrences();
+        let occurrence_matches = self.cached_symbol_occurrences(cx);
         if self.soft_wrap {
             return self.render_viewport_wrapped(
                 window,
@@ -7228,7 +6921,7 @@ impl Render for CodeCard {
                 line.x_for_index(self.cursor_offset() - *start)
             });
         let search_matches = self.cached_search_matches();
-        let occurrence_matches = self.cached_symbol_occurrences();
+        let occurrence_matches = self.cached_symbol_occurrences(cx);
         if self.reveal_cursor && focused && self.scroll.bounds().size.width > px(0.) {
             let viewport = self.scroll.bounds().size.width;
             let offset = self.scroll.offset().x;

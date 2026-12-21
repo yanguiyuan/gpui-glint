@@ -2792,6 +2792,172 @@ impl AgentWorkspace {
                         }),
                 );
                 page = page.child(card);
+
+                let ws = &self.history.workbench_settings;
+                let toggle_row =
+                    |title: &'static str,
+                     desc: &'static str,
+                     selector: &'static str,
+                     checked: bool,
+                     apply: Box<dyn Fn(&mut crate::workbench_settings::WorkbenchSettings, bool)>,
+                     cx: &mut Context<Self>| {
+                        let weak = cx.entity().downgrade();
+                        div()
+                            .py_3()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(title)
+                                    .child(
+                                        div()
+                                            .text_size(px(12.))
+                                            .text_color(rgb(p.text_muted))
+                                            .child(desc),
+                                    ),
+                            )
+                            .child(
+                                Switch::new("启用")
+                                    .checked(checked)
+                                    .theme(self.theme)
+                                    .on_change(move |enabled, _, cx| {
+                                        let _ = weak.update(cx, |this, cx| {
+                                            apply(&mut this.history.workbench_settings, enabled);
+                                            this.apply_workbench_settings(cx);
+                                        });
+                                    })
+                                    .render()
+                                    .debug_selector(move || selector.into()),
+                            )
+                    };
+
+                page = page.child(
+                    div()
+                        .mt_4()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("工作台功能模块"),
+                );
+                let features_card = div()
+                    .px_5()
+                    .py_1()
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(rgb(p.border))
+                    .bg(rgb(p.panel))
+                    .flex()
+                    .flex_col()
+                    .child(toggle_row(
+                        "LSP 语言服务",
+                        "提供跳转定义、查找引用与语义符号大纲。关闭后立即终止语言服务器进程并回退到本地解析。",
+                        "feature-lsp-enabled",
+                        ws.features.lsp_enabled,
+                        Box::new(|s, v| s.features.lsp_enabled = v),
+                        cx,
+                    ))
+                    .child(div().border_t_1().border_color(rgb(p.border)))
+                    .child(toggle_row(
+                        "Git 变更自动监听",
+                        "后台监听工作区文件变动自动刷新变更树与 Diff。关闭后释放文件监听，仅保留手动刷新。",
+                        "feature-git-auto-watch",
+                        ws.features.git_auto_watch,
+                        Box::new(|s, v| s.features.git_auto_watch = v),
+                        cx,
+                    ))
+                    .child(div().border_t_1().border_color(rgb(p.border)))
+                    .child(toggle_row(
+                        "顶栏本机 CPU / 内存监控",
+                        "在项目页顶栏空间充足时显示本机实时占用。关闭后立即停止后台采样。",
+                        "feature-system-metrics-bar",
+                        ws.features.system_metrics_bar,
+                        Box::new(|s, v| s.features.system_metrics_bar = v),
+                        cx,
+                    ))
+                    .child(div().border_t_1().border_color(rgb(p.border)))
+                    .child(toggle_row(
+                        "分屏编辑",
+                        "允许将文件向右拆分双栏对照编辑。关闭后自动收起右侧分屏并隐藏拆分入口。",
+                        "feature-split-editor",
+                        ws.features.split_editor,
+                        Box::new(|s, v| s.features.split_editor = v),
+                        cx,
+                    ))
+                    .child(div().border_t_1().border_color(rgb(p.border)))
+                    .child(toggle_row(
+                        "编辑器 AI 协作入口",
+                        "在标签右键菜单中显示「发送到对话」等 AI 联动操作。",
+                        "feature-ai-editor-actions",
+                        ws.features.ai_editor_actions,
+                        Box::new(|s, v| s.features.ai_editor_actions = v),
+                        cx,
+                    ));
+                page = page.child(features_card);
+
+                page = page.child(
+                    div()
+                        .mt_4()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("编辑器行为"),
+                );
+                let editor_card = div()
+                    .px_5()
+                    .py_1()
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(rgb(p.border))
+                    .bg(rgb(p.panel))
+                    .flex()
+                    .flex_col()
+                    .child(toggle_row(
+                        "括号成对高亮",
+                        "光标贴近 () / [] / {} 时高亮匹配的另一侧括号。",
+                        "editor-match-brackets",
+                        ws.editor.match_brackets,
+                        Box::new(|s, v| s.editor.match_brackets = v),
+                        cx,
+                    ))
+                    .child(div().border_t_1().border_color(rgb(p.border)))
+                    .child(toggle_row(
+                        "自动闭合括号与引号",
+                        "输入左括号或引号时自动补全配对字符、包裹选区与成对退格删除。",
+                        "editor-auto-close-pairs",
+                        ws.editor.auto_close_pairs,
+                        Box::new(|s, v| s.editor.auto_close_pairs = v),
+                        cx,
+                    ))
+                    .child(div().border_t_1().border_color(rgb(p.border)))
+                    .child(toggle_row(
+                        "同名变量高亮",
+                        "选中或光标停留在标识符上时，高亮当前文件中所有同名引用。",
+                        "editor-highlight-occurrences",
+                        ws.editor.highlight_symbol_occurrences,
+                        Box::new(|s, v| s.editor.highlight_symbol_occurrences = v),
+                        cx,
+                    ))
+                    .child(div().border_t_1().border_color(rgb(p.border)))
+                    .child(toggle_row(
+                        "滚动条标记条（Overview Ruler）",
+                        "在垂直滚动条轨道上按比例绘制搜索命中与同名引用色块。",
+                        "editor-overview-ruler",
+                        ws.editor.overview_ruler,
+                        Box::new(|s, v| s.editor.overview_ruler = v),
+                        cx,
+                    ))
+                    .child(div().border_t_1().border_color(rgb(p.border)))
+                    .child(toggle_row(
+                        "多光标批量编辑",
+                        "支持 Alt+J / Ctrl+D 依次选中下一个同名词并同步输入或删除。",
+                        "editor-multi-cursor",
+                        ws.editor.multi_cursor,
+                        Box::new(|s, v| s.editor.multi_cursor = v),
+                        cx,
+                    ));
+                page = page.child(editor_card);
             }
             Section::Storage => {
                 page = page.child(

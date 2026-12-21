@@ -480,6 +480,8 @@ pub struct History {
     pub diff_style: gpui_glint::components::DiffStyle,
     #[serde(default)]
     pub toc_style: gpui_glint::components::DocumentTocStyle,
+    #[serde(default)]
+    pub workbench_settings: crate::workbench_settings::WorkbenchSettings,
     #[serde(default = "crate::shortcuts::default_terminal_shortcut")]
     pub terminal_shortcut: String,
     #[serde(default = "crate::shortcuts::default_diff_shortcut")]
@@ -546,6 +548,7 @@ impl Default for History {
             workspace_display: Default::default(),
             diff_style: Default::default(),
             toc_style: Default::default(),
+            workbench_settings: Default::default(),
             removed_projects: Default::default(),
             partner_models: Default::default(),
             quick_replies_enabled: false,
