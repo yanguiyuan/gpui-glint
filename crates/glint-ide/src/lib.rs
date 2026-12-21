@@ -12,6 +12,7 @@
 pub mod bridge;
 pub mod diff_hunk;
 pub mod git_blame;
+pub mod local_history;
 pub mod lsp;
 pub mod settings;
 pub mod symbol_definition;

@@ -7,14 +7,121 @@
 
 use super::*;
 use crate::lsp::{
-    CodeActionEntry, CompletionEntry, DiagnosticSeverity, DiagnosticsStore, apply_workspace_edit,
-    to_code_diagnostics,
+    CodeActionEntry, CompletionEntry, DiagnosticSeverity, DiagnosticsStore, HoverDocBlock,
+    HoverLink, apply_workspace_edit, to_code_diagnostics,
 };
-use gpui_glint::components::TextEntry;
+use gpui_glint::components::{TextEntry, highlight_code_snippet};
 
 pub(super) struct LspInfoPopup {
     pub title: String,
-    pub body: String,
+    pub package: Option<String>,
+    pub signature_lang: Option<String>,
+    pub signature_code: Option<String>,
+    pub doc_blocks: Vec<HoverDocBlock>,
+    pub links: Vec<HoverLink>,
+    pub fallback_body: Option<String>,
+    pub anchor: Option<gpui::Point<gpui::Pixels>>,
+    pub symbol: Option<GoSymbol>,
+    pub auto_triggered: bool,
+}
+
+fn infer_language_from_path(path: &str) -> &'static str {
+    match Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("go") => "go",
+        Some("rs") => "rust",
+        Some("ts") | Some("tsx") => "typescript",
+        Some("js") | Some("jsx") | Some("mjs") => "javascript",
+        Some("py") => "python",
+        Some("c") | Some("h") => "c",
+        Some("cc") | Some("cpp") | Some("cxx") | Some("hpp") => "cpp",
+        Some("java") => "java",
+        Some("kt") => "kotlin",
+        Some("json") => "json",
+        Some("toml") => "toml",
+        Some("yaml") | Some("yml") => "yaml",
+        Some("sql") => "sql",
+        _ => "text",
+    }
+}
+
+/// Parse inline `` `code` `` and `[label](url)` markdown spans into a clean `gpui::StyledText`
+/// without raw markdown delimiters.
+fn render_inline_doc_text(raw: &str, theme: gpui_glint::theme::ThemePreset) -> gpui::StyledText {
+    let p = theme.tokens();
+    let mut plain = String::with_capacity(raw.len());
+    let mut highlights: Vec<(std::ops::Range<usize>, gpui::HighlightStyle)> = Vec::new();
+    let bytes = raw.as_bytes();
+    let mut i = 0usize;
+
+    while i < bytes.len() {
+        // Inline code: `...`
+        if bytes[i] == b'`'
+            && let Some(rel_end) = raw[i + 1..].find('`')
+            && rel_end > 0
+        {
+            let inner = &raw[i + 1..i + 1 + rel_end];
+            let start = plain.len();
+            plain.push_str(inner);
+            let end = plain.len();
+            highlights.push((
+                start..end,
+                gpui::HighlightStyle {
+                    color: Some(gpui::rgb_to_hsla(rgb(p.accent))),
+                    ..Default::default()
+                },
+            ));
+            i = i + 1 + rel_end + 1;
+            continue;
+        }
+        // Inline link: [label](url)
+        if bytes[i] == b'['
+            && let Some(sep) = raw[i + 1..].find("](")
+            && let Some(close) = raw[i + 1 + sep + 2..].find(')')
+        {
+            let label_raw = &raw[i + 1..i + 1 + sep];
+            let label = label_raw.trim_matches('`');
+            if !label.is_empty() {
+                let start = plain.len();
+                plain.push_str(label);
+                let end = plain.len();
+                highlights.push((
+                    start..end,
+                    gpui::HighlightStyle {
+                        color: Some(gpui::rgb_to_hsla(rgb(p.accent))),
+                        underline: Some(gpui::UnderlineStyle {
+                            thickness: px(1.),
+                            color: Some(gpui::rgb_to_hsla(rgb(p.accent))),
+                            wavy: false,
+                        }),
+                        ..Default::default()
+                    },
+                ));
+                i = i + 1 + sep + 2 + close + 1;
+                continue;
+            }
+        }
+        let ch = raw[i..].chars().next().unwrap();
+        plain.push(ch);
+        i += ch.len_utf8();
+    }
+
+    gpui::StyledText::new(plain).with_highlights(highlights)
+}
+
+fn format_link_display_label(label: &str, url: &str) -> String {
+    let cleaned = label.replace('`', "");
+    if let Some((sym, host)) = cleaned.split_once(" on ") {
+        return format!("{} 的 `{}`", host.trim(), sym.trim());
+    }
+    if !cleaned.trim().is_empty() {
+        return cleaned;
+    }
+    url.to_owned()
 }
 
 pub(super) struct CompletionPopup {
@@ -40,10 +147,13 @@ pub(super) struct LspUiState {
     pub last_diag_revisions: std::collections::BTreeMap<String, u64>,
     pub problems_open: bool,
     pub info_popup: Option<LspInfoPopup>,
+    pub info_popup_hovered: bool,
     pub completion_popup: Option<CompletionPopup>,
     pub code_action_popup: Option<CodeActionPopup>,
     pub rename_modal: Option<RenameModal>,
     pub lsp_task: Option<Task<()>>,
+    pub hover_debounce_task: Option<Task<()>>,
+    pub hovered_symbol_key: Option<(String, std::ops::Range<usize>)>,
     pub highlight_task: Option<Task<()>>,
     pub diag_poll_task: Option<Task<()>>,
 }
@@ -51,6 +161,9 @@ pub(super) struct LspUiState {
 impl LspUiState {
     pub fn clear_overlays(&mut self) {
         self.info_popup = None;
+        self.info_popup_hovered = false;
+        self.hover_debounce_task = None;
+        self.hovered_symbol_key = None;
         self.completion_popup = None;
         self.code_action_popup = None;
         self.rename_modal = None;
@@ -255,11 +368,116 @@ impl ProjectFiles {
         self.show_references(label, job, cx);
     }
 
+    pub(super) fn schedule_mouse_hover_doc(
+        &mut self,
+        position: gpui::Point<gpui::Pixels>,
+        modifiers: gpui::Modifiers,
+        cx: &mut Context<Self>,
+    ) {
+        if !crate::workbench_settings::active_feature_toggles(cx).lsp_enabled {
+            self.lsp_ui.hover_debounce_task = None;
+            return;
+        }
+        if modifiers.control || modifiers.platform || modifiers.alt || modifiers.shift {
+            self.lsp_ui.hover_debounce_task = None;
+            return;
+        }
+        if self.lsp_ui.info_popup_hovered
+            || self.lsp_ui.completion_popup.is_some()
+            || self.lsp_ui.code_action_popup.is_some()
+            || self.lsp_ui.rename_modal.is_some()
+        {
+            return;
+        }
+        let Some(symbol) = self.go_symbol_at(position, cx) else {
+            self.lsp_ui.hover_debounce_task = None;
+            self.lsp_ui.hovered_symbol_key = None;
+            if self
+                .lsp_ui
+                .info_popup
+                .as_ref()
+                .is_some_and(|p| p.auto_triggered)
+            {
+                // Brief grace period so the user can move the pointer into the popup card.
+                self.lsp_ui.hover_debounce_task = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(240))
+                        .await;
+                    let _ = this.update(cx, |this, cx| {
+                        if !this.lsp_ui.info_popup_hovered
+                            && this
+                                .lsp_ui
+                                .info_popup
+                                .as_ref()
+                                .is_some_and(|p| p.auto_triggered)
+                        {
+                            this.lsp_ui.info_popup = None;
+                            cx.notify();
+                        }
+                    });
+                }));
+            }
+            return;
+        };
+        let key = (symbol.path.clone(), symbol.range.clone());
+        if self.lsp_ui.hovered_symbol_key.as_ref() == Some(&key) {
+            return;
+        }
+        self.lsp_ui.hovered_symbol_key = Some(key.clone());
+        let anchor = gpui::point(position.x, position.y + px(18.));
+        self.lsp_ui.hover_debounce_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(450))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.lsp_ui.hovered_symbol_key.as_ref() != Some(&key)
+                    || this.lsp_ui.info_popup_hovered
+                {
+                    return;
+                }
+                this.request_hover_doc_internal(symbol, Some(anchor), true, cx);
+            });
+        }));
+    }
+
+    pub(super) fn cancel_mouse_hover_doc(&mut self, dismiss_auto_popup: bool, cx: &mut Context<Self>) {
+        self.lsp_ui.hover_debounce_task = None;
+        self.lsp_ui.hovered_symbol_key = None;
+        if dismiss_auto_popup
+            && !self.lsp_ui.info_popup_hovered
+            && self
+                .lsp_ui
+                .info_popup
+                .as_ref()
+                .is_some_and(|p| p.auto_triggered)
+        {
+            self.lsp_ui.info_popup = None;
+            cx.notify();
+        }
+    }
+
     fn request_hover_doc(&mut self, symbol: GoSymbol, cx: &mut Context<Self>) {
-        self.definition_error = None;
-        self.lsp_ui.clear_overlays();
-        // Also upgrade semantic highlights in parallel when inspecting a symbol.
-        self.refresh_semantic_highlights(&symbol, cx);
+        let anchor = self
+            .last_mouse_position
+            .map(|pos| gpui::point(pos.x, pos.y + px(18.)));
+        self.request_hover_doc_internal(symbol, anchor, false, cx);
+    }
+
+    fn request_hover_doc_internal(
+        &mut self,
+        symbol: GoSymbol,
+        anchor: Option<gpui::Point<gpui::Pixels>>,
+        auto_triggered: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !auto_triggered {
+            self.definition_error = None;
+            self.lsp_ui.clear_overlays();
+            // Also upgrade semantic highlights in parallel when explicitly inspecting a symbol.
+            self.refresh_semantic_highlights(&symbol, cx);
+        }
+        let fallback_lang = infer_language_from_path(&symbol.path).to_owned();
+        let symbol_for_popup = symbol.clone();
         let result = self.server_for_symbol(&symbol.path, cx).and_then(|lsp| {
             lsp.hover(
                 symbol.path.clone(),
@@ -275,23 +493,43 @@ impl ProjectFiles {
                         this.lsp_ui.lsp_task = None;
                         match result {
                             Ok(Some(info)) => {
+                                let has_structured = info.signature_code.is_some()
+                                    || !info.doc_blocks.is_empty()
+                                    || !info.links.is_empty();
                                 this.lsp_ui.info_popup = Some(LspInfoPopup {
-                                    title: "类型文档 (Hover)".to_owned(),
-                                    body: info.contents,
+                                    title: "类型文档".to_owned(),
+                                    package: info.package,
+                                    signature_lang: info.signature_lang.or(Some(fallback_lang)),
+                                    signature_code: info.signature_code,
+                                    doc_blocks: info.doc_blocks,
+                                    links: info.links,
+                                    fallback_body: (!has_structured).then_some(info.contents),
+                                    anchor,
+                                    symbol: Some(symbol_for_popup),
+                                    auto_triggered,
                                 });
                             }
                             Ok(None) => {
-                                this.definition_error = Some("当前位置暂无类型文档".to_owned());
+                                if !auto_triggered {
+                                    this.definition_error =
+                                        Some("当前位置暂无类型文档".to_owned());
+                                }
                             }
-                            Err(err) => this.definition_error = Some(err),
+                            Err(err) => {
+                                if !auto_triggered {
+                                    this.definition_error = Some(err);
+                                }
+                            }
                         }
                         cx.notify();
                     });
                 }));
             }
             Err(err) => {
-                self.definition_error = Some(err);
-                cx.notify();
+                if !auto_triggered {
+                    self.definition_error = Some(err);
+                    cx.notify();
+                }
             }
         }
     }
@@ -299,6 +537,11 @@ impl ProjectFiles {
     fn request_signature_help(&mut self, symbol: GoSymbol, cx: &mut Context<Self>) {
         self.definition_error = None;
         self.lsp_ui.clear_overlays();
+        let anchor = self
+            .last_mouse_position
+            .map(|pos| gpui::point(pos.x, pos.y + px(18.)));
+        let fallback_lang = infer_language_from_path(&symbol.path).to_owned();
+        let symbol_for_popup = symbol.clone();
         let result = self.server_for_symbol(&symbol.path, cx).and_then(|lsp| {
             lsp.signature_help(
                 symbol.path.clone(),
@@ -314,17 +557,28 @@ impl ProjectFiles {
                         this.lsp_ui.lsp_task = None;
                         match result {
                             Ok(Some(sig)) => {
-                                let mut body = sig.label;
+                                let mut doc_blocks = Vec::new();
                                 if let Some(idx) = sig.active_parameter {
-                                    body.push_str(&format!("\n\n当前参数索引：第 {} 个", idx + 1));
+                                    doc_blocks.push(HoverDocBlock::Paragraph(format!(
+                                        "当前参数位置：第 `{}` 个参数",
+                                        idx + 1
+                                    )));
                                 }
                                 if let Some(doc) = sig.documentation {
-                                    body.push_str("\n\n");
-                                    body.push_str(&doc);
+                                    let parsed = crate::lsp::intelligence::parse_hover_markdown(&doc);
+                                    doc_blocks.extend(parsed.doc_blocks);
                                 }
                                 this.lsp_ui.info_popup = Some(LspInfoPopup {
                                     title: "函数签名提示".to_owned(),
-                                    body,
+                                    package: None,
+                                    signature_lang: Some(fallback_lang),
+                                    signature_code: Some(sig.label),
+                                    doc_blocks,
+                                    links: Vec::new(),
+                                    fallback_body: None,
+                                    anchor,
+                                    symbol: Some(symbol_for_popup),
+                                    auto_triggered: false,
                                 });
                             }
                             Ok(None) => {
@@ -704,66 +958,304 @@ impl ProjectFiles {
         let p = self.theme.tokens();
 
         if let Some(info) = &self.lsp_ui.info_popup {
-            out.push(
-                div()
-                    .absolute()
-                    .top(px(46.))
-                    .right(px(18.))
-                    .w(px(440.))
-                    .max_h(px(300.))
-                    .rounded(px(10.))
-                    .bg(rgb(p.surface))
-                    .border_1()
-                    .border_color(rgb(p.border))
-                    .shadow_lg()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .px_3()
-                            .py_2()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .border_b_1()
-                            .border_color(rgb(p.border_subtle))
-                            .child(
+            let mono_font = gpui_glint::code_font::family();
+            let theme = self.theme;
+            let mut body_col = div()
+                .id("lsp-info-body")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .px_3p5()
+                .py_2p5()
+                .flex()
+                .flex_col()
+                .gap_2();
+
+            for block in &info.doc_blocks {
+                match block {
+                    HoverDocBlock::Paragraph(text) => {
+                        body_col = body_col.child(
+                            div()
+                                .text_size(px(12.5))
+                                .line_height(px(19.))
+                                .text_color(rgb(p.text))
+                                .child(render_inline_doc_text(text, theme)),
+                        );
+                    }
+                    HoverDocBlock::BulletList(items) => {
+                        let mut list = div().flex().flex_col().gap_1().pl_0p5();
+                        for item in items {
+                            list = list.child(
                                 div()
-                                    .text_size(px(12.))
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .flex()
+                                    .items_start()
+                                    .gap_2()
+                                    .text_size(px(12.5))
+                                    .line_height(px(19.))
                                     .text_color(rgb(p.text))
-                                    .child(info.title.clone()),
-                            )
-                            .child(
-                                div()
-                                    .id("lsp-info-close")
-                                    .px_1p5()
-                                    .py(px(2.))
-                                    .rounded(px(4.))
-                                    .cursor_pointer()
-                                    .text_size(px(11.))
-                                    .text_color(rgb(p.text_muted))
-                                    .hover(|s| s.bg(rgb(p.surface_subtle)).text_color(rgb(p.text)))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.lsp_ui.info_popup = None;
-                                        cx.notify();
-                                    }))
-                                    .child("关闭"),
-                            ),
-                    )
-                    .child(
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .text_color(rgb(p.text_muted))
+                                            .child("•"),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .child(render_inline_doc_text(item, theme)),
+                                    ),
+                            );
+                        }
+                        body_col = body_col.child(list);
+                    }
+                    HoverDocBlock::CodeBlock { language, code } => {
+                        let lang = language
+                            .as_deref()
+                            .or(info.signature_lang.as_deref())
+                            .unwrap_or("text");
+                        body_col = body_col.child(
+                            div()
+                                .px_2p5()
+                                .py_1p5()
+                                .rounded(px(6.))
+                                .bg(rgb(p.surface_subtle))
+                                .border_1()
+                                .border_color(rgb(p.border_subtle))
+                                .font_family(mono_font.clone())
+                                .text_size(px(12.))
+                                .line_height(px(18.))
+                                .text_color(rgb(p.text))
+                                .child(highlight_code_snippet(code.clone(), lang, theme)),
+                        );
+                    }
+                }
+            }
+
+            if let Some(fallback) = &info.fallback_body {
+                body_col = body_col.child(
+                    div()
+                        .text_size(px(12.5))
+                        .line_height(px(19.))
+                        .text_color(rgb(p.text))
+                        .child(render_inline_doc_text(fallback, theme)),
+                );
+            }
+
+            if !info.links.is_empty() {
+                let mut links_row = div().pt_1().flex().flex_wrap().items_center().gap_3();
+                for (idx, link) in info.links.iter().enumerate() {
+                    let url = link.url.clone();
+                    let display = format_link_display_label(&link.label, &link.url);
+                    links_row = links_row.child(
                         div()
-                            .id("lsp-info-body")
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .p_3()
+                            .id(gpui::SharedString::from(format!("lsp-info-link-{idx}")))
+                            .cursor_pointer()
                             .text_size(px(12.))
-                            .text_color(rgb(p.text))
-                            .child(info.body.clone()),
+                            .text_color(rgb(p.accent))
+                            .hover(|s| s.underline())
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.open_url(&url);
+                            }))
+                            .child(format!("{display} ↗")),
+                    );
+                }
+                body_col = body_col.child(links_row);
+            }
+
+            let has_body = !info.doc_blocks.is_empty()
+                || info.fallback_body.is_some()
+                || !info.links.is_empty();
+
+            let header = div()
+                .px_3p5()
+                .py_2()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .border_b_1()
+                .border_color(rgb(p.border_subtle))
+                .child(if let Some(pkg) = &info.package {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .min_w_0()
+                        .text_size(px(12.))
+                        .child(div().text_color(rgb(p.text_muted)).child("软件包:"))
+                        .child(
+                            div()
+                                .truncate()
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(rgb(p.accent))
+                                .child(pkg.clone()),
+                        )
+                } else {
+                    div()
+                        .text_size(px(12.))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(rgb(p.text))
+                        .child(info.title.clone())
+                })
+                .child(
+                    div()
+                        .id("lsp-info-close")
+                        .px_1p5()
+                        .py(px(1.))
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .text_size(px(12.))
+                        .text_color(rgb(p.text_muted))
+                        .hover(|s| s.bg(rgb(p.surface_subtle)).text_color(rgb(p.text)))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.lsp_ui.info_popup = None;
+                            this.lsp_ui.info_popup_hovered = false;
+                            cx.notify();
+                        }))
+                        .child("×"),
+                );
+
+            let mut card = div()
+                .id("lsp-info-card")
+                .min_w(px(340.))
+                .max_w(px(560.))
+                .max_h(px(400.))
+                .rounded(px(10.))
+                .bg(rgb(p.surface))
+                .border_1()
+                .border_color(rgb(p.border))
+                .shadow_lg()
+                .overflow_hidden()
+                .flex()
+                .flex_col()
+                .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                    this.lsp_ui.info_popup_hovered = *hovered;
+                    if !hovered
+                        && this
+                            .lsp_ui
+                            .info_popup
+                            .as_ref()
+                            .is_some_and(|p| p.auto_triggered)
+                    {
+                        this.lsp_ui.info_popup = None;
+                        this.lsp_ui.hovered_symbol_key = None;
+                        cx.notify();
+                    }
+                }))
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .child(header);
+
+            if let Some(sig_code) = &info.signature_code {
+                let lang = info.signature_lang.as_deref().unwrap_or("text");
+                card = card.child(
+                    div()
+                        .px_3p5()
+                        .py_2p5()
+                        .bg(rgb(p.surface_subtle))
+                        .when(has_body || info.symbol.is_some(), |el| {
+                            el.border_b_1().border_color(rgb(p.border_subtle))
+                        })
+                        .font_family(mono_font)
+                        .text_size(px(12.5))
+                        .line_height(px(19.))
+                        .text_color(rgb(p.text))
+                        .child(highlight_code_snippet(sig_code.clone(), lang, theme)),
+                );
+            }
+
+            if has_body {
+                card = card.child(body_col);
+            }
+
+            if let Some(sym) = info.symbol.clone() {
+                let sym_def = sym.clone();
+                let sym_refs = sym;
+                card = card.child(
+                    div()
+                        .px_3()
+                        .py_1p5()
+                        .border_t_1()
+                        .border_color(rgb(p.border_subtle))
+                        .bg(rgb(p.surface_subtle))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .id("lsp-info-goto-def")
+                                        .px_2()
+                                        .py(px(2.))
+                                        .rounded(px(5.))
+                                        .cursor_pointer()
+                                        .text_size(px(11.))
+                                        .text_color(rgb(p.accent))
+                                        .hover(|s| s.bg(rgb(p.surface)))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.lsp_ui.info_popup = None;
+                                            this.lsp_ui.info_popup_hovered = false;
+                                            this.jump_to_symbol(sym_def.clone(), cx);
+                                        }))
+                                        .child("转到定义"),
+                                )
+                                .child(
+                                    div()
+                                        .id("lsp-info-find-refs")
+                                        .px_2()
+                                        .py(px(2.))
+                                        .rounded(px(5.))
+                                        .cursor_pointer()
+                                        .text_size(px(11.))
+                                        .text_color(rgb(p.text_muted))
+                                        .hover(|s| {
+                                            s.bg(rgb(p.surface)).text_color(rgb(p.text))
+                                        })
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.lsp_ui.info_popup = None;
+                                            this.lsp_ui.info_popup_hovered = false;
+                                            this.find_references(sym_refs.clone(), cx);
+                                        }))
+                                        .child("查看引用"),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(10.5))
+                                .text_color(rgb(p.text_muted))
+                                .child("Esc 关闭"),
+                        ),
+                );
+            }
+
+            if let Some(anchor) = info.anchor {
+                out.push(
+                    gpui::deferred(
+                        gpui::anchored()
+                            .position(anchor)
+                            .snap_to_window_with_margin(px(12.))
+                            .child(card),
                     )
+                    .with_priority(70)
                     .into_any_element(),
-            );
+                );
+            } else {
+                out.push(
+                    div()
+                        .absolute()
+                        .top(px(46.))
+                        .right(px(18.))
+                        .child(card)
+                        .into_any_element(),
+                );
+            }
         }
 
         if let Some(comp) = &self.lsp_ui.completion_popup {

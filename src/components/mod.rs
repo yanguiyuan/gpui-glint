@@ -157,7 +157,7 @@ pub use wallpaper::wallpaper;
 
 pub use code_card::{
     CodeCard, CodeCardEvent, CodeColors, CodeDiagnostic, CodeDiagnosticSeverity, CodeSelection,
-    EditorFeatureSettings, SymbolAction, bind_code_card_keys,
+    EditorFeatureSettings, SymbolAction, bind_code_card_keys, highlight_code_snippet,
 };
 
 mod table;

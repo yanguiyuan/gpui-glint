@@ -41,8 +41,261 @@ pub fn lsp_pos_to_byte_offset(source: &str, line: usize, character_utf16: usize)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HoverLink {
+    pub label: String,
+    pub url: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HoverDocBlock {
+    /// Regular paragraph text (may contain inline `` `code` `` spans).
+    Paragraph(String),
+    /// Bullet list items (`- item`, `* item`, `• item`).
+    BulletList(Vec<String>),
+    /// Secondary fenced code example inside documentation.
+    CodeBlock {
+        language: Option<String>,
+        code: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HoverInfo {
+    /// Raw Markdown string from the LSP server.
     pub contents: String,
+    /// Optional package or module path (e.g. `conversion`, `std::collections`).
+    pub package: Option<String>,
+    /// Language tag of the primary symbol signature (e.g. `go`, `rust`, `typescript`).
+    pub signature_lang: Option<String>,
+    /// Primary symbol signature code with markdown fences stripped.
+    pub signature_code: Option<String>,
+    /// Structured documentation blocks rendered below the signature.
+    pub doc_blocks: Vec<HoverDocBlock>,
+    /// Extracted reference documentation links (e.g. `pkg.go.dev`, `docs.rs`).
+    pub links: Vec<HoverLink>,
+}
+
+fn parse_standalone_markdown_link(line: &str) -> Option<HoverLink> {
+    let trimmed = line.trim();
+    if !trimmed.starts_with('[') || !trimmed.ends_with(')') {
+        return None;
+    }
+    let sep = trimmed.find("](")?;
+    let label = trimmed[1..sep].trim();
+    let url = trimmed[sep + 2..trimmed.len() - 1].trim();
+    if label.is_empty() || url.is_empty() || (!url.starts_with("http://") && !url.starts_with("https://")) {
+        return None;
+    }
+    // Ensure there isn't a second link or trailing prose after the first `)`.
+    if trimmed[sep + 2..trimmed.len() - 1].contains(')') {
+        return None;
+    }
+    Some(HoverLink {
+        label: label.to_owned(),
+        url: url.to_owned(),
+    })
+}
+
+fn is_horizontal_rule(line: &str) -> bool {
+    let t = line.trim();
+    t.len() >= 3
+        && (t.chars().all(|c| c == '-' || c == ' ') && t.contains("---")
+            || t.chars().all(|c| c == '*' || c == ' ') && t.contains("***")
+            || t.chars().all(|c| c == '_' || c == ' ') && t.contains("___"))
+}
+
+fn strip_bullet_prefix(line: &str) -> Option<&str> {
+    let trimmed = line.trim_start();
+    for prefix in ["- ", "* ", "• ", "· "] {
+        if let Some(rest) = trimmed.strip_prefix(prefix) {
+            let cleaned = rest.trim();
+            if !cleaned.is_empty() {
+                return Some(cleaned);
+            }
+        }
+    }
+    None
+}
+
+fn is_module_path_block(code: &str) -> bool {
+    let trimmed = code.trim();
+    !trimmed.is_empty()
+        && !trimmed.contains('\n')
+        && !trimmed.contains(' ')
+        && !trimmed.contains('(')
+        && !trimmed.contains('{')
+        && !trimmed.contains(';')
+        && (trimmed.contains("::") || trimmed.contains('/') || trimmed.contains('.'))
+}
+
+fn infer_package_from_signature_or_links(
+    signature_code: Option<&str>,
+    links: &[HoverLink],
+) -> Option<String> {
+    if let Some(code) = signature_code {
+        for line in code.lines() {
+            let trimmed = line.trim();
+            if let Some(pkg) = trimmed
+                .strip_prefix("package ")
+                .or_else(|| trimmed.strip_prefix("// package "))
+            {
+                let pkg = pkg.trim();
+                if !pkg.is_empty() && !pkg.contains(' ') {
+                    return Some(pkg.to_owned());
+                }
+            }
+        }
+        // Go imported symbol signature: `func pkg.Name(...)`, `type pkg.Name ...`, `var pkg.Name ...`, `const pkg.Name ...`
+        let first = code.lines().next().unwrap_or("").trim();
+        for prefix in ["func ", "type ", "var ", "const "] {
+            if let Some(rest) = first.strip_prefix(prefix) {
+                if !rest.starts_with('(') {
+                    let head = rest
+                        .split(|c: char| c == '(' || c == '[' || c.is_whitespace())
+                        .next()
+                        .unwrap_or("");
+                    if let Some((pkg, sym)) = head.rsplit_once('.')
+                        && !pkg.is_empty()
+                        && !sym.is_empty()
+                    {
+                        return Some(pkg.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    // Fallback: extract package prefix from `pkg.go.dev` link label like `` `conversion.ToStatus` on pkg.go.dev ``.
+    for link in links {
+        if let Some(rest) = link.label.strip_prefix('`')
+            && let Some(end) = rest.find('`')
+        {
+            let qualified = &rest[..end];
+            if let Some((pkg, _)) = qualified.rsplit_once('.')
+                && !pkg.is_empty()
+            {
+                return Some(pkg.to_owned());
+            }
+        }
+    }
+    None
+}
+
+/// Parse an LSP Markdown hover payload into structured package, signature, doc blocks, and links.
+pub fn parse_hover_markdown(raw: &str) -> HoverInfo {
+    let mut package: Option<String> = None;
+    let mut signature_lang: Option<String> = None;
+    let mut signature_code: Option<String> = None;
+    let mut doc_blocks: Vec<HoverDocBlock> = Vec::new();
+    let mut links: Vec<HoverLink> = Vec::new();
+
+    let mut pending_para: Vec<String> = Vec::new();
+    let mut pending_bullets: Vec<String> = Vec::new();
+
+    let flush_para = |pending: &mut Vec<String>, out: &mut Vec<HoverDocBlock>| {
+        if !pending.is_empty() {
+            let joined = pending.join(" ").trim().to_owned();
+            if !joined.is_empty() {
+                out.push(HoverDocBlock::Paragraph(joined));
+            }
+            pending.clear();
+        }
+    };
+    let flush_bullets = |pending: &mut Vec<String>, out: &mut Vec<HoverDocBlock>| {
+        if !pending.is_empty() {
+            out.push(HoverDocBlock::BulletList(std::mem::take(pending)));
+        }
+    };
+
+    let lines: Vec<&str> = raw.lines().collect();
+    let mut i = 0usize;
+    while i < lines.len() {
+        let line = lines[i];
+        let trimmed = line.trim();
+
+        if let Some(fence_rest) = trimmed.strip_prefix("```") {
+            flush_para(&mut pending_para, &mut doc_blocks);
+            flush_bullets(&mut pending_bullets, &mut doc_blocks);
+            let lang_tag = fence_rest.trim();
+            let lang = (!lang_tag.is_empty()).then(|| lang_tag.to_owned());
+            i += 1;
+            let mut code_lines = Vec::new();
+            while i < lines.len() && !lines[i].trim().starts_with("```") {
+                code_lines.push(lines[i]);
+                i += 1;
+            }
+            if i < lines.len() {
+                i += 1; // skip closing ```
+            }
+            let code = code_lines.join("\n").trim().to_owned();
+            if code.is_empty() {
+                continue;
+            }
+            if signature_code.is_none() {
+                signature_lang = lang;
+                signature_code = Some(code);
+            } else if package.is_none()
+                && doc_blocks.is_empty()
+                && signature_code
+                    .as_deref()
+                    .is_some_and(is_module_path_block)
+            {
+                // rust-analyzer emits module path as block 1 and symbol signature as block 2.
+                package = signature_code.take();
+                signature_lang = lang.or(signature_lang);
+                signature_code = Some(code);
+            } else {
+                doc_blocks.push(HoverDocBlock::CodeBlock {
+                    language: lang,
+                    code,
+                });
+            }
+            continue;
+        }
+
+        if trimmed.is_empty() || is_horizontal_rule(trimmed) {
+            flush_para(&mut pending_para, &mut doc_blocks);
+            flush_bullets(&mut pending_bullets, &mut doc_blocks);
+            i += 1;
+            continue;
+        }
+
+        if let Some(link) = parse_standalone_markdown_link(trimmed) {
+            flush_para(&mut pending_para, &mut doc_blocks);
+            flush_bullets(&mut pending_bullets, &mut doc_blocks);
+            links.push(link);
+            i += 1;
+            continue;
+        }
+
+        if let Some(item) = strip_bullet_prefix(line) {
+            flush_para(&mut pending_para, &mut doc_blocks);
+            pending_bullets.push(item.to_owned());
+            i += 1;
+            continue;
+        }
+
+        flush_bullets(&mut pending_bullets, &mut doc_blocks);
+        // Strip Go doc comment `// ` prefixes if an LSP returns raw comments.
+        let cleaned = trimmed.strip_prefix("// ").unwrap_or(trimmed);
+        pending_para.push(cleaned.to_owned());
+        i += 1;
+    }
+
+    flush_para(&mut pending_para, &mut doc_blocks);
+    flush_bullets(&mut pending_bullets, &mut doc_blocks);
+
+    if package.is_none() {
+        package = infer_package_from_signature_or_links(signature_code.as_deref(), &links);
+    }
+
+    HoverInfo {
+        contents: raw.to_owned(),
+        package,
+        signature_lang,
+        signature_code,
+        doc_blocks,
+        links,
+    }
 }
 
 fn extract_markup(value: &Value) -> Option<String> {
@@ -74,7 +327,7 @@ fn extract_markup(value: &Value) -> Option<String> {
 pub fn parse_hover(message: Value) -> Option<HoverInfo> {
     let contents = message.pointer("/result/contents")?;
     let text = extract_markup(contents)?;
-    Some(HoverInfo { contents: text })
+    Some(parse_hover_markdown(&text))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -473,5 +726,46 @@ mod tests {
         let updated = std::fs::read_to_string(&tmp).unwrap();
         assert_eq!(updated, "let count = 1;\nlet beta = count + count;\n");
         let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn hover_markdown_parses_gopls_and_rust_analyzer_payloads() {
+        let go_md = "```go\nfunc conversion.ParseStatus(raw string) (int, error)\n```\n\nParseStatus converts a status string into an internal integer code.\n\n- empty: returns default\n- active: returns 1\n- banned: returns 2\n\n[`conversion.ParseStatus` on pkg.go.dev](https://pkg.go.dev/example.com/conversion#ParseStatus)";
+        let go_info = parse_hover_markdown(go_md);
+        assert_eq!(go_info.package.as_deref(), Some("conversion"));
+        assert_eq!(go_info.signature_lang.as_deref(), Some("go"));
+        assert_eq!(
+            go_info.signature_code.as_deref(),
+            Some("func conversion.ParseStatus(raw string) (int, error)")
+        );
+        assert_eq!(go_info.doc_blocks.len(), 2);
+        assert!(matches!(
+            &go_info.doc_blocks[0],
+            HoverDocBlock::Paragraph(p) if p.contains("ParseStatus converts")
+        ));
+        assert!(matches!(
+            &go_info.doc_blocks[1],
+            HoverDocBlock::BulletList(items) if items.len() == 3 && items[1] == "active: returns 1"
+        ));
+        assert_eq!(go_info.links.len(), 1);
+        assert_eq!(
+            go_info.links[0].url,
+            "https://pkg.go.dev/example.com/conversion#ParseStatus"
+        );
+
+        let rust_md = "```rust\nmy_crate::router\n```\n\n```rust\npub fn dispatch(req: Request) -> Response\n```\n\n---\nDispatches a request through registered handlers.";
+        let rust_info = parse_hover_markdown(rust_md);
+        assert_eq!(rust_info.package.as_deref(), Some("my_crate::router"));
+        assert_eq!(rust_info.signature_lang.as_deref(), Some("rust"));
+        assert_eq!(
+            rust_info.signature_code.as_deref(),
+            Some("pub fn dispatch(req: Request) -> Response")
+        );
+        assert_eq!(
+            rust_info.doc_blocks,
+            vec![HoverDocBlock::Paragraph(
+                "Dispatches a request through registered handlers.".to_owned()
+            )]
+        );
     }
 }

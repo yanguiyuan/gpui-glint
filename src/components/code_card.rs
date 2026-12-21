@@ -3038,6 +3038,31 @@ pub(crate) fn highlight_runs(
         .collect()
 }
 
+/// Syntax-highlight a short code snippet (such as an LSP hover signature or inline code block)
+/// into a `gpui::StyledText` using the same tokenizer and theme palette as `CodeCard`.
+pub fn highlight_code_snippet(
+    source: impl Into<SharedString>,
+    language: &str,
+    theme: crate::theme::ThemePreset,
+) -> gpui::StyledText {
+    let text: SharedString = source.into();
+    let colors = CodeColors::for_theme(theme);
+    let highlights: Vec<(Range<usize>, gpui::HighlightStyle)> = tokens(text.as_ref(), language)
+        .into_iter()
+        .filter(|(range, _)| !range.is_empty())
+        .map(|(range, kind)| {
+            (
+                range,
+                gpui::HighlightStyle {
+                    color: Some(gpui::rgb_to_hsla(rgb(kind.color(colors)))),
+                    ..Default::default()
+                },
+            )
+        })
+        .collect();
+    gpui::StyledText::new(text).with_highlights(highlights)
+}
+
 fn tokens(source: &str, language: &str) -> Vec<(Range<usize>, TokenKind)> {
     if let Some(tokens) = crate::syntax::global().tokens(source, language) {
         return tokens;

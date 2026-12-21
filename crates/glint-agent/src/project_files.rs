@@ -1,5 +1,6 @@
 //! Project-page layout owns a persistent explorer and independently loaded documents.
 mod bridge_adapter;
+mod git_branch_history;
 mod lifecycle;
 mod lsp_ui;
 mod navigation;
@@ -18,6 +19,7 @@ use crate::git_ui::CommitDiff;
 use crate::lsp::{GoDefinitions, ProcessState, Server};
 use crate::project_changes::{ChangeSnapshot, ProjectChanges, StageSelection};
 use crate::shortcuts::DefinitionModifier;
+use git_branch_history::BranchAndHistoryState;
 use lsp_ui::LspUiState;
 use navigation::QuickPickerState;
 use p2_tools::P2ToolsState;
@@ -83,6 +85,7 @@ enum CloseTabs {
     Right,
 }
 
+#[derive(Clone)]
 struct GoSymbol {
     view: Entity<FilePreview>,
     path: String,
@@ -189,6 +192,7 @@ pub(super) struct ProjectFiles {
     format_task: Option<Task<()>>,
     definition_modifier: DefinitionModifier,
     definition_hover: Option<DefinitionHover>,
+    last_mouse_position: Option<gpui::Point<gpui::Pixels>>,
     definition_task: Option<Task<()>>,
     definition_error: Option<String>,
     documents: Vec<Document>,
@@ -198,6 +202,7 @@ pub(super) struct ProjectFiles {
     symbol_outline_task: Option<Task<()>>,
     lsp_ui: LspUiState,
     p2: P2ToolsState,
+    branch_history: BranchAndHistoryState,
     back: Vec<Location>,
     forward: Vec<Location>,
     active: Option<usize>,
@@ -400,6 +405,7 @@ impl ProjectFiles {
             format_task: None,
             definition_modifier: Default::default(),
             definition_hover: None,
+            last_mouse_position: None,
             definition_task: None,
             definition_error: None,
             documents: vec![],
@@ -409,6 +415,7 @@ impl ProjectFiles {
             symbol_outline_task: None,
             lsp_ui: LspUiState::default(),
             p2: P2ToolsState::default(),
+            branch_history: BranchAndHistoryState::default(),
             back: Vec::new(),
             forward: Vec::new(),
             active: None,
@@ -651,6 +658,7 @@ impl ProjectFiles {
         self.symbol_outline_task = None;
         self.lsp_ui.clear_all();
         self.p2.reset_project();
+        self.branch_history.reset_project();
         self.back.clear();
         self.forward.clear();
         self.active = None;
@@ -3294,6 +3302,7 @@ impl ProjectFiles {
                 }
                 FilePreviewEvent::SaveRequested { path, content } => {
                     let save_path = std::path::PathBuf::from(path);
+                    this.record_local_history_save(&save_path, content);
                     let content = content.clone();
                     let preview_weak = preview.downgrade();
                     let work = cx.background_executor().spawn(async move {
@@ -4202,6 +4211,56 @@ impl Render for ProjectFiles {
                                 .theme(self.theme)
                                 .render(cx)
                             })
+                            .child({
+                                let branch_open = self.branch_history.branch_panel_open;
+                                gpui_glint::components::Tooltip::new(
+                                    div()
+                                        .id("project-branch-manager-toggle")
+                                        .px_1p5()
+                                        .py(px(3.))
+                                        .rounded(px(5.))
+                                        .cursor_pointer()
+                                        .text_size(px(11.))
+                                        .text_color(rgb(if branch_open {
+                                            p.accent
+                                        } else {
+                                            p.text_muted
+                                        }))
+                                        .hover(|s| s.bg(rgb(p.surface_subtle)))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.toggle_branch_panel(cx);
+                                        }))
+                                        .child("分支"),
+                                    "分支创建、合并、Rebase、Cherry-pick 与 Push/Pull",
+                                )
+                                .theme(self.theme)
+                                .render(cx)
+                            })
+                            .child({
+                                let hist_open = self.branch_history.history_panel_open;
+                                gpui_glint::components::Tooltip::new(
+                                    div()
+                                        .id("project-local-history-toggle")
+                                        .px_1p5()
+                                        .py(px(3.))
+                                        .rounded(px(5.))
+                                        .cursor_pointer()
+                                        .text_size(px(11.))
+                                        .text_color(rgb(if hist_open {
+                                            p.accent
+                                        } else {
+                                            p.text_muted
+                                        }))
+                                        .hover(|s| s.bg(rgb(p.surface_subtle)))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.toggle_local_history_panel(cx);
+                                        }))
+                                        .child("历史"),
+                                    "打开独立于 Git 的 Local History 快照对比与回滚",
+                                )
+                                .theme(self.theme)
+                                .render(cx)
+                            })
                             .when_some(
                                 self.active_line_blame(cx)
                                     .filter(|b| !b.is_uncommitted())
@@ -4296,10 +4355,17 @@ impl Render for ProjectFiles {
                             .debug_selector(|| "project-file-preview".into())
                             .on_mouse_move(cx.listener(
                                 |this, event: &gpui::MouseMoveEvent, _, cx| {
+                                    this.last_mouse_position = Some(event.position);
                                     if event.dragging() {
                                         this.clear_definition_hover(cx);
+                                        this.cancel_mouse_hover_doc(true, cx);
                                     } else {
                                         this.update_definition_hover(
+                                            event.position,
+                                            event.modifiers,
+                                            cx,
+                                        );
+                                        this.schedule_mouse_hover_doc(
                                             event.position,
                                             event.modifiers,
                                             cx,
@@ -4310,11 +4376,13 @@ impl Render for ProjectFiles {
                             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                                 if !hovered {
                                     this.clear_definition_hover(cx);
+                                    this.cancel_mouse_hover_doc(false, cx);
                                 }
                             }))
-                            .on_scroll_wheel(
-                                cx.listener(|this, _, _, cx| this.clear_definition_hover(cx)),
-                            )
+                            .on_scroll_wheel(cx.listener(|this, _, _, cx| {
+                                this.clear_definition_hover(cx);
+                                this.cancel_mouse_hover_doc(true, cx);
+                            }))
                             .capture_any_mouse_down(cx.listener(|this, event, _, cx| {
                                 this.jump_to_go_definition(event, cx);
                             }))
@@ -4750,6 +4818,8 @@ impl Render for ProjectFiles {
                     )
                     .children(self.render_problems_drawer(cx))
                     .children(self.render_test_runner_drawer(cx))
+                    .children(self.render_branch_manager_drawer(cx))
+                    .children(self.render_local_history_drawer(cx))
                     .when_some(
                         {
                             let git_log_open = self.git_log_bottom;

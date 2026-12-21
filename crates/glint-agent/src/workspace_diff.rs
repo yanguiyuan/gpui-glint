@@ -347,6 +347,79 @@ pub fn file_git_blame(
     Ok(glint_ide::git_blame::parse_blame_porcelain(&text))
 }
 
+/// List local branches and the currently checked-out branch name.
+pub fn list_branches(root: &Path) -> Result<(String, Vec<String>), String> {
+    let cur = git(root, &["rev-parse", "--abbrev-ref", "HEAD"])?;
+    let current = String::from_utf8_lossy(&cur.stdout).trim().to_owned();
+    let out = git(root, &["branch", "--format=%(refname:short)"])?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_owned());
+    }
+    let branches = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .collect();
+    Ok((current, branches))
+}
+
+fn run_git_op(root: &Path, args: &[&str], ok_fallback: &str) -> Result<String, String> {
+    let out = git(root, args)?;
+    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+    if out.status.success() {
+        let msg = if !stdout.is_empty() {
+            stdout
+        } else if !stderr.is_empty() {
+            stderr
+        } else {
+            ok_fallback.to_owned()
+        };
+        Ok(msg)
+    } else {
+        Err(if !stderr.is_empty() {
+            stderr
+        } else if !stdout.is_empty() {
+            stdout
+        } else {
+            format!("git {} 失败", args.first().copied().unwrap_or_default())
+        })
+    }
+}
+
+pub fn create_branch(root: &Path, name: &str) -> Result<String, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("请输入分支名称".to_owned());
+    }
+    run_git_op(root, &["checkout", "-b", name], &format!("已创建并切换到分支 {name}"))
+}
+
+pub fn merge_branch(root: &Path, branch: &str) -> Result<String, String> {
+    run_git_op(root, &["merge", "--no-edit", branch], &format!("已合并分支 {branch}"))
+}
+
+pub fn rebase_branch(root: &Path, branch: &str) -> Result<String, String> {
+    run_git_op(root, &["rebase", branch], &format!("已变基到 {branch}"))
+}
+
+pub fn cherry_pick_commit(root: &Path, commit: &str) -> Result<String, String> {
+    let commit = commit.trim();
+    if commit.is_empty() {
+        return Err("请输入要 Cherry-pick 的提交哈希".to_owned());
+    }
+    run_git_op(root, &["cherry-pick", commit], &format!("已 Cherry-pick {commit}"))
+}
+
+pub fn git_pull(root: &Path) -> Result<String, String> {
+    run_git_op(root, &["pull", "--no-edit"], "Pull 已完成")
+}
+
+pub fn git_push(root: &Path) -> Result<String, String> {
+    run_git_op(root, &["push"], "Push 已完成")
+}
+
 /// Commit the index (or amend `HEAD` when `amend` is true). Never stage
 /// working-tree changes implicitly.
 pub fn commit_staged_with_options(root: &Path, message: &str, amend: bool) -> Result<(), String> {

@@ -9,8 +9,9 @@ pub use diagnostics::{
     to_code_diagnostics,
 };
 pub use intelligence::{
-    CodeActionEntry, CompletionEntry, HoverInfo, SignatureInfo, TextEdit, WorkspaceEdit,
-    apply_workspace_edit, lsp_pos_to_byte_offset, parse_code_actions, parse_completion,
-    parse_document_highlights, parse_hover, parse_signature_help, parse_workspace_edit,
+    CodeActionEntry, CompletionEntry, HoverDocBlock, HoverInfo, HoverLink, SignatureInfo, TextEdit,
+    WorkspaceEdit, apply_workspace_edit, lsp_pos_to_byte_offset, parse_code_actions,
+    parse_completion, parse_document_highlights, parse_hover, parse_hover_markdown,
+    parse_signature_help, parse_workspace_edit,
 };
 pub use symbols::{DocumentSymbolItem, extract_local_symbols, parse_document_symbols};

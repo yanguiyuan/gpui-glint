@@ -78,10 +78,10 @@
   - 支持 Hunk 级部分暂存（Stage Hunk）、取消暂存（Unstage Hunk）与撤销（Revert Hunk）。
   - 支持在工作区 Diff 视图一键右侧分屏编辑源码并在保存后实时刷新变更与 Diff。
   - 涉及模块：`crates/glint-ide/src/diff_hunk.rs`、`crates/glint-agent/src/workspace_diff.rs`、`crates/glint-agent/src/project_files/p2_tools.rs`
-- [ ] **分支管理与 Local History**
-  - 补齐分支创建、合并、Rebase、Cherry-pick 与 Push/Pull 进度反馈。
-  - 基于本地保存与 Agent 修改记录提供独立于 Git 的时间轴快照对比与回滚（Local History）。
-  - 涉及模块：`crates/glint-agent/src/git_ui.rs`、`crates/glint-agent/src/edit_journal.rs`
+- [x] **分支管理与 Local History**
+  - 补齐分支创建、合并（Merge）、Rebase、Cherry-pick 与 Push/Pull 进度及结果反馈面板。
+  - 基于本地保存快照提供独立于 Git 的时间轴 Local History 对比（Diff）与一键回滚（回滚前自动备份）。
+  - 涉及模块：`crates/glint-ide/src/local_history.rs`、`crates/glint-agent/src/workspace_diff.rs`、`crates/glint-agent/src/project_files/git_branch_history.rs`
 
 ### P3｜调试器与 AI-Native 超越项
 
