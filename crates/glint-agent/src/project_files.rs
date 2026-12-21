@@ -3,6 +3,7 @@ mod bridge_adapter;
 mod lifecycle;
 mod lsp_ui;
 mod navigation;
+mod p2_tools;
 mod split;
 
 use super::*;
@@ -19,6 +20,7 @@ use crate::project_changes::{ChangeSnapshot, ProjectChanges, StageSelection};
 use crate::shortcuts::DefinitionModifier;
 use lsp_ui::LspUiState;
 use navigation::QuickPickerState;
+use p2_tools::P2ToolsState;
 use split::SplitPane;
 use gpui::EventEmitter;
 use gpui_glint::components::{
@@ -195,6 +197,7 @@ pub(super) struct ProjectFiles {
     quick_picker: Option<QuickPickerState>,
     symbol_outline_task: Option<Task<()>>,
     lsp_ui: LspUiState,
+    p2: P2ToolsState,
     back: Vec<Location>,
     forward: Vec<Location>,
     active: Option<usize>,
@@ -405,6 +408,7 @@ impl ProjectFiles {
             quick_picker: None,
             symbol_outline_task: None,
             lsp_ui: LspUiState::default(),
+            p2: P2ToolsState::default(),
             back: Vec::new(),
             forward: Vec::new(),
             active: None,
@@ -646,6 +650,7 @@ impl ProjectFiles {
         self.quick_picker = None;
         self.symbol_outline_task = None;
         self.lsp_ui.clear_all();
+        self.p2.reset_project();
         self.back.clear();
         self.forward.clear();
         self.active = None;
@@ -2146,6 +2151,9 @@ impl ProjectFiles {
             let _ = self.definitions(server, &path);
             self.ensure_diagnostics_poller(cx);
             self.push_diagnostics_to_active_editor(cx);
+        }
+        if self.p2.blame_enabled {
+            self.refresh_active_git_blame(cx);
         }
     }
 
@@ -4134,6 +4142,99 @@ impl Render for ProjectFiles {
                                 .theme(self.theme)
                                 .render(cx)
                             })
+                            .child({
+                                let test_count = self
+                                    .active_file_tests(cx)
+                                    .map(|(_, t)| t.len())
+                                    .unwrap_or(0);
+                                let test_open = self.p2.test_panel_open;
+                                let label = if test_count > 0 {
+                                    format!("单测({test_count})")
+                                } else {
+                                    "单测".to_owned()
+                                };
+                                gpui_glint::components::Tooltip::new(
+                                    div()
+                                        .id("project-tests-toggle")
+                                        .px_1p5()
+                                        .py(px(3.))
+                                        .rounded(px(5.))
+                                        .cursor_pointer()
+                                        .text_size(px(11.))
+                                        .text_color(rgb(if test_open || test_count > 0 {
+                                            p.accent
+                                        } else {
+                                            p.text_muted
+                                        }))
+                                        .hover(|s| s.bg(rgb(p.surface_subtle)))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.p2.test_panel_open = !this.p2.test_panel_open;
+                                            cx.notify();
+                                        }))
+                                        .child(label),
+                                    "切换单测运行器面板",
+                                )
+                                .theme(self.theme)
+                                .render(cx)
+                            })
+                            .child({
+                                let blame_on = self.p2.blame_enabled;
+                                gpui_glint::components::Tooltip::new(
+                                    div()
+                                        .id("project-blame-toggle")
+                                        .px_1p5()
+                                        .py(px(3.))
+                                        .rounded(px(5.))
+                                        .cursor_pointer()
+                                        .text_size(px(11.))
+                                        .text_color(rgb(if blame_on {
+                                            p.accent
+                                        } else {
+                                            p.text_muted
+                                        }))
+                                        .hover(|s| s.bg(rgb(p.surface_subtle)))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.toggle_git_blame(cx);
+                                        }))
+                                        .child("Blame"),
+                                    "开关行内 Git Blame（悬停行查看提交详情）",
+                                )
+                                .theme(self.theme)
+                                .render(cx)
+                            })
+                            .when_some(
+                                self.active_line_blame(cx)
+                                    .filter(|b| !b.is_uncommitted())
+                                    .cloned(),
+                                |row, blame| {
+                                    let commit = blame.commit.clone();
+                                    let short = blame.short_commit.clone();
+                                    let author = blame.author.clone();
+                                    row.child(
+                                        gpui_glint::components::Tooltip::new(
+                                            div()
+                                                .id("project-blame-commit-jump")
+                                                .px_1p5()
+                                                .py(px(3.))
+                                                .rounded(px(5.))
+                                                .cursor_pointer()
+                                                .text_size(px(11.))
+                                                .text_color(rgb(p.text_muted))
+                                                .hover(|s| {
+                                                    s.bg(rgb(p.surface_subtle))
+                                                        .text_color(rgb(p.accent))
+                                                })
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.load_commit(commit.clone(), cx);
+                                                }))
+                                                .child(format!("{short} · {author}")),
+                                            "点击打开该行对应的 Commit Diff",
+                                        )
+                                        .theme(self.theme)
+                                        .render(cx),
+                                    )
+                                },
+                            )
                             .when(split_enabled, |row| {
                                 row.child(
                                     gpui_glint::components::Tooltip::new(
@@ -4249,12 +4350,14 @@ impl Render for ProjectFiles {
                 }
                 DocumentView::Diff(diff) => {
                     let context_bar = self.diff_context_bar(diff, cx);
+                    let hunk_bar = self.diff_hunk_bar(diff, cx);
                     let content = div()
                         .size_full()
                         .min_h_0()
                         .flex()
                         .flex_col()
                         .child(context_bar)
+                        .children(hunk_bar)
                         .when_some(diff.card.clone(), |body, card| body.child(card))
                         .when_some(diff.fallback.clone(), |body, view| body.child(view))
                         .when_some(diff.error.clone(), |body, error| {
@@ -4646,6 +4749,7 @@ impl Render for ProjectFiles {
                             .children(self.render_split_pane(cx)),
                     )
                     .children(self.render_problems_drawer(cx))
+                    .children(self.render_test_runner_drawer(cx))
                     .when_some(
                         {
                             let git_log_open = self.git_log_bottom;

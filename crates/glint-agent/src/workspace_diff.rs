@@ -261,6 +261,92 @@ pub fn commit_staged(root: &Path, message: &str) -> Result<(), String> {
     commit_staged_with_options(root, message, false)
 }
 
+/// Extract standalone unified-diff hunks for a single file (unstaged or staged).
+pub fn file_unified_hunks(
+    root: &Path,
+    path: &Path,
+    staged: bool,
+) -> Result<Vec<glint_ide::diff_hunk::DiffHunk>, String> {
+    let rel = path.strip_prefix(root).unwrap_or(path);
+    let rel_str = rel.to_string_lossy().replace('\\', "/");
+    let output = if staged {
+        git(root, &["diff", "--cached", "--no-color", "-U3", "--", &rel_str])?
+    } else {
+        git(root, &["diff", "--no-color", "-U3", "--", &rel_str])?
+    };
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    Ok(glint_ide::diff_hunk::parse_unified_hunks(&text))
+}
+
+/// Apply a single-hunk unified diff patch to stage, unstage, or revert a hunk.
+pub fn apply_hunk_patch(
+    root: &Path,
+    patch: &str,
+    staged: bool,
+    revert: bool,
+) -> Result<(), String> {
+    use std::io::Write;
+    let mut cmd = crate::child_process::command("git");
+    cmd.current_dir(root)
+        .arg("apply")
+        .arg("--unidiff-zero")
+        .arg("--whitespace=nowarn");
+    if staged {
+        cmd.arg("--cached").arg("-R");
+    } else if revert {
+        cmd.arg("-R");
+    } else {
+        cmd.arg("--cached");
+    }
+    cmd.arg("-")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("无法启动 git apply：{e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(patch.as_bytes())
+            .map_err(|e| format!("写入 hunk 补丁失败：{e}"))?;
+    }
+    let output = child
+        .wait_with_output()
+        .map_err(|e| format!("等待 git apply 失败：{e}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        return Err(if stderr.is_empty() {
+            "应用 Hunk 失败".to_owned()
+        } else {
+            stderr
+        });
+    }
+    Ok(())
+}
+
+/// Run `git blame --line-porcelain` on a file and return parsed per-line blame metadata.
+pub fn file_git_blame(
+    root: &Path,
+    path: &Path,
+) -> Result<Vec<glint_ide::git_blame::BlameLine>, String> {
+    let rel = path.strip_prefix(root).unwrap_or(path);
+    let rel_str = rel.to_string_lossy().replace('\\', "/");
+    let output = git(root, &["blame", "--line-porcelain", "--", &rel_str])?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        return Err(if stderr.is_empty() {
+            "无法获取 Git Blame 信息".to_owned()
+        } else {
+            stderr
+        });
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    Ok(glint_ide::git_blame::parse_blame_porcelain(&text))
+}
+
 /// Commit the index (or amend `HEAD` when `amend` is true). Never stage
 /// working-tree changes implicitly.
 pub fn commit_staged_with_options(root: &Path, message: &str, amend: bool) -> Result<(), String> {

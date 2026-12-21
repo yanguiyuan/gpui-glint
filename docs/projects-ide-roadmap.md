@@ -67,17 +67,17 @@
 
 目标：打通「改代码 → 跑单测 → 审 Diff → 提交」全流程，减少在外部工具间切换。
 
-- [ ] **Gutter 单测运行器与结构化测试面板**
-  - 识别 Go `Test*`、Rust `#[test]` 等单测函数，在行号栏提供一键运行按钮并回显通过/失败状态。
-  - 底部新增结构化测试结果树（通过/失败/跳过/耗时、仅重跑失败用例），点击失败堆栈直达源码行。
-  - 涉及模块：`crates/glint-agent/src/project_actions.rs`、`src/components/code_card.rs`
-- [ ] **行内 Git Blame（Annotate）**
-  - 支持在编辑器行号旁或行尾开关 Git Blame，展示最近提交人、时间与提交摘要，点击直接打开对应 Commit Diff。
-  - 涉及模块：`crates/glint-agent/src/git_project.rs`、`src/components/code_card.rs`
-- [ ] **Diff 进阶操作**
-  - 支持 Hunk 级部分暂存（Stage Hunk）与撤销（Revert Hunk）。
-  - 支持在工作区 Diff 视图右侧直接编辑源码并实时重算 Diff。
-  - 涉及模块：`src/components/diff_card.rs`、`crates/glint-agent/src/workspace_diff.rs`
+- [x] **Gutter 单测运行器与结构化测试面板**
+  - 自动识别 Go `Test*` / `Benchmark*`、Rust `#[test]` / `#[gpui::test]` 单测函数，在顶栏显示用例计数并支持一键运行单个用例、当前文件全部用例或仅重跑失败用例。
+  - 底部新增结构化测试结果面板（通过/失败/跳过/耗时），点击失败项直达源码行。
+  - 涉及模块：`crates/glint-ide/src/test_runner.rs`、`crates/glint-agent/src/project_files/p2_tools.rs`
+- [x] **行内 Git Blame（Annotate）**
+  - 支持在编辑器顶栏一键开关 Git Blame，悬停代码行展示最近提交哈希、提交人与摘要，点击顶栏当前行 Blame 胶囊直接打开对应 Commit Diff。
+  - 涉及模块：`crates/glint-ide/src/git_blame.rs`、`crates/glint-agent/src/workspace_diff.rs`、`crates/glint-agent/src/project_files/p2_tools.rs`
+- [x] **Diff 进阶操作**
+  - 支持 Hunk 级部分暂存（Stage Hunk）、取消暂存（Unstage Hunk）与撤销（Revert Hunk）。
+  - 支持在工作区 Diff 视图一键右侧分屏编辑源码并在保存后实时刷新变更与 Diff。
+  - 涉及模块：`crates/glint-ide/src/diff_hunk.rs`、`crates/glint-agent/src/workspace_diff.rs`、`crates/glint-agent/src/project_files/p2_tools.rs`
 - [ ] **分支管理与 Local History**
   - 补齐分支创建、合并、Rebase、Cherry-pick 与 Push/Pull 进度反馈。
   - 基于本地保存与 Agent 修改记录提供独立于 Git 的时间轴快照对比与回滚（Local History）。
