@@ -540,6 +540,28 @@ impl Render for BlockDrag {
             .child(self.label.clone())
     }
 }
+const FLOATING_TOC_RAIL_MAX_BARS: usize = 36;
+
+fn normalize_single_line_label(raw: &str) -> SharedString {
+    let mut out = String::with_capacity(raw.len());
+    for part in raw.split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(part);
+    }
+    out.into()
+}
+
+fn floating_toc_rail_window(len: usize, active_ix: Option<usize>, max_bars: usize) -> Range<usize> {
+    if len <= max_bars || max_bars == 0 {
+        return 0..len;
+    }
+    let anchor = active_ix.unwrap_or(0).min(len - 1);
+    let start = anchor.saturating_sub(max_bars / 2).min(len - max_bars);
+    start..(start + max_bars)
+}
+
 struct RenderBlock {
     id: u64,
     markdown: String,
@@ -552,7 +574,7 @@ impl RenderBlock {
     fn parse(block: &DocumentBlock, references: &str) -> Self {
         let kind = block.kind();
         let nodes = md::nodes(&format!("{}\n\n{references}", block.markdown));
-        let label = plain(&nodes).into();
+        let label = normalize_single_line_label(&plain(&nodes));
         let code = (kind == DocumentBlockKind::Code).then(|| md::code(&block.markdown));
         Self {
             id: block.id,
@@ -4671,10 +4693,14 @@ impl DocumentEditor {
                                 let (id, level, index) = (*id, *level, *index);
                                 div()
                                     .id(("toc", id as usize))
+                                    .w_full()
                                     .h(px(24.))
+                                    .flex()
+                                    .items_center()
                                     .pl(px((level.saturating_sub(1) as f32) * 10.))
+                                    .pr(px(4.))
+                                    .overflow_hidden()
                                     .rounded(px(4.))
-                                    .text_ellipsis()
                                     .cursor_pointer()
                                     .hover(move |s| s.bg(rgba(0x78788010)))
                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -4688,7 +4714,13 @@ impl DocumentEditor {
                                         }
                                         cx.notify();
                                     }))
-                                    .child(label.clone())
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .child(label.clone()),
+                                    )
                             })
                             .collect::<Vec<_>>()
                     }),
@@ -5630,6 +5662,7 @@ impl DocumentEditor {
             list = list.child(
                 div()
                     .id(("floating-toc-item", id as usize))
+                    .flex_shrink_0()
                     .flex()
                     .items_center()
                     .gap(px(10.))
@@ -5824,7 +5857,11 @@ impl DocumentEditor {
                 .max_h(px(360.))
                 .overflow_hidden()
                 .cursor_pointer();
-            for (id, level, _, _) in toc_items {
+            let active_ix = active_heading
+                .and_then(|aid| toc_items.iter().position(|(id, _, _, _)| *id == aid));
+            let window =
+                floating_toc_rail_window(toc_items.len(), active_ix, FLOATING_TOC_RAIL_MAX_BARS);
+            for (bar_ix, (id, level, _, _)) in toc_items[window].iter().enumerate() {
                 let is_active = active_heading == Some(*id);
                 let width = match (*level, is_active) {
                     (1, true) => 18.,
@@ -5838,6 +5875,10 @@ impl DocumentEditor {
                 };
                 rail = rail.child(
                     div()
+                        .when(bar_ix == 0, |bar| {
+                            bar.debug_selector(|| "document-floating-toc-rail-bar".into())
+                        })
+                        .flex_shrink_0()
                         .w(px(width))
                         .h(px(if is_active { 3. } else { 2. }))
                         .rounded(px(2.))
@@ -6094,10 +6135,14 @@ impl DocumentEditor {
                                 let (id, level, index) = (*id, *level, *index);
                                 div()
                                     .id(("toc", id as usize))
+                                    .w_full()
                                     .h(px(24.))
+                                    .flex()
+                                    .items_center()
                                     .pl(px((level.saturating_sub(1) as f32) * 10.))
+                                    .pr(px(4.))
+                                    .overflow_hidden()
                                     .rounded(px(4.))
-                                    .text_ellipsis()
                                     .cursor_pointer()
                                     .hover(move |s| s.bg(rgba(0x78788010)))
                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -6107,7 +6152,13 @@ impl DocumentEditor {
                                         );
                                         cx.notify();
                                     }))
-                                    .child(label.clone())
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .child(label.clone()),
+                                    )
                             })
                             .collect::<Vec<_>>()
                     }),
@@ -7614,5 +7665,49 @@ mod tests {
             *changed_tocs.borrow(),
             vec![super::DocumentTocStyle::Floating]
         );
+    }
+
+    #[gpui::test]
+    fn floating_toc_rail_keeps_bars_visible_for_many_headings(cx: &mut gpui::TestAppContext) {
+        assert_eq!(super::floating_toc_rail_window(10, Some(3), 36), 0..10);
+        assert_eq!(super::floating_toc_rail_window(100, Some(0), 36), 0..36);
+        assert_eq!(super::floating_toc_rail_window(100, Some(50), 36), 32..68);
+        assert_eq!(super::floating_toc_rail_window(100, Some(95), 36), 64..100);
+
+        let mut source = String::from("---\nkind: spec\nstatus: draft\n---\n\n");
+        for i in 1..=80 {
+            source.push_str(&format!("## Section {i}\n\nParagraph {i}.\n\n"));
+        }
+        let parsed = super::PreparedFilePreview::parse(&source);
+        assert!(
+            parsed
+                .rendered
+                .iter()
+                .all(|block| !block.label.contains('\n') && !block.label.contains('\r')),
+            "TOC labels must be normalized to a single line"
+        );
+
+        let (doc, window) = cx.add_window_view(|_, cx| {
+            super::DocumentEditor::file_preview(cx, parsed)
+                .toc_style(super::DocumentTocStyle::Floating)
+        });
+        window.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(800.)));
+        window.run_until_parked();
+
+        let rail = window
+            .debug_bounds("document-floating-toc-rail")
+            .expect("floating TOC rail should render");
+        let bar = window
+            .debug_bounds("document-floating-toc-rail-bar")
+            .expect("floating TOC rail bar should render");
+        assert!(
+            bar.size.height >= gpui::px(2.),
+            "rail bar must not shrink to 0px when there are many headings: rail={rail:?} bar={bar:?}"
+        );
+        assert!(
+            rail.size.height <= gpui::px(360.5),
+            "rail should fit cleanly inside max height: rail={rail:?}"
+        );
+        drop(doc);
     }
 }
