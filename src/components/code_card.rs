@@ -1571,6 +1571,42 @@ impl CodeCard {
         self.changed(cx);
     }
 
+    /// Replace editor text from an external disk reload without moving the
+    /// viewport or emitting a user edit event.
+    pub fn reload_content(&mut self, value: impl Into<SharedString>, cx: &mut Context<Self>) -> bool {
+        let value = value.into();
+        if self.content == value {
+            return false;
+        }
+        self.content = value;
+        let clamp = |offset: usize| {
+            let mut offset = offset.min(self.content.len());
+            while !self.content.is_char_boundary(offset) {
+                offset -= 1;
+            }
+            offset
+        };
+        let start = clamp(self.selected_range.start);
+        let end = clamp(self.selected_range.end).max(start);
+        self.selected_range = start..end;
+        self.marked_range = None;
+        self.navigation_anchor = None;
+        self.active_search_match = None;
+        self.pending_reveal = None;
+        self.selected_lines = None;
+        self.history.clear();
+        self.future.clear();
+        self.line_cache = None;
+        self.last_lines.clear();
+        self.layout_revision = self.layout_revision.wrapping_add(1);
+        #[cfg(feature = "markdown")]
+        if let Some(rich) = &mut self.rich {
+            rich.update_text(&self.content);
+        }
+        cx.notify();
+        true
+    }
+
     #[cfg(feature = "markdown")]
     pub(super) fn set_cursor_position(&mut self, offset: usize, cx: &mut Context<Self>) {
         self.move_to(offset.min(self.content.len()), cx);

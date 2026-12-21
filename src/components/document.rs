@@ -634,6 +634,7 @@ pub struct DocumentEditor {
     embedded_timelines: RefCell<HashMap<(u64, usize), Entity<TimelineCard>>>,
     embedded_charts: RefCell<HashMap<(u64, usize), Entity<ChartCard>>>,
     embedded_extras: RefCell<HashMap<(u64, usize), ExtraCard>>,
+    embedded_codes: RefCell<HashMap<(u64, usize), Entity<CodeCard>>>,
     math_ast_cache: RefCell<HashMap<String, Rc<[MathNode]>>>,
     callout_cache:
         RefCell<HashMap<u64, Option<Rc<(super::CalloutHeader, Vec<Node>, Vec<(String, String)>)>>>>,
@@ -764,6 +765,7 @@ impl DocumentEditor {
             embedded_timelines: RefCell::new(HashMap::new()),
             embedded_charts: RefCell::new(HashMap::new()),
             embedded_extras: RefCell::new(HashMap::new()),
+            embedded_codes: RefCell::new(HashMap::new()),
             math_ast_cache: RefCell::new(HashMap::new()),
             callout_cache: RefCell::new(HashMap::new()),
             collapsed_callouts: HashMap::new(),
@@ -1141,6 +1143,9 @@ impl DocumentEditor {
             .collect();
         for extra in extras {
             extra.set_theme(theme, cx);
+        }
+        for code in self.embedded_codes.borrow().values() {
+            code.update(cx, |code, cx| code.set_theme(theme, cx));
         }
         self.applied_theme = theme;
         cx.notify();
@@ -1973,6 +1978,11 @@ impl DocumentEditor {
         }
         if !self.embedded_extras.borrow().is_empty() {
             self.embedded_extras
+                .borrow_mut()
+                .retain(|(block_id, _), _| self.render_blocks.contains_key(block_id));
+        }
+        if !self.embedded_codes.borrow().is_empty() {
+            self.embedded_codes
                 .borrow_mut()
                 .retain(|(block_id, _), _| self.render_blocks.contains_key(block_id));
         }
@@ -3571,12 +3581,41 @@ impl DocumentEditor {
                         card.set_theme(self.theme, cx);
                         div().child(card.into_any_element())
                     }
-                    Tag::CodeBlock(_) => div()
-                        .p_3()
-                        .rounded(px(8.))
-                        .bg(rgb(theme.tokens().surface))
-                        .font_family(crate::code_font::family())
-                        .child(self.highlighted_text(plain(children))),
+                    Tag::CodeBlock(kind) => {
+                        let language = match kind {
+                            CodeBlockKind::Fenced(info) => info
+                                .split_whitespace()
+                                .next()
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or("text"),
+                            CodeBlockKind::Indented => "text",
+                        };
+                        let raw = plain(children);
+                        let source = raw
+                            .strip_suffix("\r\n")
+                            .or_else(|| raw.strip_suffix('\n'))
+                            .unwrap_or(&raw)
+                            .to_owned();
+                        let key = self.next_fenced_key();
+                        let card = self
+                            .embedded_codes
+                            .borrow_mut()
+                            .entry(key)
+                            .or_insert_with(|| {
+                                cx.new(|cx| {
+                                    CodeCard::new(cx, language.to_owned(), source.clone())
+                                        .read_only(true)
+                                        .theme(self.theme)
+                                })
+                            })
+                            .clone();
+                        card.update(cx, |card, cx| {
+                            card.set_language(language.to_owned(), cx);
+                            card.reload_content(source, cx);
+                            card.set_theme(self.theme, cx);
+                        });
+                        div().child(card)
+                    }
                     Tag::FootnoteDefinition(label) => div()
                         .text_size(px(12.))
                         .child(self.highlighted_text(format!("[{label}] {}", plain(children)))),

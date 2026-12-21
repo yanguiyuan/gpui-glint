@@ -710,8 +710,91 @@ fn output_path(value: &str, root: &Path) -> Option<(PathBuf, Option<usize>)> {
     ))
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum OutputLink {
+    File { path: PathBuf, line: Option<usize> },
+    Url(String),
+}
+
+fn resolve_output_url(text: &str, offset: usize) -> Option<(String, Range<usize>)> {
+    if offset >= text.len() {
+        return None;
+    }
+    let mut search = 0;
+    while search <= offset && search < text.len() {
+        let rest = &text[search..];
+        let next_http = rest.find("http://");
+        let next_https = rest.find("https://");
+        let rel = match (next_http, next_https) {
+            (Some(a), Some(b)) => a.min(b),
+            (Some(a), None) | (None, Some(a)) => a,
+            (None, None) => break,
+        };
+        let start = search + rel;
+        if start > offset {
+            break;
+        }
+        let mut end = start;
+        for (i, c) in text[start..].char_indices() {
+            if c.is_whitespace()
+                || c.is_control()
+                || "\"'<>`“”‘’（）【】《》，。；：！？、".contains(c)
+            {
+                break;
+            }
+            end = start + i + c.len_utf8();
+        }
+        while end > start {
+            let slice = &text[start..end];
+            let Some(last) = slice.chars().next_back() else {
+                break;
+            };
+            let strip = match last {
+                '.' | ',' | ';' | ':' | '!' | '?' => true,
+                ')' => slice.matches(')').count() > slice.matches('(').count(),
+                ']' => slice.matches(']').count() > slice.matches('[').count(),
+                '}' => slice.matches('}').count() > slice.matches('{').count(),
+                _ => false,
+            };
+            if strip {
+                end -= last.len_utf8();
+            } else {
+                break;
+            }
+        }
+        if offset >= start && offset < end {
+            let candidate = &text[start..end];
+            let after_scheme = candidate
+                .strip_prefix("https://")
+                .or_else(|| candidate.strip_prefix("http://"))
+                .unwrap_or("");
+            if !after_scheme.is_empty()
+                && !after_scheme.starts_with('/')
+                && !after_scheme.starts_with('?')
+            {
+                return Some((candidate.to_owned(), start..end));
+            }
+        }
+        search = end.max(start + 7);
+    }
+    None
+}
+
+fn resolve_output_target(
+    text: &str,
+    offset: usize,
+    root: &Path,
+) -> Option<(OutputLink, Range<usize>)> {
+    if let Some((url, range)) = resolve_output_url(text, offset) {
+        return Some((OutputLink::Url(url), range));
+    }
+    resolve_output_link(text, offset, root)
+        .map(|(path, range, line)| (OutputLink::File { path, line }, range))
+}
+
 // Resolve on the background executor. Trying bounded, longest-first spans also
 // handles unquoted paths containing spaces without guessing where the name ends.
+#[cfg(test)]
 fn resolve_output_path(text: &str, offset: usize, root: &Path) -> Option<(PathBuf, Option<usize>)> {
     resolve_output_link(text, offset, root).map(|(path, _, line)| (path, line))
 }
@@ -1116,9 +1199,6 @@ impl TerminalView {
 
     fn reveal_output_path(&mut self, position: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
         self.dragging = false;
-        if crate::ssh_project::is_remote(&self.root) {
-            return;
-        }
         let Some(session) = &self.session else {
             return;
         };
@@ -1130,12 +1210,19 @@ impl TerminalView {
         let root = self.root.clone();
         let work = cx
             .background_executor()
-            .spawn(async move { resolve_output_path(&text, offset, &root) });
+            .spawn(async move { resolve_output_target(&text, offset, &root) });
         cx.spawn(async move |weak, cx| {
-            if let Some((path, line)) = work.await {
-                // The host owns the editor surfaces, so the terminal only
-                // reports what it resolved instead of revealing it directly.
-                let _ = weak.update(cx, |_, cx| cx.emit(OpenFile { path, line }));
+            if let Some((link, _)) = work.await {
+                match link {
+                    OutputLink::Url(url) => {
+                        let _ = cx.update(|cx| cx.open_url(&url));
+                    }
+                    OutputLink::File { path, line } => {
+                        // The host owns the editor surfaces, so the terminal only
+                        // reports what it resolved instead of revealing it directly.
+                        let _ = weak.update(cx, |_, cx| cx.emit(OpenFile { path, line }));
+                    }
+                }
             }
         })
         .detach();
@@ -1152,7 +1239,9 @@ impl TerminalView {
             return;
         };
         // Compute grid_point before locking session.term because grid_point locks it too.
-        let point = (!crate::ssh_project::is_remote(&self.root) && self.bounds.contains(&position))
+        let point = self
+            .bounds
+            .contains(&position)
             .then(|| self.grid_point(position));
         let (line_snapshot, selected) = {
             let term = session.term.lock();
@@ -1173,13 +1262,31 @@ impl TerminalView {
         let handle = window.window_handle();
         let resolve_root = root.clone();
         let work = cx.background_executor().spawn(async move {
-            line_snapshot.and_then(|(text, offset)| resolve_output_path(&text, offset, &resolve_root))
+            line_snapshot
+                .and_then(|(text, offset)| resolve_output_target(&text, offset, &resolve_root))
         });
         cx.spawn(async move |weak, cx| {
             let resolved = work.await;
             let _ = cx.update_window(handle, |_, window, cx| {
                 let mut items: Vec<PopupMenuEntry> = Vec::new();
-                if let Some((path, line)) = resolved {
+                if let Some((OutputLink::Url(url), _)) = resolved {
+                    let open_url = url.clone();
+                    items.push(
+                        PopupMenuAction::new("terminal-ctx-open-url", "在浏览器中打开", move |_, cx| {
+                            cx.open_url(&open_url);
+                        })
+                        .into(),
+                    );
+                    let copy_url = url;
+                    items.push(
+                        PopupMenuAction::new("terminal-ctx-copy-url", "复制链接", move |_, cx| {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                copy_url.clone(),
+                            ));
+                        })
+                        .into(),
+                    );
+                } else if let Some((OutputLink::File { path, line }, _)) = resolved {
                     let reveal_path = path.clone();
                     let reveal_label = if cfg!(target_os = "macos") {
                         "在访达中显示"
@@ -1331,7 +1438,7 @@ impl TerminalView {
     }
 
     fn update_path_hover(&mut self, position: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
-        if !self.bounds.contains(&position) || crate::ssh_project::is_remote(&self.root) {
+        if !self.bounds.contains(&position) {
             if self.hover_point.is_some() {
                 self.clear_path_hover();
                 cx.notify();
@@ -1359,8 +1466,8 @@ impl TerminalView {
             let cells = cx
                 .background_executor()
                 .spawn(async move {
-                    let Some((_, range, _)) =
-                        resolve_output_link(&snapshot.text, snapshot.offset, &root)
+                    let Some((_, range)) =
+                        resolve_output_target(&snapshot.text, snapshot.offset, &root)
                     else {
                         return HashSet::new();
                     };
@@ -1897,6 +2004,30 @@ mod tests {
             resolve_output_link(&plain, offset, dir.path()).unwrap().2,
             None
         );
+    }
+
+    #[test]
+    fn terminal_output_resolves_http_and_https_urls() {
+        let url = "https://git.example.com/org/repo/-/merge_requests/new?merge_request%5Bsource_branch%5D=feat-example-branch";
+        let line = format!("remote:   {url}");
+        let offset = line.find("merge_requests").unwrap();
+        let (link, range) =
+            resolve_output_target(&line, offset, Path::new("ssh://host/project")).unwrap();
+        assert_eq!(link, OutputLink::Url(url.to_owned()));
+        assert_eq!(&line[range], url);
+
+        // Trailing punctuation outside the URL is trimmed while balanced parens are kept.
+        let wrapped = "See (https://example.com/a_(b)?x=1&y=2).";
+        let offset = wrapped.find("example.com").unwrap();
+        let (link, range) = resolve_output_target(wrapped, offset, Path::new(".")).unwrap();
+        assert_eq!(
+            link,
+            OutputLink::Url("https://example.com/a_(b)?x=1&y=2".to_owned())
+        );
+        assert_eq!(&wrapped[range], "https://example.com/a_(b)?x=1&y=2");
+
+        // Offsets outside the URL span do not match.
+        assert!(resolve_output_target(&line, 1, Path::new(".")).is_none());
     }
 
     #[test]

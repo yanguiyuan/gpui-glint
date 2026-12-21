@@ -3,6 +3,15 @@ use gpui::{StyledText, TextRun};
 use gpui_glint::components::ChainScroll;
 use std::hash::{Hash, Hasher};
 
+fn collect_edited_paths(record: &tools::ToolRecord, out: &mut Vec<PathBuf>) {
+    if let Some(change) = &record.change {
+        out.push(change.path.clone());
+    }
+    for nested in record.nested_tools.iter() {
+        collect_edited_paths(nested, out);
+    }
+}
+
 pub struct MarkdownView {
     source: SharedString,
     theme: ThemePreset,
@@ -1339,6 +1348,16 @@ impl AgentWorkspace {
                                 tools::ToolEvent::Completed(record) => {
                                     if record.call.name.starts_with("schedule_") {
                                         this.refresh_calendar(cx);
+                                    }
+                                    if record.success {
+                                        let mut edited_paths = Vec::new();
+                                        collect_edited_paths(&record, &mut edited_paths);
+                                        if !edited_paths.is_empty() {
+                                            this.reload_previews_after_external_change(
+                                                &edited_paths,
+                                                cx,
+                                            );
+                                        }
                                     }
 
                                     if let Some(existing) = this

@@ -527,6 +527,54 @@ impl FilePreview {
         cx.notify();
     }
 
+    pub fn saved_content(&self) -> Option<&str> {
+        (self.loading_path.is_none() && matches!(self.page, Page::File(_)))
+            .then_some(self.saved_content.as_str())
+    }
+
+    /// Reload clean file content from disk without clobbering unsaved edits or
+    /// replacing the active editor entity.
+    pub fn reload_file_if_clean(&mut self, text: String, cx: &mut Context<Self>) -> bool {
+        if self.loading_path.is_some()
+            || !matches!(self.page, Page::File(_))
+            || self.is_dirty(cx)
+            || self.saved_content == text
+        {
+            return false;
+        }
+        self.saved_content = text.clone();
+        #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
+        if self.html.is_some() {
+            self.html = Some(text.clone());
+            self.browser = None;
+        }
+        #[cfg(feature = "markdown")]
+        {
+            self.markdown_task = None;
+            self.markdown = None;
+        }
+        if let Page::File(Some(editor)) = &self.page {
+            let reloaded = editor.update(cx, |editor, cx| editor.reload_content(text, cx));
+            if reloaded && self.search_match.is_some() {
+                let query = self.search.read(cx).value().to_string();
+                self.search_match = if query.is_empty() {
+                    None
+                } else {
+                    editor.update(cx, |editor, cx| {
+                        editor.set_search_query(query, cx);
+                        let count = editor.search_match_count();
+                        (count > 0).then_some((0, count))
+                    })
+                };
+            }
+        }
+        if self.markdown_preview {
+            self.set_rendered_preview(true, cx);
+        }
+        cx.notify();
+        true
+    }
+
     pub fn request_save(&self, cx: &mut Context<Self>) {
         if !self.editable || self.loading_path.is_some() {
             return;
@@ -4170,6 +4218,58 @@ mod tests {
         editor.read_with(window, |editor, _| {
             assert!(editor.wrapped_line_height_for_test(0).unwrap() > px(25.));
             assert!(num_bounds.size.height < px(25.));
+        });
+    }
+
+    #[gpui::test]
+    fn file_preview_reloads_clean_file_and_preserves_dirty_edits(cx: &mut gpui::TestAppContext) {
+        let (view, window) = cx.add_window_view(|_, cx| {
+            let mut preview = FilePreview::new(cx).editable(true);
+            preview.set_content_only(true, cx);
+            preview.set_file(
+                "/repo/api.xidl".into(),
+                None,
+                "xidl".into(),
+                "line 1\nline 2\n".into(),
+                cx,
+            );
+            preview
+        });
+        window.run_until_parked();
+
+        // Clean file reloads external disk changes without marking dirty.
+        let reloaded = view.update(window, |preview, cx| {
+            preview.reload_file_if_clean("line 1\nline 2\nline 3\n".into(), cx)
+        });
+        assert!(reloaded);
+        view.read_with(window, |preview, cx| {
+            assert!(!preview.is_dirty(cx));
+            assert_eq!(preview.saved_content(), Some("line 1\nline 2\nline 3\n"));
+            let Page::File(Some(editor)) = &preview.page else {
+                panic!("source editor expected");
+            };
+            assert_eq!(editor.read(cx).content(), "line 1\nline 2\nline 3\n");
+        });
+
+        // Dirty file with unsaved user edits is never overwritten by external reload.
+        view.update(window, |preview, cx| {
+            let Page::File(Some(editor)) = &preview.page else {
+                panic!("source editor expected");
+            };
+            editor.update(cx, |editor, cx| {
+                editor.set_content("unsaved user edit\n", cx);
+            });
+        });
+        let reloaded = view.update(window, |preview, cx| {
+            preview.reload_file_if_clean("external agent edit\n".into(), cx)
+        });
+        assert!(!reloaded);
+        view.read_with(window, |preview, cx| {
+            assert!(preview.is_dirty(cx));
+            let Page::File(Some(editor)) = &preview.page else {
+                panic!("source editor expected");
+            };
+            assert_eq!(editor.read(cx).content(), "unsaved user edit\n");
         });
     }
 }

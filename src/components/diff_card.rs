@@ -39,7 +39,7 @@ pub enum DiffLineKind {
 }
 
 /// A single line of a unified diff with its origin line numbers.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DiffLine {
     pub kind: DiffLineKind,
     pub old_number: Option<usize>,
@@ -595,9 +595,15 @@ impl DiffCard {
     }
 
     pub fn set_lines(&mut self, lines: Vec<DiffLine>, cx: &mut Context<Self>) {
+        if self.lines == lines {
+            return;
+        }
         self.lines = lines;
         self.recompute_word_tints();
         self.expanded_hunks.clear();
+        self.rows = None;
+        self.bridge = None;
+        self.selection = None;
         self.active_change = 0;
         cx.notify();
     }

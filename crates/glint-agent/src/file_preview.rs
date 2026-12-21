@@ -685,17 +685,32 @@ impl AgentWorkspace {
 }
 impl AgentWorkspace {
     pub fn reload_preview_after_undo(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
-        if !self.file_preview.open {
-            return;
-        }
-        if let Some(current) = self.file_preview.target.clone() {
-            let key = path_key(&current.root, &current.path);
-            if paths.iter().any(|path| {
-                target(&path.to_string_lossy(), &current.root)
-                    .is_some_and(|target| path_key(&target.root, &target.path) == key)
-            }) {
-                self.open_file_preview(current, cx);
+        self.reload_previews_after_external_change(paths, cx);
+    }
+
+    pub(super) fn reload_previews_after_external_change(
+        &mut self,
+        paths: &[PathBuf],
+        cx: &mut Context<Self>,
+    ) {
+        if self.file_preview.open && !self.file_preview.view.read(cx).is_dirty(cx) {
+            if let Some(current) = self.file_preview.target.clone() {
+                let key = path_key(&current.root, &current.path);
+                if paths.iter().any(|path| {
+                    target(&path.to_string_lossy(), &current.root)
+                        .is_some_and(|target| path_key(&target.root, &target.path) == key)
+                }) {
+                    self.open_file_preview(current, cx);
+                }
             }
+        }
+        if !paths.is_empty() {
+            self.for_each_project_files(
+                |files, cx| {
+                    files.update(cx, |files, cx| files.reload_open_documents(cx));
+                },
+                cx,
+            );
         }
     }
     pub fn load_reference_preview(

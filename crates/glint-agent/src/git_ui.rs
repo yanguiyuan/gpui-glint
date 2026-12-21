@@ -96,6 +96,11 @@ impl CommitDiff {
         })
     }
 
+    pub(super) fn is_live_worktree(&self) -> bool {
+        self.stash_untracked.is_none()
+            && (self.base.is_some() || self.commit == "工作区" || self.commit == "已暂存")
+    }
+
     pub(super) fn set_result(
         &mut self,
         result: DiffResult,
@@ -105,11 +110,20 @@ impl CommitDiff {
         cx: &mut App,
     ) {
         use crate::workspace_diff::LoadError;
-        self.card = None;
+        let existing_card = self.card.take();
         self.error = None;
         self.fallback = None;
         match result {
             Ok(lines) => {
+                if let Some(card) = existing_card {
+                    card.update(cx, |card, cx| {
+                        card.set_lines(lines, cx);
+                        card.set_diff_style(diff_style, cx);
+                        card.set_theme(theme, cx);
+                    });
+                    self.card = Some(card);
+                    return;
+                }
                 let language = crate::edits::language(std::path::Path::new(&self.path));
                 let left_title = if let Some(untracked) = self.stash_untracked {
                     if untracked {

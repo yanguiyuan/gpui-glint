@@ -196,6 +196,10 @@ pub(super) struct ProjectFiles {
     task: Option<Task<()>>,
     tree_refresh_task: Option<Task<()>>,
     tree_refresh_pending: bool,
+    file_reload_task: Option<Task<()>>,
+    file_reload_pending: bool,
+    diff_reload_task: Option<Task<()>>,
+    diff_reload_pending: bool,
     tree_git_task: Option<Task<()>>,
     tree_git_debounce: Option<Task<()>>,
     has_git_changes: bool,
@@ -396,6 +400,10 @@ impl ProjectFiles {
             task: None,
             tree_refresh_task: None,
             tree_refresh_pending: false,
+            file_reload_task: None,
+            file_reload_pending: false,
+            diff_reload_task: None,
+            diff_reload_pending: false,
             tree_git_task: None,
             tree_git_debounce: None,
             has_git_changes: false,
@@ -591,6 +599,10 @@ impl ProjectFiles {
         self.stash_files_tasks.clear();
         self.tree_refresh_task = None;
         self.tree_refresh_pending = false;
+        self.file_reload_task = None;
+        self.file_reload_pending = false;
+        self.diff_reload_task = None;
+        self.diff_reload_pending = false;
         self.tree_git_task = None;
         self.tree_git_debounce = None;
         self.has_git_changes = false;
@@ -913,6 +925,7 @@ impl ProjectFiles {
                 }
                 if this.root.as_ref() == Some(&root) {
                     this.refresh_tree_git_status(cx);
+                    this.reload_open_documents(cx);
                 }
             });
         }));
@@ -1018,6 +1031,7 @@ impl ProjectFiles {
         let Some(root) = self.root.clone() else {
             return;
         };
+        self.reload_open_documents(cx);
         if tree_dirty {
             if self.mode == ExplorerMode::Tree {
                 self.refresh_tree_silent(cx);
@@ -1044,6 +1058,215 @@ impl ProjectFiles {
         } else if self.tree_git_task.is_none() {
             self.refresh_tree_git_status(cx);
         }
+    }
+
+    pub(super) fn reload_open_documents(&mut self, cx: &mut Context<Self>) {
+        self.reload_open_clean_files(cx);
+        self.reload_open_live_diffs(cx);
+    }
+
+    fn reload_open_live_diffs(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        if self.diff_reload_task.is_some() {
+            self.diff_reload_pending = true;
+            return;
+        }
+        enum LiveDiffTarget {
+            Worktree { id: u64, path: String, staged: bool },
+            Branch { id: u64, base: String, path: String },
+        }
+        let targets: Vec<LiveDiffTarget> = self
+            .documents
+            .iter()
+            .filter_map(|doc| {
+                let DocumentView::Diff(diff) = &doc.view else {
+                    return None;
+                };
+                if !diff.is_live_worktree() {
+                    return None;
+                }
+                if let Some(base) = &diff.base {
+                    Some(LiveDiffTarget::Branch {
+                        id: doc.id,
+                        base: base.clone(),
+                        path: diff.path.clone(),
+                    })
+                } else {
+                    Some(LiveDiffTarget::Worktree {
+                        id: doc.id,
+                        path: diff.path.clone(),
+                        staged: diff.commit == "已暂存",
+                    })
+                }
+            })
+            .collect();
+        if targets.is_empty() {
+            self.diff_reload_pending = false;
+            return;
+        }
+        self.diff_reload_pending = false;
+        let work_root = root.clone();
+        let Ok(job) = provider::Job::start(async move {
+            let need_inventory = targets
+                .iter()
+                .any(|target| matches!(target, LiveDiffTarget::Worktree { .. }));
+            let inventory = if need_inventory {
+                Some(workspace_diff::inventory(&work_root))
+            } else {
+                None
+            };
+            let mut results = Vec::with_capacity(targets.len());
+            for target in targets {
+                match target {
+                    LiveDiffTarget::Worktree { id, path, staged } => {
+                        let result = match inventory.as_ref() {
+                            Some(Ok(inv)) => match inv
+                                .sources
+                                .values()
+                                .find(|source| source.path.to_string_lossy() == path)
+                            {
+                                Some(source) => workspace_diff::load_with_options(
+                                    &source.for_layer(staged),
+                                    false,
+                                )
+                                .map(|change| change.lines()),
+                                None => Ok(Vec::new()),
+                            },
+                            Some(Err(error)) => Err(workspace_diff::LoadError::Other(error.clone())),
+                            None => Ok(Vec::new()),
+                        };
+                        results.push((id, result));
+                    }
+                    LiveDiffTarget::Branch { id, base, path } => {
+                        let result = git_project::branch_file_diff(&work_root, &base, &path).await;
+                        results.push((id, result));
+                    }
+                }
+            }
+            Ok(results)
+        }) else {
+            return;
+        };
+        self.diff_reload_task = Some(cx.spawn(async move |weak, cx| {
+            let results = job.result().await;
+            let _ = weak.update(cx, |this, cx| {
+                if let Some(task) = this.diff_reload_task.take() {
+                    task.detach();
+                }
+                if this.root.as_ref() != Some(&root) {
+                    return;
+                }
+                if let Ok(results) = results {
+                    for (id, result) in results {
+                        if let Some(document) =
+                            this.documents.iter_mut().find(|document| document.id == id)
+                            && let DocumentView::Diff(diff) = &mut document.view
+                        {
+                            diff.set_result(result, this.theme, this.diff_style, true, cx);
+                        }
+                    }
+                    cx.notify();
+                }
+                if this.diff_reload_pending {
+                    this.diff_reload_pending = false;
+                    this.reload_open_live_diffs(cx);
+                }
+            });
+        }));
+    }
+
+    pub(super) fn reload_open_clean_files(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        if self.file_reload_task.is_some() {
+            self.file_reload_pending = true;
+            return;
+        }
+        let targets: Vec<(u64, String, String, gpui::WeakEntity<FilePreview>)> = self
+            .documents
+            .iter()
+            .filter_map(|doc| {
+                let DocumentView::File(view) = &doc.view else {
+                    return None;
+                };
+                let preview = view.read(cx);
+                if preview.is_dirty(cx) {
+                    return None;
+                }
+                let current = preview.saved_content().map(str::to_owned)?;
+                Some((doc.id, doc.path.clone(), current, view.downgrade()))
+            })
+            .collect();
+        if targets.is_empty() {
+            self.file_reload_pending = false;
+            return;
+        }
+        self.file_reload_pending = false;
+        let work_root = root.clone();
+        let work = cx.background_executor().spawn(async move {
+            let mut updates = Vec::new();
+            for (id, path, previous, view) in targets {
+                let result = read(Target {
+                    root: Some(work_root.clone()),
+                    path: path.clone(),
+                    line: None,
+                    end_line: None,
+                })
+                .await;
+                if let Ok((_, _, Loaded::File(content))) = result
+                    && content != previous
+                {
+                    updates.push((id, path, content, view));
+                }
+            }
+            updates
+        });
+        let blame_root = (!ssh_project::is_remote(&root)).then(|| root.clone());
+        self.file_reload_task = Some(cx.spawn(async move |weak, cx| {
+            let updates = work.await;
+            let _ = weak.update(cx, |this, cx| {
+                if let Some(task) = this.file_reload_task.take() {
+                    task.detach();
+                }
+                if this.root.as_ref() != Some(&root) {
+                    return;
+                }
+                for (id, path, content, doc_view) in updates {
+                    if !this.documents.iter().any(|doc| doc.id == id) {
+                        continue;
+                    }
+                    let reloaded = doc_view
+                        .update(cx, |view, cx| {
+                            view.reload_file_if_clean(content.clone(), cx)
+                        })
+                        .unwrap_or(false);
+                    if reloaded
+                        && !path.is_empty()
+                        && let Some(blame_root) = blame_root.clone()
+                        && let Ok(job) = provider::Job::start(async move {
+                            git_project::blame(&blame_root, &path).await
+                        })
+                    {
+                        cx.spawn(async move |_, cx| {
+                            if let Ok(notes) = job.result().await {
+                                let notes = notes.into_iter().map(Into::into).collect();
+                                let _ = doc_view.update(cx, |view, cx| {
+                                    view.set_line_annotations(&content, notes, cx)
+                                });
+                            }
+                        })
+                        .detach();
+                    }
+                }
+                if this.file_reload_pending {
+                    this.file_reload_pending = false;
+                    this.reload_open_clean_files(cx);
+                }
+            });
+        }));
     }
 
     fn refresh_tree_silent(&mut self, cx: &mut Context<Self>) {
@@ -1747,6 +1970,7 @@ impl ProjectFiles {
             view.set_loading(path.clone(), cx);
         });
         self.refresh_tree_git_status(cx);
+        self.reload_open_documents(cx);
         let target = Target {
             root: Some(root.clone()),
             path,
@@ -3534,6 +3758,7 @@ impl ProjectFiles {
         self.update_active_previews(cx);
         self.sync_changes_watcher(cx);
         if visible {
+            self.reload_open_documents(cx);
             if self.mode == ExplorerMode::Changes {
                 self.refresh_changes_inner(true, cx);
             } else {
