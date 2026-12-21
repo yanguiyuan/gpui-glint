@@ -1,4 +1,5 @@
 //! Project-page layout owns a persistent explorer and independently loaded documents.
+mod bridge_adapter;
 mod lifecycle;
 mod lsp_ui;
 mod navigation;
@@ -179,6 +180,8 @@ pub(super) struct ProjectFiles {
     details_task: Option<Task<()>>,
     /// The workspace that owns provider and prompt settings for the wand.
     owner: Option<gpui::WeakEntity<AgentWorkspace>>,
+    /// Narrow IDE-to-Agent bridge decoupling editor/panel actions from `AgentWorkspace`.
+    bridge: Option<glint_ide::bridge::AgentBridgeHandle>,
     servers: std::collections::BTreeMap<String, GoDefinitions>,
     tools: language_tools::Tools,
     format_task: Option<Task<()>>,
@@ -388,6 +391,7 @@ impl ProjectFiles {
             _commit_subscriptions: Vec::new(),
             details_task: None,
             owner: None,
+            bridge: None,
             servers: Default::default(),
             tools: Default::default(),
             format_task: None,
@@ -511,13 +515,8 @@ impl ProjectFiles {
         }
         self.load_commit(id, cx);
         self.refresh_graph(cx);
-        if let Some(owner) = self.owner.clone() {
-            cx.defer(move |cx| {
-                let _ = owner.update(cx, |this, cx| {
-                    this.hide_bottom_terminal_immediately();
-                    cx.notify();
-                });
-            });
+        if let Some(bridge) = self.bridge.clone() {
+            cx.defer(move |cx| bridge.hide_bottom_terminal(cx));
         }
         cx.notify();
     }
@@ -548,13 +547,8 @@ impl ProjectFiles {
                 self.mode = ExplorerMode::Tree;
             }
             self.refresh_graph(cx);
-            if let Some(owner) = self.owner.clone() {
-                cx.defer(move |cx| {
-                    let _ = owner.update(cx, |this, cx| {
-                        this.hide_bottom_terminal_immediately();
-                        cx.notify();
-                    });
-                });
+            if let Some(bridge) = self.bridge.clone() {
+                cx.defer(move |cx| bridge.hide_bottom_terminal(cx));
             }
         } else {
             self.git_log_resize = None;
@@ -572,10 +566,8 @@ impl ProjectFiles {
                 });
             })
             .detach();
-            if let Some(owner) = self.owner.clone() {
-                cx.defer(move |cx| {
-                    let _ = owner.update(cx, |_, cx| cx.notify());
-                });
+            if let Some(bridge) = self.bridge.clone() {
+                cx.defer(move |cx| bridge.notify_host(cx));
             }
         }
         cx.notify();
@@ -588,10 +580,16 @@ impl ProjectFiles {
                 .is_some_and(|until| until > std::time::Instant::now())
     }
 
+    #[allow(dead_code)]
+    pub fn set_bridge(&mut self, bridge: glint_ide::bridge::AgentBridgeHandle) {
+        self.bridge = Some(bridge);
+    }
+
     pub fn set_owner(&mut self, owner: gpui::WeakEntity<AgentWorkspace>, cx: &mut Context<Self>) {
         if let Some(owner) = owner.upgrade() {
             cx.observe(&owner, |_, _, cx| cx.notify()).detach();
         }
+        self.bridge = Some(bridge_adapter::WorkspaceAgentBridge::new(owner.clone()));
         self.owner = Some(owner);
     }
 
@@ -3308,14 +3306,8 @@ impl ProjectFiles {
                 FilePreviewEvent::TocStyleChanged(style) => {
                     let style = *style;
                     this.set_toc_style(style, cx);
-                    if let Some(owner) = this.owner.clone() {
-                        cx.defer(move |cx| {
-                            let _ = owner.update(cx, |workspace, cx| {
-                                workspace.history.toc_style = style;
-                                workspace.apply_toc_style(cx);
-                                workspace.save(cx);
-                            });
-                        });
+                    if let Some(bridge) = this.bridge.clone() {
+                        cx.defer(move |cx| bridge.on_toc_style_changed(style, cx));
                     }
                 }
                 _ => {}
@@ -3513,7 +3505,7 @@ impl ProjectFiles {
                 .into(),
             );
         }
-        if features.ai_editor_actions && self.owner.is_some() {
+        if features.ai_editor_actions && self.bridge.is_some() {
             entries.push(
                 PopupMenuAction::in_context(
                     "project-tab-send-to-chat",
@@ -3561,7 +3553,7 @@ impl ProjectFiles {
     }
 
     fn send_document_tab_to_chat(&self, tab: u64, cx: &mut Context<Self>) {
-        let Some(owner) = self.owner.clone() else {
+        let Some(bridge) = self.bridge.clone() else {
             return;
         };
         let Some(document) = self.documents.iter().find(|doc| doc.id == tab) else {
@@ -3602,9 +3594,7 @@ impl ProjectFiles {
             }
         };
         cx.defer(move |cx| {
-            let _ = owner.update(cx, |host, cx| {
-                host.send_context_to_chat(label, content, cx);
-            });
+            bridge.send_context_to_chat(label, content, cx);
         });
     }
 
@@ -4917,7 +4907,7 @@ impl ProjectFiles {
                                     .child("Git 日志"),
                             ),
                     )
-                    .when(self.owner.is_some(), |bar| {
+                    .when(self.bridge.is_some(), |bar| {
                         bar.child(
                             div()
                                 .id("project-bottom-switch-terminal")
@@ -4933,11 +4923,8 @@ impl ProjectFiles {
                                 .hover(|s| s.bg(rgb(t.surface_subtle)).text_color(rgb(t.text)))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.close_git_log_bottom(cx);
-                                    if let Some(owner) = this.owner.clone() {
-                                        let _ = owner.update(cx, |host, cx| {
-                                            host.terminal_ui.bottom = true;
-                                            host.open_project_terminal(window, cx);
-                                        });
+                                    if let Some(bridge) = this.bridge.clone() {
+                                        bridge.open_bottom_terminal(window, cx);
                                     }
                                 }))
                                 .child(Icon::Shell.render(12.))

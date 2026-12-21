@@ -1,0 +1,16 @@
+//! Standalone multi-language LSP protocol parsers, diagnostics store, and workspace-edit engine.
+
+pub mod diagnostics;
+pub mod intelligence;
+pub mod symbols;
+
+pub use diagnostics::{
+    DiagnosticItem, DiagnosticSeverity, DiagnosticsStore, parse_publish_diagnostics,
+    to_code_diagnostics,
+};
+pub use intelligence::{
+    CodeActionEntry, CompletionEntry, HoverInfo, SignatureInfo, TextEdit, WorkspaceEdit,
+    apply_workspace_edit, lsp_pos_to_byte_offset, parse_code_actions, parse_completion,
+    parse_document_highlights, parse_hover, parse_signature_help, parse_workspace_edit,
+};
+pub use symbols::{DocumentSymbolItem, extract_local_symbols, parse_document_symbols};

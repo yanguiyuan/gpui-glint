@@ -4,7 +4,7 @@ use serde_json::Value;
 use std::path::Path;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct DocumentSymbolItem {
+pub struct DocumentSymbolItem {
     pub name: String,
     pub kind: &'static str,
     pub line: usize,
@@ -74,7 +74,7 @@ fn collect_document_symbols(
     }
 }
 
-pub(crate) fn parse_document_symbols(message: Value) -> Vec<DocumentSymbolItem> {
+pub fn parse_document_symbols(message: Value) -> Vec<DocumentSymbolItem> {
     let mut out = Vec::new();
     if let Some(items) = message.get("result").and_then(Value::as_array) {
         collect_document_symbols(items, None, &mut out);
@@ -83,7 +83,7 @@ pub(crate) fn parse_document_symbols(message: Value) -> Vec<DocumentSymbolItem> 
 }
 
 /// Fast local heuristic symbol extractor for files without an active LSP server.
-pub(crate) fn extract_local_symbols(path: &Path, source: &str) -> Vec<DocumentSymbolItem> {
+pub fn extract_local_symbols(path: &Path, source: &str) -> Vec<DocumentSymbolItem> {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
@@ -113,7 +113,7 @@ pub(crate) fn extract_local_symbols(path: &Path, source: &str) -> Vec<DocumentSy
             }
             "rs" => {
                 let rest = trimmed
-                    .strip_prefix("pub(crate) ")
+                    .strip_prefix("pub ")
                     .or_else(|| trimmed.strip_prefix("pub(super) "))
                     .or_else(|| trimmed.strip_prefix("pub "))
                     .unwrap_or(trimmed);

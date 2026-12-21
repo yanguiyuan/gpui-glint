@@ -152,7 +152,7 @@ glint-workbench (应用外壳 / 窗口 / 设置页 / 启动装配)
 | --- | --- | --- | --- |
 | **Phase 1：配置中心与优雅启停** | 引入 `WorkbenchSettings` 与 GPUI `Global` 配置中心；在设置页「布局」分组增加「工作台功能模块」与「编辑器行为」开关；为 LSP、Git Watcher、系统监控、分屏接入即时启停 | 切换任意开关即时生效、无内存/子进程残留、配置持久化兼容旧版本 | **已完成** |
 | **Phase 2：巨石文件与 LSP 目录拆分** | 拆分 `src/components/code_card/{analysis,settings}.rs`、`crates/glint-agent/src/project_files/{split,navigation,lifecycle}.rs` 与 `crates/glint-agent/src/lsp/{symbols,diagnostics}.rs` | 行为 100% 等价，核心模块职责清晰，测试与 `cargo check` 全量通过 | **已完成** |
-| **Phase 3：IDE 与 Agent Crate 解耦** | 抽离 `glint-ide` crate，使用 `AgentBridge` 替换 `WeakEntity<AgentWorkspace>` | `glint-ide` 可不依赖 `glint-agent` 独立编译与单测，增量编译耗时下降 | **进入 P2/P3 前** |
+| **Phase 3：IDE 与 Agent Crate 解耦** | 抽离独立 `crates/glint-ide` crate（`bridge`、`settings`、`lsp`、`symbol_definition`），使用 `AgentBridge` 与 `ManagedFeature` 替换直接的 `AgentWorkspace` 反向调用 | `glint-ide` 可不依赖 `glint-agent` 独立编译与单测，工作区全量 `cargo check` 通过 | **已完成** |
 
 ## 5. 风险与注意事项
 

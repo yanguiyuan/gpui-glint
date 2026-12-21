@@ -1,21 +1,13 @@
-//! Multi-language LSP module: client sessions, document symbols, diagnostics, and intelligence.
-
-pub(crate) mod diagnostics;
-pub(crate) mod intelligence;
-pub(crate) mod symbols;
+//! Multi-language LSP facade: re-exports standalone protocol/intelligence modules from `glint-ide`
+//! alongside the workspace process session client.
 
 #[allow(unused_imports)]
 pub(crate) use crate::go_definition::{GoDefinitions, ProcessState, Server};
 #[allow(unused_imports)]
-pub(crate) use diagnostics::{
-    DiagnosticItem, DiagnosticSeverity, DiagnosticsStore, parse_publish_diagnostics,
-    to_code_diagnostics,
+pub(crate) use glint_ide::lsp::{
+    CodeActionEntry, CompletionEntry, DiagnosticItem, DiagnosticSeverity, DiagnosticsStore,
+    DocumentSymbolItem, HoverInfo, SignatureInfo, WorkspaceEdit, apply_workspace_edit, diagnostics,
+    extract_local_symbols, intelligence, parse_code_actions, parse_completion,
+    parse_document_highlights, parse_document_symbols, parse_hover, parse_publish_diagnostics,
+    parse_signature_help, parse_workspace_edit, symbols, to_code_diagnostics,
 };
-#[allow(unused_imports)]
-pub(crate) use intelligence::{
-    CodeActionEntry, CompletionEntry, HoverInfo, SignatureInfo, WorkspaceEdit,
-    apply_workspace_edit, parse_code_actions, parse_completion, parse_document_highlights,
-    parse_hover, parse_signature_help, parse_workspace_edit,
-};
-#[allow(unused_imports)]
-pub(crate) use symbols::{DocumentSymbolItem, extract_local_symbols, parse_document_symbols};

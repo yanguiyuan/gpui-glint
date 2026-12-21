@@ -1,0 +1,19 @@
+[package]
+name = "glint-ide"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "Standalone IDE domain primitives, settings, LSP intelligence, and AgentBridge decoupling layer for Glint."
+license.workspace = true
+publish = false
+
+[dependencies]
+gpui-glint.workspace = true
+gpui.workspace = true
+ignore = "0.4"
+reqwest = { workspace = true, features = ["rustls-tls"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -12,6 +12,7 @@ alacritty_terminal = "=0.26.0"
 boa_engine.workspace = true
 boa_gc.workspace = true
 glint-runtime.workspace = true
+glint-ide.workspace = true
 glint-vault.workspace = true
 gpui-glint.workspace = true
 gpui.workspace = true

@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum DiagnosticSeverity {
+pub enum DiagnosticSeverity {
     Error,
     Warning,
     Information,
@@ -16,7 +16,7 @@ pub(crate) enum DiagnosticSeverity {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct DiagnosticItem {
+pub struct DiagnosticItem {
     /// 0-based line number from LSP.
     pub line: usize,
     /// 0-based UTF-16 column from LSP.
@@ -32,7 +32,7 @@ pub(crate) struct DiagnosticItem {
 
 /// Per-file diagnostics store keyed by normalized file path.
 #[derive(Default, Debug, Clone)]
-pub(crate) struct DiagnosticsStore {
+pub struct DiagnosticsStore {
     by_file: BTreeMap<PathBuf, Vec<DiagnosticItem>>,
 }
 
@@ -77,7 +77,7 @@ impl DiagnosticsStore {
 }
 
 /// Parse LSP `textDocument/publishDiagnostics` notification params.
-pub(crate) fn parse_publish_diagnostics(params: &Value) -> Option<(PathBuf, Vec<DiagnosticItem>)> {
+pub fn parse_publish_diagnostics(params: &Value) -> Option<(PathBuf, Vec<DiagnosticItem>)> {
     let uri_str = params.get("uri")?.as_str()?;
     let uri = Url::parse(uri_str).ok()?;
     let path = uri.to_file_path().ok()?;
@@ -132,7 +132,7 @@ pub(crate) fn parse_publish_diagnostics(params: &Value) -> Option<(PathBuf, Vec<
 }
 
 /// Convert LSP diagnostics into byte-range `CodeDiagnostic` markers for `CodeCard`.
-pub(crate) fn to_code_diagnostics(source: &str, items: &[DiagnosticItem]) -> Vec<CodeDiagnostic> {
+pub fn to_code_diagnostics(source: &str, items: &[DiagnosticItem]) -> Vec<CodeDiagnostic> {
     items
         .iter()
         .filter_map(|item| {

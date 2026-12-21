@@ -8,7 +8,7 @@ use std::ops::Range;
 use std::path::PathBuf;
 
 /// Convert a 0-based LSP `(line, character_utf16)` position into a UTF-8 byte offset in `source`.
-pub(crate) fn lsp_pos_to_byte_offset(source: &str, line: usize, character_utf16: usize) -> usize {
+pub fn lsp_pos_to_byte_offset(source: &str, line: usize, character_utf16: usize) -> usize {
     let mut current_line = 0usize;
     let mut line_start = 0usize;
     if line > 0 {
@@ -41,7 +41,7 @@ pub(crate) fn lsp_pos_to_byte_offset(source: &str, line: usize, character_utf16:
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct HoverInfo {
+pub struct HoverInfo {
     pub contents: String,
 }
 
@@ -71,20 +71,20 @@ fn extract_markup(value: &Value) -> Option<String> {
     None
 }
 
-pub(crate) fn parse_hover(message: Value) -> Option<HoverInfo> {
+pub fn parse_hover(message: Value) -> Option<HoverInfo> {
     let contents = message.pointer("/result/contents")?;
     let text = extract_markup(contents)?;
     Some(HoverInfo { contents: text })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct SignatureInfo {
+pub struct SignatureInfo {
     pub label: String,
     pub active_parameter: Option<usize>,
     pub documentation: Option<String>,
 }
 
-pub(crate) fn parse_signature_help(message: Value) -> Option<SignatureInfo> {
+pub fn parse_signature_help(message: Value) -> Option<SignatureInfo> {
     let result = message.get("result")?;
     let signatures = result.get("signatures")?.as_array()?;
     let active_sig = result
@@ -110,7 +110,7 @@ pub(crate) fn parse_signature_help(message: Value) -> Option<SignatureInfo> {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct CompletionEntry {
+pub struct CompletionEntry {
     pub label: String,
     pub detail: Option<String>,
     pub insert_text: String,
@@ -170,7 +170,7 @@ fn strip_snippet_placeholders(text: &str) -> String {
     out
 }
 
-pub(crate) fn parse_completion(message: Value) -> Vec<CompletionEntry> {
+pub fn parse_completion(message: Value) -> Vec<CompletionEntry> {
     let result = &message["result"];
     let items = if let Some(arr) = result.as_array() {
         arr
@@ -206,7 +206,7 @@ pub(crate) fn parse_completion(message: Value) -> Vec<CompletionEntry> {
     out
 }
 
-pub(crate) fn parse_document_highlights(message: Value, source: &str) -> Vec<Range<usize>> {
+pub fn parse_document_highlights(message: Value, source: &str) -> Vec<Range<usize>> {
     let Some(items) = message["result"].as_array() else {
         return Vec::new();
     };
@@ -234,7 +234,7 @@ pub(crate) fn parse_document_highlights(message: Value, source: &str) -> Vec<Ran
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct TextEdit {
+pub struct TextEdit {
     pub start_line: usize,
     pub start_char: usize,
     pub end_line: usize,
@@ -243,7 +243,7 @@ pub(crate) struct TextEdit {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct WorkspaceEdit {
+pub struct WorkspaceEdit {
     pub changes: BTreeMap<PathBuf, Vec<TextEdit>>,
 }
 
@@ -266,7 +266,7 @@ fn parse_text_edit(edit: &Value) -> Option<TextEdit> {
     })
 }
 
-pub(crate) fn parse_workspace_edit(value: &Value) -> WorkspaceEdit {
+pub fn parse_workspace_edit(value: &Value) -> WorkspaceEdit {
     let mut edit = WorkspaceEdit::default();
     if let Some(changes) = value.get("changes").and_then(Value::as_object) {
         for (uri_str, edits) in changes {
@@ -312,7 +312,7 @@ pub(crate) fn parse_workspace_edit(value: &Value) -> WorkspaceEdit {
 }
 
 /// Apply all edits in a `WorkspaceEdit` to disk. Returns `(files_modified, edits_applied)`.
-pub(crate) fn apply_workspace_edit(edit: &WorkspaceEdit) -> Result<(usize, usize), String> {
+pub fn apply_workspace_edit(edit: &WorkspaceEdit) -> Result<(usize, usize), String> {
     if edit.is_empty() {
         return Err("没有可应用的修改".to_owned());
     }
@@ -353,13 +353,13 @@ pub(crate) fn apply_workspace_edit(edit: &WorkspaceEdit) -> Result<(usize, usize
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct CodeActionEntry {
+pub struct CodeActionEntry {
     pub title: String,
     pub kind: Option<String>,
     pub edit: Option<WorkspaceEdit>,
 }
 
-pub(crate) fn parse_code_actions(message: Value) -> Vec<CodeActionEntry> {
+pub fn parse_code_actions(message: Value) -> Vec<CodeActionEntry> {
     let Some(items) = message["result"].as_array() else {
         return Vec::new();
     };

@@ -13,6 +13,7 @@ webview = ["glint-api/webview"]
 
 [dependencies]
 glint-runtime.workspace = true
+glint-ide.workspace = true
 glint-vault.workspace = true
 glint-api = { workspace = true, default-features = false }
 glint-agent.workspace = true
