@@ -159,6 +159,7 @@ struct LineCacheKey {
     prose: bool,
     rich: bool,
     marked: Option<Range<usize>>,
+    syntax_revision: u64,
 }
 struct ViewportCache {
     key: LineCacheKey,
@@ -1024,7 +1025,7 @@ impl CodeCard {
         })
     }
     fn quote_selection(&mut self, _: &QuoteSelection, _: &mut Window, cx: &mut Context<Self>) {
-        if self.read_only && self.quote_context && !self.selected_range.is_empty() {
+        if self.quote_context && (!self.selected_range.is_empty() || !self.read_only) {
             self.context_menu = None;
             cx.emit(CodeCardEvent::QuoteRequested);
             cx.notify();
@@ -1087,7 +1088,7 @@ impl CodeCard {
             .command_key('c')
             .into(),
         ];
-        if self.quote_context && self.read_only {
+        if self.quote_context {
             items.push(
                 PopupMenuAction::in_context(
                     "code-card-quote",
@@ -1095,7 +1096,7 @@ impl CodeCard {
                     cx,
                     |this, window, cx| this.quote_selection(&QuoteSelection, window, cx),
                 )
-                .enabled(selected)
+                .enabled(selected || !self.read_only)
                 .into(),
             );
         }
@@ -4537,6 +4538,7 @@ impl CodeCard {
             prose: false,
             rich: false,
             marked: None,
+            syntax_revision: crate::syntax::revision(),
         };
         if self
             .viewport_cache
@@ -6076,6 +6078,7 @@ impl Render for CodeCard {
             prose: self.prose,
             rich: rich_mode,
             marked: self.marked_range.clone(),
+            syntax_revision: crate::syntax::revision(),
         };
         if !self
             .line_cache

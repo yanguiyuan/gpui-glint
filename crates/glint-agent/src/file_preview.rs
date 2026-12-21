@@ -744,15 +744,17 @@ impl AgentWorkspace {
         selection: &gpui_glint::components::CodeSelection,
         cx: &mut Context<Self>,
     ) {
-        self.quote_reference(
+        let reference = if selection.text.is_empty() {
+            gpui_glint::components::ComposerReference::file(path, false)
+        } else {
             gpui_glint::components::ComposerReference::selection(
                 path,
                 selection.start_line,
                 selection.end_line,
                 &selection.text,
-            ),
-            cx,
-        );
+            )
+        };
+        self.quote_reference(reference, cx);
     }
     fn quote_reference(
         &mut self,

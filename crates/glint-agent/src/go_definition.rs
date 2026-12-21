@@ -322,6 +322,7 @@ impl Session {
         let root_uri = file_uri(&root).ok_or("无法读取项目路径")?;
         let binary = match kind.binary() {
             "rust-analyzer" => resolve_rust_analyzer().await?,
+            "bun" => resolve_or_install_bun().await?,
             other => other.into(),
         };
         let mut command = crate::child_process::async_command(binary);
@@ -646,6 +647,112 @@ async fn resolve_rust_analyzer() -> Result<PathBuf, String> {
         }
     }
     Err("未找到可用的 rust-analyzer，请运行 rustup component add rust-analyzer".into())
+}
+
+fn bun_binary_name() -> &'static str {
+    if cfg!(windows) { "bun.exe" } else { "bun" }
+}
+
+fn bun_candidate_paths() -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    let exe = bun_binary_name();
+    if let Some(bun_install) = std::env::var_os("BUN_INSTALL") {
+        candidates.push(PathBuf::from(bun_install).join("bin").join(exe));
+    }
+    #[cfg(windows)]
+    if let Some(home) = std::env::var_os("USERPROFILE") {
+        candidates.push(PathBuf::from(home).join(".bun").join("bin").join(exe));
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        candidates.push(PathBuf::from(home).join(".bun").join("bin").join(exe));
+    }
+    candidates
+}
+
+async fn find_working_bun() -> Option<PathBuf> {
+    let works = |path: PathBuf| async move {
+        let status = crate::child_process::async_command(&path)
+            .arg("--version")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .await;
+        status.is_ok_and(|status| status.success()).then_some(path)
+    };
+    if let Some(path) = works(PathBuf::from("bun")).await {
+        return Some(path);
+    }
+    for candidate in bun_candidate_paths() {
+        if candidate.is_file()
+            && let Some(path) = works(candidate).await
+        {
+            return Some(path);
+        }
+    }
+    None
+}
+
+/// Resolve an installed `bun` runtime or install it automatically via the official installer.
+async fn resolve_or_install_bun() -> Result<PathBuf, String> {
+    if let Some(path) = find_working_bun().await {
+        return Ok(path);
+    }
+    static INSTALL_LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+    let _guard = INSTALL_LOCK
+        .get_or_init(|| tokio::sync::Mutex::new(()))
+        .lock()
+        .await;
+    if let Some(path) = find_working_bun().await {
+        return Ok(path);
+    }
+
+    let install_timeout = Duration::from_secs(120);
+    #[cfg(windows)]
+    let mut cmd = {
+        let mut c = crate::child_process::async_command("powershell");
+        c.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            "irm bun.sh/install.ps1 | iex",
+        ]);
+        c
+    };
+    #[cfg(not(windows))]
+    let mut cmd = {
+        let mut c = crate::child_process::async_command("sh");
+        c.args(["-c", "curl -fsSL https://bun.sh/install | bash"]);
+        c
+    };
+
+    let output = tokio::time::timeout(
+        install_timeout,
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .map_err(|_| "自动安装 bun 超时，请检查网络或手动安装 bun".to_owned())?
+    .map_err(|error| format!("无法启动 bun 安装脚本：{error}"))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let detail = stderr.trim();
+        return Err(if detail.is_empty() {
+            format!("自动安装 bun 失败（{}），请手动安装 bun", output.status)
+        } else {
+            format!("自动安装 bun 失败：{detail}")
+        });
+    }
+
+    find_working_bun()
+        .await
+        .ok_or_else(|| "bun 安装脚本已完成，但仍未找到可用的 bun 可执行文件".to_owned())
 }
 
 fn file_uri(path: &Path) -> Option<Url> {

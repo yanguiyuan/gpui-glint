@@ -5,6 +5,7 @@ pub mod host_tools;
 mod hosting;
 mod shortcuts;
 pub use hosting::{Page, WpsCredentialSource};
+pub use language_tools::PluginLanguageTool;
 
 mod agentspace;
 mod app_icon;
@@ -302,6 +303,7 @@ struct ConversationLayoutState {
     conversation_layouts: Vec<(Uuid, ScrollHandle, MessageLayout)>,
     show_sessions: bool,
     show_auxiliary_sidebar: bool,
+    project_agent_open: bool,
 }
 
 struct MemoryRuntime {
@@ -875,6 +877,7 @@ impl AgentWorkspace {
                 conversation_layouts: Vec::new(),
                 show_sessions: true,
                 show_auxiliary_sidebar: true,
+                project_agent_open: false,
             },
             panel_repositories: Default::default(),
             file_preview: file_preview::State::new(cx),
@@ -1362,6 +1365,10 @@ impl AgentWorkspace {
 
     fn switch(&mut self, id: Uuid, cx: &mut Context<Self>) {
         self.page = crate::Page::Chat;
+        self.switch_session_in_place(id, cx);
+    }
+
+    fn switch_session_in_place(&mut self, id: Uuid, cx: &mut Context<Self>) {
         self.provider_error = None;
         self.capture_draft(cx);
         self.save
@@ -3078,7 +3085,8 @@ impl AgentWorkspace {
         let right_sidebar_open = self.file_preview.open
             || self.edits_ui.open
             || self.git_ui.open
-            || (self.terminal_ui.open && !self.terminal_ui.bottom);
+            || (self.terminal_ui.open && !self.terminal_ui.bottom)
+            || (self.page == crate::Page::Projects && self.layout.project_agent_open);
         let content_px: f32 = if right_sidebar_open { 20. } else { 40. };
         let session = self.history.active();
         let conversation = if self.trajectory.open {

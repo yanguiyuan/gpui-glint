@@ -26,11 +26,234 @@ pub const COLLECTION_IMPORT: &str = "collection.import";
 pub const REQUIREMENTS_PROVIDER: &str = "requirements.provider";
 /// Requirements item enricher plugin (appends external links / fields on item detail).
 pub const REQUIREMENTS_ENRICHER: &str = "requirements.enricher";
+/// Declarative TextMate JSON syntax highlighting language pack.
+pub const SYNTAX_LANGUAGE: &str = "syntax.language";
+/// Declarative LSP language server / formatter registration for project files.
+pub const LANGUAGE_SERVER: &str = "language.server";
 /// Declarative plugin-level setting: manifest supplies defaults, plugin detail page edits overrides.
 pub const PLUGIN_SETTING: &str = "plugin.setting";
 const SETTING_IPC_PREFIX: &str = "\0glint-setting::";
 const SESSION_IPC_KEY: &str = "\0glint-session::cache";
 const HTTP_CONFIG_IPC_KEY: &str = "\0glint-http::config";
+
+fn valid_syntax_identifier(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._+-".contains(&b))
+}
+
+fn valid_language_extension(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_+-".contains(&b))
+}
+
+fn valid_relative_subpath(path: &str) -> bool {
+    let p = std::path::Path::new(path);
+    !path.is_empty()
+        && !path.contains('\0')
+        && p.components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SyntaxLanguageSpec {
+    pub language: String,
+    pub grammar: Value,
+    #[serde(default)]
+    pub aliases: Vec<String>,
+    #[serde(default)]
+    pub extensions: Vec<String>,
+    #[serde(default)]
+    pub filenames: Vec<String>,
+}
+
+impl SyntaxLanguageSpec {
+    pub fn parse(contribution: &gpui_glint::plugins::Contribution) -> Result<Self, PluginError> {
+        let invalid = || PluginError("Invalid syntax language configuration".into());
+        if !contribution.hook.is_empty() {
+            return Err(invalid());
+        }
+        let spec: Self = serde_json::from_value(contribution.data.clone().ok_or_else(invalid)?)
+            .map_err(|_| invalid())?;
+        if !valid_syntax_identifier(&spec.language) {
+            return Err(invalid());
+        }
+        match &spec.grammar {
+            Value::String(relative) if valid_relative_subpath(relative) => {}
+            Value::Object(map)
+                if map
+                    .get("scopeName")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.is_empty()) => {}
+            _ => return Err(invalid()),
+        }
+        if spec
+            .aliases
+            .iter()
+            .chain(spec.extensions.iter())
+            .any(|v| !valid_syntax_identifier(&v.to_ascii_lowercase()))
+        {
+            return Err(invalid());
+        }
+        if spec
+            .filenames
+            .iter()
+            .any(|f| f.is_empty() || f.len() > 256 || f.contains(['/', '\\']))
+        {
+            return Err(invalid());
+        }
+        Ok(spec)
+    }
+
+    pub fn into_plugin_syntax_spec(
+        self,
+        plugin_dir: Option<&std::path::Path>,
+    ) -> Option<gpui_glint::syntax::PluginSyntaxSpec> {
+        let grammar = match self.grammar {
+            Value::String(relative_path) => gpui_glint::syntax::GrammarSource::File {
+                base_dir: plugin_dir?.to_path_buf(),
+                relative_path,
+            },
+            Value::Object(map) => {
+                let bytes = serde_json::to_vec(&Value::Object(map)).ok()?;
+                gpui_glint::syntax::GrammarSource::InlineJson(bytes)
+            }
+            _ => return None,
+        };
+        Some(gpui_glint::syntax::PluginSyntaxSpec {
+            language: self.language,
+            grammar,
+            aliases: self.aliases,
+            extensions: self.extensions,
+            filenames: self.filenames,
+        })
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct LanguageServerSpec {
+    pub language: String,
+    pub extensions: Vec<String>,
+    pub command: Vec<String>,
+    #[serde(default)]
+    pub formatter: Option<Vec<String>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedLanguageServer {
+    pub language: String,
+    pub extensions: Vec<String>,
+    pub command: Vec<String>,
+    pub formatter: Option<Vec<String>>,
+}
+
+fn validate_command_template(command: &[String], allow_empty: bool) -> bool {
+    if command.is_empty() {
+        return allow_empty;
+    }
+    if command.iter().any(|arg| arg.contains('\0')) {
+        return false;
+    }
+    let program = &command[0];
+    if program.trim().is_empty() {
+        return false;
+    }
+    if let Some(subpath) = program.strip_prefix("${plugin_dir}/") {
+        if !valid_relative_subpath(subpath) {
+            return false;
+        }
+    } else if !std::path::Path::new(program).is_absolute() && program.contains(['/', '\\']) {
+        return false;
+    }
+    for arg in &command[1..] {
+        if let Some(subpath) = arg.strip_prefix("${plugin_dir}/") {
+            if !valid_relative_subpath(subpath) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn resolve_command_template(
+    command: &[String],
+    plugin_dir: Option<&std::path::Path>,
+) -> Option<Vec<String>> {
+    let mut resolved = Vec::with_capacity(command.len());
+    for arg in command {
+        if arg == "${plugin_dir}" {
+            let dir = plugin_dir?.canonicalize().ok()?;
+            resolved.push(gpui_glint::paths::display_path(&dir));
+        } else if let Some(subpath) = arg.strip_prefix("${plugin_dir}/") {
+            if !valid_relative_subpath(subpath) {
+                return None;
+            }
+            let dir = plugin_dir?.canonicalize().ok()?;
+            let target = dir.join(subpath).canonicalize().ok()?;
+            if !target.starts_with(&dir) {
+                return None;
+            }
+            resolved.push(gpui_glint::paths::display_path(&target));
+        } else {
+            resolved.push(arg.clone());
+        }
+    }
+    Some(resolved)
+}
+
+impl LanguageServerSpec {
+    pub fn parse(contribution: &gpui_glint::plugins::Contribution) -> Result<Self, PluginError> {
+        let invalid = || PluginError("Invalid language server configuration".into());
+        if !contribution.hook.is_empty() {
+            return Err(invalid());
+        }
+        let spec: Self = serde_json::from_value(contribution.data.clone().ok_or_else(invalid)?)
+            .map_err(|_| invalid())?;
+        if !valid_syntax_identifier(&spec.language)
+            || spec.extensions.is_empty()
+            || spec
+                .extensions
+                .iter()
+                .any(|ext| !valid_language_extension(&ext.to_ascii_lowercase()))
+        {
+            return Err(invalid());
+        }
+        if !validate_command_template(&spec.command, false) {
+            return Err(invalid());
+        }
+        if let Some(formatter) = &spec.formatter {
+            if !validate_command_template(formatter, true) {
+                return Err(invalid());
+            }
+        }
+        Ok(spec)
+    }
+
+    pub fn resolve(&self, plugin_dir: Option<&std::path::Path>) -> Option<ResolvedLanguageServer> {
+        let command = resolve_command_template(&self.command, plugin_dir)?;
+        let formatter = match &self.formatter {
+            Some(fmt) => Some(resolve_command_template(fmt, plugin_dir)?),
+            None => None,
+        };
+        Some(ResolvedLanguageServer {
+            language: self.language.clone(),
+            extensions: self
+                .extensions
+                .iter()
+                .map(|ext| ext.to_ascii_lowercase())
+                .collect(),
+            command,
+            formatter,
+        })
+    }
+}
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -796,6 +1019,12 @@ pub fn validate_manifest(manifest: &gpui_glint::plugins::Manifest) -> Result<(),
             PLUGIN_SETTING => {
                 PluginSettingSpec::parse(contribution)?;
             }
+            SYNTAX_LANGUAGE => {
+                SyntaxLanguageSpec::parse(contribution)?;
+            }
+            LANGUAGE_SERVER => {
+                LanguageServerSpec::parse(contribution)?;
+            }
             REQUIREMENTS_PROVIDER | REQUIREMENTS_ENRICHER if !contribution.hook.is_empty() => {}
             _ => return Err(PluginError("Unsupported API plugin contribution".into())),
         }
@@ -1096,6 +1325,29 @@ const BUNDLED_PLUGIN_IDS: [&str; 7] = [
 
 pub fn is_bundled(plugin: &Plugin) -> bool {
     plugin.origin.is_none() && BUNDLED_PLUGIN_IDS.contains(&plugin.manifest.id.as_str())
+}
+
+/// Resolve the on-disk directory for a locally installed plugin in [`directory`].
+pub fn local_plugin_directory(plugin: &Plugin) -> Option<PathBuf> {
+    if plugin.origin.is_some() || is_bundled(plugin) {
+        return None;
+    }
+    let root = directory().ok()?;
+    let candidate = root.join(sanitize_plugin_dir_name(&plugin.manifest.id));
+    if Plugin::load(&candidate).is_ok_and(|loaded| loaded.manifest.id == plugin.manifest.id) {
+        return Some(candidate);
+    }
+    let entries = std::fs::read_dir(&root).ok()?;
+    for entry in entries.flatten() {
+        if !entry.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        let path = entry.path();
+        if Plugin::load(&path).is_ok_and(|loaded| loaded.manifest.id == plugin.manifest.id) {
+            return Some(path);
+        }
+    }
+    None
 }
 
 fn sanitize_plugin_dir_name(plugin_id: &str) -> String {
@@ -3838,6 +4090,87 @@ mod event_decode_tests {
         assert!(policy.matches(401, ""));
         assert!(policy.matches(200, "{\"msg\":\"not_login\"}"));
         assert!(!policy.matches(200, "{\"ok\":true}"));
+    }
+
+    #[test]
+    fn syntax_and_language_server_plugin_validates_and_resolves_plugin_dir() {
+        let source = tempfile::tempdir().unwrap();
+        let target = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(source.path().join("syntaxes")).unwrap();
+        std::fs::create_dir_all(source.path().join("server")).unwrap();
+        std::fs::write(source.path().join("main.js"), "// stub\n").unwrap();
+        std::fs::write(
+            source.path().join("syntaxes/xidl.tmLanguage.json"),
+            r#"{"scopeName":"source.xidl","patterns":[{"name":"keyword.control.xidl","match":"\\bschema\\b"}]}"#,
+        )
+        .unwrap();
+        std::fs::write(source.path().join("server/lsp.js"), "// lsp\n").unwrap();
+        std::fs::write(
+            source.path().join("glint-plugin.json"),
+            r#"{
+                "id": "com.test.xidl",
+                "name": "XIDL",
+                "version": "0.1.0",
+                "api_version": 1,
+                "entry": "main.js",
+                "capabilities": [],
+                "hooks": [],
+                "contributions": [
+                    {
+                        "id": "xidl-syntax",
+                        "kind": "syntax.language",
+                        "title": "XIDL Syntax",
+                        "data": {
+                            "language": "xidl",
+                            "extensions": ["xidl"],
+                            "grammar": "syntaxes/xidl.tmLanguage.json"
+                        }
+                    },
+                    {
+                        "id": "xidl-lsp",
+                        "kind": "language.server",
+                        "title": "XIDL LSP",
+                        "data": {
+                            "language": "xidl",
+                            "extensions": ["xidl"],
+                            "command": ["node", "${plugin_dir}/server/lsp.js"]
+                        }
+                    }
+                ]
+            }"#,
+        )
+        .unwrap();
+
+        let installed = install_local_plugin_into(source.path(), target.path()).unwrap();
+        let installed_dir = target.path().join("com.test.xidl");
+        let syntax_spec = SyntaxLanguageSpec::parse(&installed.manifest.contributions[0])
+            .unwrap()
+            .into_plugin_syntax_spec(Some(&installed_dir))
+            .unwrap();
+        let mut registry = gpui_glint::syntax::LanguageRegistry::load_dir(target.path());
+        registry.register_plugin_spec(&syntax_spec).unwrap();
+        assert_eq!(
+            registry.language_for_path("demo.xidl").as_deref(),
+            Some("xidl")
+        );
+
+        let lsp = LanguageServerSpec::parse(&installed.manifest.contributions[1])
+            .unwrap()
+            .resolve(Some(&installed_dir))
+            .unwrap();
+        assert_eq!(lsp.language, "xidl");
+        assert_eq!(lsp.extensions, vec!["xidl"]);
+        assert_eq!(lsp.command[0], "node");
+        assert!(lsp.command[1].ends_with("lsp.js"));
+
+        // Path traversal must be rejected.
+        let mut bad = installed.manifest.contributions[1].clone();
+        bad.data = Some(json!({
+            "language": "xidl",
+            "extensions": ["xidl"],
+            "command": ["node", "${plugin_dir}/../escape.js"]
+        }));
+        assert!(LanguageServerSpec::parse(&bad).is_err());
     }
 }
 

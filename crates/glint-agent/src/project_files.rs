@@ -2938,7 +2938,7 @@ impl ProjectFiles {
             let preview = FilePreview::new(cx)
                 .editable(true)
                 .history_action(true)
-                .quote_label("交给 Agent");
+                .quote_label("交给 Agent 修改");
             if !local {
                 return preview;
             }

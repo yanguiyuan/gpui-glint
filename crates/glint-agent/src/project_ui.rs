@@ -433,6 +433,40 @@ impl AgentWorkspace {
         self.save(cx);
     }
 
+    pub(super) fn ensure_project_agent_session(
+        &mut self,
+        path: &std::path::Path,
+        cx: &mut Context<Self>,
+    ) {
+        if self.history.active().project.as_deref() == Some(path) {
+            return;
+        }
+        let session = self
+            .history
+            .sessions
+            .iter()
+            .filter(|session| session.project.as_deref() == Some(path))
+            .max_by_key(|session| session.updated)
+            .map(|session| session.id);
+        if let Some(session) = session {
+            self.switch_session_in_place(session, cx);
+        } else {
+            self.new_project_agent_session(Some(path.to_path_buf()), cx);
+        }
+    }
+
+    pub(super) fn new_project_agent_session(
+        &mut self,
+        path: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        let previous = self.history.active;
+        self.history.new_session_for(path);
+        let session = std::mem::replace(&mut self.history.active, previous);
+        self.switch_session_in_place(session, cx);
+        self.save(cx);
+    }
+
     pub(super) fn quote_project_excerpt(
         &mut self,
         excerpt: &project_files::ProjectExcerpt,
@@ -441,10 +475,9 @@ impl AgentWorkspace {
         if self.page != crate::Page::Projects {
             return;
         }
-        if !self.resume_project_chat(&excerpt.project, cx) {
-            self.create_project_chat(excerpt.project.clone(), cx);
-        }
-        self.set_page(crate::Page::Chat, cx);
+        self.ensure_project_agent_session(&excerpt.project, cx);
+        self.layout.project_agent_open = true;
+        self.layout.right_sidebar_width = self.layout.right_sidebar_width.max(400.);
         let path = file_preview::reference_path(Some(&excerpt.project), &excerpt.path);
         self.quote_file_excerpt(&path, &excerpt.selection, cx);
     }
@@ -495,7 +528,11 @@ impl AgentWorkspace {
                     .when(id == active.id, |row| row.bg(rgb(p.accent_tint)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if this.history.active != id {
-                            this.switch(id, cx);
+                            if this.page == crate::Page::Projects {
+                                this.switch_session_in_place(id, cx);
+                            } else {
+                                this.switch(id, cx);
+                            }
                         } else {
                             this.workspace_picker = None;
                             cx.notify();

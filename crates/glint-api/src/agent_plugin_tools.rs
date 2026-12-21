@@ -97,6 +97,66 @@ impl Workbench {
             .collect()
     }
 
+    /// Returns syntax highlighting language specs from all enabled plugins.
+    pub fn syntax_language_plugins(&self) -> Vec<gpui_glint::syntax::PluginSyntaxSpec> {
+        let mut specs = Vec::new();
+        for plugin in &self.plugins.catalog {
+            if !self.plugin_enabled(plugin) {
+                continue;
+            }
+            let has_syntax = plugin
+                .manifest
+                .contributions
+                .iter()
+                .any(|c| c.kind == plugins::SYNTAX_LANGUAGE);
+            if !has_syntax {
+                continue;
+            }
+            let plugin_dir = plugins::local_plugin_directory(plugin);
+            for contribution in &plugin.manifest.contributions {
+                if contribution.kind != plugins::SYNTAX_LANGUAGE {
+                    continue;
+                }
+                if let Ok(parsed) = plugins::SyntaxLanguageSpec::parse(contribution)
+                    && let Some(spec) = parsed.into_plugin_syntax_spec(plugin_dir.as_deref())
+                {
+                    specs.push(spec);
+                }
+            }
+        }
+        specs
+    }
+
+    /// Returns resolved language server / formatter entries from all enabled plugins.
+    pub fn language_server_plugins(&self) -> Vec<plugins::ResolvedLanguageServer> {
+        let mut servers = Vec::new();
+        for plugin in &self.plugins.catalog {
+            if !self.plugin_enabled(plugin) {
+                continue;
+            }
+            let has_lsp = plugin
+                .manifest
+                .contributions
+                .iter()
+                .any(|c| c.kind == plugins::LANGUAGE_SERVER);
+            if !has_lsp {
+                continue;
+            }
+            let plugin_dir = plugins::local_plugin_directory(plugin);
+            for contribution in &plugin.manifest.contributions {
+                if contribution.kind != plugins::LANGUAGE_SERVER {
+                    continue;
+                }
+                if let Ok(parsed) = plugins::LanguageServerSpec::parse(contribution)
+                    && let Some(resolved) = parsed.resolve(plugin_dir.as_deref())
+                {
+                    servers.push(resolved);
+                }
+            }
+        }
+        servers
+    }
+
     /// Resolve against current permissions on the UI thread, then run the owned job off-thread.
     pub fn prepare_agent_plugin_tool(
         &self,

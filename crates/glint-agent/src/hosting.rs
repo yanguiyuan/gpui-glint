@@ -23,6 +23,33 @@ impl AgentWorkspace {
     pub fn set_host_tools(&mut self, tools: std::sync::Arc<dyn crate::host_tools::HostTools>) {
         self.host_tools = Some(tools);
     }
+
+    /// Sync language servers / formatters contributed by enabled host plugins.
+    pub fn set_plugin_language_tools(
+        &mut self,
+        plugin_tools: Vec<PluginLanguageTool>,
+        cx: &mut Context<Self>,
+    ) {
+        let tools = self.language_tools.set_plugin_tools(plugin_tools);
+        self.for_each_project_files(
+            |files, cx| {
+                files.update(cx, |files, cx| files.set_language_tools(tools.clone(), cx));
+            },
+            cx,
+        );
+        cx.notify();
+    }
+
+    /// Notify open project views to repaint after syntax language packs change.
+    pub fn refresh_syntax_highlighting(&mut self, cx: &mut Context<Self>) {
+        self.for_each_project_files(
+            |files, cx| {
+                files.update(cx, |_, cx| cx.notify());
+            },
+            cx,
+        );
+        cx.notify();
+    }
     pub fn hosted(shell: gpui_glint::components::ShellRenderer, cx: &mut Context<Self>) -> Self {
         Self::hosted_with_vault(shell, None, cx)
     }

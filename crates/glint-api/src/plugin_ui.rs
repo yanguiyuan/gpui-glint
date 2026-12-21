@@ -1481,6 +1481,12 @@ impl Workbench {
                     if has_kind(plugins::COLLECTION_IMPORT) {
                         badges.push("集合导入".into());
                     }
+                    if has_kind(plugins::SYNTAX_LANGUAGE) {
+                        badges.push("语法高亮".into());
+                    }
+                    if has_kind(plugins::LANGUAGE_SERVER) {
+                        badges.push("语言服务".into());
+                    }
                     let toggle = Switch::new("")
                         .checked(enabled)
                         .theme(self.theme)
@@ -1512,6 +1518,14 @@ impl Workbench {
                         "选择本地文件并自动完成预签名上传"
                     } else if has_kind(plugins::COLLECTION_IMPORT) {
                         "从外部格式导入请求集合"
+                    } else if has_kind(plugins::SYNTAX_LANGUAGE)
+                        && has_kind(plugins::LANGUAGE_SERVER)
+                    {
+                        "提供代码语法高亮与语言服务符号跳转"
+                    } else if has_kind(plugins::SYNTAX_LANGUAGE) {
+                        "为文件预览、代码块与 Diff 提供语言语法高亮"
+                    } else if has_kind(plugins::LANGUAGE_SERVER) {
+                        "为项目文件提供语言服务符号跳转与引用查找"
                     } else {
                         "在请求发送前执行动作"
                     };

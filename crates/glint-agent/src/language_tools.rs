@@ -16,6 +16,15 @@ const DEFAULTS: &str = r#"{
   }
 }"#;
 
+/// Language server / formatter entry supplied by an enabled host plugin.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginLanguageTool {
+    pub language: String,
+    pub extensions: Vec<String>,
+    pub command: Vec<String>,
+    pub formatter: Option<Vec<String>>,
+}
+
 #[derive(Clone, serde::Deserialize, Default)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Entry {
@@ -34,13 +43,40 @@ impl Default for Tools {
 }
 
 impl Tools {
+    fn with_plugins(plugin_tools: &[PluginLanguageTool]) -> Self {
+        let mut tools = Self::default();
+        for plugin in plugin_tools {
+            if plugin.command.is_empty() && plugin.formatter.is_none() {
+                continue;
+            }
+            for extension in &plugin.extensions {
+                let ext = extension.to_ascii_lowercase();
+                let current = tools.0.entry(ext).or_default();
+                if !plugin.language.is_empty() {
+                    current.language_id = Some(plugin.language.clone());
+                }
+                if !plugin.command.is_empty() {
+                    current.server = Some(plugin.command.clone());
+                }
+                if let Some(formatter) = &plugin.formatter {
+                    current.formatter = Some(formatter.clone());
+                }
+            }
+        }
+        tools
+    }
+
     fn parse(text: &str) -> Result<Self, String> {
+        Self::parse_with_plugins(text, &[])
+    }
+
+    fn parse_with_plugins(text: &str, plugin_tools: &[PluginLanguageTool]) -> Result<Self, String> {
         if text.len() > 256 * 1024 {
             return Err("配置不能超过 256 KB".into());
         }
         let entries: BTreeMap<String, Entry> =
             serde_json::from_str(text).map_err(|error| error.to_string())?;
-        let mut tools = Self::default();
+        let mut tools = Self::with_plugins(plugin_tools);
         for (extension, entry) in entries {
             if extension.is_empty()
                 || !extension.bytes().all(|byte| {
@@ -163,6 +199,7 @@ pub(super) struct State {
     editor: Entity<CodeCard>,
     saved: Option<String>,
     notice: Option<String>,
+    plugin_tools: Vec<PluginLanguageTool>,
 }
 
 impl State {
@@ -185,14 +222,22 @@ impl State {
                 editor,
                 saved,
                 notice,
+                plugin_tools: Vec::new(),
             },
             parsed.unwrap_or_default(),
         )
     }
 
+    pub(super) fn set_plugin_tools(&mut self, plugin_tools: Vec<PluginLanguageTool>) -> Tools {
+        self.plugin_tools = plugin_tools;
+        let text = self.saved.as_deref().unwrap_or(DEFAULTS);
+        Tools::parse_with_plugins(text, &self.plugin_tools)
+            .unwrap_or_else(|_| Tools::with_plugins(&self.plugin_tools))
+    }
+
     fn save(&mut self, anchor: &Path, cx: &App) -> Result<Tools, String> {
         let text = self.editor.read(cx).content();
-        let tools = Tools::parse(text)?;
+        let tools = Tools::parse_with_plugins(text, &self.plugin_tools)?;
         let path = anchor.with_file_name("language-tools.json");
         let parent = path.parent().ok_or("数据目录不可用")?;
         std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
@@ -266,6 +311,23 @@ mod tests {
         ] {
             assert!(Tools::parse(invalid).is_err());
         }
+    }
+
+    #[test]
+    fn plugin_language_tools_merge_below_user_overrides() {
+        let plugins = vec![PluginLanguageTool {
+            language: "xidl".into(),
+            extensions: vec!["xidl".into()],
+            command: vec!["node".into(), "server.js".into()],
+            formatter: None,
+        }];
+        let merged = Tools::parse_with_plugins(DEFAULTS, &plugins).unwrap();
+        let xidl = merged.server(Path::new("service.xidl")).unwrap();
+        assert_eq!(xidl.language, "xidl");
+        assert_eq!(xidl.command, ["node", "server.js"]);
+
+        let disabled = Tools::parse_with_plugins(r#"{"xidl":{"server":[]}}"#, &plugins).unwrap();
+        assert!(disabled.server(Path::new("service.xidl")).is_none());
     }
 
     #[gpui::test]

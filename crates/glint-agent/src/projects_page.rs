@@ -684,14 +684,140 @@ impl AgentWorkspace {
                         });
                     })),
             )
+            .child({
+                let agent_open = self.layout.project_agent_open;
+                let tip = if agent_open {
+                    "收起 Agent 侧栏"
+                } else {
+                    "打开 Agent 侧栏"
+                };
+                let btn = IconButton::new(Icon::MessageCircle, tip)
+                    .plain()
+                    .theme(self.theme)
+                    .render()
+                    .id("project-agent-sidebar-toggle")
+                    .debug_selector(|| "project-agent-sidebar-toggle".into())
+                    .when(agent_open, |b| {
+                        b.bg(rgb(p.accent_tint)).text_color(rgb(p.accent))
+                    })
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.toggle_project_agent_sidebar(Some(window), cx);
+                    }));
+                gpui_glint::components::Tooltip::new(btn, tip)
+                    .theme(self.theme)
+                    .render(cx)
+            })
             .when(!self.background_tasks.host, |bar| {
                 bar.child(self.background_tasks_menu(cx))
             })
     }
 
+    pub(super) fn toggle_project_agent_sidebar(
+        &mut self,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        self.layout.project_agent_open = !self.layout.project_agent_open;
+        if self.layout.project_agent_open {
+            self.layout.right_sidebar_width = self.layout.right_sidebar_width.max(400.);
+            if let Some(root) = self
+                .browser_repositories
+                .selected_root()
+                .or_else(|| self.browser_project.clone())
+            {
+                self.ensure_project_agent_session(&root, cx);
+            }
+            let focus = self.composer.focus_handle(cx);
+            if let Some(window) = window {
+                window.focus(&focus, cx);
+            } else if let Some(window) = cx.active_window() {
+                let _ = window.update(cx, |_, window, cx| window.focus(&focus, cx));
+            }
+        }
+        cx.notify();
+    }
+
+    fn project_agent_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.theme.palette();
+        let new_session = IconButton::new(Icon::Plus, "新建会话")
+            .plain()
+            .theme(self.theme)
+            .render()
+            .id("project-agent-new-session")
+            .debug_selector(|| "project-agent-new-session".into())
+            .on_click(cx.listener(|this, _, window, cx| {
+                let root = this
+                    .browser_repositories
+                    .selected_root()
+                    .or_else(|| this.browser_project.clone());
+                this.new_project_agent_session(root, cx);
+                window.focus(&this.composer.focus_handle(cx), cx);
+            }));
+        let expand = IconButton::new(Icon::Expand, "在 Agent 页中打开")
+            .plain()
+            .theme(self.theme)
+            .render()
+            .id("project-agent-expand")
+            .debug_selector(|| "project-agent-expand".into())
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.navigate(crate::Page::Chat, window, cx);
+            }));
+        let close = IconButton::new(Icon::Close, "收起 Agent 侧栏")
+            .plain()
+            .theme(self.theme)
+            .render()
+            .id("project-agent-close")
+            .debug_selector(|| "project-agent-close".into())
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.layout.project_agent_open = false;
+                cx.notify();
+            }));
+        div()
+            .id("project-agent-sidebar")
+            .debug_selector(|| "project-agent-sidebar".into())
+            .w(px(self.layout.right_sidebar_width))
+            .min_w(px(320.))
+            .h_full()
+            .flex_shrink_0()
+            .border_l_1()
+            .border_color(rgb(p.border))
+            .bg(rgb(p.workspace))
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .h(px(36.))
+                    .flex_shrink_0()
+                    .px_2p5()
+                    .border_b_1()
+                    .border_color(rgb(p.border))
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(self.session_selector(cx))
+                    .child(div().flex_1())
+                    .child(
+                        gpui_glint::components::Tooltip::new(new_session, "新建会话")
+                            .theme(self.theme)
+                            .render(cx),
+                    )
+                    .child(
+                        gpui_glint::components::Tooltip::new(expand, "在 Agent 页中打开")
+                            .theme(self.theme)
+                            .render(cx),
+                    )
+                    .child(
+                        gpui_glint::components::Tooltip::new(close, "收起 Agent 侧栏")
+                            .theme(self.theme)
+                            .render(cx),
+                    ),
+            )
+            .child(div().flex_1().min_h_0().w_full().child(self.content(cx)))
+    }
+
     pub(super) fn projects_page(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let body = div().size_full().min_w_0().min_h_0();
-        if self.browser_project.is_some() {
+        let main = div().flex_1().min_w_0().min_h_0().h_full();
+        let main = if self.browser_project.is_some() {
             let bottom_terminal = self
                 .show_bottom_terminal()
                 .then(|| self.project_terminal_sidebar(cx).into_any_element());
@@ -699,11 +825,11 @@ impl AgentWorkspace {
                 files.set_theme(self.theme, cx);
                 files.set_bottom_panel(bottom_terminal);
             });
-            body.child(self.project_files.clone())
+            main.child(self.project_files.clone())
         } else {
             let p = self.theme.palette();
             let recent: Vec<PathBuf> = self.history.projects.iter().take(6).cloned().collect();
-            body.flex()
+            main.flex()
                 .flex_col()
                 .items_center()
                 .justify_center()
@@ -791,7 +917,51 @@ impl AgentWorkspace {
                             })),
                     )
                 })
-        }
+        };
+        div()
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .child(main)
+            .when(self.layout.project_agent_open, |row| {
+                let p = self.theme.palette();
+                let dragging = self.layout.right_sidebar_resize.is_some();
+                row.child(
+                    div()
+                        .id("project-agent-sidebar-resize")
+                        .debug_selector(|| "project-agent-sidebar-resize".into())
+                        .group("project-agent-sidebar-resize-group")
+                        .w(px(5.))
+                        .h_full()
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor(gpui::CursorStyle::ResizeLeftRight)
+                        .child(
+                            div()
+                                .h_full()
+                                .w(px(if dragging { 2. } else { 1. }))
+                                .when(dragging, |d| d.bg(rgb(p.accent)))
+                                .group_hover("project-agent-sidebar-resize-group", move |s| {
+                                    s.w(px(2.)).bg(rgb(p.accent))
+                                }),
+                        )
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                                this.layout.right_sidebar_resize = Some((
+                                    event.position.x,
+                                    this.layout.right_sidebar_width,
+                                ));
+                                cx.stop_propagation();
+                                cx.notify();
+                            }),
+                        ),
+                )
+                .child(self.project_agent_sidebar(cx))
+            })
     }
 }
 

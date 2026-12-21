@@ -49,6 +49,8 @@ struct Workbench {
     git_log_open: bool,
     terminal_open: bool,
     terminal_running: bool,
+    synced_syntax_plugins: Vec<gpui_glint::syntax::PluginSyntaxSpec>,
+    synced_language_servers: Vec<glint_api::ResolvedLanguageServer>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -154,6 +156,7 @@ impl Workbench {
                 },
             ),
             cx.observe(&api, |this, _, cx| {
+                this.sync_language_plugins(cx);
                 if let Some(req) = &this.req {
                     let api_ref = this.api.read(cx);
                     let providers = api_ref.requirements_provider_plugins();
@@ -210,7 +213,7 @@ impl Workbench {
                 }
             }),
         ];
-        Self {
+        let mut workbench = Self {
             vault,
             _api_tools_task: api_tools_task,
             shell,
@@ -226,7 +229,42 @@ impl Workbench {
             git_log_open: false,
             terminal_open: false,
             terminal_running: false,
+            synced_syntax_plugins: Vec::new(),
+            synced_language_servers: Vec::new(),
             _subscriptions: subscriptions,
+        };
+        workbench.sync_language_plugins(cx);
+        workbench
+    }
+
+    fn sync_language_plugins(&mut self, cx: &mut Context<Self>) {
+        let (syntax_specs, language_servers) = {
+            let api_ref = self.api.read(cx);
+            (
+                api_ref.syntax_language_plugins(),
+                api_ref.language_server_plugins(),
+            )
+        };
+        if syntax_specs != self.synced_syntax_plugins {
+            gpui_glint::syntax::set_plugin_languages(&syntax_specs);
+            self.synced_syntax_plugins = syntax_specs;
+            self.agent
+                .update(cx, |agent, cx| agent.refresh_syntax_highlighting(cx));
+        }
+        if language_servers != self.synced_language_servers {
+            let tools: Vec<glint_agent::PluginLanguageTool> = language_servers
+                .iter()
+                .map(|server| glint_agent::PluginLanguageTool {
+                    language: server.language.clone(),
+                    extensions: server.extensions.clone(),
+                    command: server.command.clone(),
+                    formatter: server.formatter.clone(),
+                })
+                .collect();
+            self.synced_language_servers = language_servers;
+            self.agent.update(cx, |agent, cx| {
+                agent.set_plugin_language_tools(tools, cx)
+            });
         }
     }
 

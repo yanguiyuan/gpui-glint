@@ -7,11 +7,43 @@ use std::{
     io::Read,
     ops::Range,
     path::{Component, Path, PathBuf},
-    sync::{Arc, OnceLock},
+    sync::{
+        Arc, OnceLock, RwLock,
+        atomic::{AtomicU64, Ordering},
+    },
 };
+
+static SYNTAX_REVISION: AtomicU64 = AtomicU64::new(0);
+
+/// Monotonic counter incremented whenever [`set_plugin_languages`] swaps the registry snapshot.
+pub fn revision() -> u64 {
+    SYNTAX_REVISION.load(Ordering::Relaxed)
+}
 
 const GRAMMAR_LIMIT: usize = 512 * 1024;
 const LANGUAGE_LIMIT: usize = 128;
+
+/// Source of a TextMate JSON grammar provided by a plugin.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GrammarSource {
+    /// Relative path to a `.tmLanguage.json` file inside `base_dir`.
+    File {
+        base_dir: PathBuf,
+        relative_path: String,
+    },
+    /// Raw UTF-8 JSON bytes of a TextMate grammar embedded in a manifest.
+    InlineJson(Vec<u8>),
+}
+
+/// Declarative syntax language registration pushed from a host plugin manager.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginSyntaxSpec {
+    pub language: String,
+    pub grammar: GrammarSource,
+    pub aliases: Vec<String>,
+    pub extensions: Vec<String>,
+    pub filenames: Vec<String>,
+}
 
 /// Recognize ignore dotfiles and Dockerfile-specific ignore files.
 pub fn is_ignore_file(path: &str) -> bool {
@@ -41,7 +73,7 @@ struct Contribution {
 #[serde(deny_unknown_fields)]
 struct Language {
     language: String,
-    grammar: String,
+    grammar: serde_json::Value,
     #[serde(default)]
     aliases: Vec<String>,
     #[serde(default)]
@@ -50,7 +82,7 @@ struct Language {
     filenames: Vec<String>,
 }
 
-/// Immutable snapshot. Install/remove packs and restart the host to refresh.
+/// Immutable snapshot. Directory packs load at startup; host plugins can push updated snapshots.
 pub struct LanguageRegistry {
     engine: Arc<Registry>,
     aliases: BTreeMap<String, String>,
@@ -132,6 +164,121 @@ impl LanguageRegistry {
         result
     }
 
+    /// Register a single plugin-supplied syntax language specification.
+    pub fn register_plugin_spec(&mut self, spec: &PluginSyntaxSpec) -> Result<(), String> {
+        let mut engine = self.engine.clone();
+        let mut aliases = self.aliases.clone();
+        let mut extensions = self.extensions.clone();
+        let mut filenames = self.filenames.clone();
+        let mut scopes = self.scopes.clone();
+        Self::stage_spec(
+            &mut engine,
+            &mut aliases,
+            &mut extensions,
+            &mut filenames,
+            &mut scopes,
+            spec,
+        )?;
+        self.engine = engine;
+        self.aliases = aliases;
+        self.extensions = extensions;
+        self.filenames = filenames;
+        self.scopes = scopes;
+        Ok(())
+    }
+
+    fn stage_spec(
+        engine: &mut Arc<Registry>,
+        aliases: &mut BTreeMap<String, String>,
+        extensions: &mut BTreeMap<String, String>,
+        filenames: &mut BTreeMap<String, String>,
+        scopes: &mut BTreeSet<String>,
+        spec: &PluginSyntaxSpec,
+    ) -> Result<(), String> {
+        if !identifier(&spec.language)
+            || aliases.contains_key(&spec.language)
+            || scopes.len() >= LANGUAGE_LIMIT
+        {
+            return Err("invalid or duplicate language id".into());
+        }
+        let bytes = match &spec.grammar {
+            GrammarSource::File {
+                base_dir,
+                relative_path,
+            } => {
+                let directory = base_dir.canonicalize().map_err(|e| e.to_string())?;
+                let relative = Path::new(relative_path);
+                if relative.as_os_str().is_empty()
+                    || !relative
+                        .components()
+                        .all(|c| matches!(c, Component::Normal(_)))
+                {
+                    return Err("grammar path must stay inside its pack".into());
+                }
+                let path = directory
+                    .join(relative)
+                    .canonicalize()
+                    .map_err(|e| e.to_string())?;
+                if !path.starts_with(&directory) {
+                    return Err("grammar path escapes its pack".into());
+                }
+                read_limited(&path, GRAMMAR_LIMIT)?
+            }
+            GrammarSource::InlineJson(bytes) => {
+                if bytes.len() > GRAMMAR_LIMIT {
+                    return Err("file exceeds language-pack size limit".into());
+                }
+                bytes.clone()
+            }
+        };
+        let json: serde_json::Value =
+            serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+        let scope = json
+            .get("scopeName")
+            .and_then(|v| v.as_str())
+            .filter(|v| !v.is_empty())
+            .ok_or("grammar requires scopeName")?;
+        if !scopes.insert(scope.into()) {
+            return Err("duplicate grammar scopeName".into());
+        }
+        let next = engine
+            .with_grammar(&spec.language, bytes)
+            .map_err(|e| e.to_string())?;
+        // Force structural validation before publishing the snapshot.
+        next.grammar(&spec.language).map_err(|e| e.to_string())?;
+        *engine = Arc::new(next);
+        for alias in std::iter::once(spec.language.clone())
+            .chain(spec.aliases.iter().cloned())
+            .chain(spec.extensions.iter().cloned())
+        {
+            let alias = alias.to_ascii_lowercase();
+            if !identifier(&alias) {
+                return Err("invalid language alias/extension".into());
+            }
+            if aliases
+                .get(&alias)
+                .is_some_and(|id| id != &spec.language)
+            {
+                return Err(format!("duplicate language alias: {alias}"));
+            }
+            aliases.insert(alias, spec.language.clone());
+        }
+        for extension in &spec.extensions {
+            extensions.insert(extension.to_ascii_lowercase(), spec.language.clone());
+        }
+        for filename in &spec.filenames {
+            if filename.is_empty()
+                || filename.contains(['/', '\\'])
+                || filename.len() > 256
+                || filenames.contains_key(filename)
+            {
+                return Err("invalid or duplicate filename association".into());
+            }
+            filenames.insert(filename.clone(), spec.language.clone());
+        }
+        Ok(())
+    }
+
     fn load_pack(&mut self, directory: &Path) -> Result<(), String> {
         let manifest: Manifest = serde_json::from_slice(&read_limited(
             &directory.join("glint-plugin.json"),
@@ -159,74 +306,33 @@ impl LanguageRegistry {
                 );
             }
             let language = contribution.data.ok_or("missing language declaration")?;
-            if !identifier(&language.language)
-                || aliases.contains_key(&language.language)
-                || scopes.len() >= LANGUAGE_LIMIT
-            {
-                return Err("invalid or duplicate language id".into());
-            }
-            let relative = Path::new(&language.grammar);
-            if relative.as_os_str().is_empty()
-                || !relative
-                    .components()
-                    .all(|c| matches!(c, Component::Normal(_)))
-            {
-                return Err("grammar path must stay inside its pack".into());
-            }
-            let path = directory
-                .join(relative)
-                .canonicalize()
-                .map_err(|e| e.to_string())?;
-            if !path.starts_with(&directory) {
-                return Err("grammar path escapes its pack".into());
-            }
-            let bytes = read_limited(&path, GRAMMAR_LIMIT)?;
-            let json: serde_json::Value =
-                serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-            let scope = json
-                .get("scopeName")
-                .and_then(|v| v.as_str())
-                .filter(|v| !v.is_empty())
-                .ok_or("grammar requires scopeName")?;
-            if !scopes.insert(scope.into()) {
-                return Err("duplicate grammar scopeName".into());
-            }
-            let next = engine
-                .with_grammar(&language.language, bytes)
-                .map_err(|e| e.to_string())?;
-            // Force structural validation before publishing the snapshot.
-            next.grammar(&language.language)
-                .map_err(|e| e.to_string())?;
-            engine = Arc::new(next);
-            for alias in std::iter::once(language.language.clone())
-                .chain(language.aliases)
-                .chain(language.extensions.iter().cloned())
-            {
-                let alias = alias.to_ascii_lowercase();
-                if !identifier(&alias) {
-                    return Err("invalid language alias/extension".into());
+            let grammar = match language.grammar {
+                serde_json::Value::String(relative_path) => GrammarSource::File {
+                    base_dir: directory.clone(),
+                    relative_path,
+                },
+                serde_json::Value::Object(map) => {
+                    let bytes =
+                        serde_json::to_vec(&serde_json::Value::Object(map)).map_err(|e| e.to_string())?;
+                    GrammarSource::InlineJson(bytes)
                 }
-                if aliases
-                    .get(&alias)
-                    .is_some_and(|id| id != &language.language)
-                {
-                    return Err(format!("duplicate language alias: {alias}"));
-                }
-                aliases.insert(alias, language.language.clone());
-            }
-            for extension in language.extensions {
-                extensions.insert(extension.to_ascii_lowercase(), language.language.clone());
-            }
-            for filename in language.filenames {
-                if filename.is_empty()
-                    || filename.contains(['/', '\\'])
-                    || filename.len() > 256
-                    || filenames.contains_key(&filename)
-                {
-                    return Err("invalid or duplicate filename association".into());
-                }
-                filenames.insert(filename, language.language.clone());
-            }
+                _ => return Err("grammar must be a relative path or inline JSON object".into()),
+            };
+            let spec = PluginSyntaxSpec {
+                language: language.language,
+                grammar,
+                aliases: language.aliases,
+                extensions: language.extensions,
+                filenames: language.filenames,
+            };
+            Self::stage_spec(
+                &mut engine,
+                &mut aliases,
+                &mut extensions,
+                &mut filenames,
+                &mut scopes,
+                &spec,
+            )?;
         }
         self.engine = engine;
         self.aliases = aliases;
@@ -340,16 +446,47 @@ pub fn default_directory() -> PathBuf {
         .join("Glint Agent/syntax")
 }
 
-/// Process-wide startup snapshot. No file access occurs during subsequent highlighting.
-pub fn global() -> &'static LanguageRegistry {
-    static REGISTRY: OnceLock<LanguageRegistry> = OnceLock::new();
+fn global_slot() -> &'static RwLock<Arc<LanguageRegistry>> {
+    static REGISTRY: OnceLock<RwLock<Arc<LanguageRegistry>>> = OnceLock::new();
     REGISTRY.get_or_init(|| {
         let registry = LanguageRegistry::load_dir(&default_directory());
         for diagnostic in &registry.diagnostics {
             eprintln!("Language pack: {diagnostic}");
         }
-        registry
+        RwLock::new(Arc::new(registry))
     })
+}
+
+/// Process-wide snapshot. Directory packs load at startup; plugin packs can be refreshed via
+/// [`set_plugin_languages`]. No file access occurs during subsequent highlighting.
+pub fn global() -> Arc<LanguageRegistry> {
+    global_slot()
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+}
+
+/// Rebuild the process-wide syntax registry from [`default_directory`] plus enabled plugin
+/// language specifications. Returns any diagnostics produced while loading.
+pub fn set_plugin_languages(specs: &[PluginSyntaxSpec]) -> Vec<String> {
+    let mut registry = LanguageRegistry::load_dir(&default_directory());
+    for spec in specs {
+        if let Err(error) = registry.register_plugin_spec(spec) {
+            registry
+                .diagnostics
+                .push(format!("plugin language `{}`: {error}", spec.language));
+        }
+    }
+    let diagnostics = registry.diagnostics.clone();
+    for diagnostic in &diagnostics {
+        eprintln!("Language pack: {diagnostic}");
+    }
+    let mut slot = global_slot()
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    *slot = Arc::new(registry);
+    SYNTAX_REVISION.fetch_add(1, Ordering::Relaxed);
+    diagnostics
 }
 
 #[cfg(test)]
@@ -510,5 +647,54 @@ mod tests {
         let registry = LanguageRegistry::load_dir(root.path());
         assert_eq!(registry.diagnostics.len(), 1);
         assert_eq!(registry.scopes.len(), 1);
+    }
+
+    #[test]
+    fn plugin_specs_support_file_and_inline_grammars() {
+        let root = tempfile::tempdir().unwrap();
+        let pack = install(root.path(), "json");
+        let mut registry = LanguageRegistry::empty();
+        let file_spec = PluginSyntaxSpec {
+            language: "json".into(),
+            grammar: GrammarSource::File {
+                base_dir: pack,
+                relative_path: "json.tmLanguage.json".into(),
+            },
+            aliases: vec!["jsonc".into()],
+            extensions: vec!["json".into()],
+            filenames: vec![],
+        };
+        registry.register_plugin_spec(&file_spec).unwrap();
+        assert_eq!(
+            registry.language_for_path("config.json").as_deref(),
+            Some("json")
+        );
+        assert!(registry.tokens("{\"ok\": true}", "jsonc").is_some());
+
+        let inline_grammar = serde_json::json!({
+            "scopeName": "source.xidl.test",
+            "patterns": [
+                { "name": "keyword.control.xidl", "match": "\\b(schema|endpoints)\\b" }
+            ]
+        });
+        let inline_spec = PluginSyntaxSpec {
+            language: "xidl".into(),
+            grammar: GrammarSource::InlineJson(serde_json::to_vec(&inline_grammar).unwrap()),
+            aliases: vec![],
+            extensions: vec!["xidl".into()],
+            filenames: vec![],
+        };
+        registry.register_plugin_spec(&inline_spec).unwrap();
+        assert_eq!(
+            registry.language_for_path("api.xidl").as_deref(),
+            Some("xidl")
+        );
+        let spans = registry.tokens("schema Foo {}", "xidl").unwrap();
+        assert!(
+            spans
+                .iter()
+                .any(|(range, kind)| &("schema Foo {}")[range.clone()] == "schema"
+                    && *kind == TokenKind::Key)
+        );
     }
 }

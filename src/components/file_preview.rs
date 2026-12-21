@@ -1217,13 +1217,22 @@ impl FilePreview {
         if self.loading_path.is_some() {
             return;
         }
-        if let Page::File(Some(editor)) = &self.page
-            && let Some(selection) = editor.read(cx).selected_excerpt()
-        {
-            cx.emit(FilePreviewEvent::QuoteRequested {
-                path: self.path.clone(),
-                selection,
-            });
+        if let Page::File(Some(editor)) = &self.page {
+            if let Some(selection) = editor.read(cx).selected_excerpt() {
+                cx.emit(FilePreviewEvent::QuoteRequested {
+                    path: self.path.clone(),
+                    selection,
+                });
+            } else if self.editable && !self.path.is_empty() {
+                cx.emit(FilePreviewEvent::QuoteRequested {
+                    path: self.path.clone(),
+                    selection: CodeSelection {
+                        text: String::new(),
+                        start_line: 1,
+                        end_line: 1,
+                    },
+                });
+            }
         }
     }
     /// Select the rendered view when the current file supports it.
