@@ -234,7 +234,8 @@ pub use collapse_panel::{CollapsePanel, CollapsePanelContent, CollapsePanelEvent
 mod diff_card;
 #[cfg(feature = "diff")]
 pub use diff_card::{
-    DiffCard, DiffCardEvent, DiffColors, DiffLine, DiffLineKind, DiffStyle, PreparedDiff,
+    DiffCard, DiffCardEvent, DiffColors, DiffHunkAction, DiffLine, DiffLineKind, DiffStyle,
+    PreparedDiff,
     diff_lines,
 };
 

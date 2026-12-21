@@ -54,11 +54,12 @@ impl Workbench {
             );
         }
         tree = tree.child(list.render_with(|row| self.tree_row(model::tree_entry(row), cx)));
+        let islands = self.theme.is_jetbrains_islands();
         div()
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(p.panel))
+            .when(!islands, |el| el.bg(rgb(p.panel)))
             .child(
                 div()
                     .flex()

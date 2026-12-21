@@ -48,8 +48,8 @@ fn render(theme: ThemePreset) -> Arc<RenderImage> {
     let colors = theme.wallpaper_colors().map(channels);
     // HTML's wallpaper extends 25% beyond each edge. Keep the glow centers
     // near/outside those edges rather than drawing four closed ellipses inside.
-    // JetBrains Dark concentrates an aurora band along the top bar and left rail.
-    let fields = if theme == ThemePreset::JetBrainsDark {
+    // JetBrains Islands themes concentrate a subtle tint along the top bar and left rail.
+    let fields = if theme.is_jetbrains_islands() {
         [
             (0.12, 0.03, 0.28, 0.18),
             (0.44, 0.01, 0.30, 0.14),

@@ -883,7 +883,7 @@ impl ProjectFiles {
             }
         }
 
-        let islands = self.theme == ThemePreset::JetBrainsDark;
+        let islands = self.theme.is_jetbrains_islands();
         Some(
             div()
                 .w_full()

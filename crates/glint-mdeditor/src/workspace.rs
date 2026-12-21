@@ -2275,6 +2275,7 @@ impl Render for MarkdownWorkspace {
                     sidebar_visible: self.sidebar_visible,
                     sidebar_resize_handle: Some(resize_handle.into_any_element()),
                     content: content.into_any_element(),
+                    content_manages_islands: false,
                     theme: self.theme,
                 })
             } else {

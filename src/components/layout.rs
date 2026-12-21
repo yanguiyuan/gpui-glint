@@ -133,6 +133,7 @@ pub struct WorkspaceSlots {
     pub sidebar_width: f32,
     pub sidebar_visible: bool,
     pub sidebar_resize_handle: Option<AnyElement>,
+    pub content_manages_islands: bool,
     pub theme: ThemePreset,
 }
 
@@ -149,6 +150,7 @@ pub struct AppLayout {
     sidebar_width: f32,
     sidebar_visible: bool,
     sidebar_resize_handle: Option<AnyElement>,
+    content_manages_islands: bool,
     window_controls: bool,
     theme: ThemePreset,
 }
@@ -158,6 +160,7 @@ impl AppLayout {
         let mut layout = Self::new(slots.topbar, slots.sidebar, slots.content)
             .sidebar_width(slots.sidebar_width)
             .sidebar_visible(slots.sidebar_visible)
+            .content_manages_islands(slots.content_manages_islands)
             .theme(slots.theme);
         layout.sidebar_resize_handle = slots.sidebar_resize_handle;
         layout
@@ -177,6 +180,7 @@ impl AppLayout {
             sidebar_width: 248.,
             sidebar_visible: true,
             sidebar_resize_handle: None,
+            content_manages_islands: false,
             window_controls: cfg!(target_os = "windows"),
             theme: ThemePreset::default(),
         }
@@ -212,6 +216,13 @@ impl AppLayout {
         self
     }
 
+    /// Marks that `content` renders its own JetBrains Islands cards and seams internally,
+    /// skipping the outer content island wrapper in JetBrains Islands themes.
+    pub fn content_manages_islands(mut self, manages: bool) -> Self {
+        self.content_manages_islands = manages;
+        self
+    }
+
     /// Applies a Glint UI surface palette to the outer shell.
     pub fn theme(mut self, theme: ThemePreset) -> Self {
         self.theme = theme;
@@ -238,7 +249,7 @@ impl AppLayout {
                 bar.child(WindowControls(self.theme))
             });
 
-        let is_jetbrains_islands = self.theme == ThemePreset::JetBrainsDark;
+        let is_jetbrains_islands = self.theme.is_jetbrains_islands();
         let sidebar = div()
             .relative()
             .w(px(self.sidebar_width))
@@ -321,7 +332,7 @@ impl AppLayout {
             .h_full()
             .min_w_0()
             .overflow_hidden()
-            .when(is_jetbrains_islands && self.sidebar_visible, |el| {
+            .when(is_jetbrains_islands && !self.content_manages_islands, |el| {
                 el.rounded(px(10.))
                     .bg(rgb(palette.workspace))
                     .border_1()
@@ -333,8 +344,9 @@ impl AppLayout {
         // Paint the outer top-left spandrel in the canvas color so square child
         // backgrounds (such as sidebars with `p.panel`) cannot bleed outside the
         // 16px rounded corner on any page.
-        let top_left_corner_mask =
-            (!self.theme.is_dark() || self.theme == ThemePreset::DarkMidnight).then(|| {
+        let top_left_corner_mask = (!is_jetbrains_islands
+            && (!self.theme.is_dark() || self.theme == ThemePreset::DarkMidnight))
+            .then(|| {
                 let fill = rgb(palette.canvas);
                 canvas(
                     |_, _, _| {},
@@ -375,7 +387,11 @@ impl AppLayout {
             .flex()
             .when(is_jetbrains_islands, |el| {
                 el.mr(px(6.))
-                    .mb(px(if self.sidebar_visible { 6. } else { 2. }))
+                    .mb(px(if self.content_manages_islands && !self.sidebar_visible {
+                        2.
+                    } else {
+                        6.
+                    }))
                     .when(self.sidebar_visible, |el| el.gap(px(6.)))
             })
             .when(!is_jetbrains_islands, |el| {
@@ -396,12 +412,13 @@ impl AppLayout {
             .children(overlay)
             .children(top_left_corner_mask);
 
+        let has_wallpaper = self.theme.is_dark() || self.theme == ThemePreset::JetBrainsLight;
         let mut body = div()
             .flex_1()
             .h(px(0.))
             .min_h_0()
             .flex()
-            .bg(if self.theme.is_dark() {
+            .bg(if has_wallpaper {
                 rgba(0x00000000)
             } else {
                 rgb(palette.canvas)
@@ -421,7 +438,7 @@ impl AppLayout {
 
         div()
             .relative()
-            .when(self.theme.is_dark(), |root| {
+            .when(has_wallpaper, |root| {
                 root.child(super::wallpaper::wallpaper(self.theme))
             })
             .text_color(rgb(palette.text))

@@ -165,9 +165,26 @@ impl HunkExpansion {
     };
 }
 
+/// Action metadata attached to a diff hunk so [`DiffCard`] can render inline
+/// stage / unstage / revert controls directly above each changed block.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiffHunkAction {
+    pub index: usize,
+    pub old_start: usize,
+    pub old_count: usize,
+    pub new_start: usize,
+    pub new_count: usize,
+    pub primary_label: SharedString,
+    pub secondary_label: Option<SharedString>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DiffCardEvent {
     TitleClicked,
+    HunkAction {
+        index: usize,
+        secondary: bool,
+    },
 }
 /// A read-only unified diff card: file header with add/delete stats, numbered
 /// rows tinted per kind with word-level highlights, and collapsible
@@ -213,6 +230,7 @@ pub struct DiffCard {
     hide_whitespace: bool,
     focus: Option<FocusHandle>,
     selection: Option<DiffSelection>,
+    hunk_actions: Vec<DiffHunkAction>,
 }
 
 type DiffCursor = (usize, usize); // Display row and source byte offset.
@@ -344,6 +362,7 @@ impl DiffCard {
             hide_whitespace: false,
             focus: None,
             selection: None,
+            hunk_actions: Vec::new(),
         }
     }
 
@@ -498,6 +517,112 @@ impl DiffCard {
             self.selection = None;
             cx.notify();
         }
+    }
+
+    /// Attach per-hunk inline actions (e.g., Stage / Unstage / Revert) to be
+    /// rendered directly above each changed block in the diff body.
+    pub fn set_hunk_actions(&mut self, actions: Vec<DiffHunkAction>, cx: &mut Context<Self>) {
+        if self.hunk_actions != actions {
+            self.hunk_actions = actions;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn hunk_action_for_lines(
+        &self,
+        old_line: Option<usize>,
+        new_line: Option<usize>,
+    ) -> Option<&DiffHunkAction> {
+        self.hunk_actions.iter().find(|h| {
+            let new_match = new_line.is_some_and(|line| {
+                let start = h.new_start.max(1);
+                let end = start + h.new_count.max(1);
+                line >= start && line < end
+            });
+            let old_match = old_line.is_some_and(|line| {
+                let start = h.old_start.max(1);
+                let end = start + h.old_count.max(1);
+                line >= start && line < end
+            });
+            new_match || old_match
+        })
+    }
+
+    pub(super) fn render_hunk_action_pill(
+        &self,
+        action: &DiffHunkAction,
+        id_prefix: &'static str,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let p = self.theme.palette();
+        let t = self.theme.tokens();
+        let idx = action.index;
+        let primary_label = action.primary_label.clone();
+        let secondary_label = action.secondary_label.clone();
+        div()
+            .h(px(20.))
+            .px(px(4.))
+            .rounded(px(5.))
+            .bg(rgb(p.surface))
+            .border_1()
+            .border_color(rgb(p.border))
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .text_size(px(10.5))
+            .font_family(".SystemUIFont")
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .id(SharedString::from(format!(
+                        "{id_prefix}-hunk-primary-{idx}"
+                    )))
+                    .px(px(5.))
+                    .h(px(16.))
+                    .rounded(px(3.))
+                    .flex()
+                    .items_center()
+                    .cursor_pointer()
+                    .text_color(rgb(p.accent))
+                    .hover(|s| s.bg(rgb(p.surface_subtle)))
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.stop_propagation();
+                        cx.emit(DiffCardEvent::HunkAction {
+                            index: idx,
+                            secondary: false,
+                        });
+                    }))
+                    .child(primary_label),
+            )
+            .when_some(secondary_label, |pill, label| {
+                pill.child(div().w(px(1.)).h(px(10.)).bg(rgb(p.border)))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!(
+                                "{id_prefix}-hunk-secondary-{idx}"
+                            )))
+                            .px(px(5.))
+                            .h(px(16.))
+                            .rounded(px(3.))
+                            .flex()
+                            .items_center()
+                            .cursor_pointer()
+                            .text_color(rgb(t.danger))
+                            .hover(|s| s.bg(rgb(p.surface_subtle)))
+                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation()
+                            })
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.stop_propagation();
+                                cx.emit(DiffCardEvent::HunkAction {
+                                    index: idx,
+                                    secondary: true,
+                                });
+                            }))
+                            .child(label),
+                    )
+            })
     }
 
     pub fn diff_style_mode(&self) -> DiffStyle {
@@ -1324,6 +1449,12 @@ impl DiffCard {
                 } else {
                     crate::theme::jetbrains::OPPOSITE_DELETION
                 }
+            } else if self.theme == ThemePreset::JetBrainsLight {
+                if old {
+                    crate::theme::jetbrains::LIGHT_OPPOSITE_ADDITION
+                } else {
+                    crate::theme::jetbrains::LIGHT_OPPOSITE_DELETION
+                }
             } else {
                 palette.expander_bg
             };
@@ -1785,6 +1916,35 @@ impl Render for DiffCard {
                     })
                 });
             }
+            let mut hunk_pill_rows: HashMap<usize, DiffHunkAction> = HashMap::new();
+            if !self.hunk_actions.is_empty() {
+                let mut claimed = HashSet::new();
+                for (r_idx, row) in rows.iter().enumerate() {
+                    let (old_line, new_line, is_changed) = match *row {
+                        Row::Line(idx) => {
+                            let l = &self.lines[idx];
+                            (l.old_number, l.new_number, l.kind != DiffLineKind::Context)
+                        }
+                        Row::Pair(left, right) => {
+                            let old_l = left.and_then(|i| self.lines[i].old_number);
+                            let new_l = right.and_then(|i| self.lines[i].new_number);
+                            let changed = left.is_some_and(|i| {
+                                self.lines[i].kind != DiffLineKind::Context
+                            }) || right.is_some_and(|i| {
+                                self.lines[i].kind != DiffLineKind::Context
+                            });
+                            (old_l, new_l, changed)
+                        }
+                        Row::Whitespace(_, _) | Row::Hunk { .. } => (None, None, false),
+                    };
+                    if is_changed
+                        && let Some(action) = self.hunk_action_for_lines(old_line, new_line)
+                        && claimed.insert(action.index)
+                    {
+                        hunk_pill_rows.insert(r_idx, action.clone());
+                    }
+                }
+            }
             for (row_index, row) in (visible.clone()).zip(rows[visible.clone()].iter().cloned()) {
                 let row_height = (self
                     .row_offsets
@@ -1817,15 +1977,23 @@ impl Render for DiffCard {
                             window,
                             cx.entity_id(),
                         );
-                        content = content.child(
-                            div()
-                                .w_full()
-                                .h(px(row_height))
-                                .flex_shrink_0()
-                                .flex()
-                                .child(left.border_r_1().border_color(rgb(p.border)))
-                                .child(right),
-                        );
+                        let mut pair_row = div()
+                            .relative()
+                            .w_full()
+                            .h(px(row_height))
+                            .flex_shrink_0()
+                            .flex()
+                            .child(left.border_r_1().border_color(rgb(p.border)))
+                            .child(right);
+                        if let Some(action) = hunk_pill_rows.get(&row_index) {
+                            pair_row = pair_row.child(
+                                self.render_hunk_action_pill(action, "split", cx)
+                                    .absolute()
+                                    .right(px(12.))
+                                    .top(px(1.)),
+                            );
+                        }
+                        content = content.child(pair_row);
                     }
                     Row::Line(index) | Row::Whitespace(_, index) => {
                         let line = &self.lines[index];
@@ -1916,6 +2084,15 @@ impl Render for DiffCard {
                                         .then(|| (self.measured_width.clone(), cx.entity_id())),
                                 }),
                         );
+                        let mut row = row.relative();
+                        if let Some(action) = hunk_pill_rows.get(&row_index) {
+                            row = row.child(
+                                self.render_hunk_action_pill(action, "unified", cx)
+                                    .absolute()
+                                    .right(px(12.))
+                                    .top(px(1.)),
+                            );
+                        }
                         content = content.child(row);
                     }
                     Row::Hunk {

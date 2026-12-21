@@ -1443,6 +1443,7 @@ impl DbWorkspace {
             );
         }
 
+        let islands = self.theme.is_jetbrains_islands();
         div()
             .w(px(self.sidebar_width))
             .h_full()
@@ -1450,7 +1451,7 @@ impl DbWorkspace {
             .flex_shrink_0()
             .flex()
             .flex_col()
-            .bg(rgb(p.panel))
+            .when(!islands || self.shell.is_none(), |el| el.bg(rgb(p.panel)))
             .child(
                 div()
                     .h(px(44.))
@@ -1982,13 +1983,14 @@ impl DbWorkspace {
             }
         };
 
+        let islands = self.theme.is_jetbrains_islands();
         div()
             .flex_1()
             .min_w_0()
             .h_full()
             .flex()
             .flex_col()
-            .bg(rgb(p.workspace))
+            .when(!islands || self.shell.is_none(), |el| el.bg(rgb(p.workspace)))
             .child(header)
             .child(body)
     }
@@ -2016,6 +2018,7 @@ impl Render for DbWorkspace {
                 sidebar_width: self.sidebar_width,
                 sidebar_visible: true,
                 sidebar_resize_handle: Some(resize_handle.into_any_element()),
+                content_manages_islands: false,
                 theme: self.theme,
             })
         } else {

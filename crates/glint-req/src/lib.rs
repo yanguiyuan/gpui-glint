@@ -1845,6 +1845,7 @@ impl Render for ReqWorkspace {
                 sidebar_width: self.sidebar_width,
                 sidebar_visible: true,
                 sidebar_resize_handle: Some(resize_handle),
+                content_manages_islands: false,
                 theme: self.theme,
             })
         } else {

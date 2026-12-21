@@ -35,6 +35,7 @@ pub(super) struct P2ToolsState {
     pub hunks: Vec<DiffHunk>,
     pub hunk_task: Option<Task<()>>,
     pub hunk_action_task: Option<Task<()>>,
+    pub hunk_card_sub: Option<(gpui::EntityId, gpui::Subscription)>,
 }
 
 impl P2ToolsState {
@@ -52,6 +53,7 @@ impl P2ToolsState {
         self.hunks.clear();
         self.hunk_task = None;
         self.hunk_action_task = None;
+        self.hunk_card_sub = None;
     }
 }
 
@@ -236,9 +238,119 @@ impl ProjectFiles {
                 } else {
                     this.p2.hunks.clear();
                 }
+                this.push_hunk_actions_to_active_card(cx);
                 cx.notify();
             });
         }));
+    }
+
+    fn build_hunk_actions(
+        hunks: &[DiffHunk],
+        is_staged: bool,
+    ) -> Vec<gpui_glint::components::DiffHunkAction> {
+        hunks
+            .iter()
+            .map(|h| gpui_glint::components::DiffHunkAction {
+                index: h.index,
+                old_start: h.old_start,
+                old_count: h.old_count,
+                new_start: h.new_start,
+                new_count: h.new_count,
+                primary_label: if is_staged {
+                    "取消暂存".into()
+                } else {
+                    "暂存".into()
+                },
+                secondary_label: (!is_staged).then(|| "撤销".into()),
+            })
+            .collect()
+    }
+
+    fn push_hunk_actions_to_active_card(&mut self, cx: &mut Context<Self>) {
+        let Some(index) = self.active else {
+            return;
+        };
+        let Some(doc) = self.documents.get(index) else {
+            return;
+        };
+        let DocumentView::Diff(diff) = &doc.view else {
+            return;
+        };
+        let is_staged = diff.commit == "已暂存";
+        let is_worktree = diff.commit == "工作区" || is_staged;
+        if !is_worktree || diff.stash_untracked.is_some() {
+            return;
+        }
+        let key = (diff.path.clone(), is_staged);
+        let actions = if self.p2.hunk_cache_key.as_ref() == Some(&key) {
+            Self::build_hunk_actions(&self.p2.hunks, is_staged)
+        } else {
+            Vec::new()
+        };
+        if let Some(card) = diff.card.clone() {
+            card.update(cx, |card, cx| card.set_hunk_actions(actions, cx));
+        }
+    }
+
+    fn bind_diff_card_hunk_events(
+        &mut self,
+        card: gpui::Entity<gpui_glint::components::DiffCard>,
+        path: String,
+        is_staged: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let card_id = card.entity_id();
+        if self.p2.hunk_card_sub.as_ref().map(|(id, _)| *id) != Some(card_id) {
+            let sub = cx.subscribe(
+                &card,
+                move |this, _, event: &gpui_glint::components::DiffCardEvent, cx| {
+                    if let gpui_glint::components::DiffCardEvent::HunkAction {
+                        index,
+                        secondary,
+                    } = event
+                        && let Some(hunk) = this.p2.hunks.iter().find(|h| h.index == *index)
+                    {
+                        let patch = hunk.patch.clone();
+                        this.apply_diff_hunk(path.clone(), is_staged, *secondary, patch, cx);
+                    }
+                },
+            );
+            self.p2.hunk_card_sub = Some((card_id, sub));
+        }
+        self.push_hunk_actions_to_active_card(cx);
+    }
+
+    /// Ensure hunk metadata is loaded and inline hunk action buttons are synced onto the
+    /// active Worktree / Staged [`DiffCard`] (VS Code / IDEA style, inline above each hunk).
+    pub(super) fn sync_diff_hunks(&self, diff: &CommitDiff, cx: &mut Context<Self>) {
+        let is_staged = diff.commit == "已暂存";
+        let is_worktree = diff.commit == "工作区" || is_staged;
+        if !is_worktree || diff.stash_untracked.is_some() {
+            return;
+        }
+        let key = (diff.path.clone(), is_staged);
+        let need_load =
+            self.p2.hunk_cache_key.as_ref() != Some(&key) && self.p2.hunk_task.is_none();
+        let need_bind = diff
+            .card
+            .as_ref()
+            .is_some_and(|card| self.p2.hunk_card_sub.as_ref().map(|(id, _)| *id) != Some(card.entity_id()));
+        if !need_load && !need_bind {
+            return;
+        }
+        let path = diff.path.clone();
+        let card = diff.card.clone();
+        let weak = cx.weak_entity();
+        cx.defer(move |cx| {
+            let _ = weak.update(cx, |this, cx| {
+                if need_load {
+                    this.ensure_diff_hunks_loaded(&path, is_staged, cx);
+                }
+                if let Some(card) = card {
+                    this.bind_diff_card_hunk_events(card, path, is_staged, cx);
+                }
+            });
+        });
     }
 
     fn apply_diff_hunk(
@@ -273,155 +385,6 @@ impl ProjectFiles {
                 cx.notify();
             });
         }));
-    }
-
-    /// Render the P2 Hunk toolbar & "Edit Source" action bar for Worktree / Staged Diff views.
-    pub(super) fn diff_hunk_bar(
-        &self,
-        diff: &CommitDiff,
-        cx: &mut Context<Self>,
-    ) -> Option<gpui::Div> {
-        let is_staged = diff.commit == "已暂存";
-        let is_worktree = diff.commit == "工作区" || is_staged;
-        if !is_worktree || diff.stash_untracked.is_some() {
-            return None;
-        }
-        let key = (diff.path.clone(), is_staged);
-        if self.p2.hunk_cache_key.as_ref() != Some(&key) && self.p2.hunk_task.is_none() {
-            let path = diff.path.clone();
-            let weak = cx.weak_entity();
-            cx.defer(move |cx| {
-                let _ = weak.update(cx, |this, cx| {
-                    this.ensure_diff_hunks_loaded(&path, is_staged, cx);
-                });
-            });
-        }
-        let t = self.theme.tokens();
-        let diff_path = diff.path.clone();
-        let edit_path = diff.path.clone();
-        let split_enabled = crate::workbench_settings::active_feature_toggles(cx).split_editor;
-
-        let mut bar = div()
-            .w_full()
-            .px_3()
-            .py_1()
-            .flex()
-            .items_center()
-            .flex_wrap()
-            .gap_1p5()
-            .bg(rgb(t.surface_subtle))
-            .border_b_1()
-            .border_color(rgb(t.border_subtle))
-            .child(
-                div()
-                    .id("diff-edit-source-btn")
-                    .px_2()
-                    .py(px(2.))
-                    .rounded(px(5.))
-                    .cursor_pointer()
-                    .bg(rgb(t.surface))
-                    .border_1()
-                    .border_color(rgb(t.border))
-                    .text_size(px(11.))
-                    .text_color(rgb(t.accent))
-                    .hover(|s| s.bg(rgb(t.surface_muted)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if split_enabled {
-                            this.split_file_right(edit_path.clone(), cx);
-                        } else {
-                            this.open(edit_path.clone(), cx);
-                        }
-                    }))
-                    .child(if split_enabled {
-                        "右侧编辑源码"
-                    } else {
-                        "打开编辑源码"
-                    }),
-            );
-
-        if self.p2.hunks.is_empty() {
-            bar = bar.child(
-                div()
-                    .text_size(px(11.))
-                    .text_color(rgb(t.text_muted))
-                    .child("无可用 Hunk 操作"),
-            );
-        } else {
-            for hunk in self.p2.hunks.clone() {
-                let idx = hunk.index;
-                let stage_patch = hunk.patch.clone();
-                let revert_patch = hunk.patch.clone();
-                let stage_path = diff_path.clone();
-                let revert_path = diff_path.clone();
-                bar = bar.child(
-                    div()
-                        .px_2()
-                        .py(px(2.))
-                        .rounded(px(5.))
-                        .bg(rgb(t.surface))
-                        .border_1()
-                        .border_color(rgb(t.border_subtle))
-                        .flex()
-                        .items_center()
-                        .gap_1p5()
-                        .text_size(px(11.))
-                        .child(
-                            div()
-                                .text_color(rgb(t.text_muted))
-                                .child(format!(
-                                    "Hunk #{} L{} (+{}/-{})",
-                                    idx + 1,
-                                    hunk.new_start,
-                                    hunk.added,
-                                    hunk.removed
-                                )),
-                        )
-                        .child(
-                            div()
-                                .id(gpui::SharedString::from(format!("diff-hunk-stage-{idx}")))
-                                .px_1p5()
-                                .py(px(1.))
-                                .rounded(px(4.))
-                                .cursor_pointer()
-                                .text_color(rgb(t.accent))
-                                .hover(|s| s.bg(rgb(t.surface_subtle)))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.apply_diff_hunk(
-                                        stage_path.clone(),
-                                        is_staged,
-                                        false,
-                                        stage_patch.clone(),
-                                        cx,
-                                    );
-                                }))
-                                .child(if is_staged { "取消暂存" } else { "暂存" }),
-                        )
-                        .when(!is_staged, |chip| {
-                            chip.child(
-                                div()
-                                    .id(gpui::SharedString::from(format!("diff-hunk-revert-{idx}")))
-                                    .px_1p5()
-                                    .py(px(1.))
-                                    .rounded(px(4.))
-                                    .cursor_pointer()
-                                    .text_color(rgb(0xef4444))
-                                    .hover(|s| s.bg(rgb(t.surface_subtle)))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.apply_diff_hunk(
-                                            revert_path.clone(),
-                                            false,
-                                            true,
-                                            revert_patch.clone(),
-                                            cx,
-                                        );
-                                    }))
-                                    .child("撤销"),
-                            )
-                        }),
-                );
-            }
-        }
-        Some(bar)
     }
 
     /// Render the bottom structured Test Runner drawer.
@@ -663,7 +626,7 @@ impl ProjectFiles {
             }
         }
 
-        let islands = self.theme == ThemePreset::JetBrainsDark;
+        let islands = self.theme.is_jetbrains_islands();
         Some(
             div()
                 .w_full()

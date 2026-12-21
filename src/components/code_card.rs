@@ -3013,6 +3013,9 @@ impl TokenKind {
         match self {
             Self::Field if colors == CodeColors::DARK_MIDNIGHT => crate::theme::midnight::FIELD,
             Self::Field if colors == CodeColors::JETBRAINS_DARK => crate::theme::jetbrains::FIELD,
+            Self::Field if colors == CodeColors::JETBRAINS_LIGHT => {
+                crate::theme::jetbrains::LIGHT_FIELD
+            }
             Self::Plain | Self::Field => colors.text,
             Self::Key => colors.key,
             Self::String => colors.string,

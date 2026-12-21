@@ -421,13 +421,14 @@ impl Workbench {
                     })),
             );
         }
+        let islands = self.theme.is_jetbrains_islands();
         let content = div()
             .flex_1()
             .min_w_0()
             .h_full()
             .flex()
             .flex_col()
-            .bg(rgb(p.surface))
+            .when(!islands, |el| el.bg(rgb(p.surface)))
             .child(top)
             .child(config_tabs)
             .child(self.configuration(cx))
@@ -740,6 +741,7 @@ impl Render for Workbench {
                 sidebar_width: self.sidebar_width,
                 sidebar_visible,
                 sidebar_resize_handle: Some(resize_handle.into_any_element()),
+                content_manages_islands: false,
                 theme: self.theme,
             };
             if let Some(shell) = &self.host_shell {

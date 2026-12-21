@@ -392,7 +392,7 @@ impl ProjectFiles {
             }
         }
 
-        let islands = self.theme == ThemePreset::JetBrainsDark;
+        let islands = self.theme.is_jetbrains_islands();
         Some(
             div()
                 .w_full()
@@ -670,7 +670,7 @@ impl ProjectFiles {
                     .child("点击左侧快照的「对比」查看与当前内容的差异，或点击「回滚」恢复。")
             });
 
-        let islands = self.theme == ThemePreset::JetBrainsDark;
+        let islands = self.theme.is_jetbrains_islands();
         Some(
             div()
                 .w_full()

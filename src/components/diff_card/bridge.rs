@@ -84,6 +84,8 @@ pub(super) struct BridgeBlock {
     pub left_y: Range<f32>,
     pub right_y: Range<f32>,
     pub master_y: Range<f32>,
+    pub first_old_line: Option<usize>,
+    pub first_new_line: Option<usize>,
 }
 
 pub(super) struct BridgeLayout {
@@ -154,6 +156,8 @@ impl BridgeLayout {
                     left_y: l0..*left_y,
                     right_y: r0..*right_y,
                     master_y: m0..*master_y,
+                    first_old_line: None,
+                    first_new_line: None,
                 });
             }
         };
@@ -205,12 +209,16 @@ impl BridgeLayout {
             *left_y += lh;
             *right_y += rh;
             *master_y += mh;
+            let first_old_line = left_buf.first().and_then(|&i| lines[i].old_number);
+            let first_new_line = right_buf.first().and_then(|&i| lines[i].new_number);
             blocks.push(BridgeBlock {
                 kind,
                 change_id: Some(change_id),
                 left_y: l0..*left_y,
                 right_y: r0..*right_y,
                 master_y: m0..*master_y,
+                first_old_line,
+                first_new_line,
             });
             left_buf.clear();
             right_buf.clear();
@@ -314,6 +322,8 @@ impl BridgeLayout {
                         left_y: l0..left_y,
                         right_y: r0..right_y,
                         master_y: m0..master_y,
+                        first_old_line: None,
+                        first_new_line: None,
                     });
                 }
                 Row::Pair(_, _) => {}
@@ -960,6 +970,34 @@ impl DiffCard {
                     }
                 }
                 _ => {}
+            }
+        }
+
+        if !self.hunk_actions.is_empty() {
+            let mut shown_hunks = std::collections::HashSet::new();
+            for block in &layout.blocks {
+                if block.change_id.is_none() {
+                    continue;
+                }
+                let Some(action) = self
+                    .hunk_action_for_lines(block.first_old_line, block.first_new_line)
+                    .cloned()
+                else {
+                    continue;
+                };
+                if !shown_hunks.insert(action.index) {
+                    continue;
+                }
+                let y = snap_y(block.right_y.start - right_scroll, scale);
+                let pill_y = if y >= 22.0 { y - 21.0 } else { y + 2.0 };
+                if (-24.0..=viewport_height + 4.0).contains(&pill_y) {
+                    right_pane = right_pane.child(
+                        self.render_hunk_action_pill(&action, "bridge", cx)
+                            .absolute()
+                            .right(px(12.))
+                            .top(px(pill_y)),
+                    );
+                }
             }
         }
 

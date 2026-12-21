@@ -2342,7 +2342,11 @@ impl AgentWorkspace {
             .px_3()
             .rounded(px(8.))
             .border_1()
-            .border_color(rgb(p.border))
+            .border_color(rgb(if self.theme == ThemePreset::JetBrainsLight {
+                self.theme.tokens().border_strong
+            } else {
+                p.border
+            }))
             .bg(rgb(if self.theme.is_dark() {
                 p.panel
             } else {
@@ -4061,6 +4065,20 @@ impl Render for AgentWorkspace {
                 } else {
                     self.layout.show_sessions
                 };
+                let has_right_drawer = self.file_preview.open
+                    || self.edits_ui.open
+                    || self.git_ui.open
+                    || (self.terminal_ui.open && !self.terminal_ui.bottom);
+                let chat_expanded_panel = self.page == crate::Page::Chat
+                    && ((self.file_preview.open && self.file_preview.expanded)
+                        || (self.edits_ui.open && self.edits_ui.expanded));
+                let chat_multi_island = self.page == crate::Page::Chat
+                    && self.theme.is_jetbrains_islands()
+                    && !chat_expanded_panel
+                    && (has_right_drawer || self.show_bottom_terminal());
+                let island_border = gpui::rgba(self.theme.glass_line());
+                let workspace_bg = self.theme.palette().workspace;
+                let panel_bg = self.theme.palette().panel;
                 let slots = gpui_glint::components::WorkspaceSlots {
                     topbar: self.topbar(f32::from(viewport.width), cx).into_any_element(),
                     sidebar: if !sidebar_visible {
@@ -4109,80 +4127,129 @@ impl Render for AgentWorkspace {
                                     .flex()
                                     .flex_col()
                                     .child(
-                                        div().flex_1().min_h_0().w_full().child(self.content(cx)),
+                                        div()
+                                            .flex_1()
+                                            .min_h_0()
+                                            .w_full()
+                                            .flex()
+                                            .flex_col()
+                                            .when(chat_multi_island, |el| {
+                                                el.overflow_hidden()
+                                                    .rounded(px(10.))
+                                                    .bg(rgb(workspace_bg))
+                                                    .border_1()
+                                                    .border_color(island_border)
+                                            })
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_h_0()
+                                                    .w_full()
+                                                    .child(self.content(cx)),
+                                            )
+                                            .when(self.project_actions.panel, |body| {
+                                                body.child(self.project_action_panel(cx))
+                                            }),
                                     )
-                                    .when(self.project_actions.panel, |body| {
-                                        body.child(self.project_action_panel(cx))
-                                    })
                                     .when(
                                         self.show_bottom_terminal()
                                             && self.page != crate::Page::Projects,
                                         |body| body.child(self.project_terminal_sidebar(cx)),
                                     ),
                             )
-                            .when(
-                                self.file_preview.open
-                                    || self.edits_ui.open
-                                    || self.git_ui.open
-                                    || (self.terminal_ui.open && !self.terminal_ui.bottom),
-                                |body| {
-                                    let p = self.theme.palette();
-                                    let dragging = self.layout.right_sidebar_resize.is_some();
-                                    body.child(
-                                        div()
-                                            .id("agent-right-sidebar-resize")
-                                            .debug_selector(|| "agent-right-sidebar-resize".into())
-                                            .group("agent-right-sidebar-resize-group")
-                                            .w(px(5.))
-                                            .h_full()
-                                            .flex_shrink_0()
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .cursor(gpui::CursorStyle::ResizeLeftRight)
-                                            .child(
-                                                div()
-                                                    .h_full()
-                                                    .w(px(if dragging { 2. } else { 1. }))
-                                                    .when(dragging, |d| d.bg(rgb(p.accent)))
-                                                    .group_hover(
-                                                        "agent-right-sidebar-resize-group",
-                                                        move |s| s.w(px(2.)).bg(rgb(p.accent)),
-                                                    ),
-                                            )
-                                            .on_mouse_down(
-                                                gpui::MouseButton::Left,
-                                                cx.listener(
-                                                    |this, event: &gpui::MouseDownEvent, _, cx| {
-                                                        this.layout.right_sidebar_resize = Some((
-                                                            event.position.x,
-                                                            this.layout.right_sidebar_width,
-                                                        ));
-                                                        cx.stop_propagation();
-                                                        cx.notify();
-                                                    },
+                            .when(has_right_drawer, |body| {
+                                let p = self.theme.palette();
+                                let dragging = self.layout.right_sidebar_resize.is_some();
+                                body.child(
+                                    div()
+                                        .id("agent-right-sidebar-resize")
+                                        .debug_selector(|| "agent-right-sidebar-resize".into())
+                                        .group("agent-right-sidebar-resize-group")
+                                        .w(px(if chat_multi_island { 6. } else { 5. }))
+                                        .h_full()
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor(gpui::CursorStyle::ResizeLeftRight)
+                                        .child(
+                                            div()
+                                                .h_full()
+                                                .w(px(if dragging {
+                                                    2.
+                                                } else if chat_multi_island {
+                                                    0.
+                                                } else {
+                                                    1.
+                                                }))
+                                                .when(dragging, |d| d.bg(rgb(p.accent)))
+                                                .group_hover(
+                                                    "agent-right-sidebar-resize-group",
+                                                    move |s| s.w(px(2.)).bg(rgb(p.accent)),
                                                 ),
+                                        )
+                                        .on_mouse_down(
+                                            gpui::MouseButton::Left,
+                                            cx.listener(
+                                                |this, event: &gpui::MouseDownEvent, _, cx| {
+                                                    this.layout.right_sidebar_resize = Some((
+                                                        event.position.x,
+                                                        this.layout.right_sidebar_width,
+                                                    ));
+                                                    cx.stop_propagation();
+                                                    cx.notify();
+                                                },
                                             ),
-                                    )
-                                },
-                            )
+                                        ),
+                                )
+                            })
                             .when(self.file_preview.open, |body| {
                                 use gpui::AnimationExt as _;
-                                body.child(self.file_preview_sidebar(cx).with_animation(
-                                    "agent-file-preview-enter",
-                                    gpui::Animation::new(std::time::Duration::from_millis(180))
-                                        .with_easing(gpui::ease_out_quint()),
-                                    |view, t| view.opacity(0.65 + 0.35 * t),
-                                ))
+                                body.child(
+                                    div()
+                                        .h_full()
+                                        .flex_shrink_0()
+                                        .when(chat_multi_island, |el| {
+                                            el.overflow_hidden()
+                                                .rounded(px(10.))
+                                                .bg(rgb(panel_bg))
+                                                .border_1()
+                                                .border_color(island_border)
+                                        })
+                                        .child(self.file_preview_sidebar(cx))
+                                        .with_animation(
+                                            "agent-file-preview-enter",
+                                            gpui::Animation::new(
+                                                std::time::Duration::from_millis(180),
+                                            )
+                                            .with_easing(gpui::ease_out_quint()),
+                                            |view, t| view.opacity(0.65 + 0.35 * t),
+                                        ),
+                                )
                             })
                             .when(self.edits_ui.open, |body| {
                                 use gpui::AnimationExt as _;
-                                body.child(self.edits_sidebar(window, cx).with_animation(
-                                    "agent-edits-sidebar-enter",
-                                    gpui::Animation::new(std::time::Duration::from_millis(180))
-                                        .with_easing(gpui::ease_out_quint()),
-                                    |view, t| view.opacity(0.65 + 0.35 * t),
-                                ))
+                                body.child(
+                                    div()
+                                        .h_full()
+                                        .flex_shrink_0()
+                                        .when(chat_multi_island, |el| {
+                                            el.overflow_hidden()
+                                                .rounded(px(10.))
+                                                .bg(rgb(panel_bg))
+                                                .border_1()
+                                                .border_color(island_border)
+                                        })
+                                        .child(self.edits_sidebar(window, cx))
+                                        .with_animation(
+                                            "agent-edits-sidebar-enter",
+                                            gpui::Animation::new(
+                                                std::time::Duration::from_millis(180),
+                                            )
+                                            .with_easing(gpui::ease_out_quint()),
+                                            |view, t| view.opacity(0.65 + 0.35 * t),
+                                        ),
+                                )
                             })
                             .when(self.terminal_ui.open && !self.terminal_ui.bottom, |body| {
                                 body.child(self.project_terminal_sidebar(cx))
@@ -4195,13 +4262,24 @@ impl Render for AgentWorkspace {
                                         .min_w(px(240.))
                                         .h_full()
                                         .flex_shrink_0()
-                                        .border_l_1()
-                                        .border_color(rgb(self.theme.palette().border))
+                                        .when(chat_multi_island, |el| {
+                                            el.overflow_hidden()
+                                                .rounded(px(10.))
+                                                .bg(rgb(panel_bg))
+                                                .border_1()
+                                                .border_color(island_border)
+                                        })
+                                        .when(!chat_multi_island, |el| {
+                                            el.border_l_1()
+                                                .border_color(rgb(self.theme.palette().border))
+                                        })
                                         .child(self.git_sidebar_content(cx))
                                         .with_animation(
                                             "agent-git-sidebar-enter",
-                                            gpui::Animation::new(std::time::Duration::from_millis(180))
-                                                .with_easing(gpui::ease_out_quint()),
+                                            gpui::Animation::new(
+                                                std::time::Duration::from_millis(180),
+                                            )
+                                            .with_easing(gpui::ease_out_quint()),
                                             |view, t| view.opacity(0.65 + 0.35 * t),
                                         ),
                                 )
@@ -4215,6 +4293,8 @@ impl Render for AgentWorkspace {
                     },
                     sidebar_visible,
                     sidebar_resize_handle: None,
+                    content_manages_islands: self.page == crate::Page::Projects
+                        || chat_multi_island,
                     theme: self.theme,
                 };
                 if let Some(shell) = &self.host_shell {

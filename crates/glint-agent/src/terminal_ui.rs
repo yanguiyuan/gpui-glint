@@ -3535,7 +3535,7 @@ impl AgentWorkspace {
         let bottom = action_panel || self.terminal_ui.bottom;
         let height = self.terminal_ui.bottom_height();
         let dragging = self.terminal_ui.bottom_resize.is_some();
-        let islands = self.theme == ThemePreset::JetBrainsDark;
+        let islands = self.theme.is_jetbrains_islands();
         let resize_handle = bottom.then(|| {
             let p = self.theme.palette();
             div()
@@ -3652,7 +3652,7 @@ pub(super) fn terminal_panel(
     use gpui::AnimationExt as _;
     let p = theme.palette();
     let has_resize = resize_handle.is_some();
-    let islands = theme == ThemePreset::JetBrainsDark;
+    let islands = theme.is_jetbrains_islands();
     let (outer_resize, inner_resize) = if islands && bottom {
         (resize_handle, None)
     } else {

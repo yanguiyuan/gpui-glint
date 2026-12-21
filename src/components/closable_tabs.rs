@@ -222,6 +222,11 @@ impl ClosableTabs {
         } else {
             rgb(p.canvas)
         };
+        let header_radius = px(if self.theme.is_jetbrains_islands() {
+            9.
+        } else {
+            12.
+        });
         let mut strip = div()
             .id("glass-closable-tabs")
             .w_full()
@@ -230,7 +235,7 @@ impl ClosableTabs {
             .h(px(if is_pill { 36. } else { 44. }))
             .when(self.trailing.is_none(), |strip| {
                 strip
-                    .rounded_t(px(12.))
+                    .rounded_t(header_radius)
                     .bg(header_bg)
                     .border_b_1()
                     .border_color(rgb(p.border))
@@ -503,7 +508,7 @@ impl ClosableTabs {
                 div()
                     .debug_selector(|| "closable-tabs-header".into())
                     .h(px(if is_pill { 36. } else { 44. }))
-                    .rounded_t(px(12.))
+                    .rounded_t(header_radius)
                     .bg(header_bg)
                     .border_b_1()
                     .border_color(rgb(p.border))

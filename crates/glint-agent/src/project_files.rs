@@ -4419,14 +4419,13 @@ impl Render for ProjectFiles {
                 }
                 DocumentView::Diff(diff) => {
                     let context_bar = self.diff_context_bar(diff, cx);
-                    let hunk_bar = self.diff_hunk_bar(diff, cx);
+                    self.sync_diff_hunks(diff, cx);
                     let content = div()
                         .size_full()
                         .min_h_0()
                         .flex()
                         .flex_col()
                         .child(context_bar)
-                        .children(hunk_bar)
                         .when_some(diff.card.clone(), |body, card| body.child(card))
                         .when_some(diff.fallback.clone(), |body, view| body.child(view))
                         .when_some(diff.error.clone(), |body, error| {
@@ -4518,7 +4517,7 @@ impl Render for ProjectFiles {
             ExplorerMode::Tree => Some(self.tree.clone().into_any_element()),
         };
         let weak = cx.entity().downgrade();
-        let islands = self.theme == ThemePreset::JetBrainsDark;
+        let islands = self.theme.is_jetbrains_islands();
         let island_border = gpui::rgba(self.theme.glass_line());
         let explorer_width = self
             .explorer_width
@@ -4924,7 +4923,7 @@ impl ProjectFiles {
     fn render_status_bar(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let p = self.theme.palette();
         let t = self.theme.tokens();
-        let islands = self.theme == ThemePreset::JetBrainsDark;
+        let islands = self.theme.is_jetbrains_islands();
 
         let mut breadcrumb_parts: Vec<String> = Vec::new();
         let mut cursor_label: Option<String> = None;
@@ -5245,6 +5244,38 @@ impl ProjectFiles {
                     .text_color(rgb(t.text_muted))
                     .child(display_path),
             )
+            .when(is_worktree && !is_stash, |bar| {
+                let edit_path = diff.path.clone();
+                let split_enabled =
+                    crate::workbench_settings::active_feature_toggles(cx).split_editor;
+                bar.child(
+                    div()
+                        .id("diff-edit-source-btn")
+                        .px_2()
+                        .py(px(2.))
+                        .rounded(px(5.))
+                        .cursor_pointer()
+                        .flex_shrink_0()
+                        .bg(rgb(t.surface))
+                        .border_1()
+                        .border_color(rgb(t.border_subtle))
+                        .text_size(px(11.))
+                        .text_color(rgb(t.accent))
+                        .hover(|s| s.bg(rgb(t.surface_subtle)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if split_enabled {
+                                this.split_file_right(edit_path.clone(), cx);
+                            } else {
+                                this.open(edit_path.clone(), cx);
+                            }
+                        }))
+                        .child(if split_enabled {
+                            "右侧编辑源码"
+                        } else {
+                            "打开编辑源码"
+                        }),
+                )
+            })
             .children(nav)
     }
 
