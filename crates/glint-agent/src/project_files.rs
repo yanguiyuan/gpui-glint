@@ -133,6 +133,34 @@ struct ChangeContextMenu {
     focused: std::cell::Cell<bool>,
 }
 
+struct SplitPane {
+    path: String,
+    view: Entity<FilePreview>,
+    _load_task: Task<()>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum QuickPickerMode {
+    RecentFiles,
+    DocumentSymbols,
+}
+
+#[derive(Clone)]
+struct QuickPickerItem {
+    title: String,
+    subtitle: Option<String>,
+    badge: Option<&'static str>,
+    path: String,
+    line: Option<usize>,
+}
+
+struct QuickPickerState {
+    mode: QuickPickerMode,
+    input: Entity<gpui_glint::components::TextEntry>,
+    items: Vec<QuickPickerItem>,
+    selected: usize,
+}
+
 pub(super) struct ProjectFiles {
     pub(super) root: Option<PathBuf>,
     tree: Entity<FilePreview>,
@@ -179,6 +207,10 @@ pub(super) struct ProjectFiles {
     definition_task: Option<Task<()>>,
     definition_error: Option<String>,
     documents: Vec<Document>,
+    recent_files: Vec<String>,
+    split_pane: Option<SplitPane>,
+    quick_picker: Option<QuickPickerState>,
+    symbol_outline_task: Option<Task<()>>,
     back: Vec<Location>,
     forward: Vec<Location>,
     active: Option<usize>,
@@ -383,6 +415,10 @@ impl ProjectFiles {
             definition_task: None,
             definition_error: None,
             documents: vec![],
+            recent_files: Vec::new(),
+            split_pane: None,
+            quick_picker: None,
+            symbol_outline_task: None,
             back: Vec::new(),
             forward: Vec::new(),
             active: None,
@@ -625,6 +661,10 @@ impl ProjectFiles {
             }
         }
         self.documents.clear();
+        self.recent_files.clear();
+        self.split_pane = None;
+        self.quick_picker = None;
+        self.symbol_outline_task = None;
         self.back.clear();
         self.forward.clear();
         self.active = None;
@@ -3390,8 +3430,14 @@ impl ProjectFiles {
         self.format_task = None;
         self.warm_definitions();
         if matches!(self.documents[index].view, DocumentView::File(_)) {
+            let path = self.documents[index].path.clone();
+            self.recent_files.retain(|p| p != &path);
+            self.recent_files.insert(0, path.clone());
+            if self.recent_files.len() > 40 {
+                self.recent_files.truncate(40);
+            }
             self.tree.update(cx, |view, cx| {
-                view.set_selected_path(self.documents[index].path.clone(), cx)
+                view.set_selected_path(path, cx)
             });
         }
         self.update_active_previews(cx);
@@ -3464,6 +3510,20 @@ impl ProjectFiles {
             .iter()
             .position(|document| document.id == tab)?;
         let mut entries: Vec<PopupMenuEntry> = Vec::new();
+        if matches!(self.documents[anchor].view, DocumentView::File(_)) {
+            let split_path = self.documents[anchor].path.clone();
+            entries.push(
+                PopupMenuAction::in_context(
+                    "project-tab-split-right",
+                    "向右拆分",
+                    cx,
+                    move |this, _, cx| {
+                        this.split_file_right(split_path.clone(), cx);
+                    },
+                )
+                .into(),
+            );
+        }
         if self.owner.is_some() {
             entries.push(
                 PopupMenuAction::in_context(
@@ -3960,11 +4020,15 @@ impl Render for ProjectFiles {
                         .as_deref()
                         .or(self.format_task.as_ref().map(|_| "正在格式化…"))
                         .or(self.definition_task.as_ref().map(|_| "正在查找定义…"));
+                    let can_back = !self.back.is_empty();
+                    let can_forward = !self.forward.is_empty();
+                    let split_active = self.split_pane.is_some();
+                    let active_path_for_split = document.path.clone();
                     tabs.trailing(
                         div()
                             .flex()
                             .items_center()
-                            .gap_2()
+                            .gap_1()
                             .when_some(status, |row, status| {
                                 row.child(
                                     gpui_glint::components::Tooltip::new(
@@ -3980,6 +4044,113 @@ impl Render for ProjectFiles {
                                     .render(cx),
                                 )
                             })
+                            .child(
+                                gpui_glint::components::Tooltip::new(
+                                    div()
+                                        .id("project-nav-back")
+                                        .px_1p5()
+                                        .py(px(2.))
+                                        .rounded(px(5.))
+                                        .text_size(px(12.))
+                                        .text_color(rgb(p.text_muted))
+                                        .opacity(if can_back { 1. } else { 0.35 })
+                                        .when(can_back, |btn| {
+                                            btn.cursor_pointer()
+                                                .hover(|s| {
+                                                    s.bg(rgb(p.surface_subtle))
+                                                        .text_color(rgb(p.text))
+                                                })
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.navigate_history(false, cx);
+                                                }))
+                                        })
+                                        .child("←"),
+                                    "后退 (Alt+←)",
+                                )
+                                .theme(self.theme)
+                                .render(cx),
+                            )
+                            .child(
+                                gpui_glint::components::Tooltip::new(
+                                    div()
+                                        .id("project-nav-forward")
+                                        .px_1p5()
+                                        .py(px(2.))
+                                        .rounded(px(5.))
+                                        .text_size(px(12.))
+                                        .text_color(rgb(p.text_muted))
+                                        .opacity(if can_forward { 1. } else { 0.35 })
+                                        .when(can_forward, |btn| {
+                                            btn.cursor_pointer()
+                                                .hover(|s| {
+                                                    s.bg(rgb(p.surface_subtle))
+                                                        .text_color(rgb(p.text))
+                                                })
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.navigate_history(true, cx);
+                                                }))
+                                        })
+                                        .child("→"),
+                                    "前进 (Alt+→)",
+                                )
+                                .theme(self.theme)
+                                .render(cx),
+                            )
+                            .child(
+                                gpui_glint::components::Tooltip::new(
+                                    div()
+                                        .id("project-file-symbol-outline")
+                                        .px_1p5()
+                                        .py(px(3.))
+                                        .rounded(px(5.))
+                                        .cursor_pointer()
+                                        .text_size(px(11.))
+                                        .text_color(rgb(p.text_muted))
+                                        .hover(|s| s.bg(rgb(p.surface_subtle)).text_color(rgb(p.text)))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.open_symbol_outline_picker(window, cx);
+                                        }))
+                                        .child("符号"),
+                                    "文件符号大纲 (Ctrl+F12)",
+                                )
+                                .theme(self.theme)
+                                .render(cx),
+                            )
+                            .child(
+                                gpui_glint::components::Tooltip::new(
+                                    div()
+                                        .id("project-file-split-toggle")
+                                        .px_1p5()
+                                        .py(px(3.))
+                                        .rounded(px(5.))
+                                        .cursor_pointer()
+                                        .text_size(px(11.))
+                                        .text_color(rgb(if split_active {
+                                            p.accent
+                                        } else {
+                                            p.text_muted
+                                        }))
+                                        .hover(|s| s.bg(rgb(p.surface_subtle)))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if this.split_pane.is_some() {
+                                                this.close_split_pane(cx);
+                                            } else {
+                                                this.split_file_right(
+                                                    active_path_for_split.clone(),
+                                                    cx,
+                                                );
+                                            }
+                                        }))
+                                        .child(if split_active { "关分屏" } else { "分屏" }),
+                                    if split_active {
+                                        "关闭右侧分屏"
+                                    } else {
+                                        "向右拆分编辑器"
+                                    },
+                                )
+                                .theme(self.theme)
+                                .render(cx),
+                            )
                             .when(is_dirty, |row| {
                                 row.child(
                                     Button::new("保存")
@@ -4159,10 +4330,53 @@ impl Render for ProjectFiles {
             .explorer_width
             .clamp(EXPLORER_MIN_WIDTH, self.explorer_maximum.get());
         div()
+            .relative()
             .size_full()
             .flex()
             .min_h_0()
             .min_w_0()
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                let key = event.keystroke.key.as_str();
+                let mods = event.keystroke.modifiers;
+                let primary = mods.platform || mods.control;
+                if mods.alt && !mods.control && !mods.platform && !mods.shift {
+                    if key == "left" {
+                        this.navigate_history(false, cx);
+                        cx.stop_propagation();
+                        return;
+                    }
+                    if key == "right" {
+                        this.navigate_history(true, cx);
+                        cx.stop_propagation();
+                        return;
+                    }
+                }
+                if primary && !mods.alt && !mods.shift && key.eq_ignore_ascii_case("e") {
+                    this.open_recent_files_picker(window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                if (primary && !mods.alt && !mods.shift && key.eq_ignore_ascii_case("f12"))
+                    || (primary && mods.shift && !mods.alt && key.eq_ignore_ascii_case("o"))
+                {
+                    this.open_symbol_outline_picker(window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .on_mouse_down(
+                gpui::MouseButton::Navigate(gpui::NavigationDirection::Back),
+                cx.listener(|this, _, _, cx| {
+                    this.navigate_history(false, cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .on_mouse_down(
+                gpui::MouseButton::Navigate(gpui::NavigationDirection::Forward),
+                cx.listener(|this, _, _, cx| {
+                    this.navigate_history(true, cx);
+                    cx.stop_propagation();
+                }),
+            )
             .on_children_prepainted(move |bounds, _, cx| {
                 let available: f32 = bounds
                     .iter()
@@ -4346,7 +4560,15 @@ impl Render for ProjectFiles {
                     .h_full()
                     .flex()
                     .flex_col()
-                    .child(div().flex_1().min_h_0().w_full().child(document_pane))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .flex()
+                            .child(div().flex_1().min_w_0().min_h_0().h_full().child(document_pane))
+                            .children(self.render_split_pane(cx)),
+                    )
                     .when_some(
                         {
                             let git_log_open = self.git_log_bottom;
@@ -4368,10 +4590,554 @@ impl Render for ProjectFiles {
             .children(self.change_context_menu(window, cx))
             .children(self.stash_context_menu(cx))
             .children(self.change_action_dialog(cx))
+            .children(self.render_quick_picker(cx))
     }
 }
 
 impl ProjectFiles {
+    fn split_file_right(&mut self, path: String, cx: &mut Context<Self>) {
+        let view = cx.new(|cx| {
+            FilePreview::new(cx)
+                .editable(true)
+                .history_action(false)
+                .quote_label("交给 Agent 修改")
+        });
+        cx.observe(&view, |_, _, cx| cx.notify()).detach();
+        cx.subscribe(&view, |this, preview, event: &FilePreviewEvent, cx| {
+            if let FilePreviewEvent::SaveRequested { path, content } = event {
+                let save_path = PathBuf::from(path);
+                let content = content.clone();
+                let preview_weak = preview.downgrade();
+                let work = cx.background_executor().spawn(async move {
+                    std::fs::write(&save_path, content.as_bytes()).map_err(|e| e.to_string())?;
+                    Ok::<_, String>(content)
+                });
+                cx.spawn(async move |weak, cx| {
+                    if let Ok(saved) = work.await {
+                        let _ = preview_weak.update(cx, |v, cx| v.mark_saved(&saved, cx));
+                        let _ = weak.update(cx, |this, cx| {
+                            this.reload_open_clean_files(cx);
+                            this.refresh_tree_git_status(cx);
+                        });
+                    }
+                })
+                .detach();
+                this.refresh_changes(cx);
+            }
+        })
+        .detach();
+        view.update(cx, |view, cx| {
+            view.set_theme(self.theme, cx);
+            view.set_toc_style(self.toc_style, cx);
+            view.set_content_width(self.md_content_width, cx);
+            view.set_loading(path.clone(), cx);
+            view.set_standalone(true, cx);
+            view.set_content_only(true, cx);
+            view.set_expanded(true, cx);
+            view.set_active(self.visible, cx);
+        });
+        let target = Target {
+            root: self.root.clone(),
+            path: path.clone(),
+            line: None,
+            end_line: None,
+        };
+        let work = cx.background_executor().spawn(read(target));
+        let weak_view = view.downgrade();
+        let load_task = cx.spawn(async move |_, cx| {
+            let result = work.await;
+            let _ = weak_view.update(cx, |view, cx| match result {
+                Ok((path, parent, Loaded::Fallback(source, binary))) => {
+                    view.set_fallback(path, parent, source.fallback(binary), cx)
+                }
+                Ok((path, parent, Loaded::File(content))) => {
+                    let language = Path::new(&path)
+                        .extension()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("text")
+                        .to_owned();
+                    view.set_file(path, parent, language, content, cx);
+                }
+                #[cfg(target_os = "macos")]
+                Ok((path, parent, Loaded::Photo(bytes))) => view.set_photo(path, parent, bytes, cx),
+                #[cfg(target_os = "macos")]
+                Ok((path, parent, Loaded::Pdf(bytes))) => view.set_pdf(path, parent, bytes, cx),
+                Ok((path, parent, Loaded::Image(bytes))) => view.set_image(
+                    path,
+                    parent,
+                    std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes)),
+                    cx,
+                ),
+                Err(error) => view.set_error(error, cx),
+                _ => {}
+            });
+        });
+        self.split_pane = Some(SplitPane {
+            path,
+            view,
+            _load_task: load_task,
+        });
+        cx.notify();
+    }
+
+    fn close_split_pane(&mut self, cx: &mut Context<Self>) {
+        if self.split_pane.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn render_split_pane(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let split = self.split_pane.as_ref()?;
+        let p = self.theme.palette();
+        let name = Path::new(&split.path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(&split.path)
+            .to_owned();
+        let rel = gpui_glint::paths::display_relative_path(&split.path, self.root.as_deref());
+        let is_dirty = split.view.read(cx).is_dirty(cx);
+        let save_view = split.view.clone();
+        let focus_path = split.path.clone();
+        Some(
+            div()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .h_full()
+                .flex()
+                .flex_col()
+                .border_l_1()
+                .border_color(rgb(p.border))
+                .child(
+                    div()
+                        .h(px(36.))
+                        .flex_shrink_0()
+                        .px_3()
+                        .border_b_1()
+                        .border_color(rgb(p.border))
+                        .bg(rgb(p.panel))
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(Icon::for_file_name(&name).render(14.).flex_shrink_0())
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(p.text))
+                                .child(name),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(11.))
+                                .text_color(rgb(p.text_muted))
+                                .child(rel),
+                        )
+                        .when(is_dirty, |row| {
+                            row.child(
+                                Button::new("保存")
+                                    .size(ButtonSize::Small)
+                                    .kind(ButtonKind::Tinted)
+                                    .theme(self.theme)
+                                    .render()
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        save_view.update(cx, |v, cx| v.request_save(cx));
+                                    })),
+                            )
+                        })
+                        .child(
+                            div()
+                                .id("project-split-open-main")
+                                .px_1p5()
+                                .py(px(2.))
+                                .rounded(px(4.))
+                                .cursor_pointer()
+                                .text_size(px(11.))
+                                .text_color(rgb(p.text_muted))
+                                .hover(|s| s.bg(rgb(p.surface_subtle)).text_color(rgb(p.text)))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.open(focus_path.clone(), cx);
+                                }))
+                                .child("主栏打开"),
+                        )
+                        .child(
+                            IconButton::new(Icon::Close, "关闭分屏")
+                                .plain()
+                                .theme(self.theme)
+                                .render()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.close_split_pane(cx);
+                                })),
+                        ),
+                )
+                .child(div().flex_1().min_h_0().w_full().child(split.view.clone()))
+                .into_any_element(),
+        )
+    }
+
+    pub(super) fn open_recent_files_picker(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.symbol_outline_task = None;
+        let items: Vec<QuickPickerItem> = self
+            .recent_files
+            .iter()
+            .map(|path| {
+                let name = Path::new(path)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(path)
+                    .to_owned();
+                let rel = gpui_glint::paths::display_relative_path(path, self.root.as_deref());
+                QuickPickerItem {
+                    title: name,
+                    subtitle: Some(rel),
+                    badge: None,
+                    path: path.clone(),
+                    line: None,
+                }
+            })
+            .collect();
+        self.show_quick_picker(QuickPickerMode::RecentFiles, "筛选最近打开的文件…", items, window, cx);
+    }
+
+    pub(super) fn open_symbol_outline_picker(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.symbol_outline_task = None;
+        let Some(index) = self.active else {
+            return;
+        };
+        let document = &self.documents[index];
+        let DocumentView::File(_) = &document.view else {
+            return;
+        };
+        let path = document.path.clone();
+        let source = std::fs::read_to_string(&path).unwrap_or_default();
+        let local_items = go_definition::extract_local_symbols(Path::new(&path), &source)
+            .into_iter()
+            .map(|sym| QuickPickerItem {
+                title: sym.name,
+                subtitle: sym.detail.or_else(|| Some(format!("第 {} 行", sym.line))),
+                badge: Some(sym.kind),
+                path: path.clone(),
+                line: Some(sym.line),
+            })
+            .collect::<Vec<_>>();
+        self.show_quick_picker(
+            QuickPickerMode::DocumentSymbols,
+            "筛选当前文件符号 (函数 / 类型 / 标题)…",
+            local_items,
+            window,
+            cx,
+        );
+        // Upgrade asynchronously with LSP document symbols when a language server is available.
+        if self
+            .root()
+            .is_some_and(|root| !ssh_project::is_remote(root))
+            && let Some(server) = self.tools.server(Path::new(&path))
+            && let Ok(session) = self.definitions(server, Path::new(&path))
+            && let Ok(job) = session.document_symbols(path.clone(), source.into())
+        {
+            let target_path = path;
+            self.symbol_outline_task = Some(cx.spawn(async move |weak, cx| {
+                if let Ok(symbols) = job.result().await
+                    && !symbols.is_empty()
+                {
+                    let _ = weak.update(cx, |this, cx| {
+                        let Some(picker) = this.quick_picker.as_mut() else {
+                            return;
+                        };
+                        if picker.mode != QuickPickerMode::DocumentSymbols {
+                            return;
+                        }
+                        picker.items = symbols
+                            .into_iter()
+                            .map(|sym| QuickPickerItem {
+                                title: sym.name,
+                                subtitle: sym
+                                    .detail
+                                    .or_else(|| Some(format!("第 {} 行", sym.line))),
+                                badge: Some(sym.kind),
+                                path: target_path.clone(),
+                                line: Some(sym.line),
+                            })
+                            .collect();
+                        picker.selected = 0;
+                        cx.notify();
+                    });
+                }
+            }));
+        }
+    }
+
+    fn show_quick_picker(
+        &mut self,
+        mode: QuickPickerMode,
+        placeholder: &'static str,
+        items: Vec<QuickPickerItem>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let theme = self.theme;
+        let input = cx.new(|cx| {
+            gpui_glint::components::TextEntry::new(cx, placeholder, "")
+                .font_size(13.)
+                .theme(theme)
+        });
+        cx.observe(&input, |this, _, cx| {
+            if let Some(picker) = this.quick_picker.as_mut() {
+                picker.selected = 0;
+                cx.notify();
+            }
+        })
+        .detach();
+        window.focus(&input.focus_handle(cx), cx);
+        self.quick_picker = Some(QuickPickerState {
+            mode,
+            input,
+            items,
+            selected: 0,
+        });
+        cx.notify();
+    }
+
+    fn filtered_quick_picker_items(&self, cx: &App) -> Vec<QuickPickerItem> {
+        let Some(picker) = self.quick_picker.as_ref() else {
+            return Vec::new();
+        };
+        let query = picker.input.read(cx).value().trim().to_ascii_lowercase();
+        if query.is_empty() {
+            return picker.items.clone();
+        }
+        picker
+            .items
+            .iter()
+            .filter(|item| {
+                item.title.to_ascii_lowercase().contains(&query)
+                    || item
+                        .subtitle
+                        .as_ref()
+                        .is_some_and(|s| s.to_ascii_lowercase().contains(&query))
+            })
+            .cloned()
+            .collect()
+    }
+
+    fn confirm_quick_picker(&mut self, item: QuickPickerItem, cx: &mut Context<Self>) {
+        self.quick_picker = None;
+        self.symbol_outline_task = None;
+        self.open_at(item.path, item.line, cx);
+        cx.notify();
+    }
+
+    fn render_quick_picker(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let picker = self.quick_picker.as_ref()?;
+        let p = self.theme.palette();
+        let filtered = self.filtered_quick_picker_items(cx);
+        let selected = picker.selected.min(filtered.len().saturating_sub(1));
+        let heading = match picker.mode {
+            QuickPickerMode::RecentFiles => "最近文件 (Ctrl+E)",
+            QuickPickerMode::DocumentSymbols => "文件符号大纲 (Ctrl+F12)",
+        };
+        let empty_text = match picker.mode {
+            QuickPickerMode::RecentFiles => "暂无最近打开的文件",
+            QuickPickerMode::DocumentSymbols => "当前文件未解析到符号",
+        };
+        let list_items: Vec<gpui::AnyElement> = if filtered.is_empty() {
+            vec![
+                div()
+                    .px_3()
+                    .py_4()
+                    .text_size(px(12.))
+                    .text_color(rgb(p.text_muted))
+                    .child(empty_text)
+                    .into_any_element(),
+            ]
+        } else {
+            filtered
+                .iter()
+                .take(40)
+                .enumerate()
+                .map(|(idx, item)| {
+                    let is_sel = idx == selected;
+                    let chosen = item.clone();
+                    div()
+                        .id(SharedString::from(format!("project-quick-picker-row-{idx}")))
+                        .px_3()
+                        .py_1p5()
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .bg(rgb(if is_sel { p.accent_tint } else { p.panel }))
+                        .hover(|s| s.bg(rgb(p.surface_subtle)))
+                        .when_some(item.badge, |row, badge| {
+                            row.child(
+                                div()
+                                    .px_1p5()
+                                    .py(px(1.))
+                                    .rounded(px(4.))
+                                    .bg(rgb(p.surface_subtle))
+                                    .text_size(px(10.))
+                                    .font_family("Menlo")
+                                    .text_color(rgb(p.accent))
+                                    .child(badge),
+                            )
+                        })
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(p.text))
+                                .child(item.title.clone()),
+                        )
+                        .when_some(item.subtitle.clone(), |row, sub| {
+                            row.child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(11.))
+                                    .text_color(rgb(p.text_muted))
+                                    .child(sub),
+                            )
+                        })
+                        .when_some(item.line, |row, line| {
+                            row.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(px(10.5))
+                                    .text_color(rgb(p.text_muted))
+                                    .child(format!("L{line}")),
+                            )
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.confirm_quick_picker(chosen.clone(), cx);
+                        }))
+                        .into_any_element()
+                })
+                .collect()
+        };
+
+        Some(
+            div()
+                .id("project-quick-picker-backdrop")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .bg(gpui::rgba(0x00000033))
+                .flex()
+                .justify_center()
+                .pt(px(56.))
+                .on_mouse_down(
+                    gpui::MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.quick_picker = None;
+                        this.symbol_outline_task = None;
+                        cx.notify();
+                    }),
+                )
+                .child(
+                    div()
+                        .id("project-quick-picker-modal")
+                        .w(px(520.))
+                        .max_h(px(420.))
+                        .rounded(px(12.))
+                        .border_1()
+                        .border_color(rgb(p.border))
+                        .bg(rgb(p.panel))
+                        .shadow_lg()
+                        .flex()
+                        .flex_col()
+                        .overflow_hidden()
+                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                            let key = event.keystroke.key.as_str();
+                            if key == "escape" {
+                                this.quick_picker = None;
+                                this.symbol_outline_task = None;
+                                cx.stop_propagation();
+                                cx.notify();
+                                return;
+                            }
+                            let filtered = this.filtered_quick_picker_items(cx);
+                            if filtered.is_empty() {
+                                return;
+                            }
+                            let Some(picker) = this.quick_picker.as_mut() else {
+                                return;
+                            };
+                            match key {
+                                "down" => {
+                                    picker.selected = (picker.selected + 1) % filtered.len();
+                                    cx.stop_propagation();
+                                    cx.notify();
+                                }
+                                "up" => {
+                                    picker.selected = if picker.selected == 0 {
+                                        filtered.len() - 1
+                                    } else {
+                                        picker.selected - 1
+                                    };
+                                    cx.stop_propagation();
+                                    cx.notify();
+                                }
+                                "enter" => {
+                                    let idx = picker.selected.min(filtered.len() - 1);
+                                    let chosen = filtered[idx].clone();
+                                    this.confirm_quick_picker(chosen, cx);
+                                    cx.stop_propagation();
+                                }
+                                _ => {}
+                            }
+                        }))
+                        .child(
+                            div()
+                                .px_3()
+                                .pt_2p5()
+                                .pb_2()
+                                .border_b_1()
+                                .border_color(rgb(p.border))
+                                .flex()
+                                .flex_col()
+                                .gap_1p5()
+                                .child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(p.text_muted))
+                                        .child(heading),
+                                )
+                                .child(div().h(px(30.)).child(picker.input.clone())),
+                        )
+                        .child(
+                            div()
+                                .id("project-quick-picker-list")
+                                .flex_1()
+                                .min_h_0()
+                                .overflow_y_scroll()
+                                .p_1p5()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .children(list_items),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
     fn diff_context_bar(&self, diff: &CommitDiff, cx: &mut Context<Self>) -> gpui::Div {
         let t = self.theme.tokens();
         let is_stash = diff.stash_untracked.is_some();

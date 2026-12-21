@@ -20,20 +20,20 @@
 
 目标：先补齐日常阅读与修改代码时最高频的交互短板。
 
-- [ ] **分屏编辑（Split Editor）**
+- [x] **分屏编辑（Split Editor）**
   - 支持将当前标签页向右或向下拆分，支持跨分屏拖拽标签、独立滚动与焦点切换。
   - 涉及模块：`crates/glint-agent/src/project_files.rs`
-- [ ] **文件内查找替换（`Ctrl+H`）与全局替换**
+- [x] **文件内查找替换（`Ctrl+H`）与全局替换**
   - 在现有文件内查找栏中增加替换输入与单个/全部替换操作；在全局搜索面板支持带预览的批量替换。
   - 涉及模块：`src/components/code_card.rs`、`src/components/file_preview.rs`、`crates/glint-agent/src/project_search_panel.rs`
-- [ ] **导航历史栈（前进 / 后退）**
+- [x] **导航历史栈（前进 / 后退）**
   - 在跳转定义、标签切换、搜索定位与行号跳转时压栈，支持 `Alt+Left` / `Alt+Right` 及鼠标侧键回退与前进。
   - 涉及模块：`crates/glint-agent/src/project_files.rs`
-- [ ] **最近文件与文件符号大纲**
+- [x] **最近文件与文件符号大纲**
   - 命令面板支持「最近打开文件」（对齐 `Ctrl+E`）。
   - 接入 LSP `textDocument/documentSymbol` 提供当前文件结构大纲快速筛选跳转（对齐 `Ctrl+F12`）。
   - 涉及模块：`crates/glint-agent/src/go_definition.rs`、`crates/glint-agent/src/commands.rs`
-- [ ] **编辑器高频细节**
+- [x] **编辑器高频细节**
   - 多光标批量编辑（`Alt+J` / `Ctrl+D` 依次选中下一个同名词）。
   - 括号/引号成对高亮与自动闭合。
   - 滚动条轨道（Overview Ruler）绘制搜索命中、同名引用与诊断位置色块。

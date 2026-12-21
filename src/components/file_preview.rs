@@ -391,8 +391,10 @@ pub struct FilePreview {
     content_width: super::document::DocumentContentWidth,
     scroll: gpui::ScrollHandle,
     search: Entity<TextEntry>,
+    replace: Entity<TextEntry>,
     search_match: Option<(usize, usize)>,
     search_open: bool,
+    replace_open: bool,
     pending_search: Option<(String, Option<usize>)>,
     pending_line: Option<(usize, usize)>,
     pending_column: Option<usize>,
@@ -403,6 +405,7 @@ impl EventEmitter<FilePreviewEvent> for FilePreview {}
 impl FilePreview {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| TextEntry::new(cx, "搜索代码", "").font_size(12.));
+        let replace = cx.new(|cx| TextEntry::new(cx, "替换为", "").font_size(12.));
         let search_subscription = cx.observe(&search, |this, search, cx| {
             let Page::File(Some(editor)) = &this.page else {
                 return;
@@ -464,8 +467,10 @@ impl FilePreview {
             content_width: super::document::DocumentContentWidth::default(),
             scroll: Default::default(),
             search,
+            replace,
             search_match: None,
             search_open: false,
+            replace_open: false,
             pending_search: None,
             pending_line: None,
             pending_column: None,
@@ -1301,7 +1306,68 @@ impl FilePreview {
             })
     }
 
+    fn replace_current(&mut self, cx: &mut Context<Self>) {
+        if !self.editable {
+            return;
+        }
+        let Page::File(Some(editor)) = &self.page else {
+            return;
+        };
+        let replacement = self.replace.read(cx).value().to_owned();
+        let replaced = editor.update(cx, |editor, cx| {
+            let ok = editor.replace_active_search_match(&replacement, cx);
+            let count = editor.search_match_count();
+            let active = (count > 0).then_some((0, count));
+            (ok, active)
+        });
+        if replaced.0 {
+            self.search_match = replaced.1;
+            cx.notify();
+        }
+    }
+
+    fn replace_all(&mut self, cx: &mut Context<Self>) {
+        if !self.editable {
+            return;
+        }
+        let Page::File(Some(editor)) = &self.page else {
+            return;
+        };
+        let replacement = self.replace.read(cx).value().to_owned();
+        let count = editor.update(cx, |editor, cx| {
+            editor.replace_all_search_matches(&replacement, cx)
+        });
+        if count > 0 {
+            self.search_match = None;
+            cx.notify();
+        }
+    }
+
+    /// Open the in-file search bar (and optionally the replace row when editable).
+    pub fn open_search_and_replace(
+        &mut self,
+        with_replace: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.markdown_preview || !matches!(self.page, Page::File(_)) {
+            return;
+        }
+        self.search_open = true;
+        if with_replace && self.editable {
+            self.replace_open = true;
+        }
+        use gpui::Focusable;
+        if with_replace && self.editable && !self.search.read(cx).value().is_empty() {
+            window.focus(&self.replace.focus_handle(cx), cx);
+        } else {
+            window.focus(&self.search.focus_handle(cx), cx);
+        }
+        cx.notify();
+    }
+
     fn search_controls(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let p = self.theme.palette();
         let status = self.search_match.map_or_else(
             || "无匹配".to_owned(),
             |(index, count)| format!("{} / {count}", index + 1),
@@ -1319,6 +1385,7 @@ impl FilePreview {
                     .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                         if event.keystroke.key == "escape" && this.content_only {
                             this.search_open = false;
+                            this.replace_open = false;
                             window.blur();
                             cx.stop_propagation();
                             cx.notify();
@@ -1333,7 +1400,7 @@ impl FilePreview {
                 row.child(
                     div()
                         .text_size(px(10.))
-                        .text_color(rgb(self.theme.palette().text_muted))
+                        .text_color(rgb(p.text_muted))
                         .child(status),
                 )
             })
@@ -1354,6 +1421,96 @@ impl FilePreview {
                     }),
                 )
             })
+            .when(self.editable, |row| {
+                row.child(
+                    div()
+                        .id("file-preview-toggle-replace")
+                        .px_2()
+                        .py(px(3.))
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .text_size(px(11.))
+                        .text_color(rgb(if self.replace_open { p.accent } else { p.text_muted }))
+                        .hover(|s| s.bg(rgb(p.surface_subtle)))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.replace_open = !this.replace_open;
+                            if this.replace_open {
+                                use gpui::Focusable;
+                                window.focus(&this.replace.focus_handle(cx), cx);
+                            }
+                            cx.notify();
+                        }))
+                        .child("替换"),
+                )
+            })
+    }
+
+    fn replace_controls(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let p = self.theme.palette();
+        let has_match = self.search_match.is_some();
+        div()
+            .debug_selector(|| "file-preview-replace".into())
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(
+                div()
+                    .id("file-preview-replace-input")
+                    .w(px(180.))
+                    .h(px(28.))
+                    .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                        if event.keystroke.key == "escape" && this.content_only {
+                            this.search_open = false;
+                            this.replace_open = false;
+                            window.blur();
+                            cx.stop_propagation();
+                            cx.notify();
+                        } else if event.keystroke.key == "enter" {
+                            if event.keystroke.modifiers.control || event.keystroke.modifiers.platform
+                            {
+                                this.replace_all(cx);
+                            } else {
+                                this.replace_current(cx);
+                            }
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .child(self.replace.clone()),
+            )
+            .child(
+                div()
+                    .id("file-preview-replace-one")
+                    .px_2()
+                    .py(px(3.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(rgb(p.border))
+                    .text_size(px(11.))
+                    .text_color(rgb(if has_match { p.text } else { p.text_muted }))
+                    .when(has_match, |btn| {
+                        btn.cursor_pointer()
+                            .hover(|s| s.bg(rgb(p.surface_subtle)))
+                            .on_click(cx.listener(|this, _, _, cx| this.replace_current(cx)))
+                    })
+                    .child("替换"),
+            )
+            .child(
+                div()
+                    .id("file-preview-replace-all")
+                    .px_2()
+                    .py(px(3.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(rgb(p.border))
+                    .text_size(px(11.))
+                    .text_color(rgb(if has_match { p.text } else { p.text_muted }))
+                    .when(has_match, |btn| {
+                        btn.cursor_pointer()
+                            .hover(|s| s.bg(rgb(p.surface_subtle)))
+                            .on_click(cx.listener(|this, _, _, cx| this.replace_all(cx)))
+                    })
+                    .child("全部替换"),
+            )
     }
     fn quote(&self, cx: &mut Context<Self>) {
         if self.loading_path.is_some() {
@@ -3170,12 +3327,29 @@ impl Render for FilePreview {
                         .child(body),
                 )
             })
-            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                let primary =
+                    event.keystroke.modifiers.platform || event.keystroke.modifiers.control;
                 if this.editable
-                    && event.keystroke.modifiers.platform
+                    && primary
                     && event.keystroke.key.eq_ignore_ascii_case("s")
                 {
                     this.request_save(cx);
+                    cx.stop_propagation();
+                } else if primary
+                    && !event.keystroke.modifiers.shift
+                    && !event.keystroke.modifiers.alt
+                    && event.keystroke.key.eq_ignore_ascii_case("f")
+                {
+                    this.open_search_and_replace(false, window, cx);
+                    cx.stop_propagation();
+                } else if this.editable
+                    && primary
+                    && !event.keystroke.modifiers.shift
+                    && !event.keystroke.modifiers.alt
+                    && event.keystroke.key.eq_ignore_ascii_case("h")
+                {
+                    this.open_search_and_replace(true, window, cx);
                     cx.stop_propagation();
                 }
             }))
@@ -3194,27 +3368,37 @@ impl Render for FilePreview {
                             .debug_selector(|| "file-preview-search-capsule".into())
                             .occlude()
                             .flex()
-                            .items_center()
+                            .flex_col()
                             .gap_1()
                             .px_3()
                             .py_1()
-                            .rounded_full()
+                            .rounded(px(12.))
                             .border_1()
                             .border_color(rgb(p.border))
                             .bg(rgb(p.panel))
                             .shadow_md()
-                            .child(self.search_controls(cx))
                             .child(
-                                IconButton::new(Icon::Close, "关闭搜索")
-                                    .plain()
-                                    .theme(self.theme)
-                                    .render()
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.search_open = false;
-                                        window.blur();
-                                        cx.notify();
-                                    })),
-                            ),
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(self.search_controls(cx))
+                                    .child(
+                                        IconButton::new(Icon::Close, "关闭搜索")
+                                            .plain()
+                                            .theme(self.theme)
+                                            .render()
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.search_open = false;
+                                                this.replace_open = false;
+                                                window.blur();
+                                                cx.notify();
+                                            })),
+                                    ),
+                            )
+                            .when(self.editable && self.replace_open, |capsule| {
+                                capsule.child(self.replace_controls(cx))
+                            }),
                     )
                 },
             )

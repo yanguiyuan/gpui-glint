@@ -44,6 +44,9 @@ enum ReferenceMode {
 
 pub(super) struct SearchPanelState {
     pub input: Entity<TextEntry>,
+    pub replace_input: Entity<TextEntry>,
+    pub replace_open: bool,
+    pub replace_status: Option<String>,
     pub last_input_value: String,
     pub options: SearchOptions,
     pub query: String,
@@ -73,6 +76,11 @@ impl SearchPanelState {
                 .font_size(12.)
                 .theme(theme)
         });
+        let replace_input = cx.new(|cx| {
+            TextEntry::new(cx, "替换为…", "")
+                .font_size(12.)
+                .theme(theme)
+        });
         cx.observe(&input, |this, input, cx| {
             let value = input.read(cx).value().to_owned();
             if value == this.search.last_input_value {
@@ -84,6 +92,9 @@ impl SearchPanelState {
         .detach();
         Self {
             input,
+            replace_input,
+            replace_open: false,
+            replace_status: None,
             last_input_value: String::new(),
             options: SearchOptions::default(),
             query: String::new(),
@@ -114,6 +125,7 @@ impl SearchPanelState {
         self.generation += 1;
         self.loading = false;
         self.error = None;
+        self.replace_status = None;
         self.matches.clear();
         self.truncated = false;
         self.collapsed_files.clear();
@@ -207,6 +219,91 @@ impl SearchPanelState {
                 .scroll_to_item(index, gpui::ScrollStrategy::Center);
         }
     }
+}
+
+fn is_word_char(ch: char) -> bool {
+    ch.is_alphanumeric() || ch == '_'
+}
+
+fn replace_text_occurrences(
+    content: &str,
+    query: &str,
+    replacement: &str,
+    case_sensitive: bool,
+    whole_word: bool,
+) -> (String, usize) {
+    if query.is_empty() {
+        return (content.to_owned(), 0);
+    }
+    let ranges: Vec<Range<usize>> = if case_sensitive {
+        let mut out = Vec::new();
+        let mut offset = 0usize;
+        while let Some(pos) = content[offset..].find(query) {
+            let start = offset + pos;
+            let end = start + query.len();
+            out.push(start..end);
+            offset = end;
+        }
+        out
+    } else {
+        // ASCII/UTF-8 safe case-insensitive scan using lowercased char offsets.
+        let needle: Vec<char> = query.chars().flat_map(char::to_lowercase).collect();
+        if needle.is_empty() {
+            return (content.to_owned(), 0);
+        }
+        let mut hay_chars: Vec<(usize, usize, char)> = Vec::new();
+        for (byte_idx, ch) in content.char_indices() {
+            let next_byte = byte_idx + ch.len_utf8();
+            for lower in ch.to_lowercase() {
+                hay_chars.push((byte_idx, next_byte, lower));
+            }
+        }
+        let mut out = Vec::new();
+        let mut i = 0usize;
+        while i + needle.len() <= hay_chars.len() {
+            if (0..needle.len()).all(|j| hay_chars[i + j].2 == needle[j]) {
+                let start = hay_chars[i].0;
+                let end = hay_chars[i + needle.len() - 1].1;
+                if content.is_char_boundary(start) && content.is_char_boundary(end) {
+                    out.push(start..end);
+                }
+                i += needle.len();
+            } else {
+                i += 1;
+            }
+        }
+        out
+    };
+
+    let mut rebuilt = String::with_capacity(content.len());
+    let mut cursor = 0usize;
+    let mut count = 0usize;
+    for r in ranges {
+        if r.start < cursor {
+            continue;
+        }
+        if whole_word {
+            let left_ok = r.start == 0
+                || !content[..r.start]
+                    .chars()
+                    .next_back()
+                    .is_some_and(is_word_char);
+            let right_ok = r.end == content.len()
+                || !content[r.end..].chars().next().is_some_and(is_word_char);
+            if !(left_ok && right_ok) {
+                continue;
+            }
+        }
+        rebuilt.push_str(&content[cursor..r.start]);
+        rebuilt.push_str(replacement);
+        cursor = r.end;
+        count += 1;
+    }
+    if count == 0 {
+        return (content.to_owned(), 0);
+    }
+    rebuilt.push_str(&content[cursor..]);
+    (rebuilt, count)
 }
 
 fn windowed_excerpt(excerpt: &str, range: Option<Range<usize>>) -> (String, String, String) {
@@ -719,6 +816,75 @@ impl ProjectFiles {
         }
     }
 
+    pub(super) fn replace_all_in_project(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        let query = self.search.query.trim().to_owned();
+        if query.is_empty() || self.search.matches.is_empty() {
+            return;
+        }
+        if self.search.options.regex {
+            self.search.error = Some("批量替换暂不支持正则模式，请先关闭 .* 选项".to_owned());
+            cx.notify();
+            return;
+        }
+        let replacement = self.search.replace_input.read(cx).value().to_owned();
+        let case_sensitive = self.search.options.case_sensitive;
+        let whole_word = self.search.options.whole_word;
+
+        let mut target_files: Vec<String> = Vec::new();
+        let mut seen = HashSet::new();
+        for item in &self.search.matches {
+            if self
+                .search
+                .dismissed
+                .get(item.path.as_str())
+                .is_some_and(|lines| lines.contains(&item.line))
+            {
+                continue;
+            }
+            if seen.insert(item.path.clone()) {
+                target_files.push(item.path.clone());
+            }
+        }
+
+        let mut changed_files = 0usize;
+        let mut total_replacements = 0usize;
+        for rel in &target_files {
+            let abs = root.join(rel);
+            let Ok(content) = std::fs::read_to_string(&abs) else {
+                continue;
+            };
+            let (replaced, count) = replace_text_occurrences(
+                &content,
+                &query,
+                &replacement,
+                case_sensitive,
+                whole_word,
+            );
+            if count == 0 {
+                continue;
+            }
+            if std::fs::write(&abs, replaced.as_bytes()).is_ok() {
+                changed_files += 1;
+                total_replacements += count;
+            }
+        }
+
+        if changed_files > 0 {
+            self.reload_open_clean_files(cx);
+            self.search.replace_status = Some(format!(
+                "已替换 {changed_files} 个文件中的 {total_replacements} 处"
+            ));
+            let refresh_query = self.search.last_input_value.clone();
+            self.run_sidebar_search(refresh_query, cx);
+        } else {
+            self.search.replace_status = Some("没有可替换的匹配项".to_owned());
+            cx.notify();
+        }
+    }
+
     pub(super) fn search_sidebar_panel(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let p = self.theme.palette();
         let file_count = self.search.file_count;
@@ -825,13 +991,99 @@ impl ProjectFiles {
                     self.search.options.regex,
                     cx,
                     Box::new(|this, _| this.search.options.regex = !this.search.options.regex),
-                )),
+                ))
+                .child(
+                    Tooltip::new(
+                        div()
+                            .id("project-search-toggle-replace")
+                            .h(px(22.))
+                            .px_1p5()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(5.))
+                            .text_size(px(11.))
+                            .cursor_pointer()
+                            .bg(rgb(if self.search.replace_open {
+                                p.accent_tint
+                            } else if self.theme.is_dark() {
+                                0x00000000
+                            } else {
+                                p.surface
+                            }))
+                            .text_color(rgb(if self.search.replace_open {
+                                p.accent
+                            } else {
+                                p.text_muted
+                            }))
+                            .hover(|s| s.bg(rgb(p.surface_subtle)))
+                            .child("替换")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.search.replace_open = !this.search.replace_open;
+                                if this.search.replace_open {
+                                    window.focus(&this.search.replace_input.focus_handle(cx), cx);
+                                }
+                                cx.notify();
+                            })),
+                        "展开/折叠全局替换",
+                    )
+                    .theme(self.theme)
+                    .render(cx),
+                ),
         );
+
+        let can_replace = hit_count > 0 && !self.search.loading && self.search.references.is_none();
+        let replace_box = self.search.replace_open.then(|| {
+            div()
+                .px_3()
+                .pb_1p5()
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .child(
+                    div()
+                        .h(px(28.))
+                        .flex_1()
+                        .min_w_0()
+                        .px_2()
+                        .rounded(px(7.))
+                        .border_1()
+                        .border_color(rgb(p.border))
+                        .bg(rgb(p.surface))
+                        .flex()
+                        .items_center()
+                        .child(self.search.replace_input.clone()),
+                )
+                .child(
+                    div()
+                        .id("project-search-replace-all")
+                        .h(px(28.))
+                        .px_2()
+                        .rounded(px(7.))
+                        .border_1()
+                        .border_color(rgb(p.border))
+                        .bg(rgb(p.surface))
+                        .flex()
+                        .items_center()
+                        .text_size(px(11.))
+                        .text_color(rgb(if can_replace { p.text } else { p.text_muted }))
+                        .when(can_replace, |btn| {
+                            btn.cursor_pointer()
+                                .hover(|s| s.bg(rgb(p.surface_subtle)))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.replace_all_in_project(cx);
+                                }))
+                        })
+                        .child("全部替换"),
+                )
+        });
 
         let summary_text = if self.search.loading {
             "正在搜索项目…".to_owned()
         } else if let Some(error) = &self.search.error {
             error.clone()
+        } else if let Some(status) = &self.search.replace_status {
+            status.clone()
         } else if self.search.query.trim().is_empty() {
             "输入关键词或从 ⌘K 跳转查看结果".to_owned()
         } else if hit_count == 0 {
@@ -957,6 +1209,7 @@ impl ProjectFiles {
             .flex()
             .flex_col()
             .child(search_box)
+            .children(replace_box)
             .child(toolbar)
             .child(list)
             .into_any_element()

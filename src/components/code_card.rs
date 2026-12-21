@@ -420,6 +420,7 @@ pub struct CodeCard {
     scroll_y: ScrollHandle,
     selected_range: Range<usize>,
     selection_reversed: bool,
+    extra_selections: Vec<Range<usize>>,
     marked_range: Option<Range<usize>>,
     last_lines: Vec<(usize, EditorLine, Bounds<Pixels>)>,
     is_selecting: bool,
@@ -878,6 +879,7 @@ impl CodeCard {
             scroll_y: ScrollHandle::new(),
             selected_range: end..end,
             selection_reversed: false,
+            extra_selections: Vec::new(),
             marked_range: None,
             last_lines: Vec::new(),
             is_selecting: false,
@@ -1454,6 +1456,7 @@ impl CodeCard {
             return;
         }
         self.content = value;
+        self.extra_selections.clear();
         self.active_search_match = None;
         self.pending_reveal = None;
         self.selected_lines = None;
@@ -2046,6 +2049,7 @@ impl CodeCard {
 
     fn move_to(&mut self, offset: usize, cx: &mut Context<Self>) {
         self.navigation_anchor = None;
+        self.extra_selections.clear();
         self.selected_range = offset..offset;
         self.selection_reversed = false;
         self.reveal_cursor = true;
@@ -2054,6 +2058,7 @@ impl CodeCard {
 
     fn select_to(&mut self, offset: usize, cx: &mut Context<Self>) {
         self.navigation_anchor = None;
+        self.extra_selections.clear();
         if self.selection_reversed {
             self.selected_range.start = offset;
         } else {
@@ -2071,6 +2076,7 @@ impl CodeCard {
         if self.read_only {
             return;
         }
+        self.extra_selections.clear();
         self.remember();
         let range = self.selected_range.clone();
         self.content = format!(
@@ -2161,8 +2167,218 @@ impl CodeCard {
         self.move_to(end, cx);
     }
 
+    /// Replace the currently active (or first) search match with `replacement`
+    /// and advance to the next match if any remain.
+    pub fn replace_active_search_match(
+        &mut self,
+        replacement: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.read_only || self.search_query.is_empty() {
+            return false;
+        }
+        let matches = self.cached_search_matches();
+        if matches.is_empty() {
+            return false;
+        }
+        let target = self
+            .active_search_match
+            .clone()
+            .filter(|active| matches.iter().any(|m| m == active))
+            .unwrap_or_else(|| matches[0].clone());
+        if !self.content.is_char_boundary(target.start)
+            || !self.content.is_char_boundary(target.end)
+        {
+            return false;
+        }
+        self.remember();
+        self.extra_selections.clear();
+        let next_anchor = target.start + replacement.len();
+        self.content = format!(
+            "{}{}{}",
+            &self.content[..target.start],
+            replacement,
+            &self.content[target.end..]
+        )
+        .into();
+        self.selected_range = next_anchor..next_anchor;
+        self.selection_reversed = false;
+        self.active_search_match = None;
+        self.changed(cx);
+
+        let remaining = self.cached_search_matches();
+        if !remaining.is_empty() {
+            let next_index = remaining
+                .partition_point(|m| m.start < next_anchor)
+                .min(remaining.len() - 1);
+            let wrapped = if remaining[next_index].start < next_anchor {
+                0
+            } else {
+                next_index
+            };
+            self.reveal_search_match(wrapped, cx);
+        }
+        true
+    }
+
+    /// Replace every current search match with `replacement` as a single undo step.
+    pub fn replace_all_search_matches(
+        &mut self,
+        replacement: &str,
+        cx: &mut Context<Self>,
+    ) -> usize {
+        if self.read_only || self.search_query.is_empty() {
+            return 0;
+        }
+        let matches = self.cached_search_matches();
+        if matches.is_empty() {
+            return 0;
+        }
+        self.remember();
+        self.extra_selections.clear();
+        let mut rebuilt = String::with_capacity(self.content.len());
+        let mut cursor = 0usize;
+        let mut count = 0usize;
+        for range in matches.iter() {
+            if range.start < cursor
+                || range.end > self.content.len()
+                || !self.content.is_char_boundary(range.start)
+                || !self.content.is_char_boundary(range.end)
+            {
+                continue;
+            }
+            rebuilt.push_str(&self.content[cursor..range.start]);
+            rebuilt.push_str(replacement);
+            cursor = range.end;
+            count += 1;
+        }
+        if count == 0 {
+            return 0;
+        }
+        rebuilt.push_str(&self.content[cursor..]);
+        self.content = rebuilt.into();
+        let len = self.content.len();
+        let caret = self.selected_range.start.min(len);
+        self.selected_range = caret..caret;
+        self.selection_reversed = false;
+        self.active_search_match = None;
+        self.changed(cx);
+        count
+    }
+
+    /// Select the word under the caret (when nothing is selected) or add the next
+    /// matching occurrence to the multi-cursor selection list (IDEA Alt+J / Ctrl+D).
+    pub fn select_next_occurrence(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.read_only || self.prose {
+            return false;
+        }
+        if self.selected_range.is_empty() {
+            let Some(word) = word_range_at_offset(&self.content, self.cursor_offset()) else {
+                return false;
+            };
+            self.extra_selections.clear();
+            self.selected_range = word;
+            self.selection_reversed = false;
+            self.reveal_cursor = true;
+            cx.notify();
+            return true;
+        }
+        let Some(needle) = self.content.get(self.selected_range.clone()) else {
+            return false;
+        };
+        if needle.is_empty() {
+            return false;
+        }
+        let mut existing = Vec::with_capacity(1 + self.extra_selections.len());
+        existing.push(self.selected_range.clone());
+        existing.extend(self.extra_selections.iter().cloned());
+
+        let search_from = self
+            .extra_selections
+            .last()
+            .unwrap_or(&self.selected_range)
+            .end;
+        let whole_word = active_symbol_for_occurrences(&self.content, &self.selected_range)
+            .is_some_and(|sym| sym == needle);
+        let candidates: Vec<Range<usize>> = if whole_word {
+            find_identifier_occurrences(&self.content, needle)
+        } else {
+            let mut found = Vec::new();
+            let mut offset = 0usize;
+            while let Some(pos) = self.content[offset..].find(needle) {
+                let start = offset + pos;
+                let end = start + needle.len();
+                found.push(start..end);
+                offset = end;
+            }
+            found
+        };
+
+        let next = candidates
+            .iter()
+            .find(|r| r.start >= search_from && !existing.contains(r))
+            .or_else(|| candidates.iter().find(|r| !existing.contains(r)))
+            .cloned();
+        let Some(next) = next else {
+            return false;
+        };
+        self.extra_selections.push(next.clone());
+        self.pending_reveal = Some(next);
+        cx.notify();
+        true
+    }
+
+    fn apply_multi_cursor_edit(
+        &mut self,
+        new_text: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut indexed: Vec<(usize, Range<usize>)> =
+            Vec::with_capacity(1 + self.extra_selections.len());
+        indexed.push((0, self.selected_range.clone()));
+        for (idx, range) in self.extra_selections.iter().enumerate() {
+            indexed.push((idx + 1, range.clone()));
+        }
+        indexed.sort_by_key(|(_, r)| (r.start, r.end));
+
+        self.remember();
+        let mut rebuilt = String::with_capacity(self.content.len());
+        let mut cursor = 0usize;
+        let mut updated: Vec<(usize, Range<usize>)> = Vec::with_capacity(indexed.len());
+        for (idx, range) in indexed {
+            let delete_range = match new_text {
+                Some(_) => range,
+                None if !range.is_empty() => range,
+                None => self.previous_boundary(range.start)..range.start,
+            };
+            let start = delete_range.start.max(cursor).min(self.content.len());
+            let end = delete_range.end.max(start).min(self.content.len());
+            rebuilt.push_str(&self.content[cursor..start]);
+            let insert = new_text.unwrap_or("");
+            rebuilt.push_str(insert);
+            let new_caret = rebuilt.len();
+            updated.push((idx, new_caret..new_caret));
+            cursor = end;
+        }
+        rebuilt.push_str(&self.content[cursor..]);
+        self.content = rebuilt.into();
+        updated.sort_by_key(|(idx, _)| *idx);
+        let mut iter = updated.into_iter().map(|(_, r)| r);
+        if let Some(primary) = iter.next() {
+            self.selected_range = primary;
+        }
+        self.extra_selections = iter.collect();
+        self.selection_reversed = false;
+        self.marked_range = None;
+        self.changed(cx);
+    }
+
     fn backspace(&mut self, _: &Backspace, _: &mut Window, cx: &mut Context<Self>) {
         if self.read_only {
+            return;
+        }
+        if !self.extra_selections.is_empty() {
+            self.apply_multi_cursor_edit(None, cx);
             return;
         }
         if self.block_editing && self.selected_range == (0..0) {
@@ -2170,7 +2386,13 @@ impl CodeCard {
             return;
         }
         if self.selected_range.is_empty() {
-            self.select_to(self.previous_boundary(self.cursor_offset()), cx);
+            let offset = self.cursor_offset();
+            if !self.prose && is_empty_auto_pair(&self.content, offset) {
+                self.selected_range = (offset - 1)..(offset + 1);
+                self.selection_reversed = false;
+            } else {
+                self.select_to(self.previous_boundary(offset), cx);
+            }
         }
         self.replace_selection("", cx);
     }
@@ -2470,13 +2692,74 @@ impl EntityInputHandler for CodeCard {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.read_only {
+            return;
+        }
+        if range_utf16.is_none()
+            && self.marked_range.is_none()
+            && !self.extra_selections.is_empty()
+        {
+            self.apply_multi_cursor_edit(Some(new_text), cx);
+            return;
+        }
         let range = range_utf16
             .as_ref()
             .map(|range| self.range_from_utf16(range))
             .or_else(|| self.marked_range.clone())
             .unwrap_or_else(|| self.selected_range.clone());
-        if self.read_only {
-            return;
+        if !self.prose && range_utf16.is_none() && self.marked_range.is_none() {
+            // Skip over an already-present closing delimiter right after the caret.
+            if range.is_empty()
+                && is_closing_delimiter(new_text)
+                && self.content[range.start..].starts_with(new_text)
+            {
+                let next = range.start + new_text.len();
+                self.selected_range = next..next;
+                self.selection_reversed = false;
+                self.reveal_cursor = true;
+                cx.notify();
+                return;
+            }
+            // Wrap active selection with matching pair when typing an opening delimiter.
+            if !range.is_empty()
+                && let Some(close) = opening_pair_close(new_text)
+            {
+                self.remember();
+                self.content = format!(
+                    "{}{}{}{}{}",
+                    &self.content[..range.start],
+                    new_text,
+                    &self.content[range.start..range.end],
+                    close,
+                    &self.content[range.end..]
+                )
+                .into();
+                self.selected_range = (range.start + new_text.len())..(range.end + new_text.len());
+                self.marked_range = None;
+                self.selection_reversed = false;
+                self.changed(cx);
+                return;
+            }
+            // Auto-close empty pair when typing an opening delimiter before whitespace/closer/EOL.
+            if range.is_empty()
+                && let Some(close) = auto_closing_pair(&self.content, range.start, new_text)
+            {
+                self.remember();
+                self.content = format!(
+                    "{}{}{}{}",
+                    &self.content[..range.start],
+                    new_text,
+                    close,
+                    &self.content[range.end..]
+                )
+                .into();
+                let cursor = range.start + new_text.len();
+                self.selected_range = cursor..cursor;
+                self.marked_range = None;
+                self.selection_reversed = false;
+                self.changed(cx);
+                return;
+            }
         }
         if self.marked_range.is_none() {
             self.remember();
@@ -3699,6 +3982,147 @@ fn active_symbol_for_occurrences<'a>(
     (word.len() >= 2 && is_valid_identifier(word) && !is_common_keyword(word)).then_some(word)
 }
 
+fn word_range_at_offset(content: &str, offset: usize) -> Option<Range<usize>> {
+    let offset = offset.min(content.len());
+    if !content.is_char_boundary(offset) {
+        return None;
+    }
+    let anchor = if content[offset..].chars().next().is_some_and(is_ident_continue) {
+        offset
+    } else if let Some(prev) = content[..offset].chars().next_back()
+        && is_ident_continue(prev)
+    {
+        offset - prev.len_utf8()
+    } else {
+        return None;
+    };
+    let mut start = anchor;
+    while start > 0 {
+        let Some(prev) = content[..start].chars().next_back() else {
+            break;
+        };
+        if !is_ident_continue(prev) {
+            break;
+        }
+        start -= prev.len_utf8();
+    }
+    let mut end = anchor;
+    while end < content.len() {
+        let Some(next) = content[end..].chars().next() else {
+            break;
+        };
+        if !is_ident_continue(next) {
+            break;
+        }
+        end += next.len_utf8();
+    }
+    (start < end).then_some(start..end)
+}
+
+fn opening_pair_close(open: &str) -> Option<&'static str> {
+    match open {
+        "(" => Some(")"),
+        "[" => Some("]"),
+        "{" => Some("}"),
+        "\"" => Some("\""),
+        "'" => Some("'"),
+        "`" => Some("`"),
+        _ => None,
+    }
+}
+
+fn is_closing_delimiter(text: &str) -> bool {
+    matches!(text, ")" | "]" | "}" | "\"" | "'" | "`")
+}
+
+fn auto_closing_pair(content: &str, offset: usize, open: &str) -> Option<&'static str> {
+    let close = opening_pair_close(open)?;
+    let next = content.get(offset..)?.chars().next();
+    let after_ok = match next {
+        None => true,
+        Some(ch) => ch.is_whitespace() || matches!(ch, ')' | ']' | '}' | ',' | ';' | ':' | '.'),
+    };
+    if !after_ok {
+        return None;
+    }
+    // Avoid auto-closing quotes directly after an identifier character (e.g. Rust lifetimes / contractions).
+    if matches!(open, "'" | "\"" | "`")
+        && content
+            .get(..offset)
+            .and_then(|s| s.chars().next_back())
+            .is_some_and(is_ident_continue)
+    {
+        return None;
+    }
+    Some(close)
+}
+
+fn is_empty_auto_pair(content: &str, offset: usize) -> bool {
+    if offset == 0 || offset >= content.len() {
+        return false;
+    }
+    let bytes = content.as_bytes();
+    matches!(
+        (bytes[offset - 1], bytes[offset]),
+        (b'(', b')')
+            | (b'[', b']')
+            | (b'{', b'}')
+            | (b'"', b'"')
+            | (b'\'', b'\'')
+            | (b'`', b'`')
+    )
+}
+
+fn find_matching_bracket(content: &str, cursor: usize) -> Option<(usize, usize)> {
+    const MAX_SCAN: usize = 65_536;
+    let bytes = content.as_bytes();
+    let probe = if cursor < bytes.len() && matches!(bytes[cursor], b'(' | b')' | b'[' | b']' | b'{' | b'}') {
+        cursor
+    } else if cursor > 0 && cursor <= bytes.len() && matches!(bytes[cursor - 1], b'(' | b')' | b'[' | b']' | b'{' | b'}') {
+        cursor - 1
+    } else {
+        return None;
+    };
+    let (target, forward) = match bytes[probe] {
+        b'(' => (b')', true),
+        b'[' => (b']', true),
+        b'{' => (b'}', true),
+        b')' => (b'(', false),
+        b']' => (b'[', false),
+        b'}' => (b'{', false),
+        _ => return None,
+    };
+    let open = bytes[probe];
+    let mut depth = 0usize;
+    if forward {
+        let limit = (probe + MAX_SCAN).min(bytes.len());
+        for (i, &b) in bytes.iter().enumerate().take(limit).skip(probe + 1) {
+            if b == open {
+                depth += 1;
+            } else if b == target {
+                if depth == 0 {
+                    return Some((probe, i));
+                }
+                depth -= 1;
+            }
+        }
+    } else {
+        let start = probe.saturating_sub(MAX_SCAN);
+        for i in (start..probe).rev() {
+            let b = bytes[i];
+            if b == open {
+                depth += 1;
+            } else if b == target {
+                if depth == 0 {
+                    return Some((i, probe));
+                }
+                depth -= 1;
+            }
+        }
+    }
+    None
+}
+
 fn find_identifier_occurrences(content: &str, symbol: &str) -> Vec<Range<usize>> {
     const MAX_OCCURRENCES: usize = 2_000;
     if symbol.is_empty() {
@@ -3879,8 +4303,10 @@ struct LinePaint {
     #[cfg(feature = "markdown")]
     file_link_underlines: Vec<gpui::PaintQuad>,
     occurrence_highlights: Vec<gpui::PaintQuad>,
+    bracket_highlights: Vec<gpui::PaintQuad>,
     search_highlights: Vec<gpui::PaintQuad>,
     cursor: Option<gpui::PaintQuad>,
+    extra_cursors: Vec<gpui::PaintQuad>,
     selection: Vec<gpui::PaintQuad>,
     underline: Vec<gpui::PaintQuad>,
 }
@@ -3961,7 +4387,7 @@ impl Element for CodeLine {
             .unwrap_or_default();
         #[cfg(not(feature = "markdown"))]
         let inline_code_backgrounds = Vec::new();
-        let selection = if (focused || input.document_selection.is_some())
+        let mut selection: Vec<gpui::PaintQuad> = if (focused || input.document_selection.is_some())
             && !selected.is_empty()
             && selection_start <= end
             && selection_end >= self.start
@@ -3979,6 +4405,69 @@ impl Element for CodeLine {
         } else {
             Vec::new()
         };
+        let mut extra_cursors = Vec::new();
+        if focused && input.document_selection.is_none() && !input.extra_selections.is_empty() {
+            for extra in &input.extra_selections {
+                if !extra.is_empty() {
+                    let s = extra.start.max(self.start);
+                    let e = extra.end.min(end);
+                    if s < e {
+                        selection.extend(
+                            self.line
+                                .selection_rects(
+                                    s - self.start..e - self.start,
+                                    bounds.origin,
+                                    self.line_height,
+                                    extra.end > end,
+                                )
+                                .into_iter()
+                                .map(|rect| fill(rect, rgb(colors.selection))),
+                        );
+                    }
+                } else if !input.read_only && extra.start >= self.start && extra.start <= end {
+                    let pos = self
+                        .line
+                        .position_for_index(extra.start - self.start, self.line_height);
+                    extra_cursors.push(fill(
+                        Bounds::new(
+                            point(bounds.left() + pos.x, bounds.top() + pos.y),
+                            size(px(1.5), self.line_height),
+                        ),
+                        rgb(0x007aff),
+                    ));
+                }
+            }
+        }
+        let mut bracket_highlights = Vec::new();
+        if focused
+            && !input.prose
+            && input.document_selection.is_none()
+            && input.selected_range.is_empty()
+            && let Some((left_b, right_b)) =
+                find_matching_bracket(&input.content, input.cursor_offset())
+        {
+            let bracket_fill = rgba(if input.dark { 0x38bdf833 } else { 0x0284c722 });
+            let bracket_border = rgba(if input.dark { 0x38bdf888 } else { 0x0284c777 });
+            for pos in [left_b, right_b] {
+                if pos >= self.start && pos < end {
+                    for rect in self.line.selection_rects(
+                        pos - self.start..(pos + 1 - self.start),
+                        bounds.origin,
+                        self.line_height,
+                        false,
+                    ) {
+                        bracket_highlights.push(gpui::quad(
+                            rect,
+                            px(2.),
+                            bracket_fill,
+                            px(1.),
+                            bracket_border,
+                            Default::default(),
+                        ));
+                    }
+                }
+            }
+        }
         #[cfg(feature = "markdown")]
         let mut link_icons = Vec::new();
         #[cfg(feature = "markdown")]
@@ -4140,8 +4629,10 @@ impl Element for CodeLine {
             #[cfg(feature = "markdown")]
             file_link_underlines,
             cursor,
+            extra_cursors,
             selection,
             occurrence_highlights,
+            bracket_highlights,
             search_highlights,
             underline,
         }
@@ -4175,6 +4666,9 @@ impl Element for CodeLine {
         for highlight in paint.occurrence_highlights.drain(..) {
             window.paint_quad(highlight);
         }
+        for highlight in paint.bracket_highlights.drain(..) {
+            window.paint_quad(highlight);
+        }
         for highlight in paint.search_highlights.drain(..) {
             window.paint_quad(highlight);
         }
@@ -4204,6 +4698,9 @@ impl Element for CodeLine {
             window.paint_quad(underline);
         }
         if let Some(cursor) = paint.cursor.take() {
+            window.paint_quad(cursor);
+        }
+        for cursor in paint.extra_cursors.drain(..) {
             window.paint_quad(cursor);
         }
         let viewport_width = self.input.read(cx).scroll.bounds().size.width;
@@ -4323,12 +4820,59 @@ impl CodeCard {
                             )
                         };
                         let hitbox = window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal);
-                        Some((hitbox, thumb, track, maximum, travel, scroll.clone()))
+                        let mut ruler_ticks: Vec<(f32, bool)> = Vec::new();
+                        if vertical {
+                            let card = entity.read(cx);
+                            let total_len = card.content.len().max(1) as f32;
+                            if let Some((content, _, matches)) = &card.occurrence_cache
+                                && content == &card.content
+                            {
+                                let mut last_bucket: Option<i32> = None;
+                                for r in matches.iter() {
+                                    let ratio = (r.start as f32 / total_len).clamp(0., 1.);
+                                    let bucket = (ratio * f32::from(track.size.height) / 3.0) as i32;
+                                    if last_bucket != Some(bucket) {
+                                        last_bucket = Some(bucket);
+                                        ruler_ticks.push((ratio, false));
+                                    }
+                                }
+                            }
+                            if let Some((content, query, matches)) = &card.search_cache
+                                && content == &card.content
+                                && query == &card.search_query
+                                && !query.is_empty()
+                            {
+                                let mut last_bucket: Option<i32> = None;
+                                for r in matches.iter() {
+                                    let ratio = (r.start as f32 / total_len).clamp(0., 1.);
+                                    let bucket = (ratio * f32::from(track.size.height) / 3.0) as i32;
+                                    if last_bucket != Some(bucket) {
+                                        last_bucket = Some(bucket);
+                                        ruler_ticks.push((ratio, true));
+                                    }
+                                }
+                            }
+                        }
+                        Some((hitbox, thumb, track, maximum, travel, scroll.clone(), ruler_ticks))
                     },
                     move |_, geometry, window, _| {
-                        let Some((hitbox, thumb, track, maximum, travel, scroll)) = geometry else {
+                        let Some((hitbox, thumb, track, maximum, travel, scroll, ruler_ticks)) =
+                            geometry
+                        else {
                             return;
                         };
+                        for (ratio, is_search) in ruler_ticks {
+                            let y = track.top() + track.size.height * ratio;
+                            let color = if is_search {
+                                rgba(if dark { 0xfbbf24cc } else { 0xd97706cc })
+                            } else {
+                                rgba(if dark { 0x60a5fabb } else { 0x2563ebaa })
+                            };
+                            window.paint_quad(gpui::fill(
+                                Bounds::new(point(track.left() + px(1.), y), size(px(6.), px(2.))),
+                                color,
+                            ));
+                        }
                         window.paint_quad(gpui::quad(
                             thumb,
                             px(3.),
@@ -5543,9 +6087,28 @@ impl CodeCard {
                 self.attach_editing_actions(card, cx)
             })
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" && this.context_menu.take().is_some() {
+                let key = event.keystroke.key.as_str();
+                if key == "escape" {
+                    if this.context_menu.take().is_some() {
+                        cx.stop_propagation();
+                        cx.notify();
+                    } else if !this.extra_selections.is_empty() {
+                        this.extra_selections.clear();
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                    return;
+                }
+                let select_next = (key.eq_ignore_ascii_case("j")
+                    && event.keystroke.modifiers.alt
+                    && !event.keystroke.modifiers.control
+                    && !event.keystroke.modifiers.platform)
+                    || (key.eq_ignore_ascii_case("d")
+                        && (event.keystroke.modifiers.control || event.keystroke.modifiers.platform)
+                        && !event.keystroke.modifiers.alt
+                        && !event.keystroke.modifiers.shift);
+                if select_next && this.select_next_occurrence(cx) {
                     cx.stop_propagation();
-                    cx.notify();
                 }
             }))
             .children(self.show_header.then(|| {
@@ -6239,9 +6802,28 @@ impl CodeCard {
                 self.attach_editing_actions(card, cx)
             })
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" && this.context_menu.take().is_some() {
+                let key = event.keystroke.key.as_str();
+                if key == "escape" {
+                    if this.context_menu.take().is_some() {
+                        cx.stop_propagation();
+                        cx.notify();
+                    } else if !this.extra_selections.is_empty() {
+                        this.extra_selections.clear();
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                    return;
+                }
+                let select_next = (key.eq_ignore_ascii_case("j")
+                    && event.keystroke.modifiers.alt
+                    && !event.keystroke.modifiers.control
+                    && !event.keystroke.modifiers.platform)
+                    || (key.eq_ignore_ascii_case("d")
+                        && (event.keystroke.modifiers.control || event.keystroke.modifiers.platform)
+                        && !event.keystroke.modifiers.alt
+                        && !event.keystroke.modifiers.shift);
+                if select_next && this.select_next_occurrence(cx) {
                     cx.stop_propagation();
-                    cx.notify();
                 }
             }))
             .children(self.show_header.then(|| {
@@ -7008,9 +7590,28 @@ impl Render for CodeCard {
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::quote_selection))
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" && this.context_menu.take().is_some() {
+                let key = event.keystroke.key.as_str();
+                if key == "escape" {
+                    if this.context_menu.take().is_some() {
+                        cx.stop_propagation();
+                        cx.notify();
+                    } else if !this.extra_selections.is_empty() {
+                        this.extra_selections.clear();
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                    return;
+                }
+                let select_next = (key.eq_ignore_ascii_case("j")
+                    && event.keystroke.modifiers.alt
+                    && !event.keystroke.modifiers.control
+                    && !event.keystroke.modifiers.platform)
+                    || (key.eq_ignore_ascii_case("d")
+                        && (event.keystroke.modifiers.control || event.keystroke.modifiers.platform)
+                        && !event.keystroke.modifiers.alt
+                        && !event.keystroke.modifiers.shift);
+                if select_next && this.select_next_occurrence(cx) {
                     cx.stop_propagation();
-                    cx.notify();
                 }
             }))
             .on_action(cx.listener(Self::newline))
@@ -9013,5 +9614,51 @@ impl Workbench {
 
         // Unique identifier (only 1 occurrence) returns no highlights.
         assert!(find_identifier_occurrences(code, "queryReqId").is_empty());
+    }
+
+    #[test]
+    fn bracket_matching_and_auto_close_helpers_work() {
+        let src = "fn demo(a: Vec<i32>) { let x = [1, (2 + 3)]; }";
+        let open_paren = src.find('(').unwrap();
+        let close_paren = src.find(')').unwrap();
+        assert_eq!(find_matching_bracket(src, open_paren), Some((open_paren, close_paren)));
+        assert_eq!(find_matching_bracket(src, close_paren + 1), Some((open_paren, close_paren)));
+
+        let open_brace = src.find('{').unwrap();
+        let close_brace = src.rfind('}').unwrap();
+        assert_eq!(find_matching_bracket(src, open_brace), Some((open_brace, close_brace)));
+
+        assert_eq!(auto_closing_pair("fn f", 4, "("), Some(")"));
+        assert_eq!(auto_closing_pair("foo bar", 3, "\""), None);
+        assert_eq!(auto_closing_pair("let s = ", 8, "\""), Some("\""));
+        assert!(is_empty_auto_pair("()", 1));
+        assert!(is_empty_auto_pair("[]", 1));
+        assert!(!is_empty_auto_pair("(a)", 1));
+    }
+
+    #[gpui::test]
+    fn code_card_replace_and_multi_cursor_select_next_occurrence(cx: &mut gpui::TestAppContext) {
+        let card = cx.new(|cx| {
+            CodeCard::new(cx, "rust", "let item = 1;\nlet next = item + item;\n")
+                .read_only(false)
+        });
+        card.update(cx, |card, cx| {
+            card.set_search_query("item", cx);
+            assert_eq!(card.search_match_count(), 3);
+            assert!(card.replace_active_search_match("value", cx));
+            assert_eq!(card.content(), "let value = 1;\nlet next = item + item;\n");
+            assert_eq!(card.replace_all_search_matches("count", cx), 2);
+            assert_eq!(card.content(), "let value = 1;\nlet next = count + count;\n");
+
+            // Select next occurrence twice on `count` and edit both simultaneously.
+            let first = card.content().find("count").unwrap();
+            card.selected_range = first..first;
+            assert!(card.select_next_occurrence(cx));
+            assert_eq!(&card.content()[card.selected_range.clone()], "count");
+            assert!(card.select_next_occurrence(cx));
+            assert_eq!(card.extra_selections.len(), 1);
+            card.apply_multi_cursor_edit(Some("total"), cx);
+            assert_eq!(card.content(), "let value = 1;\nlet next = total + total;\n");
+        });
     }
 }
