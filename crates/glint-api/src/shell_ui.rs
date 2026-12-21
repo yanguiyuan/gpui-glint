@@ -762,21 +762,19 @@ impl Render for Workbench {
         let maximum_request_config_height =
             (f32::from(window.viewport_size().height) - 360.).max(110.);
         self.sidebar_width = self.sidebar_width.clamp(180., maximum_sidebar_width);
-        let resize_accent = self.theme.palette().accent;
-        let resize_handle = div()
-            .id("sidebar-resize-handle")
-            .debug_selector(|| "sidebar-resize-handle".into())
-            .size_full()
-            .cursor(gpui::CursorStyle::ResizeLeftRight)
-            .hover(move |style| style.bg(rgb(resize_accent)))
-            .on_mouse_down(
-                gpui::MouseButton::Left,
-                cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
-                    cx.stop_propagation();
-                    this.sidebar_resize_start = Some((event.position.x, this.sidebar_width));
-                    cx.notify();
-                }),
-            );
+        let resize_handle = gpui_glint::components::ResizableDivider::horizontal(
+            "sidebar-resize-handle",
+        )
+        .debug_selector("sidebar-resize-handle")
+        .overlay(true)
+        .thickness(6.)
+        .dragging(self.sidebar_resize_start.is_some())
+        .theme(self.theme)
+        .on_drag_start(cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+            cx.stop_propagation();
+            this.sidebar_resize_start = Some((event.position.x, this.sidebar_width));
+            cx.notify();
+        }));
         let shell = if self.request_binding.is_some() {
             content.into_any_element()
         } else {

@@ -448,17 +448,6 @@ impl AppLayout {
             } else {
                 self.sidebar
             })
-            .when_some(self.sidebar_resize_handle, |sidebar, handle| {
-                sidebar.child(
-                    div()
-                        .absolute()
-                        .right_0()
-                        .top_0()
-                        .h_full()
-                        .w(px(6.))
-                        .child(handle),
-                )
-            })
             .when(is_jetbrains_islands, |el| {
                 el.child(island_mask(self.theme, !self.sidebar_visible))
             });
@@ -598,6 +587,43 @@ impl AppLayout {
         let bottom_left_corner_mask =
             (paint_left_corners && round_bottom_left).then(|| corner_mask(false));
 
+        let mut island_seam_handle = None;
+        let mut seam_overlay_handle = None;
+        if self.sidebar_visible
+            && transition.is_none()
+            && let Some(handle) = self.sidebar_resize_handle
+        {
+            if is_jetbrains_islands {
+                island_seam_handle = Some(
+                    div()
+                        .w(px(6.))
+                        .h_full()
+                        .py(px(6.))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(handle),
+                );
+            } else {
+                seam_overlay_handle = Some(
+                    div()
+                        .absolute()
+                        .left(px((sidebar_width - 3.).max(0.)))
+                        .top_0()
+                        .h_full()
+                        .w(px(6.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(handle),
+                );
+            }
+        }
+        let use_island_gap = is_jetbrains_islands
+            && self.sidebar_visible
+            && island_seam_handle.is_none();
+
         let workspace = div()
             .relative()
             .flex_1()
@@ -613,7 +639,7 @@ impl AppLayout {
                     } else {
                         6.
                     }))
-                    .when(self.sidebar_visible, |el| el.gap(px(6.)))
+                    .when(use_island_gap, |el| el.gap(px(6.)))
             })
             .when(!is_jetbrains_islands, |el| {
                 el.overflow_hidden()
@@ -630,7 +656,9 @@ impl AppLayout {
             })
             .children(inline_sidebar)
             .children(space)
+            .children(island_seam_handle)
             .child(content)
+            .children(seam_overlay_handle)
             .children(overlay)
             .children(top_left_corner_mask)
             .children(bottom_left_corner_mask);
@@ -755,5 +783,47 @@ mod tests {
         assert_eq!(state.update(false), None);
         assert!(state.needs_content(true));
         assert_ne!(state.update(true), closing);
+    }
+
+    #[gpui::test]
+    fn sidebar_resize_handle_sits_between_sidebar_and_content(cx: &mut gpui::TestAppContext) {
+        struct ResizeLayout(ThemePreset);
+        impl gpui::Render for ResizeLayout {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                let pane = |name: &'static str| div().size_full().debug_selector(move || name.into());
+                let handle = super::super::ResizableDivider::horizontal("layout-test-resize")
+                    .debug_selector("layout-test-resize")
+                    .overlay(true)
+                    .thickness(6.)
+                    .theme(self.0)
+                    .render();
+                AppLayout::new(div(), pane("sidebar"), pane("content"))
+                    .navigation_rail(pane("rail"))
+                    .navigation_rail_width(46.)
+                    .sidebar_width(200.)
+                    .sidebar_resize_handle(handle)
+                    .theme(self.0)
+            }
+        }
+
+        let (view, window) = cx.add_window_view(|_, _| ResizeLayout(ThemePreset::JetBrainsDark));
+        window.simulate_resize(gpui::size(px(1000.), px(640.)));
+        window.run_until_parked();
+        let sidebar = window.debug_bounds("sidebar").unwrap();
+        let handle = window.debug_bounds("layout-test-resize").unwrap();
+        let content = window.debug_bounds("content").unwrap();
+        assert!(handle.left() >= sidebar.right());
+        assert!(handle.right() <= content.left());
+
+        view.update(window, |view, cx| {
+            view.0 = ThemePreset::Moonstone;
+            cx.notify();
+        });
+        window.run_until_parked();
+        let sidebar = window.debug_bounds("sidebar").unwrap();
+        let handle = window.debug_bounds("layout-test-resize").unwrap();
+        let content = window.debug_bounds("content").unwrap();
+        assert!(handle.left() < sidebar.right());
+        assert!(handle.right() > content.left());
     }
 }

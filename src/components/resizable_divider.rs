@@ -89,6 +89,7 @@ impl ResizableDivider {
             DividerAxis::Horizontal => div()
                 .h_full()
                 .w(px(if dragging { 2. } else { 1. }))
+                .rounded_full()
                 .bg(color)
                 .group_hover(group_name.clone(), move |style| {
                     style.w(px(2.)).bg(rgb(p.accent))
@@ -96,6 +97,7 @@ impl ResizableDivider {
             DividerAxis::Vertical => div()
                 .w_full()
                 .h(px(if dragging { 2. } else { 1. }))
+                .rounded_full()
                 .bg(color)
                 .group_hover(group_name.clone(), move |style| {
                     style.h(px(2.)).bg(rgb(p.accent))
