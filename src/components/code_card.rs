@@ -368,6 +368,7 @@ pub struct CodeCard {
     layout_revision: u64,
     line_cache: Option<LineCache>,
     search_cache: Option<(SharedString, SharedString, Rc<Vec<Range<usize>>>)>,
+    occurrence_cache: Option<(SharedString, SharedString, Rc<Vec<Range<usize>>>)>,
     search_query: SharedString,
     active_search_match: Option<Range<usize>>,
     pending_reveal: Option<Range<usize>>,
@@ -740,6 +741,33 @@ impl CodeCard {
         self.search_cache.as_ref().unwrap().2.clone()
     }
 
+    fn cached_symbol_occurrences(&mut self) -> Rc<Vec<Range<usize>>> {
+        if self.prose {
+            return Rc::new(Vec::new());
+        }
+        let symbol = active_symbol_for_occurrences(&self.content, &self.selected_range)
+            .unwrap_or_default();
+        if symbol.is_empty() {
+            return Rc::new(Vec::new());
+        }
+        if self
+            .occurrence_cache
+            .as_ref()
+            .is_none_or(|(content, cached_symbol, _)| {
+                content != &self.content || cached_symbol.as_ref() != symbol
+            })
+        {
+            let symbol_shared: SharedString = symbol.to_owned().into();
+            let matches = find_identifier_occurrences(&self.content, symbol);
+            self.occurrence_cache = Some((
+                self.content.clone(),
+                symbol_shared,
+                Rc::new(matches),
+            ));
+        }
+        self.occurrence_cache.as_ref().unwrap().2.clone()
+    }
+
     /// Number of case-insensitive matches in the current content.
     pub fn search_match_count(&mut self) -> usize {
         self.cached_search_matches().len()
@@ -799,6 +827,7 @@ impl CodeCard {
             layout_revision: 0,
             line_cache: None,
             search_cache: None,
+            occurrence_cache: None,
             search_query: "".into(),
             active_search_match: None,
             pending_reveal: None,
@@ -3515,8 +3544,208 @@ impl EditorLine {
     }
 }
 
+fn is_ident_start(ch: char) -> bool {
+    ch.is_alphabetic() || ch == '_' || ch == '$'
+}
+
+fn is_ident_continue(ch: char) -> bool {
+    ch.is_alphanumeric() || ch == '_' || ch == '$'
+}
+
+fn is_valid_identifier(text: &str) -> bool {
+    let mut chars = text.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    is_ident_start(first) && chars.all(is_ident_continue)
+}
+
+fn is_common_keyword(word: &str) -> bool {
+    matches!(
+        word,
+        "if" | "else"
+            | "for"
+            | "while"
+            | "loop"
+            | "match"
+            | "switch"
+            | "case"
+            | "default"
+            | "break"
+            | "continue"
+            | "return"
+            | "func"
+            | "function"
+            | "fn"
+            | "def"
+            | "class"
+            | "struct"
+            | "enum"
+            | "trait"
+            | "impl"
+            | "interface"
+            | "type"
+            | "package"
+            | "import"
+            | "export"
+            | "from"
+            | "use"
+            | "mod"
+            | "pub"
+            | "let"
+            | "var"
+            | "const"
+            | "mut"
+            | "static"
+            | "async"
+            | "await"
+            | "defer"
+            | "go"
+            | "select"
+            | "range"
+            | "chan"
+            | "map"
+            | "in"
+            | "as"
+            | "is"
+            | "new"
+            | "try"
+            | "catch"
+            | "finally"
+            | "throw"
+            | "true"
+            | "false"
+            | "nil"
+            | "null"
+            | "None"
+            | "Some"
+            | "Ok"
+            | "Err"
+            | "void"
+            | "bool"
+            | "int"
+            | "int32"
+            | "int64"
+            | "uint"
+            | "uint32"
+            | "uint64"
+            | "string"
+            | "byte"
+            | "error"
+            | "any"
+            | "self"
+            | "Self"
+            | "this"
+            | "super"
+    )
+}
+
+fn active_symbol_for_occurrences<'a>(
+    content: &'a str,
+    selected_range: &Range<usize>,
+) -> Option<&'a str> {
+    let start = selected_range.start.min(content.len());
+    let end = selected_range.end.min(content.len());
+    if !content.is_char_boundary(start) || !content.is_char_boundary(end) {
+        return None;
+    }
+    if start < end {
+        let slice = &content[start..end];
+        if !is_valid_identifier(slice) {
+            return None;
+        }
+        let before_ok = start == 0
+            || !content[..start]
+                .chars()
+                .next_back()
+                .is_some_and(is_ident_continue);
+        let after_ok = end == content.len()
+            || !content[end..].chars().next().is_some_and(is_ident_continue);
+        return (before_ok && after_ok).then_some(slice);
+    }
+    if start == 0 {
+        return None;
+    }
+    let anchor = if content[start..].chars().next().is_some_and(is_ident_continue) {
+        start
+    } else if let Some(prev) = content[..start].chars().next_back()
+        && is_ident_continue(prev)
+    {
+        start - prev.len_utf8()
+    } else {
+        return None;
+    };
+    let mut word_start = anchor;
+    while word_start > 0 {
+        let Some(prev) = content[..word_start].chars().next_back() else {
+            break;
+        };
+        if !is_ident_continue(prev) {
+            break;
+        }
+        word_start -= prev.len_utf8();
+    }
+    let mut word_end = anchor;
+    while word_end < content.len() {
+        let Some(next) = content[word_end..].chars().next() else {
+            break;
+        };
+        if !is_ident_continue(next) {
+            break;
+        }
+        word_end += next.len_utf8();
+    }
+    let word = &content[word_start..word_end];
+    (word.len() >= 2 && is_valid_identifier(word) && !is_common_keyword(word)).then_some(word)
+}
+
+fn find_identifier_occurrences(content: &str, symbol: &str) -> Vec<Range<usize>> {
+    const MAX_OCCURRENCES: usize = 2_000;
+    if symbol.is_empty() {
+        return Vec::new();
+    }
+    let mut matches = Vec::new();
+    for (idx, _) in content.match_indices(symbol) {
+        let end = idx + symbol.len();
+        let before_ok = idx == 0
+            || !content[..idx]
+                .chars()
+                .next_back()
+                .is_some_and(is_ident_continue);
+        let after_ok = end == content.len()
+            || !content[end..].chars().next().is_some_and(is_ident_continue);
+        if before_ok && after_ok {
+            matches.push(idx..end);
+            if matches.len() >= MAX_OCCURRENCES {
+                break;
+            }
+        }
+    }
+    if matches.len() < 2 {
+        matches.clear();
+    }
+    matches
+}
+
+fn overlapping_ranges(sorted: &[Range<usize>], start: usize, end: usize) -> Vec<Range<usize>> {
+    if sorted.is_empty() || start >= end {
+        return Vec::new();
+    }
+    let first = sorted.partition_point(|hit| hit.end <= start);
+    sorted[first..]
+        .iter()
+        .take_while(|hit| hit.start < end)
+        .filter_map(|hit| {
+            let from = hit.start.max(start);
+            let to = hit.end.min(end);
+            (from < to).then_some(from..to)
+        })
+        .collect()
+}
+
 struct CodeLine {
     search_matches: Vec<Range<usize>>,
+    occurrence_matches: Vec<Range<usize>>,
     input: Entity<CodeCard>,
     start: usize,
     line: EditorLine,
@@ -3649,6 +3878,7 @@ struct LinePaint {
     link_icons: Vec<LinkIcon>,
     #[cfg(feature = "markdown")]
     file_link_underlines: Vec<gpui::PaintQuad>,
+    occurrence_highlights: Vec<gpui::PaintQuad>,
     search_highlights: Vec<gpui::PaintQuad>,
     cursor: Option<gpui::PaintQuad>,
     selection: Vec<gpui::PaintQuad>,
@@ -3817,6 +4047,32 @@ impl Element for CodeLine {
             let end = range.end.min(end);
             (start < end).then_some(start..end)
         });
+        let occurrence_fill = rgba(if input.dark { 0x60a5fa2e } else { 0x4c8bf522 });
+        let occurrence_border = rgba(if input.dark { 0x60a5fa5e } else { 0x4c8bf54e });
+        let occurrence_highlights = self
+            .occurrence_matches
+            .iter()
+            .flat_map(|hit| {
+                self.line
+                    .selection_rects(
+                        hit.start - self.start..hit.end - self.start,
+                        bounds.origin,
+                        self.line_height,
+                        false,
+                    )
+                    .into_iter()
+                    .map(move |rect| {
+                        gpui::quad(
+                            rect,
+                            px(2.),
+                            occurrence_fill,
+                            px(1.),
+                            occurrence_border,
+                            Default::default(),
+                        )
+                    })
+            })
+            .collect();
         let search_highlights = self
             .search_matches
             .iter()
@@ -3885,6 +4141,7 @@ impl Element for CodeLine {
             file_link_underlines,
             cursor,
             selection,
+            occurrence_highlights,
             search_highlights,
             underline,
         }
@@ -3914,6 +4171,9 @@ impl Element for CodeLine {
             .paint_background(bounds.origin, self.line_height, window, cx);
         for background in paint.inline_code_backgrounds.drain(..) {
             window.paint_quad(background);
+        }
+        for highlight in paint.occurrence_highlights.drain(..) {
+            window.paint_quad(highlight);
         }
         for highlight in paint.search_highlights.drain(..) {
             window.paint_quad(highlight);
@@ -4468,6 +4728,7 @@ impl CodeCard {
                                         line: shaped,
                                         line_height,
                                         search_matches: Vec::new(),
+                                        occurrence_matches: Vec::new(),
                                     }),
                             ),
                         )
@@ -4737,6 +4998,7 @@ impl CodeCard {
         let gutter_width =
             viewport_gutter_width(source_count) + if folding { px(16.) } else { px(0.) };
         let search_matches = self.cached_search_matches();
+        let occurrence_matches = self.cached_symbol_occurrences();
         if self.soft_wrap {
             return self.render_viewport_wrapped(
                 window,
@@ -4750,6 +5012,7 @@ impl CodeCard {
                 &refs,
                 reference_theme,
                 &search_matches,
+                &occurrence_matches,
                 pending_reveal,
             );
         }
@@ -5159,14 +5422,16 @@ impl CodeCard {
                                             width: line.width,
                                             line,
                                             line_height: px(LINE_HEIGHT),
-                                            search_matches: search_matches
-                                                .iter()
-                                                .filter_map(|hit| {
-                                                    let from = hit.start.max(start);
-                                                    let to = hit.end.min(end);
-                                                    (from < to).then_some(from..to)
-                                                })
-                                                .collect(),
+                                            search_matches: overlapping_ranges(
+                                                &search_matches,
+                                                start,
+                                                end,
+                                            ),
+                                            occurrence_matches: overlapping_ranges(
+                                                &occurrence_matches,
+                                                start,
+                                                end,
+                                            ),
                                         }),
                                     )
                                     .children(fold_close.map(|close_text| {
@@ -5377,6 +5642,7 @@ impl CodeCard {
         refs: &[TextReference],
         reference_theme: ThemePreset,
         search_matches: &[Range<usize>],
+        occurrence_matches: &[Range<usize>],
         pending_reveal: Option<(Range<usize>, usize)>,
     ) -> gpui::Div {
         let resolved_font = window.text_system().resolve_font(&font);
@@ -5833,14 +6099,12 @@ impl CodeCard {
                             width: code_line_width,
                             line,
                             line_height: px(LINE_HEIGHT),
-                            search_matches: search_matches
-                                .iter()
-                                .filter_map(|hit| {
-                                    let from = hit.start.max(start);
-                                    let to = hit.end.min(end);
-                                    (from < to).then_some(from..to)
-                                })
-                                .collect(),
+                            search_matches: overlapping_ranges(search_matches, start, end),
+                            occurrence_matches: overlapping_ranges(
+                                occurrence_matches,
+                                start,
+                                end,
+                            ),
                         })
                         .children(fold_close.map(|close_text| {
                             div()
@@ -6382,6 +6646,7 @@ impl Render for CodeCard {
                 line.x_for_index(self.cursor_offset() - *start)
             });
         let search_matches = self.cached_search_matches();
+        let occurrence_matches = self.cached_symbol_occurrences();
         if self.reveal_cursor && focused && self.scroll.bounds().size.width > px(0.) {
             let viewport = self.scroll.bounds().size.width;
             let offset = self.scroll.offset().x;
@@ -6508,14 +6773,16 @@ impl Render for CodeCard {
                 row.children(reference_tooltips)
                     .children(link_tooltips)
                     .child(CodeLine {
-                        search_matches: search_matches
-                            .iter()
-                            .filter_map(|hit| {
-                                let from = hit.start.max(start);
-                                let to = hit.end.min(start + line.len());
-                                (from < to).then_some(from..to)
-                            })
-                            .collect(),
+                        search_matches: overlapping_ranges(
+                            &search_matches,
+                            start,
+                            start + line.len(),
+                        ),
+                        occurrence_matches: overlapping_ranges(
+                            &occurrence_matches,
+                            start,
+                            start + line.len(),
+                        ),
                         input: cx.entity(),
                         start,
                         line,
@@ -8715,5 +8982,36 @@ impl Workbench {
                 "expected target line {target_line} ({target_bounds:?}) to be visible inside viewport ({viewport:?})"
             );
         });
+    }
+
+    #[test]
+    fn symbol_occurrence_highlight_matches_whole_word_references() {
+        let code =
+            "queryReq := build(req)\npage, err := decode(queryReq)\nqueryReqId := queryReq.ID\n";
+        let first = code.find("queryReq").unwrap();
+        let sel = first..(first + "queryReq".len());
+
+        // Explicit identifier selection highlights all whole-word occurrences, skipping substrings like queryReqId.
+        let sym = active_symbol_for_occurrences(code, &sel).unwrap();
+        assert_eq!(sym, "queryReq");
+        let hits = find_identifier_occurrences(code, sym);
+        assert_eq!(hits.len(), 3);
+        for range in &hits {
+            assert_eq!(&code[range.clone()], "queryReq");
+        }
+
+        // Partial substring selection inside an identifier should not trigger.
+        let partial = (first + 1)..(first + 4);
+        assert!(active_symbol_for_occurrences(code, &partial).is_none());
+
+        // Caret placed inside an identifier (without selection) also highlights usages.
+        let caret = (first + 2)..(first + 2);
+        assert_eq!(active_symbol_for_occurrences(code, &caret), Some("queryReq"));
+
+        // Untouched 0..0 caret does not highlight on initial open.
+        assert!(active_symbol_for_occurrences(code, &(0..0)).is_none());
+
+        // Unique identifier (only 1 occurrence) returns no highlights.
+        assert!(find_identifier_occurrences(code, "queryReqId").is_empty());
     }
 }

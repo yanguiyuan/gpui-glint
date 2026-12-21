@@ -5,6 +5,26 @@ use std::path::Path;
 
 const MAX_LIVE_PROJECT_WORKSPACES: usize = 8;
 
+pub(super) fn projects_topbar_has_metrics_space(
+    viewport_width: f32,
+    has_host_shell: bool,
+    has_repo_select: bool,
+    has_branch: bool,
+    workspace_tabs: usize,
+) -> bool {
+    let mut needed = if has_host_shell { 860.0 } else { 700.0 };
+    if has_repo_select {
+        needed += 190.0;
+    }
+    if has_branch {
+        needed += 120.0;
+    }
+    if workspace_tabs > 1 {
+        needed += (workspace_tabs.min(4) as f32) * 110.0;
+    }
+    viewport_width >= needed
+}
+
 pub(super) struct ProjectWorkspaceTab {
     pub(super) root: PathBuf,
     pub(super) files: Option<Entity<project_files::ProjectFiles>>,
@@ -461,9 +481,78 @@ impl AgentWorkspace {
         }
     }
 
-    pub(super) fn projects_topbar(&self, cx: &mut Context<Self>) -> gpui::Div {
+    pub(super) fn sync_system_metrics(&mut self, cx: &mut Context<Self>) {
+        if self.page != crate::Page::Projects {
+            self.system_metrics.task = None;
+            return;
+        }
+        if self.system_metrics.task.is_some() {
+            return;
+        }
+        let executor = cx.background_executor().clone();
+        self.system_metrics.task = Some(cx.spawn(async move |weak, cx| {
+            let mut prev_ticks = executor.spawn(async { system_metrics::read_cpu_ticks() }).await;
+            let mut first = true;
+            loop {
+                let wait = if first {
+                    std::time::Duration::from_millis(250)
+                } else {
+                    std::time::Duration::from_secs(2)
+                };
+                first = false;
+                executor.timer(wait).await;
+                let prev = prev_ticks;
+                let (next_ticks, snapshot) = executor
+                    .spawn(async move { system_metrics::sample_snapshot(prev) })
+                    .await;
+                prev_ticks = next_ticks;
+                let Some(snapshot) = snapshot else {
+                    continue;
+                };
+                let alive = weak
+                    .update(cx, |this, cx| {
+                        let changed = this
+                            .system_metrics
+                            .snapshot
+                            .is_none_or(|old| old.display_changed(&snapshot));
+                        this.system_metrics.snapshot = Some(snapshot);
+                        if changed {
+                            cx.notify();
+                        }
+                    })
+                    .is_ok();
+                if !alive {
+                    break;
+                }
+            }
+        }));
+    }
+
+    fn system_metrics_color(&self, percent: f32) -> u32 {
+        if percent >= 90.0 {
+            self.theme.color(0xdc2626)
+        } else if percent >= 75.0 {
+            self.theme.color(0xd97706)
+        } else {
+            self.theme.palette().text
+        }
+    }
+
+    pub(super) fn projects_topbar(
+        &self,
+        viewport_width: f32,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         let p = self.theme.palette();
         let explorer_visible = self.project_files.read(cx).is_explorer_visible();
+        let branch_selector = self.git_branch_selector(cx);
+        let show_system_metrics = projects_topbar_has_metrics_space(
+            viewport_width,
+            self.host_shell.is_some(),
+            self.browser_repositories.select.is_some(),
+            branch_selector.is_some(),
+            self.project_workspaces.len(),
+        );
         div()
             .size_full()
             .flex()
@@ -503,7 +592,7 @@ impl AgentWorkspace {
                             .child(select),
                     )
             })
-            .children(self.git_branch_selector(cx))
+            .children(branch_selector)
             .when(self.project_workspaces.len() > 1, |bar| {
                 let active_root = self.project_files.read(cx).root().map(PathBuf::from);
                 bar.child(div().w(px(1.)).h(px(14.)).flex_shrink_0().bg(rgb(p.border)))
@@ -666,6 +755,63 @@ impl AgentWorkspace {
                 )
             })
             .child(window_drag_region())
+            .when(show_system_metrics, |bar| {
+                bar.when_some(self.system_metrics.snapshot(), |bar, metrics| {
+                    let cpu_color = self.system_metrics_color(metrics.cpu_percent);
+                    let mem_color = self.system_metrics_color(metrics.memory_percent);
+                    let pill = div()
+                        .id("project-topbar-system-metrics")
+                        .debug_selector(|| "project-topbar-system-metrics".into())
+                        .h(px(26.))
+                        .px(px(8.))
+                        .flex_shrink_0()
+                        .rounded(px(7.))
+                        .border_1()
+                        .border_color(rgb(p.border))
+                        .bg(rgb(if self.theme.is_dark() {
+                            p.panel
+                        } else {
+                            p.surface
+                        }))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .text_size(px(11.))
+                        .text_color(rgb(p.text_muted))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(3.))
+                                .child("CPU")
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(cpu_color))
+                                        .child(format!("{}%", metrics.rounded_cpu())),
+                                ),
+                        )
+                        .child(div().opacity(0.4).child("·"))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(3.))
+                                .child("内存")
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(mem_color))
+                                        .child(format!("{}%", metrics.rounded_memory())),
+                                ),
+                        );
+                    bar.child(
+                        gpui_glint::components::Tooltip::new(pill, metrics.format_tooltip())
+                            .theme(self.theme)
+                            .render(cx),
+                    )
+                })
+            })
             .child(self.command_palette_trigger(
                 "project-command-trigger",
                 "project-topbar-search",
@@ -1243,5 +1389,14 @@ path = "../repo"
             assert_eq!(host.browser_project.as_ref(), Some(&second));
             assert_eq!(host.project_files.entity_id(), second_files_id);
         });
+    }
+
+    #[test]
+    fn projects_topbar_system_metrics_visibility_respects_space() {
+        assert!(!projects_topbar_has_metrics_space(900.0, true, false, true, 1));
+        assert!(projects_topbar_has_metrics_space(1280.0, true, false, true, 1));
+        assert!(!projects_topbar_has_metrics_space(1280.0, true, false, true, 4));
+        assert!(projects_topbar_has_metrics_space(1600.0, true, false, true, 4));
+        assert!(projects_topbar_has_metrics_space(900.0, false, false, false, 1));
     }
 }

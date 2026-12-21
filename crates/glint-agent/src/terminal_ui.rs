@@ -267,6 +267,16 @@ fn shell_options(root: &Path) -> Result<(tty::Options, String), String> {
     shell_options_with_command(root, None)
 }
 
+fn normalize_terminal_working_dir(root: &Path) -> PathBuf {
+    let clean = gpui_glint::paths::display_path(root);
+    let path = PathBuf::from(clean);
+    #[cfg(windows)]
+    if let Ok(canon) = path.canonicalize() {
+        return PathBuf::from(gpui_glint::paths::display_path(&canon));
+    }
+    path
+}
+
 fn shell_options_with_command(
     root: &Path,
     command: Option<(&str, &str)>,
@@ -301,7 +311,7 @@ fn shell_options_with_command(
         options.shell = Some(tty::Shell::new("ssh".into(), args));
         return Ok((options, "SSH".into()));
     }
-    options.working_directory = Some(root.into());
+    options.working_directory = Some(normalize_terminal_working_dir(root));
     #[cfg(windows)]
     {
         let git = crate::executable::resolve("git", root);

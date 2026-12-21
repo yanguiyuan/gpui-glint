@@ -48,6 +48,40 @@ pub fn display_path(path: impl AsRef<Path>) -> String {
     normalize_windows_verbatim_path(&path).into_owned()
 }
 
+/// Formats a path for UI display, stripping any Windows verbatim prefix (`\\?\`)
+/// and shortening it relative to `root` (with `/` separators) when `path` lies
+/// inside `root`.
+pub fn display_relative_path(path: impl AsRef<Path>, root: Option<&Path>) -> String {
+    let clean_path = display_path(path);
+    let Some(root) = root else {
+        return clean_path;
+    };
+    let clean_root = display_path(root);
+    let path_norm = clean_path.replace('\\', "/");
+    let root_norm = clean_root.replace('\\', "/");
+    let root_trimmed = root_norm.trim_end_matches('/');
+    if root_trimmed.is_empty() {
+        return clean_path;
+    }
+    let path_parts: Vec<&str> = path_norm.split('/').filter(|s| !s.is_empty()).collect();
+    let root_parts: Vec<&str> = root_trimmed.split('/').filter(|s| !s.is_empty()).collect();
+    let is_windows_style = clean_root.contains('\\')
+        || (clean_root.as_bytes().len() >= 2 && clean_root.as_bytes()[1] == b':');
+    let matches_root = path_parts.len() > root_parts.len()
+        && path_parts.iter().zip(root_parts.iter()).all(|(a, b)| {
+            if cfg!(windows) || is_windows_style {
+                a.eq_ignore_ascii_case(b)
+            } else {
+                a == b
+            }
+        });
+    if matches_root {
+        path_parts[root_parts.len()..].join("/")
+    } else {
+        clean_path
+    }
+}
+
 fn same_path_component(a: &OsStr, b: &OsStr) -> bool {
     if cfg!(windows) {
         a.to_string_lossy()
@@ -171,6 +205,38 @@ mod tests {
         assert_eq!(
             resolve_relative_link(Path::new("docs/missing.md"), &home, &fallbacks),
             home.join("docs/missing.md")
+        );
+    }
+
+    #[test]
+    fn display_relative_path_strips_windows_verbatim_and_shortens_under_root() {
+        assert_eq!(
+            display_relative_path(
+                r"\\?\D:\Workspace\sample\internal\handler.go",
+                Some(Path::new(r"D:\Workspace\sample")),
+            ),
+            "internal/handler.go"
+        );
+        assert_eq!(
+            display_relative_path(
+                r"\\?\d:\workspace\sample\internal\handler.go",
+                Some(Path::new(r"D:\Workspace\sample")),
+            ),
+            "internal/handler.go"
+        );
+        assert_eq!(
+            display_relative_path(
+                r"\\?\D:\Other\handler.go",
+                Some(Path::new(r"D:\Workspace\sample")),
+            ),
+            r"D:\Other\handler.go"
+        );
+        assert_eq!(
+            display_relative_path(
+                "/home/dev/sample/src/main.rs",
+                Some(Path::new("/home/dev/sample")),
+            ),
+            "src/main.rs"
         );
     }
 }

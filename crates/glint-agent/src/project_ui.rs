@@ -688,7 +688,7 @@ impl AgentWorkspace {
                         if let Some(path) = paths.first() {
                             match path.canonicalize().and_then(|path| {
                                 if path.is_dir() {
-                                    Ok(path)
+                                    Ok(PathBuf::from(gpui_glint::paths::display_path(&path)))
                                 } else {
                                     Err(std::io::Error::other("not a directory"))
                                 }

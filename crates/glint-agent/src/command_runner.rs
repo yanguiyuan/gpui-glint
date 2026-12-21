@@ -473,7 +473,8 @@ async fn worker(
             ssh_project::Remote::from_path(&cwd)?.managed_run(&program, &args)
         } else {
             let mut c = crate::child_process::async_command(&target);
-            c.args(&args).current_dir(&cwd);
+            let spawn_cwd = PathBuf::from(gpui_glint::paths::display_path(&cwd));
+            c.args(&args).current_dir(&spawn_cwd);
             c
         };
         command
@@ -533,9 +534,10 @@ async fn worker(
                     return Err(spawn_error(&program, &first));
                 }
                 let mut fallback = crate::child_process::async_command(&retry);
+                let spawn_cwd = PathBuf::from(gpui_glint::paths::display_path(&cwd));
                 fallback
                     .args(&args)
-                    .current_dir(&cwd)
+                    .current_dir(&spawn_cwd)
                     .stdin(std::process::Stdio::null())
                     .stdout(std::process::Stdio::piped())
                     .stderr(std::process::Stdio::piped())

@@ -1804,11 +1804,12 @@ impl ProjectFiles {
     }
 
     fn resolve_preview_path(&self, path: &str) -> String {
+        let clean = gpui_glint::paths::display_path(path);
         match self.root.as_ref() {
             Some(root) if !ssh_project::is_remote(root) => {
-                root.join(path).to_string_lossy().into_owned()
+                gpui_glint::paths::display_path(root.join(&clean))
             }
-            _ => path.to_owned(),
+            _ => clean,
         }
     }
 
@@ -3517,12 +3518,8 @@ impl ProjectFiles {
         let Some(document) = self.documents.iter().find(|doc| doc.id == tab) else {
             return;
         };
-        let display_path = self
-            .root
-            .as_ref()
-            .and_then(|root| Path::new(&document.path).strip_prefix(root).ok())
-            .map(|rel| rel.to_string_lossy().replace('\\', "/"))
-            .unwrap_or_else(|| document.path.clone());
+        let display_path =
+            gpui_glint::paths::display_relative_path(&document.path, self.root.as_deref());
         let (label, content) = match &document.view {
             DocumentView::File(_) => {
                 let name = Path::new(&document.path)
@@ -3618,12 +3615,7 @@ impl ProjectFiles {
             .and_then(|state| state.snapshot.as_ref())
             .and_then(|snapshot| snapshot.source(&path))
             .map(|source| source.label.clone())
-            .unwrap_or_else(|| {
-                path.strip_prefix(root)
-                    .unwrap_or(&path)
-                    .to_string_lossy()
-                    .replace('\\', "/")
-            });
+            .unwrap_or_else(|| gpui_glint::paths::display_relative_path(&path, Some(root)));
         self.open_change_menu(path, label, false, position, cx);
     }
 
@@ -4143,6 +4135,14 @@ impl Render for ProjectFiles {
                         this.tree_refresh_pending = false;
                         this.refresh_tree_silent(cx);
                     }
+                    if let Some(path) = this
+                        .active
+                        .and_then(|index| this.documents.get(index))
+                        .filter(|doc| matches!(doc.view, DocumentView::File(_)))
+                        .map(|doc| doc.path.clone())
+                    {
+                        this.tree.update(cx, |view, cx| view.set_selected_path(path, cx));
+                    }
                     cx.notify();
                 }
             });
@@ -4386,12 +4386,8 @@ impl ProjectFiles {
         } else {
             diff.commit.chars().take(7).collect()
         };
-        let display_path = self
-            .root
-            .as_ref()
-            .and_then(|root| Path::new(&diff.path).strip_prefix(root).ok())
-            .map(|rel| rel.to_string_lossy().replace('\\', "/"))
-            .unwrap_or_else(|| diff.path.clone());
+        let display_path =
+            gpui_glint::paths::display_relative_path(&diff.path, self.root.as_deref());
         let peers: Vec<(String, bool)> = if is_stash {
             self.stash_files_cache
                 .get(&diff.commit)

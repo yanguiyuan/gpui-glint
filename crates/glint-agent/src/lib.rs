@@ -85,6 +85,7 @@ mod session_changes;
 mod session_history;
 mod session_trajectory;
 mod side_chat;
+mod system_metrics;
 mod skills;
 mod skills_ui;
 mod ssh_project;
@@ -292,6 +293,7 @@ pub struct AgentWorkspace {
     mcp_ui: mcp_ui::State,
     external_agent_ui: external_agent_ui::State,
     project_context: project_context::State,
+    system_metrics: system_metrics::State,
 }
 
 struct ConversationLayoutState {
@@ -1009,6 +1011,7 @@ impl AgentWorkspace {
                 ui
             },
             project_context: Default::default(),
+            system_metrics: Default::default(),
         };
         let weak = cx.entity().downgrade();
         workspace
@@ -2339,9 +2342,9 @@ impl AgentWorkspace {
             .on_click(cx.listener(|this, _, window, cx| this.open_commands(window, cx)))
     }
 
-    fn topbar(&self, cx: &mut Context<Self>) -> gpui::Div {
+    fn topbar(&self, viewport_width: f32, cx: &mut Context<Self>) -> gpui::Div {
         if self.page == crate::Page::Projects {
-            return self.projects_topbar(cx);
+            return self.projects_topbar(viewport_width, cx);
         }
         let p = self.theme.palette();
         let show_project_tools = self.page != crate::Page::Calendar
@@ -3882,6 +3885,7 @@ impl Render for AgentWorkspace {
         self.sync_workspace_watch(cx);
         self.sync_workspace_diff_prefetch(cx);
         self.sync_project_actions(cx);
+        self.sync_system_metrics(cx);
         let preview_active = self.file_preview.open
             && (self.file_preview.expanded
                 || !matches!(
@@ -4038,7 +4042,7 @@ impl Render for AgentWorkspace {
                     self.layout.show_sessions
                 };
                 let slots = gpui_glint::components::WorkspaceSlots {
-                    topbar: self.topbar(cx).into_any_element(),
+                    topbar: self.topbar(f32::from(viewport.width), cx).into_any_element(),
                     sidebar: if !sidebar_visible {
                         div().into_any_element()
                     } else if self.page == crate::Page::Settings {

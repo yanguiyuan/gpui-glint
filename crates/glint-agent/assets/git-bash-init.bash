@@ -24,3 +24,13 @@ if [ -n "${GLINT_NATIVE_GIT_BIN:-}" ]; then
     fi
     unset glint_git_bin GLINT_NATIVE_GIT_BIN
 fi
+
+# Ensure MSYS2 PWD and Win32 current directory agree (avoids Go //go:embed
+# failing when launched from a Windows verbatim \\?\ path).
+if glint_win_pwd=$(pwd -W 2>/dev/null); then
+    glint_posix_pwd=$(/usr/bin/cygpath -u -- "${glint_win_pwd#\\\\?\\}" 2>/dev/null)
+    if [ -n "$glint_posix_pwd" ] && [ -d "$glint_posix_pwd" ]; then
+        builtin cd -P -- "$glint_posix_pwd" 2>/dev/null || true
+    fi
+fi
+unset glint_win_pwd glint_posix_pwd

@@ -644,13 +644,107 @@ impl FilePreview {
         }
     }
 
-    /// Synchronize an explorer's selected row without replacing its directory data.
+    /// Synchronize an explorer's selected row without replacing its directory data,
+    /// expanding ancestor directories and scrolling the selected file into view.
     pub fn set_selected_path(&mut self, path: String, cx: &mut Context<Self>) {
-        if self.path != path {
-            self.path = path;
+        let normalized = crate::paths::display_path(&path);
+        let target = if self.navigation.as_ref().is_some_and(|(root, _)| {
+            !root.starts_with(r"\\?\") && path.starts_with(r"\\?\")
+        }) {
+            normalized
+        } else {
+            path
+        };
+        let changed = self.path != target;
+        self.path = target;
+        if changed {
             self.open_breadcrumb = None;
+        }
+        let expanded_any = self.reveal_selected_in_tree(cx);
+        if changed || expanded_any {
             cx.notify();
         }
+    }
+
+    fn reveal_selected_in_tree(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some((root_path, root_entries)) = self.navigation.clone() else {
+            return false;
+        };
+        let rel = crate::paths::display_relative_path(
+            &self.path,
+            Some(std::path::Path::new(&root_path)),
+        );
+        if rel == crate::paths::display_path(&self.path) {
+            return false;
+        }
+        let segments: Vec<&str> = rel.split('/').filter(|s| !s.is_empty()).collect();
+        if segments.is_empty() {
+            return false;
+        }
+        let same_name = |a: &str, b: &str| {
+            if cfg!(windows) {
+                a.eq_ignore_ascii_case(b)
+            } else {
+                a == b
+            }
+        };
+        let mut current_entries = root_entries.clone();
+        let mut expanded_any = false;
+        for (idx, seg) in segments.iter().enumerate() {
+            let is_leaf = idx + 1 == segments.len();
+            if is_leaf {
+                if let Some(entry) = current_entries
+                    .iter()
+                    .find(|entry| same_name(&entry.name, seg))
+                    && self.path != entry.path
+                {
+                    self.path = entry.path.clone();
+                    expanded_any = true;
+                }
+                break;
+            }
+            let Some(dir_entry) = current_entries
+                .iter()
+                .find(|entry| entry.directory && same_name(&entry.name, seg))
+                .cloned()
+            else {
+                break;
+            };
+            let dir_path = dir_entry.path;
+            let next_entries = {
+                let node = self.folders.entry(dir_path.clone()).or_default();
+                if !node.expanded {
+                    node.expanded = true;
+                    expanded_any = true;
+                }
+                if node.entries.is_none() {
+                    if let Some(entries) = Self::read_local_directory_entries(&dir_path) {
+                        node.entries = Some(entries);
+                        expanded_any = true;
+                    } else if node.loading.is_none() {
+                        self.next_request += 1;
+                        node.loading = Some(self.next_request);
+                        node.error = None;
+                        cx.emit(FilePreviewEvent::DirectoryRequested {
+                            path: dir_path.clone(),
+                            request: self.next_request,
+                        });
+                    }
+                }
+                node.entries.clone()
+            };
+            let Some(entries) = next_entries else {
+                break;
+            };
+            current_entries = entries;
+        }
+        let mut rows = Vec::new();
+        self.tree_rows(&root_entries, 0, &mut rows);
+        if let Some(index) = rows.iter().position(|(entry, _)| entry.path == self.path) {
+            self.navigation_scroll
+                .scroll_to_item(index, gpui::ScrollStrategy::Center);
+        }
+        expanded_any
     }
 
     /// Render a document pane without the directory navigation owned by its host.
