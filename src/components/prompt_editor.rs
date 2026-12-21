@@ -287,6 +287,7 @@ pub struct PromptEditor {
     reference_close_task: Option<gpui::Task<()>>,
     paste_task: Option<gpui::Task<()>>,
     attach_long_pastes: bool,
+    context_menu: Option<(gpui::WindowId, gpui::Point<Pixels>)>,
 }
 
 pub(crate) struct EditorLine {
@@ -479,6 +480,7 @@ impl PromptEditor {
             reference_close_task: None,
             paste_task: None,
             attach_long_pastes: false,
+            context_menu: None,
         }
     }
 
@@ -949,6 +951,7 @@ impl PromptEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.context_menu = None;
         self.close_reference_preview(cx);
         self.is_selecting = true;
         window.focus(&self.focus_handle, cx);
@@ -988,35 +991,28 @@ impl PromptEditor {
         cx.notify();
     }
 
-    fn on_context_menu(
-        &mut self,
-        event: &MouseDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn context_menu_entries(&self, cx: &Context<Self>) -> Vec<super::PopupMenuEntry> {
         use super::{PopupMenuAction, PopupMenuEntry};
 
-        self.close_reference_preview(cx);
-        window.focus(&self.focus_handle, cx);
-        let offset = self.index_for_mouse_position(event.position);
-        if !self.selected_range.contains(&offset) {
-            self.move_to(offset, cx);
-        }
         let selected = !self.selected_range.is_empty();
         let mut items: Vec<PopupMenuEntry> = vec![
             PopupMenuAction::in_context("prompt-editor-cut", "剪切", cx, |this, window, cx| {
+                this.context_menu = None;
                 this.cut(&Cut, window, cx);
             })
             .enabled(selected)
             .command_key('x')
             .into(),
             PopupMenuAction::in_context("prompt-editor-copy", "复制", cx, |this, window, cx| {
+                this.context_menu = None;
                 this.copy(&Copy, window, cx);
+                cx.notify();
             })
             .enabled(selected)
             .command_key('c')
             .into(),
             PopupMenuAction::in_context("prompt-editor-paste", "粘贴", cx, |this, window, cx| {
+                this.context_menu = None;
                 this.paste(&Paste, window, cx);
             })
             .command_key('v')
@@ -1027,6 +1023,7 @@ impl PromptEditor {
                 "全选",
                 cx,
                 |this, window, cx| {
+                    this.context_menu = None;
                     this.select_all(&SelectAll, window, cx);
                 },
             )
@@ -1048,6 +1045,7 @@ impl PromptEditor {
                             transform.title,
                             cx,
                             move |this, _, cx| {
+                                this.context_menu = None;
                                 this.apply_text_transform(&transform_id, cx);
                             },
                         )
@@ -1056,7 +1054,65 @@ impl PromptEditor {
                 }
             }
         }
-        let _ = super::open_context_popup(items, event.position, window, cx);
+        items
+    }
+
+    fn context_menu_view(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        let (owner, position) = self.context_menu?;
+        if owner != window.window_handle().window_id() {
+            return None;
+        }
+        let theme = self.theme;
+        let menu = super::context_menu_surface_with_preferences(
+            "prompt-editor-context-menu",
+            theme,
+            240.,
+            cx,
+        )
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+            this.context_menu = None;
+            cx.notify();
+        }))
+        .children(
+            self.context_menu_entries(cx)
+                .into_iter()
+                .map(|entry| entry.render(theme)),
+        );
+        Some(
+            gpui::deferred(
+                gpui::anchored()
+                    .position(position)
+                    .snap_to_window_with_margin(px(8.))
+                    .child(menu),
+            )
+            .with_priority(80)
+            .into_any_element(),
+        )
+    }
+
+    fn on_context_menu(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_reference_preview(cx);
+        window.focus(&self.focus_handle, cx);
+        let offset = self.index_for_mouse_position(event.position);
+        if !self.selected_range.contains(&offset) {
+            self.move_to(offset, cx);
+        }
+        let items = self.context_menu_entries(cx);
+        self.context_menu = None;
+        if !super::open_context_popup(items, event.position, window, cx) {
+            self.context_menu = Some((window.window_handle().window_id(), event.position));
+        }
         cx.stop_propagation();
         cx.notify();
     }
@@ -1720,6 +1776,7 @@ impl Render for PromptEditor {
             });
         let width = (f32::from(window.viewport_size().width) - 24.).clamp(120., 420.);
         let theme = self.theme;
+        let context_menu = self.context_menu_view(window, cx);
         div()
             .id("prompt-editor")
             .flex_1()
@@ -1747,6 +1804,12 @@ impl Render for PromptEditor {
             .on_action(cx.listener(Self::copy))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::on_context_menu))
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" && this.context_menu.take().is_some() {
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
@@ -1790,6 +1853,7 @@ impl Render for PromptEditor {
                     .with_priority(90),
                 )
             })
+            .children(context_menu)
     }
 }
 
