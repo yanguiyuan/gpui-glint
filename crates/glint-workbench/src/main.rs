@@ -107,12 +107,22 @@ impl Workbench {
             }));
             agent
         });
+        let (initial_theme, initial_light, initial_dark, toc_style) = {
+            let agent = agent.read(cx);
+            (
+                agent.host_theme(),
+                agent.host_light_theme(),
+                agent.host_dark_theme(),
+                agent.host_toc_style(),
+            )
+        };
+        gpui_glint::desktop::set_active_theme(cx, initial_theme);
         api.update(cx, |api, cx| {
-            api.set_host_theme(ThemePreset::Moonstone, cx);
+            api.set_host_theme_preferences(initial_light, initial_dark);
+            api.set_host_theme(initial_theme, cx);
             api.set_host_background_tasks(true);
         });
         agent.update(cx, |agent, _| agent.set_host_background_tasks(true));
-        let toc_style = agent.read(cx).host_toc_style();
         let task_owner = cx.entity().downgrade();
         task_menu.set(
             cx.new(|cx| background_tasks::Tasks::new(api.clone(), agent.clone(), task_owner, cx)),
@@ -186,11 +196,21 @@ impl Workbench {
                 } else {
                     this.route
                 };
-                let theme = this.agent.read(cx).host_theme();
-                let toc_style = this.agent.read(cx).host_toc_style();
-                let git_log_open = this.agent.read(cx).project_git_log_open(cx);
-                let terminal_open = this.agent.read(cx).project_terminal_open();
-                let terminal_running = this.agent.read(cx).project_terminal_running(cx);
+                let (theme, light_theme, dark_theme, toc_style, git_log_open, terminal_open, terminal_running) = {
+                    let agent = this.agent.read(cx);
+                    (
+                        agent.host_theme(),
+                        agent.host_light_theme(),
+                        agent.host_dark_theme(),
+                        agent.host_toc_style(),
+                        agent.project_git_log_open(cx),
+                        agent.project_terminal_open(),
+                        agent.project_terminal_running(cx),
+                    )
+                };
+                this.api.update(cx, |api, _| {
+                    api.set_host_theme_preferences(light_theme, dark_theme);
+                });
                 if route != this.route
                     || theme != this.theme
                     || toc_style != this.toc_style
@@ -225,7 +245,7 @@ impl Workbench {
             req: None,
             navigation,
             route: Route::Agent(glint_agent::Page::Chat),
-            theme: ThemePreset::Moonstone,
+            theme: initial_theme,
             toc_style,
             git_log_open: false,
             terminal_open: false,
@@ -235,6 +255,7 @@ impl Workbench {
             synced_text_transforms: Vec::new(),
             _subscriptions: subscriptions,
         };
+        workbench.sync_navigation(cx);
         workbench.sync_language_plugins(cx);
         workbench
     }
@@ -468,11 +489,9 @@ impl Workbench {
                     .update(cx, |agent, cx| agent.toggle_project_terminal(window, cx));
             }
             Action::ToggleTheme => {
-                let next = if self.theme.is_dark() {
-                    ThemePreset::DEFAULT_LIGHT
-                } else {
-                    ThemePreset::DEFAULT_DARK
-                };
+                let next = self
+                    .agent
+                    .update(cx, |agent, cx| agent.toggle_host_theme(cx));
                 self.sync_theme(next, cx);
             }
         }

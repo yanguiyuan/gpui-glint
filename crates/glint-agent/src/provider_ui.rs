@@ -2310,6 +2310,247 @@ impl AgentWorkspace {
             )
     }
 
+    fn theme_preset_gallery(
+        &self,
+        title: &'static str,
+        presets: impl IntoIterator<Item = ThemePreset>,
+        selected_for_mode: ThemePreset,
+        ui_tokens: gpui_glint::theme::ThemeTokens,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let p = self.theme.palette();
+        let active_theme = self.theme;
+        let is_active_group = active_theme.is_dark() == selected_for_mode.is_dark();
+        let cards = presets.into_iter().map(|candidate| {
+            let tp = candidate.palette();
+            let tc = candidate.code_colors();
+            let td = candidate.diff_colors();
+            let is_selected = candidate == selected_for_mode;
+            let is_active = candidate == active_theme;
+            let card_id = SharedString::from(format!("theme-card-{}", candidate.id()));
+            let selector = format!("theme-card-{}", candidate.id());
+            let ring_border = if is_active {
+                rgb(p.accent)
+            } else if is_selected {
+                gpui::rgba((p.accent << 8) | 0x8c)
+            } else {
+                rgb(ui_tokens.border_subtle)
+            };
+            let hover_border = if is_selected {
+                rgb(p.accent)
+            } else {
+                rgb(ui_tokens.border_strong)
+            };
+            let dot_color = if candidate.is_dark() {
+                gpui::rgba(0xffffff38)
+            } else {
+                gpui::rgba(0x00000024)
+            };
+            let bar = |w: f32, color: u32| div().w(px(w)).h(px(3.)).rounded_full().bg(rgb(color));
+            let preview = div()
+                .w(px(138.))
+                .h(px(88.))
+                .p(px(2.))
+                .rounded(px(10.))
+                .when(is_selected, |el| el.border_2())
+                .when(!is_selected, |el| el.border_1())
+                .border_color(ring_border)
+                .hover(move |s| s.border_color(hover_border))
+                .child(
+                    div()
+                        .size_full()
+                        .rounded(px(7.))
+                        .overflow_hidden()
+                        .bg(rgb(tp.canvas))
+                        .p(px(5.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .child(
+                            div()
+                                .h(px(5.))
+                                .flex()
+                                .items_center()
+                                .gap(px(3.))
+                                .child(div().size(px(4.)).rounded_full().bg(dot_color))
+                                .child(div().size(px(4.)).rounded_full().bg(dot_color))
+                                .child(div().size(px(4.)).rounded_full().bg(dot_color)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_h_0()
+                                .flex()
+                                .gap(px(4.))
+                                .child(
+                                    div()
+                                        .w(px(34.))
+                                        .h_full()
+                                        .rounded(px(4.))
+                                        .bg(rgb(tp.panel))
+                                        .border_1()
+                                        .border_color(rgb(tp.border))
+                                        .p(px(4.))
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(3.5))
+                                        .child(bar(14., tp.text_muted))
+                                        .child(
+                                            div()
+                                                .w_full()
+                                                .px(px(2.))
+                                                .py(px(2.))
+                                                .rounded(px(2.5))
+                                                .bg(rgb(tp.accent_tint))
+                                                .child(bar(16., tp.accent)),
+                                        )
+                                        .child(bar(18., tp.text_muted))
+                                        .child(bar(12., tp.text_muted))
+                                        .child(bar(15., td.added_marker)),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .h_full()
+                                        .rounded(px(4.))
+                                        .bg(rgb(tc.surface))
+                                        .border_1()
+                                        .border_color(rgb(tp.border))
+                                        .p(px(4.))
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(3.5))
+                                        .child(
+                                            div()
+                                                .w(px(26.))
+                                                .h(px(5.))
+                                                .rounded(px(2.))
+                                                .bg(rgb(tp.surface_subtle))
+                                                .border_1()
+                                                .border_color(rgb(tp.border)),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(3.))
+                                                .child(bar(12., tc.key))
+                                                .child(bar(18., tc.type_name))
+                                                .child(bar(10., tc.text)),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(3.))
+                                                .pl(px(6.))
+                                                .child(bar(10., tc.key))
+                                                .child(bar(20., tc.string))
+                                                .child(bar(9., tc.number)),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(3.))
+                                                .pl(px(6.))
+                                                .child(bar(14., tc.type_name))
+                                                .child(bar(12., tc.key))
+                                                .child(bar(14., tc.text)),
+                                        )
+                                        .child(
+                                            div()
+                                                .w_full()
+                                                .px(px(3.))
+                                                .py(px(2.))
+                                                .rounded(px(2.))
+                                                .bg(rgb(td.added_row))
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(3.))
+                                                .child(bar(14., td.added_marker))
+                                                .child(bar(16., tc.string)),
+                                        ),
+                                ),
+                        ),
+                );
+            let card = div()
+                .id(card_id)
+                .debug_selector(move || selector.clone())
+                .cursor_pointer()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(6.))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.set_host_theme(candidate, cx);
+                }))
+                .child(preview)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(5.))
+                        .text_size(px(12.))
+                        .when(is_selected, |el| {
+                            el.font_weight(FontWeight::MEDIUM).text_color(rgb(p.text))
+                        })
+                        .when(!is_selected, |el| el.text_color(rgb(p.text_muted)))
+                        .when(is_selected, |el| {
+                            el.child(
+                                div()
+                                    .size(px(6.))
+                                    .rounded_full()
+                                    .flex_shrink_0()
+                                    .bg(if is_active {
+                                        rgb(p.accent)
+                                    } else {
+                                        gpui::rgba((p.accent << 8) | 0x8c)
+                                    }),
+                            )
+                        })
+                        .child(candidate.name()),
+                );
+            Tooltip::new(card, candidate.description())
+                .theme(self.theme)
+                .render(cx)
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(p.text))
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(rgb(if is_active_group {
+                                p.accent
+                            } else {
+                                p.text_muted
+                            }))
+                            .child(if is_active_group {
+                                format!("当前使用：{}", selected_for_mode.name())
+                            } else {
+                                format!("切换默认：{}", selected_for_mode.name())
+                            }),
+                    ),
+            )
+            .child(div().flex().flex_wrap().gap_3().children(cards))
+    }
+
     fn commit_prompt_settings(&self, cx: &mut Context<Self>) -> gpui::Div {
         let theme = self.theme;
         let p = theme.palette();
@@ -2560,6 +2801,9 @@ impl AgentWorkspace {
             }
             Section::LanguageTools => page = page.child(self.language_tool_settings(cx)),
             Section::Appearance => {
+                let preferred_light = self.host_light_theme();
+                let preferred_dark = self.host_dark_theme();
+                let ui_tokens = self.theme.tokens();
                 page = page.child(div().mt_4().font_weight(FontWeight::SEMIBOLD).child("主题"));
                 card = card.child(
                     div()
@@ -2580,8 +2824,10 @@ impl AgentWorkspace {
                                         .text_size(px(12.))
                                         .text_color(rgb(p.text_muted))
                                         .child(format!(
-                                            "选择当前窗口使用的主题，当前为{}。",
-                                            self.theme.name()
+                                            "当前为{} · 浅色默认「{}」，深色默认「{}」，左下角明暗切换将在这两套主题间切换。",
+                                            self.theme.name(),
+                                            preferred_light.name(),
+                                            preferred_dark.name()
                                         )),
                                 ),
                         )
@@ -2595,13 +2841,9 @@ impl AgentWorkspace {
                             .selected(appearance_segment(self.theme))
                             .theme(self.theme)
                             .on_change(move |index, _, cx| {
-                                let theme = if index == 1 {
-                                    ThemePreset::DEFAULT_DARK
-                                } else {
-                                    ThemePreset::DEFAULT_LIGHT
-                                };
+                                let dark = index == 1;
                                 let _ = weak.update(cx, |this, cx| {
-                                    this.set_host_theme(theme, cx);
+                                    this.set_host_dark_mode(dark, cx);
                                 });
                             })
                             .render()
@@ -2612,28 +2854,23 @@ impl AgentWorkspace {
                     div()
                         .py_4()
                         .flex()
-                        .items_center()
-                        .gap_3()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .child("配色主题")
-                                .child(
-                                    div()
-                                        .text_size(px(12.))
-                                        .text_color(rgb(p.text_muted))
-                                        .child(format!(
-                                            "切换全部可选主题（{} 套）：{}",
-                                            ThemePreset::ALL.len(),
-                                            self.theme.description()
-                                        )),
-                                ),
-                        )
-                        .child(self.provider_settings.theme_selector.clone()),
+                        .flex_col()
+                        .gap_4()
+                        .child(self.theme_preset_gallery(
+                            "浅色主题",
+                            ThemePreset::ALL.into_iter().filter(|t| !t.is_dark()),
+                            preferred_light,
+                            ui_tokens,
+                            cx,
+                        ))
+                        .child(div().border_t_1().border_color(rgb(ui_tokens.border_subtle)))
+                        .child(self.theme_preset_gallery(
+                            "深色主题",
+                            ThemePreset::ALL.into_iter().filter(|t| t.is_dark()),
+                            preferred_dark,
+                            ui_tokens,
+                            cx,
+                        )),
                 );
                 page = page.child(card)
                     .child(div().mt_4().font_weight(FontWeight::SEMIBOLD).child("Git 工作区"))
@@ -3665,6 +3902,116 @@ mod context_tests {
                 h.provider_settings.theme_selector.read(cx).selected_theme(),
                 ThemePreset::DarkIndigo
             );
+        });
+    }
+
+    #[gpui::test]
+    fn separate_light_and_dark_theme_cards_link_with_day_night_toggle_and_persist(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("sessions.json");
+        std::fs::write(
+            directory.path().join("providers.json"),
+            r#"{"providers":[],"active":null,"active_model":""}"#,
+        )
+        .unwrap();
+        let (host, window) = cx.add_window_view(|_, cx| {
+            let mut h = AgentWorkspace::with_path(path.clone(), cx);
+            h.page = crate::Page::Settings;
+            h.provider_settings.section = Section::Appearance;
+            h
+        });
+        window.simulate_resize(size(px(1440.), px(1400.)));
+        window.run_until_parked();
+
+        // Pick JetBrains Light under Light themes
+        let light_card = window.debug_bounds("theme-card-jetbrains-light").unwrap();
+        window.simulate_click(light_card.center(), gpui::Modifiers::default());
+        window.run_until_parked();
+        host.read_with(window, |h, _| {
+            assert_eq!(h.theme, ThemePreset::JetBrainsLight);
+            assert_eq!(h.host_light_theme(), ThemePreset::JetBrainsLight);
+            assert_eq!(h.host_dark_theme(), ThemePreset::DEFAULT_DARK);
+        });
+
+        // Pick JetBrains Dark under Dark themes
+        let dark_card = window.debug_bounds("theme-card-jetbrains-dark").unwrap();
+        window.simulate_click(dark_card.center(), gpui::Modifiers::default());
+        window.run_until_parked();
+        host.read_with(window, |h, _| {
+            assert_eq!(h.theme, ThemePreset::JetBrainsDark);
+            assert_eq!(h.host_light_theme(), ThemePreset::JetBrainsLight);
+            assert_eq!(h.host_dark_theme(), ThemePreset::JetBrainsDark);
+        });
+
+        // Day/night toggle switches between JetBrains Dark <-> JetBrains Light
+        host.update(window, |h, cx| {
+            let next = h.toggle_host_theme(cx);
+            assert_eq!(next, ThemePreset::JetBrainsLight);
+        });
+        window.run_until_parked();
+        host.read_with(window, |h, _| {
+            assert_eq!(h.theme, ThemePreset::JetBrainsLight);
+        });
+
+        host.update(window, |h, cx| {
+            let next = h.toggle_host_theme(cx);
+            assert_eq!(next, ThemePreset::JetBrainsDark);
+        });
+        window.run_until_parked();
+
+        // Appearance segmented control also respects the chosen light/dark pair
+        let light_seg = window.debug_bounds("theme-appearance-light").unwrap();
+        window.simulate_click(light_seg.center(), gpui::Modifiers::default());
+        window.run_until_parked();
+        host.read_with(window, |h, _| {
+            assert_eq!(h.theme, ThemePreset::JetBrainsLight);
+        });
+
+        let dark_seg = window.debug_bounds("theme-appearance-dark").unwrap();
+        window.simulate_click(dark_seg.center(), gpui::Modifiers::default());
+        window.run_until_parked();
+        host.read_with(window, |h, _| {
+            assert_eq!(h.theme, ThemePreset::JetBrainsDark);
+        });
+
+        // Persisted history restores both choices and the active mode across relaunch
+        host.read_with(window, |h, _| {
+            assert_eq!(
+                h.history.theme_preferences.light_theme(),
+                ThemePreset::JetBrainsLight
+            );
+            assert_eq!(
+                h.history.theme_preferences.dark_theme(),
+                ThemePreset::JetBrainsDark
+            );
+            assert_eq!(
+                h.history.theme_preferences.active_theme(),
+                ThemePreset::JetBrainsDark
+            );
+            h.history.save(&path).unwrap();
+        });
+        let saved = crate::model::History::load(&path).unwrap();
+        assert_eq!(
+            saved.theme_preferences.light_theme(),
+            ThemePreset::JetBrainsLight
+        );
+        assert_eq!(
+            saved.theme_preferences.dark_theme(),
+            ThemePreset::JetBrainsDark
+        );
+        assert_eq!(
+            saved.theme_preferences.active_theme(),
+            ThemePreset::JetBrainsDark
+        );
+
+        let (reloaded, reloaded_window) =
+            cx.add_window_view(|_, cx| AgentWorkspace::with_path(path.clone(), cx));
+        reloaded.read_with(reloaded_window, |h, _| {
+            assert_eq!(h.host_theme(), ThemePreset::JetBrainsDark);
+            assert_eq!(h.host_light_theme(), ThemePreset::JetBrainsLight);
+            assert_eq!(h.host_dark_theme(), ThemePreset::JetBrainsDark);
         });
     }
 

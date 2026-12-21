@@ -142,7 +142,7 @@ impl AgentWorkspace {
         self.project_files.read(cx).is_git_log_bottom_open()
     }
 
-    pub fn set_host_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
+    pub(crate) fn apply_theme_to_children(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
         self.theme = theme;
         self.set_git_theme(theme, cx);
         self.composer
@@ -158,11 +158,39 @@ impl AgentWorkspace {
         self.mcp_ui.set_theme(theme, cx);
         self.external_agent_ui.set_theme(theme, cx);
         self.sync_skill_context(cx);
+    }
+
+    pub fn set_host_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
+        let changed = self.history.theme_preferences.select_theme(theme);
+        self.apply_theme_to_children(theme, cx);
+        if changed {
+            self.save(cx);
+        }
         cx.notify();
+    }
+
+    pub fn set_host_dark_mode(&mut self, dark: bool, cx: &mut Context<Self>) -> ThemePreset {
+        let next = self.history.theme_preferences.set_dark_mode(dark);
+        self.apply_theme_to_children(next, cx);
+        self.save(cx);
+        cx.notify();
+        next
+    }
+
+    pub fn toggle_host_theme(&mut self, cx: &mut Context<Self>) -> ThemePreset {
+        self.set_host_dark_mode(!self.theme.is_dark(), cx)
     }
 
     pub fn host_theme(&self) -> ThemePreset {
         self.theme
+    }
+
+    pub fn host_light_theme(&self) -> ThemePreset {
+        self.history.theme_preferences.light_theme()
+    }
+
+    pub fn host_dark_theme(&self) -> ThemePreset {
+        self.history.theme_preferences.dark_theme()
     }
 
     pub fn host_toc_style(&self) -> gpui_glint::components::DocumentTocStyle {

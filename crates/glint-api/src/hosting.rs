@@ -255,6 +255,15 @@ impl Workbench {
         self.set_theme(theme, cx);
     }
 
+    pub fn set_host_theme_preferences(&mut self, light: ThemePreset, dark: ThemePreset) {
+        if !light.is_dark() {
+            self.preferred_light_theme = light;
+        }
+        if dark.is_dark() {
+            self.preferred_dark_theme = dark;
+        }
+    }
+
     pub fn host_theme(&self) -> ThemePreset {
         self.theme
     }

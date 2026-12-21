@@ -498,7 +498,7 @@ impl AgentWorkspace {
         provider_settings
             .commit_prompt
             .update(cx, |editor, cx| editor.set_value(commit_prompt, cx));
-        let theme = ThemePreset::Moonstone;
+        let theme = history.theme_preferences.active_theme();
         let memory = memory::Repository::new(path.clone());
         let memory_ui = memory_ui::State::new(&memory, history.active().project.as_deref(), cx);
         let group_list =
@@ -1038,6 +1038,9 @@ impl AgentWorkspace {
             project_context: Default::default(),
             system_metrics: Default::default(),
         };
+        if theme != ThemePreset::Moonstone {
+            workspace.apply_theme_to_children(theme, cx);
+        }
         let weak = cx.entity().downgrade();
         workspace
             ._subscriptions
@@ -2611,24 +2614,7 @@ impl AgentWorkspace {
                     .theme(self.theme)
                     .render()
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.theme = if this.theme.is_dark() {
-                            ThemePreset::Moonstone
-                        } else {
-                            ThemePreset::DEFAULT_DARK
-                        };
-                        this.composer
-                            .update(cx, |editor, cx| editor.set_theme(this.theme, cx));
-                        this.search
-                            .update(cx, |editor, cx| editor.set_theme(this.theme, cx));
-                        this.project_picker_search
-                            .update(cx, |editor, cx| editor.set_theme(this.theme, cx));
-                        this.provider_settings.set_theme(this.theme, cx);
-                        this.partners_ui.set_theme(this.theme, cx);
-                        this.skills_ui.set_theme(this.theme, cx);
-                        this.mcp_ui.set_theme(this.theme, cx);
-                        this.external_agent_ui.set_theme(this.theme, cx);
-                        this.sync_skill_context(cx);
-                        cx.notify();
+                        this.toggle_host_theme(cx);
                     })),
             )
     }

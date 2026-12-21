@@ -1,5 +1,5 @@
 use chrono::{DateTime, Local};
-use gpui_glint::components::PastedImage;
+use gpui_glint::{components::PastedImage, theme::ThemePreset};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{io, path::Path, sync::Arc};
@@ -468,6 +468,89 @@ pub fn parse_max_rounds_per_turn(raw: &str) -> Result<usize, String> {
         })
 }
 
+fn default_light_theme_id() -> String {
+    ThemePreset::DEFAULT_LIGHT.id().to_owned()
+}
+
+fn default_dark_theme_id() -> String {
+    ThemePreset::DEFAULT_DARK.id().to_owned()
+}
+
+/// Persisted light/dark theme pairing used by appearance settings and the day/night toggle.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThemePreferences {
+    #[serde(default = "default_light_theme_id")]
+    pub light: String,
+    #[serde(default = "default_dark_theme_id")]
+    pub dark: String,
+    #[serde(default)]
+    pub active_dark: bool,
+}
+
+impl Default for ThemePreferences {
+    fn default() -> Self {
+        Self {
+            light: default_light_theme_id(),
+            dark: default_dark_theme_id(),
+            active_dark: false,
+        }
+    }
+}
+
+impl ThemePreferences {
+    pub fn light_theme(&self) -> ThemePreset {
+        ThemePreset::from_id(&self.light)
+            .filter(|theme| !theme.is_dark())
+            .unwrap_or(ThemePreset::DEFAULT_LIGHT)
+    }
+
+    pub fn dark_theme(&self) -> ThemePreset {
+        ThemePreset::from_id(&self.dark)
+            .filter(|theme| theme.is_dark())
+            .unwrap_or(ThemePreset::DEFAULT_DARK)
+    }
+
+    pub fn active_theme(&self) -> ThemePreset {
+        if self.active_dark {
+            self.dark_theme()
+        } else {
+            self.light_theme()
+        }
+    }
+
+    /// Records the chosen theme under its matching light/dark slot and activates that mode.
+    /// Returns whether any persisted field changed.
+    pub fn select_theme(&mut self, theme: ThemePreset) -> bool {
+        let mut changed = false;
+        let id = theme.id();
+        if theme.is_dark() {
+            if self.dark != id {
+                self.dark = id.to_owned();
+                changed = true;
+            }
+            if !self.active_dark {
+                self.active_dark = true;
+                changed = true;
+            }
+        } else {
+            if self.light != id {
+                self.light = id.to_owned();
+                changed = true;
+            }
+            if self.active_dark {
+                self.active_dark = false;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    pub fn set_dark_mode(&mut self, dark: bool) -> ThemePreset {
+        self.active_dark = dark;
+        self.active_theme()
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct History {
     #[serde(default)]
@@ -480,6 +563,8 @@ pub struct History {
     pub diff_style: gpui_glint::components::DiffStyle,
     #[serde(default)]
     pub toc_style: gpui_glint::components::DocumentTocStyle,
+    #[serde(default)]
+    pub theme_preferences: ThemePreferences,
     #[serde(default)]
     pub workbench_settings: crate::workbench_settings::WorkbenchSettings,
     #[serde(default = "crate::shortcuts::default_terminal_shortcut")]
@@ -548,6 +633,7 @@ impl Default for History {
             workspace_display: Default::default(),
             diff_style: Default::default(),
             toc_style: Default::default(),
+            theme_preferences: Default::default(),
             workbench_settings: Default::default(),
             removed_projects: Default::default(),
             partner_models: Default::default(),

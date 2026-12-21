@@ -43,6 +43,8 @@ pub struct Workbench {
     pub(super) autosave_task: Option<Task<()>>,
     pub(super) focus: FocusHandle,
     pub(super) theme: ThemePreset,
+    pub(super) preferred_light_theme: ThemePreset,
+    pub(super) preferred_dark_theme: ThemePreset,
 
     pub(super) vault: Entity<glint_vault::VaultPage>,
     pub(super) host_owns_vault: bool,
@@ -567,6 +569,8 @@ impl Workbench {
             autosave_task: None,
             focus: cx.focus_handle(),
             theme: ThemePreset::Moonstone,
+            preferred_light_theme: ThemePreset::DEFAULT_LIGHT,
+            preferred_dark_theme: ThemePreset::DEFAULT_DARK,
 
             host_owns_vault,
             vault,

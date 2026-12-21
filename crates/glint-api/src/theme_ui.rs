@@ -6,9 +6,9 @@ impl Workbench {
     pub(super) fn toggle_theme(&mut self, cx: &mut Context<Self>) {
         self.set_theme(
             if self.theme.is_dark() {
-                ThemePreset::Moonstone
+                self.preferred_light_theme
             } else {
-                ThemePreset::DEFAULT_DARK
+                self.preferred_dark_theme
             },
             cx,
         );
@@ -44,6 +44,11 @@ impl Workbench {
             .output
             .update(cx, |output, cx| output.set_theme(theme, cx));
         self.theme = theme;
+        if theme.is_dark() {
+            self.preferred_dark_theme = theme;
+        } else {
+            self.preferred_light_theme = theme;
+        }
         if self.directory_settings.is_some() {
             self.sync_reference_inputs(cx);
         }
