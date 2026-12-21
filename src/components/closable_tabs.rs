@@ -207,7 +207,12 @@ impl ClosableTabs {
         let is_doc_pill = self.variant == ClosableTabsVariant::DocumentPill;
         let is_folder = self.variant == ClosableTabsVariant::Folder;
         let solid_ide = self.theme.is_solid_ide_dark();
-        let header_bg = if solid_ide {
+        let is_jb_dark = self.theme == ThemePreset::JetBrainsDark;
+        let is_islands = self.theme.is_jetbrains_islands();
+        let tokens = self.theme.tokens();
+        let header_bg = if is_jb_dark {
+            rgb(p.workspace)
+        } else if solid_ide {
             rgb(p.panel)
         } else if is_pill {
             if dark {
@@ -222,7 +227,12 @@ impl ClosableTabs {
         } else {
             rgb(p.canvas)
         };
-        let header_radius = px(if self.theme.is_jetbrains_islands() {
+        let header_border = if is_islands {
+            tokens.border_subtle
+        } else {
+            p.border
+        };
+        let header_radius = px(if is_islands {
             9.
         } else {
             12.
@@ -238,7 +248,7 @@ impl ClosableTabs {
                     .rounded_t(header_radius)
                     .bg(header_bg)
                     .border_b_1()
-                    .border_color(rgb(p.border))
+                    .border_color(rgb(header_border))
             })
             .when(is_pill, |strip| strip.py(px(5.)).px(px(8.)).items_center())
             .when(is_doc_pill, |strip| {
@@ -347,8 +357,11 @@ impl ClosableTabs {
                 .overflow_hidden()
                 .when(is_pill || is_doc_pill, |item| item.rounded(px(7.)))
                 .when(is_folder, |item| item.rounded_t(px(9.)))
+                .when(is_jb_dark && is_doc_pill, |item| item.relative())
                 .when(active, |item| {
-                    item.bg(if let Some(tab_bg) = self.theme.active_tab_bg() {
+                    item.bg(if is_jb_dark && is_doc_pill {
+                        rgb(p.surface_subtle)
+                    } else if let Some(tab_bg) = self.theme.active_tab_bg() {
                         rgb(tab_bg)
                     } else if is_pill {
                         if dark {
@@ -367,7 +380,7 @@ impl ClosableTabs {
                     } else {
                         rgb(p.surface)
                     })
-                    .when(is_doc_pill, |item| {
+                    .when(is_doc_pill && !is_jb_dark, |item| {
                         item.border_1()
                             .border_color(if dark {
                                 rgba(0xffffff18)
@@ -375,6 +388,18 @@ impl ClosableTabs {
                                 rgb(p.border)
                             })
                             .when(!dark, |i| i.shadow_sm())
+                    })
+                    .when(is_jb_dark && is_doc_pill, |item| {
+                        item.child(
+                            div()
+                                .absolute()
+                                .left(px(7.))
+                                .right(px(7.))
+                                .bottom_0()
+                                .h(px(2.))
+                                .rounded_full()
+                                .bg(rgb(p.accent)),
+                        )
                     })
                     .when(is_folder, |item| item.mb(px(-1.)))
                     .font_weight(gpui::FontWeight::MEDIUM)
@@ -498,7 +523,7 @@ impl ClosableTabs {
             .when(self.fill_height, |card| {
                 card.h_full().flex_1().min_h_0().overflow_hidden()
             })
-            .when(dark, |card| {
+            .when(dark && !(self.fill_height && is_islands), |card| {
                 card.rounded(px(12.))
                     .border_1()
                     .border_color(rgba(0xffffff14))
@@ -511,7 +536,7 @@ impl ClosableTabs {
                     .rounded_t(header_radius)
                     .bg(header_bg)
                     .border_b_1()
-                    .border_color(rgb(p.border))
+                    .border_color(rgb(header_border))
                     .w_full()
                     .min_w_0()
                     .flex_shrink_0()
@@ -533,7 +558,9 @@ impl ClosableTabs {
             .w_full()
             .min_h(px(96.))
             .rounded_b(px(12.))
-            .bg(if solid_ide {
+            .bg(if is_jb_dark {
+                rgb(p.workspace)
+            } else if solid_ide {
                 rgb(p.panel)
             } else if dark {
                 rgba(0xffffff0b)

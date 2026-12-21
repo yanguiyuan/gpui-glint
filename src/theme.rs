@@ -10,11 +10,13 @@ pub(crate) mod midnight {
 pub(crate) mod jetbrains {
     pub const ACTIVE_TAB: u32 = 0x2e436e;
     pub const FIELD: u32 = 0xc77dbb;
-    pub const OPPOSITE_ADDITION: u32 = 0x222f26;
-    pub const OPPOSITE_DELETION: u32 = 0x332225;
+    pub const FUNCTION: u32 = 0x56a8f5;
+    pub const OPPOSITE_ADDITION: u32 = 0x1e2b22;
+    pub const OPPOSITE_DELETION: u32 = 0x2e1f22;
 
     pub const LIGHT_ACTIVE_TAB: u32 = 0xdbe7ff;
     pub const LIGHT_FIELD: u32 = 0x871094;
+    pub const LIGHT_FUNCTION: u32 = 0x00627a;
     pub const LIGHT_OPPOSITE_ADDITION: u32 = 0xf2faf4;
     pub const LIGHT_OPPOSITE_DELETION: u32 = 0xfdf5f6;
 }
@@ -193,14 +195,14 @@ impl CodeColors {
     };
 
     pub const JETBRAINS_DARK: Self = Self {
-        surface: 0x1e1f22,
-        head: 0x25272b,
-        border: 0x393b40,
-        text: 0xcfd2d8,
+        surface: 0x191a1c,
+        head: 0x1e1f22,
+        border: 0x292b2f,
+        text: 0xbcbec4,
         key: 0xcf8e6d,
         string: 0x6aab73,
         number: 0x2aacb8,
-        type_name: 0x56a8f5,
+        type_name: 0x6fafbd,
         comment: 0x7a7e85,
         selection: 0x214283,
     };
@@ -317,18 +319,18 @@ impl DiffColors {
     };
 
     pub const JETBRAINS_DARK: Self = Self {
-        deleted_row: 0x3c2629,
-        added_row: 0x253627,
-        deleted_word: 0x5e343a,
-        added_word: 0x335238,
+        deleted_row: 0x362225,
+        added_row: 0x203123,
+        deleted_word: 0x583036,
+        added_word: 0x2f4d34,
         deleted_marker: 0xf7768e,
         added_marker: 0x6aab73,
         number: 0x7a7e85,
-        expander_bg: 0x25272b,
-        expander_border: 0x393b40,
-        whitespace_row: 0x232529,
+        expander_bg: 0x222428,
+        expander_border: 0x313339,
+        whitespace_row: 0x1e2024,
         whitespace_marker: 0x6f737a,
-        whitespace_text: 0x9ea3ad,
+        whitespace_text: 0x9397a0,
     };
 
     pub const JETBRAINS_LIGHT: Self = Self {
@@ -690,19 +692,19 @@ impl ThemePreset {
         }
         if matches!(self, Self::JetBrainsDark) {
             return ThemePalette {
-                canvas: 0x191a1c,
-                workspace: 0x1e1f22,
+                canvas: 0x26282e,
+                workspace: 0x191a1c,
                 panel: 0x1e1f22,
-                surface: 0x25272b,
+                surface: 0x23252a,
                 surface_subtle: 0x2b2d30,
-                preview_start: 0x1e1f22,
+                preview_start: 0x26282e,
                 preview_end: jetbrains::ACTIVE_TAB,
-                border: 0x393b40,
-                text: 0xcfd2d8,
-                text_muted: 0x9ea3ad,
+                border: 0x35373d,
+                text: 0xbcbec4,
+                text_muted: 0x9397a0,
                 accent: 0x548af7,
                 accent_tint: jetbrains::ACTIVE_TAB,
-                green_tint: 0x253627,
+                green_tint: 0x203123,
             };
         }
         if matches!(self, Self::DarkMidnight) {
@@ -988,7 +990,7 @@ impl ThemePreset {
             Self::DarkSilverGray => [0x2b2e34, 0x303237, 0x333231, 0x292f31],
             Self::DarkObsidian => [0x242429, 0x2b2b30, 0x222226, 0x1e1e23],
             Self::DarkMidnight => [self.palette().canvas; 4],
-            Self::JetBrainsDark => [0x422e64, 0x272f4d, 0x1f2e3e, 0x231f2f],
+            Self::JetBrainsDark => [self.palette().canvas; 4],
             Self::JetBrainsLight => [0xdce6fa, 0xe6ecf9, 0xebf0f7, 0xe8edf6],
             Self::DarkIndigo => [self.palette().canvas; 4],
             Self::DarkAmber => [0x261f1a, 0x2c241d, 0x231d18, 0x1e1915],
@@ -1055,7 +1057,7 @@ impl ThemePreset {
         if matches!(self, Self::DarkMidnight) {
             0x1e1f22ff
         } else if matches!(self, Self::JetBrainsDark) {
-            0x34373dff
+            0x313339ff
         } else if matches!(self, Self::JetBrainsLight) {
             0xdbe0e8ff
         } else if matches!(self, Self::DarkIndigo) {
@@ -1140,15 +1142,15 @@ impl ThemePreset {
                 panel: p.panel,
                 surface: p.surface,
                 surface_subtle: p.surface_subtle,
-                surface_hover: 0x323438,
-                surface_muted: 0x222428,
+                surface_hover: 0x303238,
+                surface_muted: 0x202226,
                 preview_start: p.preview_start,
                 preview_end: p.preview_end,
                 border: p.border,
-                border_subtle: 0x2e3035,
-                border_strong: 0x4b4e55,
+                border_subtle: 0x292b2f,
+                border_strong: 0x45484f,
                 text: p.text,
-                text_secondary: 0xb5b9c2,
+                text_secondary: 0xa6aab3,
                 text_muted: p.text_muted,
                 text_on_accent: 0xffffff,
                 accent: p.accent,
@@ -1395,17 +1397,14 @@ mod tests {
         let t = theme.tokens();
         let code = theme.code_colors();
         assert_eq!(
-            (t.canvas, t.workspace, t.surface, t.accent, t.accent_tint),
-            (0x191a1c, 0x1e1f22, 0x25272b, 0x548af7, jetbrains::ACTIVE_TAB)
+            (t.canvas, t.panel, t.workspace, t.surface, t.accent, t.accent_tint),
+            (0x26282e, 0x1e1f22, 0x191a1c, 0x23252a, 0x548af7, jetbrains::ACTIVE_TAB)
         );
         assert_eq!(code.surface, t.workspace);
         assert_eq!(code.key, 0xcf8e6d);
         assert_eq!(code.string, 0x6aab73);
-        assert_eq!(code.type_name, 0x56a8f5);
-        assert_eq!(
-            theme.wallpaper_colors(),
-            [0x422e64, 0x272f4d, 0x1f2e3e, 0x231f2f]
-        );
+        assert_eq!(code.type_name, 0x6fafbd);
+        assert_eq!(theme.wallpaper_colors(), [t.canvas; 4]);
     }
 
     #[test]

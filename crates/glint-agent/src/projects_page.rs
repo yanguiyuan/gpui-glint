@@ -639,12 +639,20 @@ impl AgentWorkspace {
                                         .rounded(px(6.))
                                         .border_1()
                                         .border_color(if is_active {
-                                            rgb(p.border)
+                                            if self.theme == ThemePreset::JetBrainsDark {
+                                                gpui::rgba(0xffffff14)
+                                            } else {
+                                                rgb(p.border).into()
+                                            }
                                         } else {
                                             gpui::rgba(0x00000000)
                                         })
                                         .bg(if is_active {
-                                            rgb(p.surface_subtle)
+                                            if self.theme == ThemePreset::JetBrainsDark {
+                                                gpui::rgba(0xffffff0c)
+                                            } else {
+                                                rgb(p.surface_subtle).into()
+                                            }
                                         } else {
                                             gpui::rgba(0x00000000)
                                         })
@@ -774,7 +782,11 @@ impl AgentWorkspace {
                         .flex_shrink_0()
                         .rounded(px(7.))
                         .border_1()
-                        .border_color(rgb(p.border))
+                        .border_color(if self.theme == ThemePreset::JetBrainsDark {
+                            gpui::rgba(0xffffff12)
+                        } else {
+                            rgb(p.border).into()
+                        })
                         .bg(rgb(if self.theme.is_dark() {
                             p.panel
                         } else {

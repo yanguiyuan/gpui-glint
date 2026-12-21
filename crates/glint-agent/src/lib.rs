@@ -2347,11 +2347,13 @@ impl AgentWorkspace {
             .px_3()
             .rounded(px(8.))
             .border_1()
-            .border_color(rgb(if self.theme == ThemePreset::JetBrainsLight {
-                self.theme.tokens().border_strong
+            .border_color(if self.theme == ThemePreset::JetBrainsLight {
+                rgb(self.theme.tokens().border_strong).into()
+            } else if self.theme == ThemePreset::JetBrainsDark {
+                gpui::rgba(0xffffff12)
             } else {
-                p.border
-            }))
+                rgb(p.border).into()
+            })
             .bg(rgb(if self.theme.is_dark() {
                 p.panel
             } else {

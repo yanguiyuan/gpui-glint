@@ -109,7 +109,7 @@ impl TerminalColors {
             let t = theme.tokens();
             let code = theme.code_colors();
             [
-                t.surface, t.danger, code.string, t.warning_bright, code.type_name, 0xc77dbb,
+                t.surface, t.danger, code.string, t.warning_bright, 0x56a8f5, 0xc77dbb,
                 code.number, t.text_secondary, 0x6f737a, t.danger_hover, 0x7ec687,
                 0xf7d674, t.accent_hover, 0xda9bd0, 0x4cc9d4, t.text,
             ]

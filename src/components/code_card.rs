@@ -3001,6 +3001,8 @@ pub use crate::theme::CodeColors;
 pub(crate) enum TokenKind {
     Plain,
     Field,
+    Keyword,
+    Function,
     Key,
     String,
     Number,
@@ -3017,7 +3019,22 @@ impl TokenKind {
                 crate::theme::jetbrains::LIGHT_FIELD
             }
             Self::Plain | Self::Field => colors.text,
-            Self::Key => colors.key,
+            Self::Keyword
+                if matches!(
+                    colors,
+                    CodeColors::JETBRAINS_DARK | CodeColors::JETBRAINS_LIGHT
+                ) =>
+            {
+                colors.key
+            }
+            Self::Keyword => colors.number,
+            Self::Function if colors == CodeColors::JETBRAINS_DARK => {
+                crate::theme::jetbrains::FUNCTION
+            }
+            Self::Function if colors == CodeColors::JETBRAINS_LIGHT => {
+                crate::theme::jetbrains::LIGHT_FUNCTION
+            }
+            Self::Function | Self::Key => colors.key,
             Self::String => colors.string,
             Self::Number => colors.number,
             Self::Type => colors.type_name,
@@ -3228,9 +3245,9 @@ fn tokens(source: &str, language: &str) -> Vec<(Range<usize>, TokenKind)> {
                             | "nil"
                     ))
             {
-                kind = TokenKind::Number;
+                kind = TokenKind::Keyword;
             } else if go && source[i..].trim_start().starts_with('(') {
-                kind = TokenKind::Key;
+                kind = TokenKind::Function;
             } else if go
                 && (c.is_uppercase()
                     || source[i..].starts_with('.')
@@ -3619,7 +3636,7 @@ fn rust_tokens(source: &str) -> Vec<(Range<usize>, TokenKind)> {
                     | "yield"
                     | "gen"
             ) {
-                TokenKind::Number
+                TokenKind::Keyword
             } else if ch == '\''
                 || ch.is_uppercase()
                 || matches!(
@@ -3651,7 +3668,7 @@ fn rust_tokens(source: &str) -> Vec<(Range<usize>, TokenKind)> {
                     .next()
                     == Some("fn")
             {
-                TokenKind::Key
+                TokenKind::Function
             } else if source[..start].trim_end().ends_with('.')
                 && !source[..start].trim_end().ends_with("..")
             {
@@ -4653,6 +4670,7 @@ impl CodeCard {
             self.scrollbar_drag.clone()
         };
         let dark = self.dark;
+        let jetbrains_dark = self.effective_theme() == crate::theme::ThemePreset::JetBrainsDark;
         div()
             .when(vertical, |rail| rail.w(px(12.)).h_full())
             .when(!vertical, |rail| rail.h(px(12.)).w_full())
@@ -4798,7 +4816,13 @@ impl CodeCard {
                         window.paint_quad(gpui::quad(
                             thumb,
                             px(3.),
-                            rgba(if dark { 0xffffff55 } else { 0x00000044 }),
+                            rgba(if jetbrains_dark {
+                                0xffffff28
+                            } else if dark {
+                                0xffffff55
+                            } else {
+                                0x00000044
+                            }),
                             px(0.),
                             rgba(0),
                             Default::default(),
@@ -5167,6 +5191,9 @@ impl CodeCard {
                                 .pr(px(gutter_pr))
                                 .border_r_1()
                                 .border_color(rgb(colors.border))
+                                .when(colors == CodeColors::JETBRAINS_DARK, |gutter| {
+                                    gutter.text_color(rgb(0x585c65))
+                                })
                                 .child(
                                     div()
                                         .flex_1()
@@ -5735,6 +5762,9 @@ impl CodeCard {
                                 .pr(px(if folding { 5. } else { 9. }))
                                 .border_r_1()
                                 .border_color(rgb(colors.border))
+                                .when(colors == CodeColors::JETBRAINS_DARK, |gutter| {
+                                    gutter.text_color(rgb(0x585c65))
+                                })
                                 .when(selected, |gutter| {
                                     gutter
                                         .border_color(rgb(colors.key))
@@ -5963,7 +5993,7 @@ impl CodeCard {
                                                     .whitespace_nowrap()
                                                     .text_size(px(11.))
                                                     .italic()
-                                                    .text_color(rgb(colors.comment).opacity(0.8))
+                                                    .text_color(rgb(colors.comment).opacity(0.68))
                                                     .invisible()
                                                     .group_hover(
                                                         format!("code-row-{index}"),
@@ -6429,6 +6459,9 @@ impl CodeCard {
                     .overflow_hidden()
                     .border_r_1()
                     .border_color(rgb(colors.border))
+                    .when(colors == CodeColors::JETBRAINS_DARK, |gutter| {
+                        gutter.text_color(rgb(0x585c65))
+                    })
                     .when(selected, |gutter| {
                         gutter
                             .border_color(rgb(colors.key))
@@ -6658,7 +6691,7 @@ impl CodeCard {
                                         .whitespace_nowrap()
                                         .text_size(px(11.))
                                         .italic()
-                                        .text_color(rgb(colors.comment).opacity(0.8))
+                                        .text_color(rgb(colors.comment).opacity(0.68))
                                         .invisible()
                                         .group_hover(format!("code-row-{index}"), |style| {
                                             style.visible()
@@ -9054,9 +9087,9 @@ mod tests {
         let source = "pub fn render<'a>(value: &'a str) -> Option<u32> {\n /* outer /* 中文 */ end */\n let text = br##\"raw \\\" 中文\ntext\"##; let ch = '\\u{4e2d}';\n println!(\"{}\", text); let n = 0xff_u32; let range = 1..=3;\n let r#type = '中'; // comment\n}";
         let ranges = tokens(source, "Rust");
         for (text, kind) in [
-            ("pub", TokenKind::Number),
-            ("fn", TokenKind::Number),
-            ("render", TokenKind::Key),
+            ("pub", TokenKind::Keyword),
+            ("fn", TokenKind::Keyword),
+            ("render", TokenKind::Function),
             ("'a", TokenKind::Type),
             ("str", TokenKind::Type),
             ("Option", TokenKind::Type),
@@ -9064,7 +9097,7 @@ mod tests {
             ("br##\"raw \\\" 中文\ntext\"##", TokenKind::String),
             ("'\\u{4e2d}'", TokenKind::String),
             ("'中'", TokenKind::String),
-            ("println", TokenKind::Key),
+            ("println", TokenKind::Function),
             ("0xff_u32", TokenKind::Number),
             ("1", TokenKind::Number),
             ("3", TokenKind::Number),
@@ -9158,8 +9191,30 @@ mod tests {
         assert!(
             ranges
                 .iter()
-                .any(|(r, k)| &source[r.clone()] == "Run" && *k == TokenKind::Key)
+                .any(|(r, k)| &source[r.clone()] == "Run" && *k == TokenKind::Function)
         );
+    }
+
+    #[test]
+    fn jetbrains_dark_separates_keywords_functions_types_fields_and_numbers() {
+        let source = "pub fn render(item: Option<u32>) { item.value; 42 }";
+        let colors = CodeColors::JETBRAINS_DARK;
+        let spans = rust_tokens(source);
+        let color_at = |word: &str| {
+            let offset = source.find(word).unwrap();
+            spans
+                .iter()
+                .find(|(r, _)| r.contains(&offset))
+                .unwrap()
+                .1
+                .color(colors)
+        };
+        assert_eq!(color_at("pub"), 0xcf8e6d);
+        assert_eq!(color_at("fn"), 0xcf8e6d);
+        assert_eq!(color_at("render"), crate::theme::jetbrains::FUNCTION);
+        assert_eq!(color_at("Option"), colors.type_name);
+        assert_eq!(color_at("value"), crate::theme::jetbrains::FIELD);
+        assert_eq!(color_at("42"), colors.number);
     }
 
     #[test]

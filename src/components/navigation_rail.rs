@@ -144,7 +144,11 @@ impl NavigationRail {
             .my_1()
             .h(px(1.))
             .flex_shrink_0()
-            .bg(rgb(self.theme.palette().border))
+            .bg(if self.theme == ThemePreset::JetBrainsDark {
+                gpui::rgba(0xffffff14)
+            } else {
+                rgb(self.theme.palette().border).into()
+            })
             .into_any_element()
     }
     fn button(&self, item: &NavigationItem, cx: &mut Context<impl Render>) -> AnyElement {
@@ -169,6 +173,10 @@ impl NavigationRail {
                     .bg(rgb(palette.surface_subtle))
                     .text_color(rgb(palette.accent))
             })
+            .when(
+                !selected && !item.active && self.theme == ThemePreset::JetBrainsDark,
+                |button| button.opacity(0.82),
+            )
             .when_some(item.status_dot, |button, dot_color| {
                 button.relative().child(
                     div()
@@ -218,5 +226,29 @@ mod tests {
         assert!(settings.top() > primary.bottom());
         window.simulate_click(settings.center(), gpui::Modifiers::default());
         assert_eq!(events.borrow().as_slice(), ["settings"]);
+    }
+
+    #[gpui::test]
+    fn jetbrains_dark_navigation_rail_renders_without_hover_conflict(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        struct JetBrainsDemo;
+        impl Render for JetBrainsDemo {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                NavigationRail::new([
+                    NavigationItem::new("primary", "Library", Icon::Folders),
+                    NavigationItem::new("secondary", "Search", Icon::Search),
+                ])
+                .footer([NavigationItem::new("settings", "Settings", Icon::Settings)])
+                .selected("primary")
+                .theme(ThemePreset::JetBrainsDark)
+                .render(cx)
+            }
+        }
+        let (_, window) = cx.add_window_view(|_, _| JetBrainsDemo);
+        window.run_until_parked();
+        assert!(window.debug_bounds("primary").is_some());
+        assert!(window.debug_bounds("secondary").is_some());
+        assert!(window.debug_bounds("settings").is_some());
     }
 }
