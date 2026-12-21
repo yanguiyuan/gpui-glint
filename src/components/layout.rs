@@ -166,11 +166,6 @@ impl WorkspaceStatusBar {
             .text_color(rgb(tokens.text_muted))
             .overflow_hidden()
             .when(theme.is_jetbrains_islands(), |bar| bar.pt(px(2.)))
-            .when(!theme.is_jetbrains_islands(), |bar| {
-                bar.bg(rgb(theme.palette().panel))
-                    .border_t_1()
-                    .border_color(rgb(tokens.border_subtle))
-            })
             .child(
                 div()
                     .flex_1()
@@ -416,6 +411,7 @@ impl AppLayout {
             .with(|state| state.borrow_mut().update(self.sidebar_visible))
             .filter(|_| sidebar_width > 0.);
         let sliding_island = is_jetbrains_islands && transition.is_some();
+        let round_bottom_left = !is_jetbrains_islands && self.status_bar.is_some();
         let sidebar = div()
             .relative()
             .w(px(self.sidebar_width))
@@ -430,6 +426,7 @@ impl AppLayout {
             })
             .when(!is_jetbrains_islands, |el| {
                 el.rounded_tl(px(15.))
+                    .when(round_bottom_left, |el| el.rounded_bl(px(15.)))
                     .border_r_1()
                     .border_color(if self.theme.is_dark() {
                         rgba(0xffffff14)
@@ -536,43 +533,70 @@ impl AppLayout {
             .when(content_island, |el| el.child(island_corners(self.theme)));
 
         // GPUI's overflow_hidden clips to a rectangle rather than border_radius.
-        // Paint the outer top-left spandrel in the canvas color so square child
+        // Paint the outer left spandrels in the canvas color so square child
         // backgrounds (such as sidebars with `p.panel`) cannot bleed outside the
-        // 16px rounded corner on any page.
-        let top_left_corner_mask = (!is_jetbrains_islands
-            && (!self.theme.is_dark() || self.theme == ThemePreset::DarkMidnight))
-            .then(|| {
-                let fill = rgb(palette.canvas);
-                canvas(
-                    |_, _, _| {},
-                    move |bounds, _, window, _| {
-                        let r = f32::from(bounds.size.width).min(f32::from(bounds.size.height));
-                        if r <= 0. {
-                            return;
-                        }
-                        let x0 = f32::from(bounds.origin.x);
-                        let y0 = f32::from(bounds.origin.y);
-                        let k = 0.552_284_8 * r;
-                        let mut path = PathBuilder::fill();
-                        path.move_to(point(px(x0), px(y0)));
-                        path.line_to(point(px(x0 + r), px(y0)));
-                        path.cubic_bezier_to(
-                            point(px(x0), px(y0 + r)),
-                            point(px(x0 + r - k), px(y0)),
-                            point(px(x0), px(y0 + r - k)),
-                        );
-                        path.close();
-                        if let Ok(built) = path.build() {
-                            window.paint_path(built, fill);
-                        }
-                    },
-                )
-                .absolute()
-                .top(px(-1.))
-                .left(px(-1.))
-                .w(px(16.))
-                .h(px(16.))
-            });
+        // 16px rounded corners on any page.
+        let paint_left_corners = !is_jetbrains_islands
+            && (!self.theme.is_dark() || self.theme == ThemePreset::DarkMidnight);
+        let corner_border = rgba(self.theme.glass_line());
+        let corner_mask = |is_top: bool| {
+            let fill = rgb(palette.canvas);
+            let el = canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| {
+                    let r = f32::from(bounds.size.width).min(f32::from(bounds.size.height));
+                    if r <= 0. {
+                        return;
+                    }
+                    let x0 = f32::from(bounds.origin.x);
+                    let y0 = if is_top {
+                        f32::from(bounds.origin.y)
+                    } else {
+                        f32::from(bounds.origin.y + bounds.size.height)
+                    };
+                    let dy = if is_top { 1. } else { -1. };
+                    let k = 0.552_284_8 * r;
+                    let mut path = PathBuilder::fill();
+                    path.move_to(point(px(x0), px(y0)));
+                    path.line_to(point(px(x0 + r), px(y0)));
+                    path.cubic_bezier_to(
+                        point(px(x0), px(y0 + dy * r)),
+                        point(px(x0 + r - k), px(y0)),
+                        point(px(x0), px(y0 + dy * (r - k))),
+                    );
+                    path.close();
+                    if let Ok(built) = path.build() {
+                        window.paint_path(built, fill);
+                    }
+                    let sr = (r - 0.5).max(0.);
+                    let sk = 0.552_284_8 * sr;
+                    let sx = x0 + 0.5;
+                    let sy = y0 + dy * 0.5;
+                    let mut stroke = PathBuilder::stroke(px(1.));
+                    stroke.move_to(point(px(sx + sr), px(sy)));
+                    stroke.cubic_bezier_to(
+                        point(px(sx), px(sy + dy * sr)),
+                        point(px(sx + sr - sk), px(sy)),
+                        point(px(sx), px(sy + dy * (sr - sk))),
+                    );
+                    if let Ok(built) = stroke.build() {
+                        window.paint_path(built, corner_border);
+                    }
+                },
+            )
+            .absolute()
+            .left(px(-1.))
+            .w(px(16.))
+            .h(px(16.));
+            if is_top {
+                el.top(px(-1.))
+            } else {
+                el.bottom(px(-1.))
+            }
+        };
+        let top_left_corner_mask = paint_left_corners.then(|| corner_mask(true));
+        let bottom_left_corner_mask =
+            (paint_left_corners && round_bottom_left).then(|| corner_mask(false));
 
         let workspace = div()
             .relative()
@@ -594,6 +618,7 @@ impl AppLayout {
             .when(!is_jetbrains_islands, |el| {
                 el.overflow_hidden()
                     .rounded_tl(px(16.))
+                    .when(round_bottom_left, |el| el.rounded_bl(px(16.)))
                     .border_1()
                     .border_color(rgba(self.theme.glass_line()))
                     .bg(if self.theme.is_dark() && !self.theme.is_solid_ide_dark() {
@@ -601,13 +626,14 @@ impl AppLayout {
                     } else {
                         rgb(palette.workspace)
                     })
-                    .shadow_md()
+                    .when(!round_bottom_left, |el| el.shadow_md())
             })
             .children(inline_sidebar)
             .children(space)
             .child(content)
             .children(overlay)
-            .children(top_left_corner_mask);
+            .children(top_left_corner_mask)
+            .children(bottom_left_corner_mask);
 
         let has_wallpaper = self.theme.is_dark() || self.theme == ThemePreset::JetBrainsLight;
         let mut body = div()
