@@ -101,6 +101,7 @@ pub struct DbWorkspace {
     loading: bool,
     error: Option<String>,
     dialog: Option<ConnectionForm>,
+    pending_delete: Option<Uuid>,
     cell_menu: Option<CellMenuState>,
     cell_detail: Option<CellDetailModal>,
     cell_editor: Option<CellEditor>,
@@ -256,6 +257,7 @@ impl DbWorkspace {
             loading: false,
             error: None,
             dialog: None,
+            pending_delete: None,
             cell_menu: None,
             cell_detail: None,
             cell_editor: None,
@@ -466,7 +468,17 @@ impl DbWorkspace {
         self.connect_and_load(id, cx);
     }
 
+    pub fn request_delete_connection(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        if self.connections.iter().any(|c| c.id == id) {
+            self.pending_delete = Some(id);
+            cx.notify();
+        }
+    }
+
     pub fn delete_connection(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        if self.pending_delete == Some(id) {
+            self.pending_delete = None;
+        }
         self.links.retain(|link| link.connection != id);
         self.connections.retain(|c| c.id != id);
         if self.active_connection == Some(id) {
@@ -1600,7 +1612,7 @@ impl DbWorkspace {
                         .render()
                         .debug_selector(|| "db-delete-connection".into())
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.delete_connection(conn_id, cx);
+                            this.request_delete_connection(conn_id, cx);
                         })),
                 )
             })
@@ -2296,6 +2308,83 @@ impl Render for DbWorkspace {
                 .render()
         });
 
+        let delete_confirm_dialog = self.pending_delete.and_then(|conn_id| {
+            let conn = self.connections.iter().find(|c| c.id == conn_id)?;
+            let weak_cancel = cx.entity().downgrade();
+            let weak_close = cx.entity().downgrade();
+            let weak_confirm = cx.entity().downgrade();
+            let summary = conn.summary();
+            let conn_name = conn.name.clone();
+            let content = div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(
+                    div()
+                        .text_size(px(15.))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(rgb(p.text))
+                        .child("删除数据库连接"),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(rgb(p.text_muted))
+                        .child(format!(
+                            "确定要删除连接「{conn_name}」（{summary}）吗？该连接下已保存的字段关联也会一并移除，不会影响数据库本身的数据。"
+                        )),
+                )
+                .child(
+                    div()
+                        .pt_2()
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .gap_2()
+                        .child(
+                            Button::new("取消")
+                                .kind(ButtonKind::Gray)
+                                .size(ButtonSize::Small)
+                                .theme(self.theme)
+                                .render()
+                                .debug_selector(|| "db-delete-cancel".into())
+                                .on_click(move |_, _, cx| {
+                                    let _ = weak_cancel.update(cx, |this, cx| {
+                                        this.pending_delete = None;
+                                        cx.notify();
+                                    });
+                                }),
+                        )
+                        .child(
+                            Button::new("确认删除")
+                                .kind(ButtonKind::Danger)
+                                .size(ButtonSize::Small)
+                                .theme(self.theme)
+                                .render()
+                                .debug_selector(|| "db-delete-confirm".into())
+                                .on_click(move |_, _, cx| {
+                                    let _ = weak_confirm.update(cx, |this, cx| {
+                                        this.delete_connection(conn_id, cx);
+                                        this.push_toast("连接已删除", ToastKind::Success, cx);
+                                    });
+                                }),
+                        ),
+                );
+            Some(
+                Dialog::new("db-delete-confirm-dialog", content)
+                    .width(400.)
+                    .theme(self.theme)
+                    .on_close(move |_, _, cx| {
+                        let _ = weak_close.update(cx, |this, cx| {
+                            this.pending_delete = None;
+                            cx.notify();
+                        });
+                    })
+                    .render(),
+            )
+        });
+
         div()
             .relative()
             .size_full()
@@ -2334,6 +2423,7 @@ impl Render for DbWorkspace {
             )
             .child(main)
             .children(dialog)
+            .children(delete_confirm_dialog)
             .children(cell_menu_overlay)
             .children(cell_detail_dialog)
             .children(self.render_cell_editor(cx))
@@ -2632,6 +2722,34 @@ mod tests {
                     .map(|v| v.as_ref()),
                 Some(cfg_b.id.to_string().as_str())
             );
+        });
+
+        // Deleting requires confirmation: cancel preserves the connection, confirm deletes it.
+        let delete_btn = window.debug_bounds("db-delete-connection").unwrap();
+        window.simulate_click(delete_btn.center(), Default::default());
+        window.run_until_parked();
+        workspace.read_with(window, |ws, _| {
+            assert_eq!(ws.pending_delete, Some(cfg_b.id));
+            assert_eq!(ws.connections.len(), 2);
+        });
+        let cancel_btn = window.debug_bounds("db-delete-cancel").unwrap();
+        window.simulate_click(cancel_btn.center(), Default::default());
+        window.run_until_parked();
+        workspace.read_with(window, |ws, _| {
+            assert_eq!(ws.pending_delete, None);
+            assert_eq!(ws.connections.len(), 2);
+        });
+
+        let delete_btn = window.debug_bounds("db-delete-connection").unwrap();
+        window.simulate_click(delete_btn.center(), Default::default());
+        window.run_until_parked();
+        let confirm_btn = window.debug_bounds("db-delete-confirm").unwrap();
+        window.simulate_click(confirm_btn.center(), Default::default());
+        wait_for_table("alpha_tbl", window);
+        workspace.read_with(window, |ws, _| {
+            assert_eq!(ws.pending_delete, None);
+            assert_eq!(ws.connections.len(), 1);
+            assert_eq!(ws.active_connection, Some(cfg_a.id));
         });
     }
 }
