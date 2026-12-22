@@ -18,6 +18,7 @@ mod json_picker;
 mod mcp;
 mod mcp_history;
 mod mcp_history_ui;
+mod mcp_result_view;
 mod mcp_tools;
 mod mcp_ui;
 mod tool_sources;

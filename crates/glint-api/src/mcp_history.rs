@@ -29,6 +29,8 @@ pub struct Summary {
     pub session_id: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub turn_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub arg_preview: String,
 }
 impl Summary {
     pub fn date(&self) -> String {
@@ -221,7 +223,7 @@ impl super::storage::Store {
         let mut statement = self
             .connection
             .prepare(&format!(
-                "SELECT id,started_at_ms,client,rpc_id,tool,duration_ms,success,source_id,external_id,workspace,session_id,turn_id FROM mcp_calls WHERE {filter} AND (?6 IS NULL OR started_at_ms<(SELECT started_at_ms FROM mcp_calls WHERE id=?6 AND (workspace_id=?3 OR workspace_id=?4)) OR (started_at_ms=(SELECT started_at_ms FROM mcp_calls WHERE id=?6 AND (workspace_id=?3 OR workspace_id=?4)) AND id<?6)) ORDER BY started_at_ms DESC,id DESC LIMIT ?7"
+                "SELECT id,started_at_ms,client,rpc_id,tool,duration_ms,success,source_id,external_id,workspace,session_id,turn_id,SUBSTR(arguments,1,512) FROM mcp_calls WHERE {filter} AND (?6 IS NULL OR started_at_ms<(SELECT started_at_ms FROM mcp_calls WHERE id=?6 AND (workspace_id=?3 OR workspace_id=?4)) OR (started_at_ms=(SELECT started_at_ms FROM mcp_calls WHERE id=?6 AND (workspace_id=?3 OR workspace_id=?4)) AND id<?6)) ORDER BY started_at_ms DESC,id DESC LIMIT ?7"
             ))
             .map_err(|e| e.to_string())?;
         let mut rows = statement
@@ -290,12 +292,15 @@ impl super::storage::Store {
     }
 }
 fn summary_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Summary> {
+    let tool: String = row.get(4)?;
+    let raw_args: String = row.get(12).unwrap_or_default();
+    let arg_preview = crate::mcp_result_view::arg_preview_from_json(&tool, &raw_args);
     Ok(Summary {
         id: row.get(0)?,
         started_at_ms: row.get(1)?,
         client: row.get(2)?,
         rpc_id: row.get(3)?,
-        tool: row.get(4)?,
+        tool,
         duration_ms: row.get::<_, i64>(5)?.max(0) as u64,
         success: row.get(6)?,
         source_id: row.get(7)?,
@@ -303,6 +308,7 @@ fn summary_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Summary> {
         workspace: row.get(9)?,
         session_id: row.get(10)?,
         turn_id: row.get(11)?,
+        arg_preview,
     })
 }
 
@@ -325,6 +331,7 @@ pub(super) mod tests {
                 workspace: String::new(),
                 session_id: String::new(),
                 turn_id: String::new(),
+                arg_preview: String::new(),
             },
             arguments: json!({"foo":"bar"}),
             result: json!({"ok":success}),

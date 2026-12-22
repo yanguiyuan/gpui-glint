@@ -13,7 +13,6 @@ pub enum Route {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Navigate(Route),
-    NewSession,
     ToggleGitLog,
     ToggleTerminal,
     ToggleTheme,
@@ -116,21 +115,31 @@ impl Render for Navigation {
                 Route::Api(Api::History),
             ),
             (
-                "nav-plugins",
-                Icon::Puzzle,
-                "插件管理",
-                Route::Api(Api::Plugins),
-            ),
-            (
                 "nav-mcp",
                 Icon::Workflow,
                 "MCP 调用历史",
                 Route::Api(Api::Mcp),
             ),
             ("nav-db", Icon::Database, "数据库管理", Route::Db),
-            ("nav-markdown", Icon::Text, "Markdown 文档", Route::Markdown),
-            ("nav-req", Icon::List, "需求管理", Route::Requirements),
+            (
+                "nav-markdown",
+                Icon::Markdown,
+                "Markdown 文档",
+                Route::Markdown,
+            ),
+            (
+                "nav-req",
+                Icon::ClipboardCheck,
+                "需求管理",
+                Route::Requirements,
+            ),
             ("nav-vault", Icon::Key, "密码箱", Route::Api(Api::Vault)),
+            (
+                "nav-plugins",
+                Icon::Puzzle,
+                "插件管理",
+                Route::Api(Api::Plugins),
+            ),
             (
                 "nav-settings",
                 Icon::Settings,
@@ -143,13 +152,8 @@ impl Render for Navigation {
         };
         let mut agent: Vec<_> = routes[..3].iter().map(item).collect();
         agent.insert(1, NavigationItem::new("nav-projects", "项目", Icon::Box));
-        agent.push(NavigationItem::new(
-            "nav-new-session",
-            "新建 Agent 会话",
-            Icon::Plus,
-        ));
         agent.push(item(&routes[3]));
-        let tools: Vec<_> = routes[8..14].iter().map(item).collect();
+        let tools: Vec<_> = routes[8..13].iter().map(item).collect();
         let git_log_item = NavigationItem::new("nav-git-log", "底部 Git 日志", Icon::Workflow)
             .active(self.git_log_open);
         let terminal_item = NavigationItem::new("nav-terminal", "项目终端", Icon::Shell)
@@ -158,6 +162,7 @@ impl Render for Navigation {
         let footer = vec![
             git_log_item,
             terminal_item,
+            item(&routes[13]),
             item(&routes[14]),
             NavigationItem::new("nav-theme", "切换明暗主题", Icon::HalfCircle),
         ];
@@ -182,7 +187,6 @@ impl Render for Navigation {
             .on_select(
                 cx.listener(move |_, id: &gpui::SharedString, _, cx| match id.as_ref() {
                     "nav-projects" => cx.emit(Action::Navigate(Route::Agent(Agent::Projects))),
-                    "nav-new-session" => cx.emit(Action::NewSession),
                     "nav-git-log" => cx.emit(Action::ToggleGitLog),
                     "nav-terminal" => cx.emit(Action::ToggleTerminal),
                     "nav-theme" => cx.emit(Action::ToggleTheme),
@@ -240,8 +244,14 @@ mod tests {
         let agent = window.debug_bounds("nav-agent").unwrap();
         let calendar = window.debug_bounds("nav-calendar").unwrap();
         let api = window.debug_bounds("nav-api").unwrap();
+        let vault = window.debug_bounds("nav-vault").unwrap();
+        let plugins = window.debug_bounds("nav-plugins").unwrap();
+        let settings = window.debug_bounds("nav-settings").unwrap();
+        assert!(window.debug_bounds("nav-new-session").is_none());
         assert!(agent.top() < calendar.top());
         assert!(calendar.top() < api.top());
+        assert!(vault.bottom() < plugins.top());
+        assert!(plugins.top() < settings.top());
         for (selector, action) in [
             (
                 "nav-projects",
@@ -273,6 +283,7 @@ mod tests {
             ),
             ("nav-db", Action::Navigate(Route::Db)),
             ("nav-markdown", Action::Navigate(Route::Markdown)),
+            ("nav-req", Action::Navigate(Route::Requirements)),
             (
                 "nav-agent",
                 Action::Navigate(Route::Agent(glint_agent::Page::Chat)),
@@ -297,7 +308,6 @@ mod tests {
                 "nav-vault",
                 Action::Navigate(Route::Api(glint_api::Page::Vault)),
             ),
-            ("nav-new-session", Action::NewSession),
             ("nav-terminal", Action::ToggleTerminal),
             ("nav-theme", Action::ToggleTheme),
         ] {

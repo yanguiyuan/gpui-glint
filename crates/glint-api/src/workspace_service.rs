@@ -659,6 +659,7 @@ impl ApiWorkspace {
                 workspace: String::new(),
                 session_id: String::new(),
                 turn_id: String::new(),
+                arg_preview: String::new(),
             },
             arguments: crate::mcp_history::bounded(arguments),
             result: crate::mcp_history::bounded(output),

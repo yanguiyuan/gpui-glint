@@ -15,6 +15,8 @@ pub(super) struct State {
     pub(super) pages: Vec<Option<i64>>,
     pub(super) selected: Option<mcp_history::Record>,
     pub(super) detail: Entity<CodeCard>,
+    pub(super) preview: Option<mcp_result_view::PreviewState>,
+    pub(super) preview_mode: bool,
     pub(super) tab: usize,
     pub(super) error: Option<String>,
     pub(super) syncing: bool,
@@ -80,6 +82,8 @@ impl State {
                     .show_header(false)
                     .viewport()
             }),
+            preview: None,
+            preview_mode: true,
             tab: 0,
             error: None,
             syncing: false,
@@ -381,6 +385,14 @@ impl Workbench {
         self.mcp_history
             .detail
             .update(cx, |editor, cx| editor.set_content(content, cx));
+        self.mcp_history.preview = if self.mcp_history.tab == 1 {
+            self.mcp_history
+                .selected
+                .as_ref()
+                .and_then(|record| mcp_result_view::PreviewState::from_record(record, self.theme, cx))
+        } else {
+            None
+        };
     }
 
     pub(super) fn open_tool_sources_dialog(&mut self, cx: &mut Context<Self>) {
@@ -623,6 +635,18 @@ impl Workbench {
                                 )
                             }),
                     )
+                    .when(!row.arg_preview.is_empty(), |item| {
+                        item.child(
+                            div()
+                                .pl(px(15.))
+                                .min_w_0()
+                                .truncate()
+                                .font_family("Menlo")
+                                .text_size(px(10.))
+                                .text_color(rgb(p.text_muted))
+                                .child(row.arg_preview.clone()),
+                        )
+                    })
                     .child(
                         div()
                             .flex()
@@ -1029,6 +1053,58 @@ impl Workbench {
                             )
                         })
                         .child(div().flex_1())
+                        .when_some(
+                            (self.mcp_history.tab == 1)
+                                .then(|| {
+                                    self.mcp_history
+                                        .preview
+                                        .as_ref()
+                                        .and_then(|p| p.copy_text())
+                                        .map(ToOwned::to_owned)
+                                })
+                                .flatten(),
+                            |tabs, copy_text| {
+                                tabs.child(
+                                    Button::new("复制文本")
+                                        .icon(Icon::Copy)
+                                        .kind(ButtonKind::Plain)
+                                        .size(ButtonSize::Mini)
+                                        .theme(self.theme)
+                                        .render()
+                                        .debug_selector(|| "mcp-history-copy-preview-text".into())
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                copy_text.clone(),
+                                            ));
+                                            this.notice = "已复制文本内容".into();
+                                            cx.notify();
+                                        })),
+                                )
+                            },
+                        )
+                        .when(
+                            self.mcp_history.tab == 1 && self.mcp_history.preview.is_some(),
+                            |tabs| {
+                                let owner = cx.entity().downgrade();
+                                tabs.child(
+                                    SegmentedControl::new([
+                                        SegmentOption::new("预览"),
+                                        SegmentOption::new("JSON"),
+                                    ])
+                                    .id("mcp-history-result-mode")
+                                    .compact()
+                                    .selected(if self.mcp_history.preview_mode { 0 } else { 1 })
+                                    .theme(self.theme)
+                                    .on_change(move |index, _, cx| {
+                                        let _ = owner.update(cx, |this, cx| {
+                                            this.mcp_history.preview_mode = index == 0;
+                                            cx.notify();
+                                        });
+                                    })
+                                    .render(),
+                                )
+                            },
+                        )
                         .child(
                             div()
                                 .text_size(px(10.))
@@ -1043,7 +1119,16 @@ impl Workbench {
                         .min_w_0()
                         .px_5()
                         .pb_4()
-                        .child(self.mcp_history.detail.clone()),
+                        .child(
+                            if self.mcp_history.tab == 1
+                                && self.mcp_history.preview_mode
+                                && let Some(preview) = &self.mcp_history.preview
+                            {
+                                preview.render(self.theme, cx).into_any_element()
+                            } else {
+                                self.mcp_history.detail.clone().into_any_element()
+                            },
+                        ),
                 );
         } else {
             body = body.child(
@@ -1168,6 +1253,7 @@ impl Workbench {
                     workspace: String::new(),
                     session_id: String::new(),
                     turn_id: String::new(),
+                    arg_preview: String::new(),
                 };
                 format!(
                     "上次同步 {} · 间隔 {}s",
@@ -1664,6 +1750,7 @@ mod tests {
                             workspace: String::new(),
                             session_id: String::new(),
                             turn_id: String::new(),
+                            arg_preview: String::new(),
                         },
                         arguments: json!({"query":"hello"}),
                         result: json!({"error":"test failure"}),

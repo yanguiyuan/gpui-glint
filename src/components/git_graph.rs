@@ -1,8 +1,8 @@
 //! Reusable Git history and branch comparison viewer. The host owns all Git I/O.
 use super::{
-    Button, ButtonKind, ButtonSize, ChangeNavigation, ChangeNavigationEvent, ChangeRow, Icon,
-    IconButton, SearchInput, SegmentOption, SegmentedControl, Select, SelectEvent, SelectOption,
-    Skeleton, TextEntry, search_highlight,
+    Button, ButtonKind, ButtonSize, ChangeNavigation, ChangeNavigationEvent, ChangeRow, CodeCard,
+    Icon, IconButton, SearchInput, SegmentOption, SegmentedControl, Select, SelectEvent,
+    SelectOption, Skeleton, TextEntry, search_highlight,
 };
 use crate::theme::ThemePreset;
 use gpui::{
@@ -327,6 +327,11 @@ pub struct GitGraph {
     selected: Option<String>,
     details: Option<String>,
     commit_details: Option<GitCommitDetails>,
+    detail_hash: Entity<CodeCard>,
+    detail_subject: Entity<CodeCard>,
+    detail_body: Entity<CodeCard>,
+    detail_author: Entity<CodeCard>,
+    detail_committer: Entity<CodeCard>,
     copied_hash: bool,
     copied_message: bool,
     copied_commit: Option<String>,
@@ -469,6 +474,11 @@ impl GitGraph {
             selected: None,
             details: None,
             commit_details: None,
+            detail_hash: Self::selectable_detail_text(cx, ThemePreset::default()),
+            detail_subject: Self::selectable_detail_text(cx, ThemePreset::default()),
+            detail_body: Self::selectable_detail_text(cx, ThemePreset::default()),
+            detail_author: Self::selectable_detail_text(cx, ThemePreset::default()),
+            detail_committer: Self::selectable_detail_text(cx, ThemePreset::default()),
             copied_hash: false,
             copied_message: false,
             copied_commit: None,
@@ -490,6 +500,16 @@ impl GitGraph {
             _subscription: subscription,
             _files_subscription: files_subscription,
         }
+    }
+    fn selectable_detail_text(cx: &mut Context<Self>, theme: ThemePreset) -> Entity<CodeCard> {
+        cx.new(|cx| {
+            CodeCard::new(cx, "text", "")
+                .theme(theme)
+                .read_only(true)
+                .show_header(false)
+                .prose(true)
+                .inherit_style(true)
+        })
     }
     pub fn header_visible(mut self, visible: bool) -> Self {
         self.header_visible = visible;
@@ -520,6 +540,15 @@ impl GitGraph {
             self.date_select.update(cx, |s, cx| s.set_theme(theme, cx));
             self.branch_files
                 .update(cx, |files, cx| files.set_theme(theme, cx));
+            for field in [
+                &self.detail_hash,
+                &self.detail_subject,
+                &self.detail_body,
+                &self.detail_author,
+                &self.detail_committer,
+            ] {
+                field.update(cx, |card, cx| card.set_theme(theme, cx));
+            }
             cx.notify();
         }
     }
@@ -644,6 +673,30 @@ impl GitGraph {
     }
     pub fn set_commit_details(&mut self, details: GitCommitDetails, cx: &mut Context<Self>) {
         if self.selected.as_deref() == Some(&details.id) {
+            let subject = details
+                .message
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .to_owned();
+            let body = details
+                .message
+                .split_once('\n')
+                .map(|(_, body)| body.trim())
+                .unwrap_or_default()
+                .to_owned();
+            let author = format!("{} · {}", details.author, details.authored_at);
+            let committer = format!("提交者：{} · {}", details.committer, details.committed_at);
+            self.detail_hash
+                .update(cx, |card, cx| card.set_content(details.id.clone(), cx));
+            self.detail_subject
+                .update(cx, |card, cx| card.set_content(subject, cx));
+            self.detail_body
+                .update(cx, |card, cx| card.set_content(body, cx));
+            self.detail_author
+                .update(cx, |card, cx| card.set_content(author, cx));
+            self.detail_committer
+                .update(cx, |card, cx| card.set_content(committer, cx));
             self.commit_details = Some(details);
             self.details = None;
             self.copied_hash = false;
@@ -943,12 +996,11 @@ impl GitGraph {
         };
         let id = details.id.clone();
         let message = details.message.clone();
-        let subject = details
+        let has_body = details
             .message
-            .lines()
-            .next()
-            .unwrap_or_default()
-            .to_owned();
+            .split_once('\n')
+            .map(|(_, body)| body.trim())
+            .is_some_and(|body| !body.is_empty());
         panel = panel
             .child(
                 div()
@@ -960,10 +1012,10 @@ impl GitGraph {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .truncate()
                             .font_family("monospace")
                             .text_color(rgb(p.text_muted))
-                            .child(id.clone()),
+                            .debug_selector(|| "git-commit-hash-text".into())
+                            .child(self.detail_hash.clone()),
                     )
                     .child(
                         IconButton::new(
@@ -1001,7 +1053,8 @@ impl GitGraph {
                             .flex_1()
                             .min_w_0()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(subject),
+                            .debug_selector(|| "git-commit-subject-text".into())
+                            .child(self.detail_subject.clone()),
                     )
                     .child(
                         IconButton::new(
@@ -1027,37 +1080,28 @@ impl GitGraph {
                         })),
                     ),
             )
-            .when_some(
-                details
-                    .message
-                    .split_once('\n')
-                    .map(|(_, body)| body.trim())
-                    .filter(|body| !body.is_empty()),
-                |panel, body| {
-                    panel.child(
-                        div()
-                            .mb_2()
-                            .text_size(px(11.))
-                            .text_color(rgb(p.text_muted))
-                            .child(body.to_owned()),
-                    )
-                },
-            )
+            .when(has_body, |panel| {
+                panel.child(
+                    div()
+                        .mb_2()
+                        .text_size(px(11.))
+                        .text_color(rgb(p.text_muted))
+                        .debug_selector(|| "git-commit-body-text".into())
+                        .child(self.detail_body.clone()),
+                )
+            })
             .child(
                 div()
                     .text_size(px(11.))
                     .text_color(rgb(p.text_muted))
-                    .child(format!("{} · {}", details.author, details.authored_at)),
+                    .child(self.detail_author.clone()),
             );
         if details.committer != details.author || details.committed_at != details.authored_at {
             panel = panel.child(
                 div()
                     .text_size(px(11.))
                     .text_color(rgb(p.text_muted))
-                    .child(format!(
-                        "提交者：{} · {}",
-                        details.committer, details.committed_at
-                    )),
+                    .child(self.detail_committer.clone()),
             );
         }
         let additions: usize = details.files.iter().filter_map(|f| f.additions).sum();
@@ -2413,6 +2457,45 @@ mod tests {
             );
         });
         graph.read_with(window, |g, _| assert!(g.commit_details.is_none()));
+    }
+    #[gpui::test]
+    fn commit_details_text_is_selectable_and_copyable(cx: &mut gpui::TestAppContext) {
+        const ID: &str = "5e9aa54e6e81db9cb0032a186e64922d308ac1c9";
+        const SUBJECT: &str = "Merge branch 'feat-member-group-ext-attrs' into private_test";
+        const BODY: &str = "Detailed commit body line";
+        cx.update(super::super::bind_code_card_keys);
+        let (_, window) = cx.add_window_view(|_, cx| {
+            let mut graph = GitGraph::new(cx);
+            graph.selected = Some(ID.into());
+            graph.set_commit_details(
+                GitCommitDetails {
+                    id: ID.into(),
+                    author: "yanguiyuan".into(),
+                    authored_at: "2026-12-22T17:45:41+08:00".into(),
+                    message: format!("{SUBJECT}\n\n{BODY}"),
+                    ..Default::default()
+                },
+                cx,
+            );
+            graph
+        });
+        window.simulate_resize(gpui::size(px(420.), px(700.)));
+        window.run_until_parked();
+
+        let subject_bounds = window.debug_bounds("git-commit-subject-text").unwrap();
+        window.simulate_click(subject_bounds.center(), Default::default());
+        window.simulate_keystrokes("ctrl-a ctrl-c");
+        window.run_until_parked();
+        assert_eq!(
+            window.read_from_clipboard().unwrap().text().unwrap(),
+            SUBJECT
+        );
+
+        let body_bounds = window.debug_bounds("git-commit-body-text").unwrap();
+        window.simulate_click(body_bounds.center(), Default::default());
+        window.simulate_keystrokes("ctrl-a ctrl-c");
+        window.run_until_parked();
+        assert_eq!(window.read_from_clipboard().unwrap().text().unwrap(), BODY);
     }
     #[gpui::test]
     fn history_rows_touch_so_graph_edges_connect_across_commits(cx: &mut gpui::TestAppContext) {

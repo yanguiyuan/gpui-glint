@@ -192,6 +192,7 @@ struct LineCacheKey {
     dark: bool,
     theme: ThemePreset,
     prose: bool,
+    inherit_style: bool,
     rich: bool,
     marked: Option<Range<usize>>,
     syntax_revision: u64,
@@ -434,6 +435,7 @@ pub struct CodeCard {
     show_header: bool,
     inline_preview: Option<(usize, Option<u32>)>,
     prose: bool,
+    inherit_style: bool,
     #[cfg(feature = "markdown")]
     rich: Option<RichText>,
     #[cfg(feature = "markdown")]
@@ -906,6 +908,7 @@ impl CodeCard {
             show_header: true,
             inline_preview: None,
             prose: false,
+            inherit_style: false,
             #[cfg(feature = "markdown")]
             rich: None,
             #[cfg(feature = "markdown")]
@@ -1056,6 +1059,11 @@ impl CodeCard {
     /// Borderless, soft-wrapped multiline editor for document blocks and cells.
     pub fn prose(mut self, value: bool) -> Self {
         self.prose = value;
+        self
+    }
+    /// Inherit font size, weight, color, line height, and transparent background from parent styles.
+    pub fn inherit_style(mut self, value: bool) -> Self {
+        self.inherit_style = value;
         self
     }
     /// Switch between soft-wrapped prose and the code layout without changing content.
@@ -5469,6 +5477,7 @@ impl CodeCard {
             dark: self.dark,
             theme: self.effective_theme(),
             prose: false,
+            inherit_style: false,
             rich: false,
             marked: None,
             syntax_revision: crate::syntax::revision(),
@@ -6978,12 +6987,13 @@ impl Render for CodeCard {
         let rich_mode = self.rich.is_some();
         #[cfg(not(feature = "markdown"))]
         let rich_mode = false;
-        let font_size = if rich_mode {
+        let inherit_style = rich_mode || self.inherit_style;
+        let font_size = if inherit_style {
             window.text_style().font_size.to_pixels(window.rem_size())
         } else {
             px(if self.prose { 14. } else { 13. })
         };
-        let line_height = if rich_mode {
+        let line_height = if inherit_style {
             // A heading can inherit the paragraph's fixed line height while
             // overriding its font size. Leave room for ascenders/descenders.
             window
@@ -7068,6 +7078,7 @@ impl Render for CodeCard {
             dark: self.dark,
             theme: self.effective_theme(),
             prose: self.prose,
+            inherit_style: self.inherit_style,
             rich: rich_mode,
             marked: self.marked_range.clone(),
             syntax_revision: crate::syntax::revision(),
@@ -7081,7 +7092,7 @@ impl Render for CodeCard {
             let has_rich = self.rich.is_some();
             #[cfg(not(feature = "markdown"))]
             let has_rich = false;
-            let all_tokens = if has_rich {
+            let all_tokens = if has_rich || self.inherit_style {
                 Vec::new()
             } else {
                 tokens(&self.content, &self.language)
@@ -7089,7 +7100,8 @@ impl Render for CodeCard {
             let mut shaped = Vec::new();
             let mut width = px(0.);
             let mut start = 0;
-            let prose_width = (self.wrap_width - px(if rich_mode { 0. } else { 30. })).max(px(1.));
+            let prose_width =
+                (self.wrap_width - px(if inherit_style { 0. } else { 30. })).max(px(1.));
             let prose_width = if self.wrap_width > px(0.) {
                 prose_width
             } else {
@@ -7199,6 +7211,21 @@ impl Render for CodeCard {
                     #[cfg(feature = "markdown")]
                     let runs = if let Some(rich) = &self.rich {
                         rich.runs(start..end, &font, window.text_style().color, self.dark)
+                    } else if self.inherit_style {
+                        let runs = if start < end {
+                            vec![TextRun {
+                                letter_spacing: None,
+                                len: end - start,
+                                font: font.clone(),
+                                color: window.text_style().color,
+                                background_color: None,
+                                underline: None,
+                                strikethrough: None,
+                            }]
+                        } else {
+                            Vec::new()
+                        };
+                        reference_runs(runs, start, &refs, self.reference_theme())
                     } else {
                         let runs: Vec<TextRun> = token_slice(&all_tokens, start..end)
                             .iter()
@@ -7227,7 +7254,22 @@ impl Render for CodeCard {
                         reference_runs(runs, start, &refs, self.reference_theme())
                     };
                     #[cfg(not(feature = "markdown"))]
-                    let runs = {
+                    let runs = if self.inherit_style {
+                        let runs = if start < end {
+                            vec![TextRun {
+                                letter_spacing: None,
+                                len: end - start,
+                                font: font.clone(),
+                                color: window.text_style().color,
+                                background_color: None,
+                                underline: None,
+                                strikethrough: None,
+                            }]
+                        } else {
+                            Vec::new()
+                        };
+                        reference_runs(runs, start, &refs, self.reference_theme())
+                    } else {
                         let runs: Vec<TextRun> = token_slice(&all_tokens, start..end)
                             .iter()
                             .filter_map(|(range, kind)| {
@@ -7307,7 +7349,7 @@ impl Render for CodeCard {
                 42.
             }))
             .flex_shrink_0()
-            .py(px(if rich_mode || self.inline_preview.is_some() {
+            .py(px(if inherit_style || self.inline_preview.is_some() {
                 0.
             } else if self.prose {
                 3.
@@ -7318,9 +7360,9 @@ impl Render for CodeCard {
             .flex_col();
         let mut lines = div()
             .min_w_full()
-            .w(width + px(if rich_mode { 0. } else { 26. }))
+            .w(width + px(if inherit_style { 0. } else { 26. }))
             .flex_shrink_0()
-            .py(px(if rich_mode || self.inline_preview.is_some() {
+            .py(px(if inherit_style || self.inline_preview.is_some() {
                 0.
             } else if self.prose {
                 3.
@@ -7378,9 +7420,9 @@ impl Render for CodeCard {
                 .relative()
                 .min_w_full()
                 .h(line_height)
-                .pl(px(if rich_mode { 0. } else { 8. }))
-                .pr(px(if rich_mode { 0. } else { 18. }));
-            if !rich_mode || selected {
+                .pl(px(if inherit_style { 0. } else { 8. }))
+                .pr(px(if inherit_style { 0. } else { 18. }));
+            if !inherit_style || selected {
                 row = row.bg(background);
             }
             let reference_tooltips = Self::reference_tooltips(
@@ -7388,7 +7430,7 @@ impl Render for CodeCard {
                 self.reference_theme(),
                 &refs,
                 (start, &line),
-                px(if rich_mode { 0. } else { 8. }),
+                px(if inherit_style { 0. } else { 8. }),
                 line_height,
                 cx,
             );
@@ -7400,7 +7442,7 @@ impl Render for CodeCard {
                     self.link_tooltips(
                         rich,
                         (start, &line),
-                        px(if rich_mode { 0. } else { 8. }),
+                        px(if inherit_style { 0. } else { 8. }),
                         line_height,
                         cx,
                     )

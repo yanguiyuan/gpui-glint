@@ -21,6 +21,9 @@ impl Workbench {
         self.mcp_history
             .detail
             .update(cx, |editor, cx| editor.set_theme(theme, cx));
+        if let Some(preview) = self.mcp_history.preview.as_mut() {
+            preview.set_theme(theme, cx);
+        }
         self.mcp_history
             .source_filter
             .update(cx, |select, cx| select.set_theme(theme, cx));

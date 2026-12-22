@@ -497,15 +497,6 @@ impl Workbench {
                 self.ensure_req(cx);
                 self.route = Route::Requirements;
             }
-            Action::NewSession => {
-                self.dispatch(
-                    Action::Navigate(Route::Agent(glint_agent::Page::Chat)),
-                    window,
-                    cx,
-                );
-                self.agent
-                    .update(cx, |agent, cx| agent.create_session(window, cx));
-            }
             Action::ToggleGitLog => {
                 if matches!(self.route, Route::Api(_)) {
                     self.api.update(cx, |api, cx| api.deactivate(window, cx));

@@ -105,6 +105,8 @@ pub enum Icon {
     Pin,
     /// Notification bell.
     Bell,
+    /// Clipboard with a checkmark: requirements, specs, or task tracking.
+    ClipboardCheck,
 }
 
 impl Icon {
@@ -197,6 +199,7 @@ impl Icon {
             Self::Send => "send",
             Self::Pin => "pin",
             Self::Bell => "bell",
+            Self::ClipboardCheck => "clipboard-check",
         }
     }
 
@@ -691,6 +694,10 @@ fn icon_svg(name: &str) -> Option<String> {
             "<path d='M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9'/><path d='M10.3 21a1.94 1.94 0 0 0 3.4 0'/>",
             "none",
         ),
+        "clipboard-check" => (
+            "<rect x='8.5' y='2.5' width='7' height='3.5' rx='1.2'/><path d='M8.5 4.5H6a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-13a2 2 0 0 0-2-2h-2.5'/><path d='m9 13.2 2.2 2.2 4.3-4.4'/>",
+            "none",
+        ),
         "calendar" => (
             "<rect x='3' y='5' width='18' height='16' rx='2'/><path d='M7 3v4M17 3v4M3 11h18M7 15h2M13 15h2'/>",
             "none",
@@ -867,7 +874,7 @@ fn icon_svg(name: &str) -> Option<String> {
             "none",
         ),
         "markdown" => (
-            "<rect x='2' y='5' width='20' height='14' rx='2'/><path d='M5 15V9l3 3 3-3v6m6-6v6m-2-2 2 2 2-2'/>",
+            "<rect x='2.5' y='4.5' width='19' height='15' rx='2.5'/><path d='M6 15V9l2.75 3L11.5 9v6m5-6v6m-2-2 2 2 2-2'/>",
             "none",
         ),
         "rust" => (
