@@ -1214,27 +1214,40 @@ impl ProjectFiles {
             for target in targets {
                 match target {
                     LiveDiffTarget::Worktree { id, path, staged } => {
-                        let result = match inventory.as_ref() {
+                        let (next_commit, result) = match inventory.as_ref() {
                             Some(Ok(inv)) => match inv
                                 .sources
                                 .values()
                                 .find(|source| source.path.to_string_lossy() == path)
                             {
-                                Some(source) => workspace_diff::load_with_options(
-                                    &source.for_layer(staged),
-                                    false,
-                                )
-                                .map(|change| change.lines()),
-                                None => Ok(Vec::new()),
+                                Some(source) => {
+                                    let (effective_staged, next_commit) =
+                                        if !staged && !source.unstaged && source.staged {
+                                            (true, Some("已暂存"))
+                                        } else if staged && !source.staged && source.unstaged {
+                                            (false, Some("工作区"))
+                                        } else {
+                                            (staged, None)
+                                        };
+                                    let loaded = workspace_diff::load_with_options(
+                                        &source.for_layer(effective_staged),
+                                        false,
+                                    )
+                                    .map(|change| change.lines());
+                                    (next_commit, loaded)
+                                }
+                                None => (None, Ok(Vec::new())),
                             },
-                            Some(Err(error)) => Err(workspace_diff::LoadError::Other(error.clone())),
-                            None => Ok(Vec::new()),
+                            Some(Err(error)) => {
+                                (None, Err(workspace_diff::LoadError::Other(error.clone())))
+                            }
+                            None => (None, Ok(Vec::new())),
                         };
-                        results.push((id, result));
+                        results.push((id, next_commit, result));
                     }
                     LiveDiffTarget::Branch { id, base, path } => {
                         let result = git_project::branch_file_diff(&work_root, &base, &path).await;
-                        results.push((id, result));
+                        results.push((id, None, result));
                     }
                 }
             }
@@ -1252,11 +1265,38 @@ impl ProjectFiles {
                     return;
                 }
                 if let Ok(results) = results {
-                    for (id, result) in results {
+                    for (id, next_commit, result) in results {
+                        let duplicate = next_commit.is_some_and(|commit| {
+                            this.documents
+                                .iter()
+                                .find(|doc| doc.id == id)
+                                .and_then(|doc| match &doc.view {
+                                    DocumentView::Diff(diff) => Some(diff.path.as_str()),
+                                    _ => None,
+                                })
+                                .is_some_and(|path| {
+                                    this.documents.iter().any(|other| {
+                                        other.id != id
+                                            && matches!(
+                                                &other.view,
+                                                DocumentView::Diff(d)
+                                                    if d.commit == commit && d.path == path
+                                            )
+                                    })
+                                })
+                        });
                         if let Some(document) =
                             this.documents.iter_mut().find(|document| document.id == id)
                             && let DocumentView::Diff(diff) = &mut document.view
                         {
+                            if let Some(commit) = next_commit
+                                && !duplicate
+                                && diff.commit != commit
+                            {
+                                diff.commit = commit.to_owned();
+                                // Recreate the DiffCard so its right-column header ("工作区" / "已暂存") updates too.
+                                diff.card = None;
+                            }
                             diff.set_result(result, this.theme, this.diff_style, true, cx);
                         }
                     }
@@ -1634,6 +1674,7 @@ impl ProjectFiles {
                     this.commit_state.update(cx, |commit, cx| {
                         commit.notify_workspace_changed(root.clone(), ChangeOrigin::Project, cx);
                     });
+                    this.reload_open_live_diffs(cx);
                 }
                 this.publish_changes(&root, true, cx);
                 this.start_stage_batch(root, cx);
