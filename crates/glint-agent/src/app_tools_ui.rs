@@ -48,6 +48,22 @@ pub struct ProcessPanel {
     panel: Entity<gpui_glint::components::CollapsePanel>,
 }
 
+impl ProcessPanel {
+    pub(crate) fn invalidate_completed_cache(&mut self) {
+        self.completed_source = None;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_complete(&self) -> bool {
+        self.complete
+    }
+
+    #[cfg(test)]
+    pub(crate) fn panel(&self) -> &Entity<gpui_glint::components::CollapsePanel> {
+        &self.panel
+    }
+}
+
 pub struct Question {
     pub request: crate::ask_question::Request,
     pub input: Entity<TextEntry>,
@@ -1234,6 +1250,7 @@ impl AgentWorkspace {
                                         .find(|r| r.call.id == call_id)
                                     {
                                         record.nested_tools = tools.into();
+                                        this.refresh_steering_turn(id);
                                     }
                                 }
                                 tools::ToolEvent::Question(request) => {
@@ -1319,7 +1336,8 @@ impl AgentWorkspace {
                                         nested_tools: Default::default(),
                                         subagent: None,
                                         change: None,
-                                    })
+                                    });
+                                    this.refresh_steering_turn(id);
                                 }
                                 tools::ToolEvent::Output { call_id, output } => {
                                     if let Some(record) =
@@ -1328,6 +1346,7 @@ impl AgentWorkspace {
                                         })
                                     {
                                         record.live_output = Some(output);
+                                        this.refresh_steering_turn(id);
                                     }
                                 }
                                 tools::ToolEvent::Approval {
@@ -1370,6 +1389,7 @@ impl AgentWorkspace {
                                     } else {
                                         this.run_mut(id).tool_activity.push(record);
                                     }
+                                    this.refresh_steering_turn(id);
                                 }
                             }
                         }
@@ -2560,7 +2580,7 @@ impl AgentWorkspace {
                 if complete {
                     &[]
                 } else {
-                    self.active_run().visible_tools()
+                    self.active_run().segment_tools()
                 },
                 cx,
             ))
@@ -3037,9 +3057,11 @@ impl AgentWorkspace {
         let theme = self.theme;
         let mut cache = self.process_panels.borrow_mut();
         let summary = if !complete {
-            self.active_run().pending_status().unwrap_or_else(|| {
-                latest_working_action_label(blocks, self.active_run().visible_tools())
-            })
+            self.active_run()
+                .live_process_pending_status()
+                .unwrap_or_else(|| {
+                    latest_working_action_label(blocks, self.active_run().segment_tools())
+                })
         } else if let Some(stats) = stats {
             let seconds = stats.elapsed_ms / 1000;
             if seconds >= 60 {
@@ -3060,7 +3082,7 @@ impl AgentWorkspace {
                     if complete {
                         &[]
                     } else {
-                        self.active_run().visible_tools()
+                        self.active_run().segment_tools()
                     },
                 )
             });
@@ -3105,7 +3127,7 @@ impl AgentWorkspace {
             let activity = if complete {
                 Vec::new()
             } else {
-                self.active_run().visible_tools().to_vec()
+                self.active_run().segment_tools().to_vec()
             };
             let content_key = key.to_owned();
             let shimmer_id = SharedString::from(format!("process-working:{key}"));

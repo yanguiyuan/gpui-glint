@@ -14,8 +14,14 @@ impl SessionRun {
         if self.steering_waiting {
             &[]
         } else {
-            &self.tool_activity[self.segment_tool_start.min(self.tool_activity.len())..]
+            self.segment_tools()
         }
+    }
+    pub(super) fn segment_tools(&self) -> &[tools::ToolRecord] {
+        &self.tool_activity[self.segment_tool_start.min(self.tool_activity.len())..]
+    }
+    pub(super) fn is_live_steering_message(&self, index: usize) -> bool {
+        self.steering_waiting && self.steering_message == Some(index)
     }
     pub(super) fn segment_timings(&self) -> std::collections::BTreeMap<usize, u64> {
         self.thinking_timings
@@ -93,9 +99,12 @@ impl AgentWorkspace {
                 message.blocks = blocks;
                 message.tools = tools;
                 message.thinking_ms = timings;
-                self.process_panels
-                    .borrow_mut()
-                    .remove(&format!("{id}:{index}"));
+                let key = format!("{id}:{index}");
+                if insert {
+                    self.process_panels.borrow_mut().remove(&key);
+                } else if let Some(entry) = self.process_panels.borrow_mut().get_mut(&key) {
+                    entry.invalidate_completed_cache();
+                }
             }
             self.run_mut(id).steering_message = Some(index);
         }
@@ -224,6 +233,141 @@ mod tests {
             assert_eq!(history.active().messages[1].text, "old answer");
             assert_eq!(history.active().messages[3].text, "new answer");
             let _ = cx;
+        });
+    }
+
+    #[gpui::test]
+    fn steering_during_running_command_keeps_live_panel_and_streams_output(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(
+            directory.path().join("providers.json"),
+            r#"{"providers":[],"active":null,"active_model":""}"#,
+        )
+        .unwrap();
+        let (workspace, window) = cx.add_window_view(|_, cx| {
+            AgentWorkspace::with_path(directory.path().join("sessions.json"), cx)
+        });
+        let (events_tx, events_rx) = async_channel::unbounded();
+        let call = tools::ToolCall {
+            id: "cmd-1".into(),
+            name: "run_command".into(),
+            arguments: serde_json::json!({"command": "cargo test"}),
+        };
+        let (session_id, key) = workspace.update(window, |host, cx| {
+            host.storage_readable = false;
+            let id = host.history.active;
+            host.history
+                .active_mut()
+                .push(Role::User, "run tests".into());
+            host.run_mut(id).pending = Some((id, cx.spawn(async move |_, _| {})));
+            host.run_mut(id).transcript = vec![ContentBlock::ToolCall(call.clone())];
+            host.run_mut(id).tool_activity = vec![tools::ToolRecord {
+                call: call.clone(),
+                result: "执行中…".into(),
+                success: false,
+                elapsed_ms: 0,
+                live_output: Some("compiling…".into()),
+                nested_tools: Default::default(),
+                subagent: None,
+                change: None,
+            }];
+            host.watch_tools(id, events_rx.clone(), cx);
+            cx.notify();
+            (id, format!("{id}:1"))
+        });
+        window.refresh();
+        assert!(
+            window.debug_bounds("stop-running-command").is_some(),
+            "running command must render stop button before steering"
+        );
+        let initial_panel_id = workspace.read_with(window, |host, cx| {
+            let entry = &host.process_panels.borrow()[&key];
+            assert!(!entry.is_complete());
+            assert!(entry.panel().read(cx).is_expanded());
+            entry.panel().entity_id()
+        });
+
+        // Steer while the command is still running.
+        workspace.update(window, |host, cx| {
+            host.begin_steering_turn(session_id);
+            host.history
+                .active_mut()
+                .push(Role::User, "after tests, check warnings".into());
+            cx.notify();
+        });
+        window.refresh();
+        assert!(
+            window.debug_bounds("stop-running-command").is_some(),
+            "running command must stay live (not marked interrupted) while steering is pending"
+        );
+        workspace.read_with(window, |host, cx| {
+            let entry = &host.process_panels.borrow()[&key];
+            assert_eq!(
+                entry.panel().entity_id(),
+                initial_panel_id,
+                "steering must keep the same CollapsePanel entity alive"
+            );
+            assert!(!entry.is_complete());
+            assert!(entry.panel().read(cx).is_expanded());
+        });
+
+        // Streaming command output must refresh the live steering turn without replacing the panel.
+        events_tx
+            .try_send(tools::ToolEvent::Output {
+                call_id: call.id.clone(),
+                output: "running 12 tests…".into(),
+            })
+            .unwrap();
+        window.run_until_parked();
+        window.refresh();
+        workspace.read_with(window, |host, cx| {
+            let msg = &host.history.active().messages[1];
+            assert_eq!(
+                msg.tools[0].live_output.as_deref(),
+                Some("running 12 tests…")
+            );
+            let entry = &host.process_panels.borrow()[&key];
+            assert_eq!(entry.panel().entity_id(), initial_panel_id);
+            assert!(!entry.is_complete());
+            assert!(entry.panel().read(cx).is_expanded());
+        });
+
+        // Once the command completes and steering is applied, the preceding turn finalizes cleanly.
+        let finished = tools::ToolRecord {
+            call: call.clone(),
+            result: "exit: 0\nok".into(),
+            success: true,
+            elapsed_ms: 420,
+            live_output: None,
+            nested_tools: Default::default(),
+            subagent: None,
+            change: None,
+        };
+        let final_blocks = vec![
+            ContentBlock::ToolCall(call.clone()),
+            ContentBlock::ToolResult(finished.clone()),
+        ];
+        events_tx
+            .try_send(tools::ToolEvent::Completed(finished))
+            .unwrap();
+        events_tx
+            .try_send(tools::ToolEvent::SteeringApplied(final_blocks))
+            .unwrap();
+        window.run_until_parked();
+        window.refresh();
+        assert!(
+            window.debug_bounds("stop-running-command").is_none(),
+            "completed command must clear stop button once steering is applied"
+        );
+        workspace.read_with(window, |host, cx| {
+            assert!(!host.run(session_id).steering_waiting);
+            let msg = &host.history.active().messages[1];
+            assert!(msg.tools[0].success);
+            let entry = &host.process_panels.borrow()[&key];
+            assert!(entry.is_complete());
+            assert!(!entry.panel().read(cx).is_expanded());
         });
     }
 }

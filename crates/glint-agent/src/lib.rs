@@ -161,6 +161,15 @@ impl SessionRun {
 
     // User input always takes precedence over the last streamed action.
     fn pending_status(&self) -> Option<String> {
+        if self.steering_waiting {
+            self.live_process_pending_status()
+                .or_else(|| Some("等待应用补充要求…".into()))
+        } else {
+            self.live_process_pending_status()
+        }
+    }
+
+    pub(crate) fn live_process_pending_status(&self) -> Option<String> {
         if self.waiting_for_approval() {
             Some("等待你批准工具调用".into())
         } else if self.waiting_for_answer() {
@@ -169,8 +178,6 @@ impl SessionRun {
             Some("正在压缩上下文…".into())
         } else if self.preparing.is_some() {
             Some("正在准备请求…".into())
-        } else if self.steering_waiting {
-            Some("等待应用补充要求…".into())
         } else {
             self.retry_status.clone()
         }
@@ -3574,6 +3581,8 @@ impl AgentWorkspace {
                                 .children(events),
                         );
                     } else {
+                        let live_steering =
+                            running && self.active_run().is_live_steering_message(index);
                         messages =
                             messages.child(
                                 div()
@@ -3644,7 +3653,7 @@ impl AgentWorkspace {
                                                     &message.blocks,
                                                     message.stats.as_ref(),
                                                     &message.thinking_ms,
-                                                    true,
+                                                    !live_steering,
                                                     cx,
                                                 ))
                                                 .when_some(
@@ -3675,14 +3684,14 @@ impl AgentWorkspace {
                                                 )),
                                         )
                                     })
-                                    .when(!message.tools.is_empty(), |body| {
+                                    .when(!live_steering && !message.tools.is_empty(), |body| {
                                         body.child(self.edits_summary(
                                             &format!("{}:{index}:edits", self.history.active),
                                             &message.tools,
                                             cx,
                                         ))
                                     })
-                                    .when(message.role != Role::Notice, |body| {
+                                    .when(!live_steering && message.role != Role::Notice, |body| {
                                         body.child(
                                             div()
                                                 .flex_shrink_0()
