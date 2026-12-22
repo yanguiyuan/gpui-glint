@@ -28,8 +28,10 @@ mod file_fallback;
 pub use file_fallback::FileFallback;
 mod file_preview;
 mod git_graph;
+mod path_breadcrumb;
 pub use change_navigation::{ChangeNavigation, ChangeNavigationEvent, ChangeRow, ChangeStatus};
 pub use file_preview::{FilePreview, FilePreviewEntry, FilePreviewEvent, TreeGitStatus};
+pub use path_breadcrumb::{PathBreadcrumb, PathBreadcrumbEvent};
 pub use git_graph::{
     GitBranchFiles, GitCommit, GitCommitDetails, GitCommitFile, GitComparison, GitGraph,
     GitGraphData, GitGraphEvent,

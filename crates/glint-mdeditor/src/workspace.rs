@@ -188,6 +188,8 @@ pub struct MarkdownWorkspace {
     doc_search_match: Option<(usize, usize)>,
     notice: String,
     toasts: Entity<ToastHost>,
+    status_breadcrumb: Entity<gpui_glint::components::PathBreadcrumb>,
+    _status_breadcrumb_subscription: Subscription,
     search_query: String,
     search_matches: HashSet<PathBuf>,
     search_task: Option<gpui::Task<()>>,
@@ -284,8 +286,27 @@ impl MarkdownWorkspace {
                 })
         });
         let toasts = cx.new(|_| ToastHost::new());
+        let status_breadcrumb = cx.new(|_| {
+            gpui_glint::components::PathBreadcrumb::new("")
+                .above(true)
+                .compact(true)
+                .theme(ThemePreset::Sage)
+        });
+        let status_breadcrumb_subscription = cx.subscribe(
+            &status_breadcrumb,
+            |this, _, event: &gpui_glint::components::PathBreadcrumbEvent, cx| {
+                if let gpui_glint::components::PathBreadcrumbEvent::OpenPath(path) = event {
+                    let target = PathBuf::from(path);
+                    if target.is_file() {
+                        this.open_external(target, cx);
+                    }
+                }
+            },
+        );
         let mut this = Self {
             toasts,
+            status_breadcrumb,
+            _status_breadcrumb_subscription: status_breadcrumb_subscription,
             focus: cx.focus_handle(),
             shell: None,
             more_menu,
@@ -889,14 +910,36 @@ impl MarkdownWorkspace {
     }
 
     fn changed(&mut self, id: u64, content: String, cx: &mut Context<Self>) {
+        self.apply_document_change(id, content, true, false, cx);
+    }
+
+    fn changed_from_split_preview(&mut self, id: u64, content: String, cx: &mut Context<Self>) {
+        self.apply_document_change(id, content, false, true, cx);
+    }
+
+    fn apply_document_change(
+        &mut self,
+        id: u64,
+        content: String,
+        sync_split_preview: bool,
+        sync_source: bool,
+        cx: &mut Context<Self>,
+    ) {
         let mut live_preview = None;
+        let mut live_source = None;
         let debounce_preview = content.len() >= 4096;
         let (line_count, char_count) = markdown_stats(&content);
         if let Some(doc) = self.documents.iter_mut().find(|d| d.id == id) {
+            if doc.markdown == content {
+                return;
+            }
             doc.markdown = content.clone();
             doc.line_count = line_count;
             doc.char_count = char_count;
-            if doc.mode == EditorMode::Split {
+            if sync_source {
+                doc.preview_sync = None;
+                live_source = Some(doc.source.clone());
+            } else if sync_split_preview && doc.mode == EditorMode::Split {
                 if debounce_preview {
                     doc.preview_sync = Some(cx.spawn(async move |this, cx| {
                         cx.background_executor()
@@ -959,6 +1002,9 @@ impl MarkdownWorkspace {
                     cx.notify();
                 });
             }));
+        }
+        if let Some(source) = live_source {
+            source.update(cx, |editor, cx| editor.sync_content(content.clone(), cx));
         }
         if let Some(preview) = live_preview {
             preview.update(cx, |editor, cx| editor.sync_preview_markdown(&content, cx));
@@ -2047,6 +2093,7 @@ impl MarkdownWorkspace {
                     let preview = cx.new(|cx| {
                         let mut editor =
                             DocumentEditor::virtualized_preview(cx, &markdown).theme(theme);
+                        editor.set_preview(false, cx);
                         editor.set_split_sync_scroll(Some(sync_scroll), cx);
                         editor.set_send_to_agent_enabled(send_enabled, cx);
                         if !query.is_empty() {
@@ -2066,6 +2113,9 @@ impl MarkdownWorkspace {
         }
         if let Some((doc_id, preview)) = new_split_preview {
             let preview_subscription = cx.subscribe(&preview, move |this, _, event, cx| match event {
+                DocumentEvent::Changed(content) => {
+                    this.changed_from_split_preview(doc_id, content.to_string(), cx);
+                }
                 DocumentEvent::Mermaid(event) => {
                     let toast = match event {
                         gpui_glint::components::MermaidEvent::SourceCopied(_) => {
@@ -2237,6 +2287,8 @@ impl MarkdownWorkspace {
             .update(cx, |entry, cx| entry.set_theme(theme, cx));
         self.more_menu
             .update(cx, |menu, cx| menu.set_theme(theme, cx));
+        self.status_breadcrumb
+            .update(cx, |breadcrumb, cx| breadcrumb.set_theme(theme, cx));
         for doc in &self.documents {
             doc.editor
                 .update(cx, |editor, cx| editor.set_theme(self.theme, cx));
@@ -3221,9 +3273,31 @@ impl Render for MarkdownWorkspace {
                     doc.line_count, doc.char_count
                 )
             };
-            status_bar = gpui_glint::components::WorkspaceStatusBar::text(
-                format!("{}  ·  {}", storage::title(&doc.path), self.notice),
-                format!("{summary}  ·  UTF-8  ·  Markdown"),
+            let doc_path_str = doc.path.to_string_lossy().into_owned();
+            self.status_breadcrumb.update(cx, |breadcrumb, cx| {
+                breadcrumb.set_path(doc_path_str, true, cx);
+            });
+            let left_status = div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(self.status_breadcrumb.clone())
+                .when(!self.notice.is_empty(), |row| {
+                    row.child(
+                        div()
+                            .flex_shrink_0()
+                            .text_color(rgb(self.theme.tokens().text_muted))
+                            .child(format!("·  {}", self.notice)),
+                    )
+                });
+            status_bar = gpui_glint::components::WorkspaceStatusBar::new(
+                left_status,
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .child(format!("{summary}  ·  UTF-8  ·  Markdown")),
             );
             if doc.mode != EditorMode::Visual {
                 let split_preview = (doc.mode == EditorMode::Split)

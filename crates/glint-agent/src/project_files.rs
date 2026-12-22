@@ -153,6 +153,8 @@ pub(super) struct ProjectFiles {
     graph: Option<Entity<GitGraph>>,
     changes: Option<Entity<ChangeNavigation>>,
     pub(super) search: project_search_panel::SearchPanelState,
+    status_breadcrumb: Entity<gpui_glint::components::PathBreadcrumb>,
+    _status_breadcrumb_subscription: gpui::Subscription,
     pub(super) mode: ExplorerMode,
     compare_branch: String,
     history_limit: usize,
@@ -366,12 +368,30 @@ impl ProjectFiles {
         .detach();
         let search = project_search_panel::SearchPanelState::new(ThemePreset::Moonstone, cx);
         let commit_state = cx.new(|_| GitCommitState::default());
+        let status_breadcrumb = cx.new(|_| {
+            gpui_glint::components::PathBreadcrumb::new("")
+                .above(true)
+                .compact(true)
+                .theme(ThemePreset::Moonstone)
+        });
+        let status_breadcrumb_subscription = cx.subscribe(
+            &status_breadcrumb,
+            |this, _, event: &gpui_glint::components::PathBreadcrumbEvent, cx| {
+                if let gpui_glint::components::PathBreadcrumbEvent::OpenPath(path) = event
+                    && Path::new(path).is_file()
+                {
+                    this.open(path.clone(), cx);
+                }
+            },
+        );
         let mut this = Self {
             root: None,
             tree,
             graph: None,
             changes: None,
             search,
+            status_breadcrumb,
+            _status_breadcrumb_subscription: status_breadcrumb_subscription,
             mode: ExplorerMode::Tree,
             compare_branch: "master".into(),
             history_limit: git_project::DEFAULT_HISTORY_LIMIT,
@@ -3877,6 +3897,8 @@ impl ProjectFiles {
         }
         self.theme = theme;
         self.tree.update(cx, |view, cx| view.set_theme(theme, cx));
+        self.status_breadcrumb
+            .update(cx, |b, cx| b.set_theme(theme, cx));
         self.search
             .input
             .update(cx, |input, cx| input.set_theme(theme, cx));
@@ -4911,28 +4933,29 @@ impl ProjectFiles {
         cx: &mut Context<Self>,
     ) -> gpui_glint::components::WorkspaceStatusBar {
         let t = self.theme.tokens();
-        let mut breadcrumb_parts: Vec<String> = Vec::new();
         let mut cursor_label: Option<String> = None;
         let mut eol_label: Option<&'static str> = None;
         let mut lang_label: Option<&'static str> = None;
 
-        if let Some(root) = &self.root
-            && let Some(root_name) = root.file_name().and_then(|s| s.to_str())
-        {
-            breadcrumb_parts.push(root_name.to_owned());
-        }
+        let root_prefix = self
+            .root
+            .as_ref()
+            .map(|r| r.to_string_lossy().into_owned());
+        let active_path_and_is_file = self
+            .active
+            .and_then(|idx| self.documents.get(idx))
+            .map(|doc| (doc.path.clone(), true))
+            .or_else(|| root_prefix.clone().map(|r| (r, false)));
+        self.status_breadcrumb.update(cx, |b, cx| {
+            b.set_root_prefix(root_prefix.clone(), cx);
+            if let Some((path, is_file)) = active_path_and_is_file {
+                b.set_path(path, is_file, cx);
+            } else {
+                b.set_path(String::new(), false, cx);
+            }
+        });
 
         if let Some(doc) = self.active.and_then(|idx| self.documents.get(idx)) {
-            let rel = self
-                .root
-                .as_ref()
-                .and_then(|root| Path::new(&doc.path).strip_prefix(root).ok())
-                .map(|path| path.to_string_lossy().replace('\\', "/"))
-                .unwrap_or_else(|| doc.path.replace('\\', "/"));
-            for seg in rel.split('/').filter(|s| !s.is_empty()) {
-                breadcrumb_parts.push(seg.to_owned());
-            }
-
             if let DocumentView::File(view) = &doc.view {
                 let source = view.read(cx).current_content(cx);
                 let offset = view.read(cx).cursor_offset(cx).unwrap_or(0).min(source.len());
@@ -4974,35 +4997,7 @@ impl ProjectFiles {
             }
         }
 
-        let mut breadcrumbs = div()
-            .flex_1()
-            .min_w_0()
-            .overflow_hidden()
-            .flex()
-            .items_center()
-            .gap_1();
-        let total = breadcrumb_parts.len();
-        for (idx, part) in breadcrumb_parts.into_iter().enumerate() {
-            let is_last = idx + 1 == total;
-            if idx > 0 {
-                breadcrumbs = breadcrumbs.child(
-                    div()
-                        .flex_shrink_0()
-                        .text_color(rgb(t.text_muted))
-                        .child("›"),
-                );
-            }
-            breadcrumbs = breadcrumbs.child(
-                div()
-                    .when(is_last, |el| {
-                        el.font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(rgb(t.text))
-                    })
-                    .when(!is_last, |el| el.text_color(rgb(t.text_muted)))
-                    .truncate()
-                    .child(part),
-            );
-        }
+        let breadcrumbs = self.status_breadcrumb.clone();
 
         let lsp_enabled = crate::workbench_settings::active_feature_toggles(cx).lsp_enabled;
         let (errs, warns) = self.lsp_ui.diagnostics.counts();

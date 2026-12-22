@@ -2,7 +2,7 @@
 #[cfg(feature = "markdown")]
 use super::DocumentEditor;
 use super::{
-    CodeCard, CodeCardEvent, CodeSelection, Icon, IconButton, Popover, SegmentOption,
+    CodeCard, CodeCardEvent, CodeSelection, Icon, IconButton, SegmentOption,
     SegmentedControl, Skeleton, TextEntry, context_menu_surface_with_preferences,
 };
 use crate::paths::display_path;
@@ -370,9 +370,8 @@ pub struct FilePreview {
     folder_animations: std::collections::HashMap<String, (FolderFoldAnimation, gpui::Task<()>)>,
     git_statuses: std::collections::HashMap<String, TreeGitStatus>,
     next_request: u64,
-    open_breadcrumb: Option<usize>,
-    breadcrumb_scroll: gpui::ScrollHandle,
-    breadcrumb_width: Option<f32>,
+    breadcrumb: Entity<super::PathBreadcrumb>,
+    _breadcrumb_subscription: gpui::Subscription,
     path: String,
     parent: Option<String>,
     page: Page,
@@ -406,6 +405,19 @@ impl FilePreview {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| TextEntry::new(cx, "搜索代码", "").font_size(12.));
         let replace = cx.new(|cx| TextEntry::new(cx, "替换为", "").font_size(12.));
+        let breadcrumb = cx.new(|_| {
+            super::PathBreadcrumb::new("")
+                .leading_chevron(true)
+                .default_width(260.0)
+        });
+        let breadcrumb_subscription = cx.subscribe(&breadcrumb, |this, _, event, cx| match event {
+            super::PathBreadcrumbEvent::OpenPath(path) => {
+                cx.emit(FilePreviewEvent::OpenRequested(path.clone()));
+            }
+            super::PathBreadcrumbEvent::DirectoryRequested(dir_path) => {
+                this.request_directory_if_needed(dir_path, cx);
+            }
+        });
         let search_subscription = cx.observe(&search, |this, search, cx| {
             let Page::File(Some(editor)) = &this.page else {
                 return;
@@ -446,9 +458,8 @@ impl FilePreview {
             folder_animations: Default::default(),
             git_statuses: Default::default(),
             next_request: 0,
-            open_breadcrumb: None,
-            breadcrumb_scroll: gpui::ScrollHandle::new(),
-            breadcrumb_width: None,
+            breadcrumb,
+            _breadcrumb_subscription: breadcrumb_subscription,
             path: String::new(),
             parent: None,
             page: Page::Loading,
@@ -638,15 +649,27 @@ impl FilePreview {
         }
     }
 
-    pub fn open_breadcrumb(&self) -> Option<usize> {
-        self.open_breadcrumb
+    pub fn open_breadcrumb(&self, cx: &gpui::App) -> Option<usize> {
+        self.breadcrumb.read(cx).open_breadcrumb()
     }
 
     pub fn set_open_breadcrumb(&mut self, idx: Option<usize>, cx: &mut Context<Self>) {
-        if self.open_breadcrumb != idx {
-            self.open_breadcrumb = idx;
-            cx.notify();
-        }
+        self.sync_breadcrumb_path(cx);
+        self.breadcrumb
+            .update(cx, |b, cx| b.set_open_breadcrumb(idx, cx));
+    }
+
+    fn sync_breadcrumb_path(&mut self, cx: &mut Context<Self>) {
+        let is_leaf_file = match &self.page {
+            Page::Directory(_) => false,
+            Page::File(_) | Page::Image(_) => true,
+            #[cfg(target_os = "macos")]
+            Page::Photo(_) | Page::Pdf(_) => true,
+            _ => !std::path::Path::new(&self.path).is_dir(),
+        };
+        let path = self.loading_path.as_deref().unwrap_or(&self.path).to_owned();
+        self.breadcrumb
+            .update(cx, |b, cx| b.set_path(path, is_leaf_file, cx));
     }
 
     /// Synchronize an explorer's selected row without replacing its directory data,
@@ -663,7 +686,7 @@ impl FilePreview {
         let changed = self.path != target;
         self.path = target;
         if changed {
-            self.open_breadcrumb = None;
+            self.sync_breadcrumb_path(cx);
         }
         let expanded_any = self.reveal_selected_in_tree(cx);
         if changed || expanded_any {
@@ -771,7 +794,9 @@ impl FilePreview {
     pub fn set_expanded(&mut self, expanded: bool, cx: &mut Context<Self>) {
         if self.expanded != expanded {
             self.expanded = expanded;
-            self.breadcrumb_width = None;
+            self.breadcrumb.update(cx, |b, cx| {
+                b.set_default_width(if expanded { 1200.0 } else { 260.0 }, cx);
+            });
             cx.notify();
         }
     }
@@ -808,6 +833,7 @@ impl FilePreview {
     pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
         if self.theme != theme {
             self.theme = theme;
+            self.breadcrumb.update(cx, |b, cx| b.set_theme(theme, cx));
             if let Page::Fallback(view) = &self.page {
                 view.update(cx, |view, cx| view.set_theme(theme, cx));
             }
@@ -848,7 +874,7 @@ impl FilePreview {
     pub fn begin_loading(&mut self, path: String, cx: &mut Context<Self>) -> bool {
         self.pending_line = None;
         self.pending_column = None;
-        self.open_breadcrumb = None;
+        self.breadcrumb.update(cx, |b, cx| b.close_popover(cx));
         self.tree_menu = None;
         if self
             .navigation
@@ -917,7 +943,7 @@ impl FilePreview {
         }
         self.markdown_available = false;
         self.clear_html();
-        self.open_breadcrumb = None;
+        self.breadcrumb.update(cx, |b, cx| b.close_popover(cx));
         self.page = Page::Error(message);
         self.markdown_preview = false;
         cx.notify();
@@ -1051,7 +1077,7 @@ impl FilePreview {
             self.navigation = None;
         }
         self.path = path;
-        self.open_breadcrumb = None;
+        self.breadcrumb.update(cx, |b, cx| b.close_popover(cx));
         self.parent = parent;
         self.markdown_preview = false;
         self.subscriptions.clear();
@@ -1163,7 +1189,7 @@ impl FilePreview {
         {
             self.markdown_task = None;
         }
-        self.open_breadcrumb = None;
+        self.breadcrumb.update(cx, |b, cx| b.close_popover(cx));
         let language = crate::syntax::global()
             .language_for_path(&path)
             .unwrap_or_else(|| match Icon::for_file_name(&path) {
@@ -1941,10 +1967,16 @@ impl FilePreview {
         match result {
             Ok((mut entries, truncated)) => {
                 Self::append_truncation(&mut entries, truncated);
-                node.entries = Some(entries);
+                node.entries = Some(entries.clone());
                 node.error = None;
+                self.breadcrumb
+                    .update(cx, |b, cx| b.set_directory_entries(path.clone(), entries, cx));
             }
-            Err(error) => node.error = Some(error),
+            Err(error) => {
+                node.error = Some(error.clone());
+                self.breadcrumb
+                    .update(cx, |b, cx| b.set_directory_error(path.clone(), error, cx));
+            }
         }
         cx.notify();
     }
@@ -2585,6 +2617,9 @@ impl FilePreview {
         cx: &mut Context<Self>,
     ) {
         Self::append_truncation(&mut entries, truncated);
+        self.breadcrumb.update(cx, |b, cx| {
+            b.set_directory_entries(path.clone(), entries.clone(), cx);
+        });
         if let Some((root, _)) = &self.navigation {
             if root != &path && std::path::Path::new(&path).starts_with(root) {
                 let node = self.folders.entry(path).or_default();
@@ -2621,10 +2656,10 @@ impl FilePreview {
         self.markdown_available = false;
         self.set_navigation(path.clone(), entries.clone(), false, cx);
         self.path = path;
-        self.open_breadcrumb = None;
         self.parent = parent;
         self.clear_html();
         self.page = Page::Directory(entries);
+        self.sync_breadcrumb_path(cx);
         self.markdown_preview = false;
         self.subscriptions.clear();
         self.scroll = Default::default();
@@ -2669,11 +2704,17 @@ impl FilePreview {
             return;
         }
         let node = self.folders.entry(dir_path.to_owned()).or_default();
-        if node.entries.is_some() {
+        if let Some(entries) = node.entries.clone() {
+            self.breadcrumb.update(cx, |b, cx| {
+                b.set_directory_entries(dir_path.to_owned(), entries, cx);
+            });
             return;
         }
         if let Some(entries) = Self::read_local_directory_entries(dir_path) {
-            node.entries = Some(entries);
+            node.entries = Some(entries.clone());
+            self.breadcrumb.update(cx, |b, cx| {
+                b.set_directory_entries(dir_path.to_owned(), entries, cx);
+            });
             return;
         }
         if node.loading.is_none() {
@@ -2687,510 +2728,6 @@ impl FilePreview {
         }
     }
 
-    fn breadcrumb_dropdown(
-        &self,
-        idx: usize,
-        seg: &BreadcrumbSegment,
-        cx: &mut Context<Self>,
-    ) -> gpui::Div {
-        let p = self.theme.palette();
-        let folder_name = std::path::Path::new(&seg.dir_path)
-            .file_name()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_else(|| {
-                if seg.dir_path.is_empty() || seg.dir_path == "/" {
-                    "根目录".to_owned()
-                } else {
-                    seg.name.clone()
-                }
-            });
-
-        let dir_path_clone = seg.dir_path.clone();
-        let header = div()
-            .id("breadcrumb-dropdown-header")
-            .debug_selector(|| "breadcrumb-dropdown-header".into())
-            .flex()
-            .items_center()
-            .gap_2()
-            .px(px(8.))
-            .py(px(4.))
-            .rounded(px(6.))
-            .bg(rgb(p.surface_subtle))
-            .cursor_pointer()
-            .hover(|el| el.bg(rgb(p.workspace)))
-            .child(Icon::Folder.render(13.).text_color(rgb(p.text_muted)))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_ellipsis()
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_size(px(12.))
-                    .text_color(rgb(p.text))
-                    .child(folder_name),
-            )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.open_breadcrumb = None;
-                cx.emit(FilePreviewEvent::OpenRequested(dir_path_clone.clone()));
-            }));
-
-        let cached_entries = if let Some((root, entries)) = &self.navigation {
-            if root == &seg.dir_path {
-                Some(entries.clone())
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-
-        let node = self.folders.get(&seg.dir_path);
-        let entries = cached_entries
-            .or_else(|| node.and_then(|n| n.entries.clone()))
-            .or_else(|| Self::read_local_directory_entries(&seg.dir_path));
-
-        let is_loading = node.is_some_and(|n| n.loading.is_some()) && entries.is_none();
-        let error_msg = node.and_then(|n| n.error.clone());
-
-        let body: gpui::AnyElement = if is_loading {
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .px(px(8.))
-                .py(px(6.))
-                .text_size(px(12.))
-                .text_color(rgb(p.text_muted))
-                .child(Icon::Spinner.render(12.).text_color(rgb(p.text_muted)))
-                .child("正在加载…")
-                .into_any_element()
-        } else if let Some(err) = error_msg {
-            div()
-                .px(px(8.))
-                .py(px(6.))
-                .text_size(px(12.))
-                .text_color(rgb(0xef4444))
-                .child(err)
-                .into_any_element()
-        } else if let Some(entries) = entries {
-            if entries.is_empty() {
-                div()
-                    .px(px(8.))
-                    .py(px(6.))
-                    .text_size(px(12.))
-                    .text_color(rgb(p.text_muted))
-                    .child("空目录")
-                    .into_any_element()
-            } else {
-                let mut rows = Vec::new();
-                self.tree_rows(&entries, 0, &mut rows);
-
-                let current_path = self.path.clone();
-                let mut list = div()
-                    .id(SharedString::from(format!("breadcrumb-entries-list-{idx}")))
-                    .flex()
-                    .flex_col()
-                    .gap(px(1.))
-                    .max_h(px(260.))
-                    .overflow_y_scroll();
-
-                for (entry, depth) in rows {
-                    let entry_path = entry.path.clone();
-                    let is_active = !entry.path.is_empty() && entry.path == current_path;
-                    let is_placeholder = entry.path.is_empty();
-
-                    let is_folder_expanded = if entry.directory {
-                        self.folders.get(&entry.path).is_some_and(|n| n.expanded)
-                    } else {
-                        false
-                    };
-
-                    let icon = if entry.directory {
-                        if is_folder_expanded {
-                            Icon::FolderOpen
-                                .render(13.)
-                                .text_color(rgb(p.text_muted))
-                                .into_any_element()
-                        } else {
-                            Icon::Folder
-                                .render(13.)
-                                .text_color(rgb(p.text_muted))
-                                .into_any_element()
-                        }
-                    } else if is_placeholder {
-                        div().w(px(13.)).into_any_element()
-                    } else {
-                        let file_icon = Icon::for_file_name(&entry.name);
-                        let icon_color = Icon::color_for_file_name(&entry.name);
-                        let svg = file_icon.render(13.);
-                        if let Some(c) = icon_color {
-                            svg.text_color(rgb(c))
-                        } else {
-                            svg.text_color(rgb(p.text))
-                        }
-                        .into_any_element()
-                    };
-
-                    let entry_click_path = entry.path.clone();
-                    let is_dir = entry.directory;
-
-                    let mut entry_row = div()
-                        .id(SharedString::from(format!(
-                            "breadcrumb-entry-{}-{}",
-                            depth,
-                            if entry.path.is_empty() {
-                                &entry.name
-                            } else {
-                                &entry.path
-                            }
-                        )))
-                        .debug_selector(move || format!("breadcrumb-entry:{}", entry_path))
-                        .relative()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .pl(px(8. + depth as f32 * 16.))
-                        .pr(px(8.))
-                        .py(px(4.))
-                        .rounded(px(4.))
-                        .when(
-                            is_active || (is_dir && is_folder_expanded && depth == 0),
-                            |el| el.bg(rgb(p.surface_subtle)),
-                        )
-                        .hover(|el| el.bg(rgb(p.surface_subtle)))
-                        .when(!is_placeholder, |el| el.cursor_pointer());
-
-                    for d in 1..=depth {
-                        entry_row = entry_row.child(
-                            div()
-                                .absolute()
-                                .left(px(8. + (d - 1) as f32 * 16. + 6.))
-                                .top_0()
-                                .bottom_0()
-                                .w(px(1.))
-                                .bg(rgb(p.border)),
-                        );
-                    }
-
-                    entry_row = entry_row.child(icon).child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_ellipsis()
-                            .text_size(px(12.))
-                            .text_color(if is_active {
-                                rgb(p.accent)
-                            } else if is_placeholder {
-                                rgb(p.text_muted)
-                            } else {
-                                rgb(p.text)
-                            })
-                            .child(entry.name),
-                    );
-
-                    if is_dir {
-                        entry_row = entry_row.on_click(cx.listener(move |this, _, _, cx| {
-                            this.toggle_folder(entry_click_path.clone(), cx);
-                        }));
-                    } else if !is_placeholder {
-                        entry_row = entry_row.on_click(cx.listener(move |this, _, _, cx| {
-                            this.open_breadcrumb = None;
-                            cx.emit(FilePreviewEvent::OpenRequested(entry_click_path.clone()));
-                        }));
-                    }
-
-                    list = list.child(entry_row);
-                }
-                list.into_any_element()
-            }
-        } else {
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .px(px(8.))
-                .py(px(6.))
-                .text_size(px(12.))
-                .text_color(rgb(p.text_muted))
-                .child(Icon::Spinner.render(12.).text_color(rgb(p.text_muted)))
-                .child("正在加载…")
-                .into_any_element()
-        };
-
-        div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .w_full()
-            .child(header)
-            .child(div().h(px(1.)).bg(rgb(p.border)).my(px(2.)))
-            .child(body)
-    }
-
-    fn breadcrumb_ellipsis_dropdown(
-        &self,
-        hidden_segments: &[BreadcrumbSegment],
-        cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
-        let p = self.theme.palette();
-        let weak = cx.entity().downgrade();
-
-        let mut list = div()
-            .id("breadcrumb-ellipsis-list")
-            .flex()
-            .flex_col()
-            .gap(px(1.))
-            .w_full()
-            .max_h(px(280.))
-            .overflow_y_scroll()
-            .child(
-                div()
-                    .px_2()
-                    .py(px(3.))
-                    .text_size(px(11.))
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(rgb(p.text_muted))
-                    .child("上层路径"),
-            )
-            .child(div().h(px(1.)).bg(rgb(p.border)).my(px(2.)));
-
-        for seg in hidden_segments {
-            let seg_clone = seg.clone();
-            let weak_click = weak.clone();
-            list = list.child(
-                div()
-                    .id(SharedString::from(format!(
-                        "breadcrumb-ellipsis-item-{}",
-                        seg.name
-                    )))
-                    .debug_selector(move || format!("breadcrumb-ellipsis-item:{}", seg_clone.name))
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .px(px(6.))
-                    .py(px(4.))
-                    .rounded(px(4.))
-                    .text_size(px(12.))
-                    .text_color(rgb(p.text))
-                    .hover(|el| el.bg(rgb(p.surface_subtle)))
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_color(rgb(p.text_muted))
-                            .child(Icon::Folder.render(13.)),
-                    )
-                    .child(div().flex_1().min_w_0().truncate().child(seg.name.clone()))
-                    .on_click({
-                        let seg_dir_path = seg.dir_path.clone();
-                        move |_, _, cx| {
-                            cx.stop_propagation();
-                            let _ = weak_click.update(cx, |this, cx| {
-                                this.open_breadcrumb = None;
-                                cx.emit(FilePreviewEvent::OpenRequested(seg_dir_path.clone()));
-                            });
-                        }
-                    }),
-            );
-        }
-
-        list.into_any_element()
-    }
-
-    fn render_breadcrumbs(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
-        let is_leaf_file = match &self.page {
-            Page::Directory(_) => false,
-            Page::File(_) | Page::Image(_) => true,
-            #[cfg(target_os = "macos")]
-            Page::Photo(_) | Page::Pdf(_) => true,
-            _ => !std::path::Path::new(&self.path).is_dir(),
-        };
-
-        let path = self.loading_path.as_deref().unwrap_or(&self.path);
-        let segments = split_breadcrumbs(path, is_leaf_file);
-        let p = self.theme.palette();
-
-        let available_width =
-            self.breadcrumb_width
-                .unwrap_or(if self.expanded { 1200.0 } else { 260.0 });
-        let start_idx = calculate_visible_breadcrumb_start(&segments, available_width);
-
-        let weak = cx.entity().downgrade();
-        let scroll_handle = self.breadcrumb_scroll.clone();
-
-        let mut row = div()
-            .on_children_prepainted(move |_, _, cx| {
-                let width = f32::from(scroll_handle.bounds().size.width);
-                if width > 0.0 {
-                    let _ = weak.update(cx, |this, cx| {
-                        if this
-                            .breadcrumb_width
-                            .map_or(true, |w| (w - width).abs() >= 8.0)
-                        {
-                            this.breadcrumb_width = Some(width);
-                            let id = cx.entity_id();
-                            cx.defer(move |cx| cx.notify(id));
-                        }
-                    });
-                }
-            })
-            .id("breadcrumb-segments-bar")
-            .track_scroll(&self.breadcrumb_scroll)
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .items_center()
-            .gap(px(2.))
-            .overflow_x_hidden();
-
-        if start_idx > 0 {
-            row = row.child(
-                div()
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .text_color(rgb(p.text_muted))
-                    .child(Icon::ChevronRight.render(10.)),
-            );
-
-            let is_ellipsis_open = self.open_breadcrumb == Some(ELLIPSIS_BREADCRUMB_INDEX);
-            let ellipsis_trigger = div()
-                .id("breadcrumb-seg-ellipsis")
-                .debug_selector(|| "breadcrumb-seg:ellipsis".into())
-                .cursor_pointer()
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .px(px(5.))
-                .py(px(2.))
-                .rounded(px(4.))
-                .text_size(px(12.))
-                .text_color(if is_ellipsis_open {
-                    rgb(p.accent)
-                } else {
-                    rgb(p.text_muted)
-                })
-                .hover(|el| el.bg(rgb(p.surface_subtle)).text_color(rgb(p.text)))
-                .child("…");
-
-            let weak_ell = cx.entity().downgrade();
-            let ellipsis_content = if is_ellipsis_open {
-                let hidden_segments = segments[0..start_idx].to_vec();
-                self.breadcrumb_ellipsis_dropdown(&hidden_segments, cx)
-            } else {
-                div().into_any_element()
-            };
-            let ellipsis_popover = Popover::new(
-                "breadcrumb-popover-ellipsis",
-                ellipsis_trigger,
-                ellipsis_content,
-            )
-            .open(is_ellipsis_open)
-            .align_left()
-            .width(220.)
-            .trigger_height(24.)
-            .gap(4.)
-            .padding(6.)
-            .theme(self.theme)
-            .on_open_change(move |open, _window, cx| {
-                let _ = weak_ell.update(cx, |this, cx| {
-                    if open {
-                        this.open_breadcrumb = Some(ELLIPSIS_BREADCRUMB_INDEX);
-                    } else if this.open_breadcrumb == Some(ELLIPSIS_BREADCRUMB_INDEX) {
-                        this.open_breadcrumb = None;
-                    }
-                    cx.notify();
-                });
-            });
-
-            row = row.child(ellipsis_popover);
-        }
-
-        for idx in start_idx..segments.len() {
-            let seg = &segments[idx];
-            let is_last = idx == segments.len() - 1;
-            row = row.child(
-                div()
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .text_color(rgb(p.text_muted))
-                    .child(Icon::ChevronRight.render(10.)),
-            );
-
-            let is_open = self.open_breadcrumb == Some(idx);
-            let seg_clone = seg.clone();
-            let seg_dir_path = seg.dir_path.clone();
-
-            let trigger_btn = div()
-                .id(SharedString::from(format!("breadcrumb-seg-{idx}")))
-                .debug_selector(move || format!("breadcrumb-seg:{}", seg_clone.name))
-                .cursor_pointer()
-                .when(!is_last, |el| el.flex_shrink_0())
-                .when(is_last, |el| el.flex_shrink_1().min_w_0())
-                .flex()
-                .items_center()
-                .gap(px(4.))
-                .px(px(4.))
-                .py(px(2.))
-                .rounded(px(4.))
-                .text_size(px(12.))
-                .text_color(if is_open { rgb(p.accent) } else { rgb(p.text) })
-                .hover(|el| el.bg(rgb(p.surface_subtle)).text_color(rgb(p.text)))
-                .when(seg.is_file, |el| {
-                    let file_icon = Icon::for_file_name(&seg.name);
-                    let icon_color = Icon::color_for_file_name(&seg.name);
-                    let svg = file_icon.render(13.);
-                    let svg = if let Some(color) = icon_color {
-                        svg.text_color(rgb(color))
-                    } else {
-                        svg.text_color(rgb(p.text))
-                    };
-                    el.child(svg)
-                })
-                .child(
-                    div()
-                        .when(!is_last, |el| el.whitespace_nowrap())
-                        .when(is_last, |el| el.min_w_0().truncate())
-                        .child(seg.name.clone()),
-                );
-
-            let weak = cx.entity().downgrade();
-            let dropdown_content = if is_open {
-                self.breadcrumb_dropdown(idx, seg, cx).into_any_element()
-            } else {
-                div().into_any_element()
-            };
-            let popover = Popover::new(
-                SharedString::from(format!("breadcrumb-popover-{idx}")),
-                trigger_btn,
-                dropdown_content,
-            )
-            .open(is_open)
-            .align_left()
-            .width(240.)
-            .trigger_height(24.)
-            .gap(4.)
-            .padding(6.)
-            .theme(self.theme)
-            .on_open_change(move |open, _window, cx| {
-                let _ = weak.update(cx, |this, cx| {
-                    if open {
-                        this.open_breadcrumb = Some(idx);
-                        this.request_directory_if_needed(&seg_dir_path, cx);
-                    } else if this.open_breadcrumb == Some(idx) {
-                        this.open_breadcrumb = None;
-                    }
-                    cx.notify();
-                });
-            });
-
-            row = row.child(popover);
-        }
-
-        row
-    }
 }
 impl Render for FilePreview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -3205,6 +2742,7 @@ impl Render for FilePreview {
             self.set_active(true, cx);
         }
         let _ = window;
+        self.sync_breadcrumb_path(cx);
         let p = self.theme.palette();
         let mut body = div().flex_1().min_h_0().min_w_0().w_full();
         body = match &self.page {
@@ -3288,7 +2826,7 @@ impl Render for FilePreview {
                         .border_b_1()
                         .border_color(rgb(p.border))
                         .when(!self.standalone, |row| {
-                            row.child(self.render_breadcrumbs(cx))
+                            row.child(self.breadcrumb.clone())
                         })
                         .when(self.standalone, |row| {
                             row.child(
@@ -4093,7 +3631,10 @@ mod tests {
         window.run_until_parked();
 
         // Now source_syntax.rs should be visible inside the tree! Popover must stay open!
-        assert_eq!(view.read_with(window, |p, _| p.open_breadcrumb()), Some(4));
+        assert_eq!(
+            view.read_with(window, |p, cx| p.open_breadcrumb(cx)),
+            Some(4)
+        );
         assert!(window.debug_bounds("breadcrumb-entry:/Users/ygy/Workspace/gpui-glint/src/components/code_card/source_syntax.rs").is_some());
 
         // Click nested entry "source_syntax.rs"
@@ -4109,7 +3650,7 @@ mod tests {
                     .to_owned()
             ]
         );
-        assert_eq!(view.read_with(window, |p, _| p.open_breadcrumb()), None);
+        assert_eq!(view.read_with(window, |p, cx| p.open_breadcrumb(cx)), None);
     }
 
     #[test]
@@ -4154,7 +3695,9 @@ mod tests {
                 cx,
             );
             // Simulate narrow width of 240px
-            preview.breadcrumb_width = Some(240.0);
+            preview
+                .breadcrumb
+                .update(cx, |b, cx| b.set_breadcrumb_width_for_test(Some(240.0), cx));
             preview
         });
         window.simulate_resize(gpui::size(px(340.), px(400.)));
@@ -4199,7 +3742,7 @@ mod tests {
 
         // Verify OpenRequested was emitted for /Users/ygy and popover closed
         assert_eq!(*opened.borrow(), vec!["/Users/ygy".to_owned()]);
-        assert_eq!(view.read_with(window, |p, _| p.open_breadcrumb()), None);
+        assert_eq!(view.read_with(window, |p, cx| p.open_breadcrumb(cx)), None);
     }
 
     #[test]

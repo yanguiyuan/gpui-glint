@@ -2057,14 +2057,13 @@ impl DocumentEditor {
 
     fn ensure_views(&mut self, cx: &mut Context<Self>) {
         self.refresh_render_blocks();
-        let eager_all = self.blocks.len() <= 80;
         let blocks: Vec<_> = self
             .blocks
             .iter()
             .map(|block| self.render_blocks[&block.id].clone())
             .collect();
-        for block in blocks {
-            if eager_all || self.block_needs_view(&block) {
+        for (idx, block) in blocks.into_iter().enumerate() {
+            if idx < 80 || self.block_needs_view(&block) {
                 self.ensure_block_view(&block, cx);
             }
         }
@@ -3219,34 +3218,51 @@ impl DocumentEditor {
                                 child_count,
                             ))
                         });
+                        let collapsed_state = fold_info.is_some_and(|(_, c, _)| c);
+                        let (font_size, line_h): (f32, f32) = if collapsed_state {
+                            match *level as u8 {
+                                1 => (20., 28.),
+                                2 => (16., 24.),
+                                3 => (14.5, 22.),
+                                _ => (14., 20.),
+                            }
+                        } else {
+                            match *level as u8 {
+                                1 => (28., 40.),
+                                2 => (22., 32.),
+                                3 => (18., 26.),
+                                _ => (15., 24.),
+                            }
+                        };
+                        let icon_top_offset = ((line_h - 22.) / 2.).max(0.);
                         let heading = div()
-                            .pt(px(8.))
-                            .line_height(px(match *level as u8 {
-                                1 => 40.,
-                                2 => 32.,
-                                3 => 26.,
-                                _ => 24.,
-                            }))
-                            .text_size(px(match *level as u8 {
-                                1 => 28.,
-                                2 => 22.,
-                                3 => 18.,
-                                _ => 15.,
-                            }))
-                            .font_weight(FontWeight::BOLD);
+                            .when(!collapsed_state, |el| el.pt(px(8.)))
+                            .line_height(px(line_h))
+                            .text_size(px(font_size))
+                            .font_weight(if collapsed_state {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::BOLD
+                            });
                         let p = theme.palette();
                         let t = theme.tokens();
+                        let is_row_hovered =
+                            heading_block_id.is_some_and(|id| self.hovered == Some(id));
+                        let heading_group: Option<SharedString> = heading_block_id
+                            .map(|id| SharedString::from(format!("heading-row-{id}")));
                         let show_actions = !self.embedded_preview && heading_block_id.is_some();
                         let send_enabled = self.send_to_agent_enabled;
                         let action_bar = show_actions.then(|| {
                             let block_id = heading_block_id.unwrap();
+                            let action_group = heading_group.clone().unwrap();
                             div()
                                 .flex_shrink_0()
+                                .mt(px(icon_top_offset))
                                 .flex()
                                 .items_center()
                                 .gap(px(2.))
-                                .opacity(0.35)
-                                .hover(|s| s.opacity(1.0))
+                                .opacity(if is_row_hovered { 1.0 } else { 0.0 })
+                                .group_hover(action_group, |s| s.opacity(1.0))
                                 .child(
                                     div()
                                         .id(("heading-copy-section", block_id as usize))
@@ -3322,26 +3338,75 @@ impl DocumentEditor {
                                 })
                         });
                         if let Some((block_id, collapsed, child_count)) = fold_info {
-                            heading
-                                .w_full()
-                                .min_w_0()
+                            let gutter_fold = !self.embedded_preview;
+                            let row_group = heading_group.clone().unwrap();
+                            let fold_group = row_group.clone();
+                            let fold_btn = div()
+                                .id(("heading-fold", block_id as usize))
+                                .debug_selector(move || format!("heading-fold-{block_id}"))
+                                .when(gutter_fold, |btn| {
+                                    btn.absolute()
+                                        .left(px(-26.))
+                                        .top(px(8. + icon_top_offset))
+                                })
+                                .when(!gutter_fold, |btn| btn.mt(px(icon_top_offset)))
+                                .size(px(22.))
+                                .flex_shrink_0()
                                 .flex()
                                 .items_center()
-                                .gap_1()
+                                .justify_center()
+                                .rounded(px(4.))
+                                .opacity(if collapsed || is_row_hovered {
+                                    1.0
+                                } else {
+                                    0.0
+                                })
+                                .group_hover(fold_group, |s| s.opacity(1.0))
+                                .text_color(rgb(p.text_muted))
+                                .cursor_pointer()
+                                .hover(move |s| {
+                                    s.bg(rgb(if collapsed {
+                                        p.surface
+                                    } else {
+                                        p.surface_subtle
+                                    }))
+                                    .text_color(rgb(p.text))
+                                })
+                                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.toggle_heading_collapse(block_id, cx);
+                                }))
                                 .child(
-                                    div()
-                                        .id(("heading-fold", block_id as usize))
-                                        .debug_selector(move || format!("heading-fold-{block_id}"))
-                                        .size(px(20.))
-                                        .flex_shrink_0()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .rounded(px(4.))
-                                        .text_color(rgb(p.text_muted))
+                                    if collapsed {
+                                        Icon::ChevronRight
+                                    } else {
+                                        Icon::ChevronDown
+                                    }
+                                    .render(14.),
+                                );
+                            div().w_full().min_w_0().child(
+                                heading
+                                    .id(("heading-row", block_id as usize))
+                                    .group(row_group)
+                                    .relative()
+                                    .w_full()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_start()
+                                    .gap_2()
+                                    .when(collapsed, |row| {
+                                        row.px_3()
+                                            .py_2()
+                                            .rounded(px(8.))
+                                        .bg(rgb(p.surface_subtle))
+                                        .border_1()
+                                        .border_color(rgb(t.border_subtle))
                                         .cursor_pointer()
                                         .hover(move |s| {
-                                            s.bg(rgb(p.surface_subtle)).text_color(rgb(p.text))
+                                            s.bg(rgb(p.accent_tint)).border_color(rgb(p.border))
                                         })
                                         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
                                             cx.stop_propagation();
@@ -3350,53 +3415,53 @@ impl DocumentEditor {
                                             cx.stop_propagation();
                                             this.toggle_heading_collapse(block_id, cx);
                                         }))
-                                        .child(
-                                            if collapsed {
-                                                Icon::ChevronRight
-                                            } else {
-                                                Icon::ChevronDown
-                                            }
-                                            .render(14.),
-                                        ),
-                                )
-                                .child(div().flex_1().min_w_0().child(self.rich(children, cx)))
-                                .when(collapsed, |row| {
-                                    row.child(
-                                        div()
-                                            .id(("heading-fold-badge", block_id as usize))
-                                            .flex_shrink_0()
-                                            .px_1p5()
-                                            .py_0p5()
-                                            .rounded(px(999.))
-                                            .bg(rgb(p.surface_subtle))
-                                            .border_1()
-                                            .border_color(rgb(t.border_subtle))
-                                            .text_size(px(11.))
-                                            .line_height(px(16.))
-                                            .font_weight(FontWeight::NORMAL)
-                                            .text_color(rgb(p.text_muted))
-                                            .cursor_pointer()
-                                            .hover(move |s| {
-                                                s.bg(rgb(p.accent_tint)).text_color(rgb(p.text))
-                                            })
-                                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
-                                                cx.stop_propagation();
-                                            })
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                cx.stop_propagation();
-                                                this.toggle_heading_collapse(block_id, cx);
-                                            }))
-                                            .child(format!("已折叠 {child_count} 项")),
-                                    )
-                                })
-                                .children(action_bar)
+                                    })
+                                    .child(fold_btn)
+                                    .child(div().flex_1().min_w_0().child(self.rich(children, cx)))
+                                    .when(collapsed, |row| {
+                                        row.child(
+                                            div()
+                                                .id(("heading-fold-badge", block_id as usize))
+                                                .mt(px(icon_top_offset))
+                                                .flex_shrink_0()
+                                                .px_2()
+                                                .py_0p5()
+                                                .rounded(px(999.))
+                                                .bg(rgb(p.surface))
+                                                .border_1()
+                                                .border_color(rgb(t.border_subtle))
+                                                .text_size(px(11.))
+                                                .line_height(px(16.))
+                                                .font_weight(FontWeight::NORMAL)
+                                                .text_color(rgb(p.text_muted))
+                                                .cursor_pointer()
+                                                .hover(move |s| {
+                                                    s.border_color(rgb(p.border))
+                                                        .text_color(rgb(p.text))
+                                                })
+                                                .on_mouse_down(
+                                                    gpui::MouseButton::Left,
+                                                    |_, _, cx| {
+                                                        cx.stop_propagation();
+                                                    },
+                                                )
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    this.toggle_heading_collapse(block_id, cx);
+                                                }))
+                                                .child(format!("已折叠 {child_count} 项")),
+                                        )
+                                    })
+                                    .children(action_bar),
+                            )
                         } else if let Some(actions) = action_bar {
                             heading
+                                .when_some(heading_group, |h, g| h.group(g))
                                 .w_full()
                                 .min_w_0()
                                 .flex()
-                                .items_center()
-                                .gap_1()
+                                .items_start()
+                                .gap_2()
                                 .child(div().flex_1().min_w_0().child(self.rich(children, cx)))
                                 .child(actions)
                         } else {
@@ -5641,7 +5706,14 @@ impl DocumentEditor {
                 }
             }))
             .child(Icon::Search.render(12.).text_color(rgb(p.text_muted)))
-            .child(div().flex_1().min_w_0().child(self.toc_filter.clone()))
+            .child(
+                div()
+                    .flex_1()
+                    .w(px(0.))
+                    .min_w_0()
+                    .overflow_hidden()
+                    .child(self.toc_filter.clone()),
+            )
     }
 
     fn jump_to_toc_block(&mut self, id: u64, index: usize, cx: &mut Context<Self>) {
@@ -6494,8 +6566,10 @@ impl DocumentEditor {
             }))
             .child(handle_label);
         if heading_level.is_some() {
+            let has_fold = self.heading_child_count(index) > 0 && !self.embedded_preview;
             handle = handle
                 .mt(px(8.))
+                .when(has_fold, |h| h.relative().left(px(-20.)))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -6553,6 +6627,20 @@ impl DocumentEditor {
                     cx.notify();
                 }))
             })
+            .when(!self.preview && !self.views.contains_key(&id), |row| {
+                row.on_mouse_down(
+                    gpui::MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        if let Some(idx) = this.index(id) {
+                            let block = this.render_blocks[&this.blocks[idx].id].clone();
+                            this.ensure_block_view(&block, cx);
+                            this.active = Some(id);
+                            this.pending_focus = Some(id);
+                            cx.notify();
+                        }
+                    }),
+                )
+            })
             .when(!self.embedded_preview, |row| row.child(handle))
             .child(content);
         if self.menu == Some(id) {
@@ -6582,6 +6670,32 @@ impl DocumentEditor {
         row
     }
 
+    fn render_floating_toc_header(
+        &self,
+        toc_items: &[(u64, u8, usize, SharedString)],
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let query = self.toc_filter.read(cx).value().trim().to_lowercase();
+        let first_match = toc_items
+            .iter()
+            .find(|(_, _, _, label)| query.is_empty() || label.to_lowercase().contains(&query))
+            .map(|(id, _, idx, _)| (*id, *idx));
+        div()
+            .w_full()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap_1()
+            .mb_1()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(self.render_toc_filter_input(first_match, cx)),
+            )
+            .child(self.render_floating_toc_pin(cx).flex_shrink_0())
+    }
+
     fn render_floating_toc_list(
         &self,
         toc_items: &[(u64, u8, usize, SharedString)],
@@ -6597,7 +6711,6 @@ impl DocumentEditor {
             .iter()
             .filter(|(_, _, _, label)| query.is_empty() || label.to_lowercase().contains(&query))
             .collect();
-        let first_match = filtered.first().map(|(id, _, idx, _)| (*id, *idx));
         let mut list = div()
             .id("document-floating-toc-list")
             .flex_1()
@@ -6605,12 +6718,7 @@ impl DocumentEditor {
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap(px(2.))
-            .child(
-                div()
-                    .pr(px(30.))
-                    .child(self.render_toc_filter_input(first_match, cx)),
-            );
+            .gap(px(2.));
         for (id, level, index, label) in filtered {
             let (id, level, index) = (*id, *level, *index);
             let is_active = active_heading == Some(id);
@@ -6727,14 +6835,8 @@ impl DocumentEditor {
             .px(px(12.))
             .flex()
             .flex_col()
-            .relative()
-            .child(self.render_floating_toc_list(toc_items, active_heading, cx))
-            .child(
-                self.render_floating_toc_pin(cx)
-                    .absolute()
-                    .top(px(28.))
-                    .right(px(12.)),
-            );
+            .child(self.render_floating_toc_header(toc_items, cx))
+            .child(self.render_floating_toc_list(toc_items, active_heading, cx));
         if self.toc_anim_version > 0 && !cx.reduce_motion() {
             docked
                 .with_animation(
@@ -6781,13 +6883,8 @@ impl DocumentEditor {
                 .flex()
                 .flex_col()
                 .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(self.render_floating_toc_list(toc_items, active_heading, cx))
-                .child(
-                    self.render_floating_toc_pin(cx)
-                        .absolute()
-                        .top(px(8.))
-                        .right(px(8.)),
-                );
+                .child(self.render_floating_toc_header(toc_items, cx))
+                .child(self.render_floating_toc_list(toc_items, active_heading, cx));
             if animate {
                 popover
                     .with_animation(
@@ -6798,10 +6895,9 @@ impl DocumentEditor {
                         Animation::new(Duration::from_millis(200))
                             .with_easing(|delta| 1. - (1. - delta).powi(3)),
                         |el, delta| {
-                            el.w(px(140. + 112. * delta))
-                                .max_h(px(160. + 260. * delta))
-                                .ml(px(-10. * (1. - delta)))
-                                .mt(px(-6. * (1. - delta)))
+                            el.max_h(px(160. + 260. * delta))
+                                .ml(px(-6. * (1. - delta)))
+                                .mt(px(-4. * (1. - delta)))
                                 .opacity(0.25 + 0.75 * delta)
                         },
                     )
@@ -7093,6 +7189,9 @@ impl DocumentEditor {
                         .flex_shrink_0(),
                 );
                 continue;
+            }
+            if can_clip {
+                self.ensure_block_view(block, cx);
             }
             paper = paper.child(self.render_block(block, index, selected_blocks, cx));
         }
