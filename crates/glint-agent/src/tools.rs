@@ -453,6 +453,61 @@ pub fn definitions(anthropic: bool) -> Value {
             json!({"id":string()}),
             &["id"],
         ),
+        definition(
+            "workflow_list",
+            "List saved durable multi-stage workflows and recent workflow runs with their checkpoint statuses.",
+            json!({}),
+            &[],
+        ),
+        definition(
+            "workflow_create",
+            "Create or update a durable multi-stage workflow. Each stage has id, name, and type (agent | script | command | approval). Supports {{input}}, {{prev}}, {{stages.<id>}}, and {{approval_comment}} templates. Subject to selected access mode.",
+            json!({
+                "id": string(),
+                "name": string(),
+                "description": string(),
+                "stages": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 32,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "id": string(),
+                            "name": string(),
+                            "type": {"type": "string", "enum": ["agent", "script", "command", "approval"]},
+                            "prompt": string(),
+                            "external_agent": string(),
+                            "model": string(),
+                            "code": string(),
+                            "command": string(),
+                            "cwd": string(),
+                            "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 3600}
+                        },
+                        "required": ["id", "name", "type"]
+                    }
+                }
+            }),
+            &["name", "stages"],
+        ),
+        definition(
+            "workflow_run",
+            "Start a durable multi-stage workflow run by workflow ID or name. Checkpoints every stage to SQLite and pauses cleanly at approval stages.",
+            json!({"workflow": string(), "input": string()}),
+            &["workflow"],
+        ),
+        definition(
+            "workflow_status",
+            "Inspect a durable workflow run's stage-by-stage checkpoint status and outputs by run_id.",
+            json!({"run_id": string()}),
+            &["run_id"],
+        ),
+        definition(
+            "workflow_resume",
+            "Approve/reject a waiting_approval workflow run or resume an interrupted/failed run from its last checkpoint.",
+            json!({"run_id": string(), "approved": {"type": "boolean"}, "comment": string()}),
+            &["run_id"],
+        ),
     ];
     if anthropic {
         Value::Array(definitions.drain(..).map(|value| json!({"name":value["name"],"description":value["description"],"input_schema":value["parameters"]})).collect())
@@ -517,6 +572,9 @@ pub(crate) fn needs_approval(call: &ToolCall) -> bool {
             | "schedule_create"
             | "schedule_update"
             | "schedule_delete"
+            | "workflow_create"
+            | "workflow_run"
+            | "workflow_resume"
             | "wps_chat_tags_create"
             | "wps_chat_tags_delete"
             | "wps_chat_tags_apply"
@@ -597,6 +655,9 @@ pub fn execute(
                         | "schedule_create"
                         | "schedule_update"
                         | "schedule_delete"
+            | "workflow_create"
+            | "workflow_run"
+            | "workflow_resume"
                 )
             {
                 return Err(
@@ -969,6 +1030,9 @@ async fn execute_inner(call: &ToolCall, context: &ToolContext) -> Result<String,
     }
     if call.name.starts_with("schedule_") {
         return schedule_tool(call, context);
+    }
+    if call.name.starts_with("workflow_") {
+        return crate::workflow::handle_tool(call, context).await;
     }
     let access = *context.access.lock().map_err(|_| "无法读取权限设置")?;
     let fallback_root = if context.root.is_none() && access == AccessMode::FullAccess {

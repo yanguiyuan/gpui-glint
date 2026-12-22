@@ -99,6 +99,8 @@ mod tool_registry;
 mod tools;
 mod trajectory;
 mod undo;
+mod workflow;
+mod workflow_ui;
 
 use gpui::{
     AnimationExt, App, AppContext, Bounds, Context, Entity, Focusable, FontWeight, Image,
@@ -242,6 +244,7 @@ pub struct AgentWorkspace {
     group_list: Entity<GroupList>,
     session_context_menu: Option<project_ui::SessionContextMenu>,
     schedule: schedule_ui::State,
+    workflow_ui: workflow_ui::State,
 
     vault: Entity<glint_vault::VaultPage>,
     host_owns_vault: bool,
@@ -503,6 +506,7 @@ impl AgentWorkspace {
         let group_list =
             cx.new(|_| GroupList::new(project_ui::session_groups(&history, "", None)).theme(theme));
         let schedule = schedule_ui::State::new(&path, theme, cx);
+        let workflow_ui = workflow_ui::State::new(&path, theme, cx);
         let draft = history.active().draft.clone();
         let external_agents =
             external_agent::ExternalAgentCatalog::load(&external_agent::config_path(&path))
@@ -947,6 +951,7 @@ impl AgentWorkspace {
             group_list,
             session_context_menu: None,
             schedule,
+            workflow_ui,
 
             host_owns_vault: vault.is_some(),
             vault: {
@@ -1271,7 +1276,7 @@ impl AgentWorkspace {
         }
         let root = self.history.active().project.clone();
         let Ok(job) = provider::Job::start(async move {
-            external_agent::acp::discover_models(&config, root.as_deref()).await
+            external_agent::driver::discover_models(&config, root.as_deref()).await
         }) else {
             return;
         };
@@ -1477,7 +1482,7 @@ impl AgentWorkspace {
         self.memory_runtime
             .recall_runner
             .update(cx, |runner, _| runner.cancel(id));
-        external_agent::acp::evict_session(id);
+        external_agent::driver::evict_session(id);
         images::release_previews(self.image_views.borrow_mut().remove_session(id), cx);
         let prefix = format!("{id}:");
         self.image_loading
@@ -1847,7 +1852,7 @@ impl AgentWorkspace {
                 .ok_or_else(|| "外部 ACP 代理需要有效的本地项目目录。".to_owned())?
                 .to_path_buf();
             if replacement.is_some() {
-                external_agent::acp::evict_session(id);
+                external_agent::driver::evict_session(id);
             }
             Some((
                 agent_id,
@@ -1856,6 +1861,8 @@ impl AgentWorkspace {
                 request_session.external_session_id.clone(),
                 request_session.external_model.clone(),
                 request_session.messages.clone(),
+                request_session.todos.clone(),
+                request_session.pending_handoff.clone(),
             ))
         } else {
             None
@@ -1911,6 +1918,7 @@ impl AgentWorkspace {
         let quick_reply_config = config.clone();
         let request_provider_id = config.id;
         let request_model = config.model.clone();
+        let pending_handoff_snapshot = request_session.pending_handoff.clone();
         let request = if let Some((
             agent_id,
             ext_config,
@@ -1918,6 +1926,8 @@ impl AgentWorkspace {
             prev_ext_sid,
             ext_model,
             ext_history,
+            ext_todos,
+            ext_handoff,
         )) = external_target
         {
             let access = self.access.clone();
@@ -1925,20 +1935,34 @@ impl AgentWorkspace {
             let timeout = std::time::Duration::from_secs(ext_config.timeout_seconds.max(10));
             let prompt_copy = prompt.clone();
             let thinking = self.session_thinking(id);
+            let handoff = external_agent::driver::HandoffContext::from_session(
+                ext_history,
+                ext_todos,
+                Some(ext_cwd.clone()),
+                ext_handoff.as_ref().map(|h| h.from_label.clone()),
+                Some(
+                    ext_handoff
+                        .as_ref()
+                        .map(|h| h.to_label.clone())
+                        .unwrap_or_else(|| format!("外部代理 {agent_id}")),
+                ),
+            );
             provider::Request::from_future(async move {
-                external_agent::acp::run_session_turn(
-                    id,
-                    &agent_id,
-                    ext_config,
-                    &prompt_copy,
-                    ext_history,
-                    prev_ext_sid,
-                    ext_model,
-                    thinking,
-                    ext_cwd,
-                    access,
-                    events,
-                    timeout,
+                external_agent::driver::run_session_turn(
+                    external_agent::driver::SessionTurnParams {
+                        glint_session_id: id,
+                        agent_id,
+                        config: ext_config,
+                        prompt: prompt_copy,
+                        handoff,
+                        prev_external_session_id: prev_ext_sid,
+                        model: ext_model,
+                        thinking,
+                        cwd: ext_cwd,
+                        access,
+                        events,
+                        timeout_duration: timeout,
+                    },
                 )
                 .await
             })?
@@ -1987,6 +2011,18 @@ impl AgentWorkspace {
                     && let Some(prompt) = catalog.prompt_instructions()
                 {
                     messages.insert(1, serde_json::json!({"role":"system","content":prompt}));
+                }
+                if let Some(handoff_meta) = &pending_handoff_snapshot {
+                    let handoff = external_agent::driver::HandoffContext::from_session(
+                        request_session.messages.clone(),
+                        request_session.todos.clone(),
+                        request_session.project.clone(),
+                        Some(handoff_meta.from_label.clone()),
+                        Some(handoff_meta.to_label.clone()),
+                    );
+                    if let Some(note) = handoff.build_builtin_system_note() {
+                        messages.insert(1, serde_json::json!({"role":"system","content":note}));
+                    }
                 }
                 messages.push(
                     serde_json::json!({"role":"user","content":provider::user_content(&text, &images, config.protocol)}),
@@ -2048,6 +2084,7 @@ impl AgentWorkspace {
         }
         self.watch_tools(id, receiver.clone(), cx);
         let message_index = self.history.sessions[index].messages.len();
+        self.history.sessions[index].pending_handoff = None;
         self.history.sessions[index].push_message(Role::User, text.clone(), images);
         self.history.sessions[index]
             .messages
@@ -2264,7 +2301,7 @@ impl AgentWorkspace {
         }
         self.finish_channel(id, None, Some("伙伴回复已停止"));
         if self.run_mut(id).pending.take().is_some() {
-            external_agent::acp::evict_session(id);
+            external_agent::driver::evict_session(id);
             self.finish_subagent_records(id);
             self.finish_todos(id, cx);
             self.memory_runtime
@@ -2452,6 +2489,7 @@ impl AgentWorkspace {
                 let title = match self.page {
                     crate::Page::Partners => "伙伴".into(),
                     crate::Page::Channels => "频道".into(),
+                    crate::Page::Workflows => "工作流".into(),
                     crate::Page::Vault => "密码箱".into(),
                     crate::Page::Calendar => "日程与定时任务".into(),
                     crate::Page::Settings => {
@@ -2466,6 +2504,7 @@ impl AgentWorkspace {
                     self.page,
                     crate::Page::Channels
                         | crate::Page::Partners
+                        | crate::Page::Workflows
                         | crate::Page::Vault
                         | crate::Page::Settings
                         | crate::Page::Calendar
@@ -2551,6 +2590,18 @@ impl AgentWorkspace {
                         this.page = crate::Page::Calendar;
                         this.refresh_calendar(cx);
                         cx.notify();
+                    })),
+            )
+            .child(
+                IconButton::new(Icon::Workflow, "工作流")
+                    .plain()
+                    .theme(self.theme)
+                    .render()
+                    .when(self.page == crate::Page::Workflows, |button| {
+                        button.bg(rgb(p.accent_tint)).text_color(rgb(p.accent))
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.open_workflows(cx);
                     })),
             )
             .child(
@@ -2659,6 +2710,7 @@ impl AgentWorkspace {
             }
             Page::Channels => self.channels.status_bar(),
             Page::Calendar => self.schedule.status_bar(cx),
+            Page::Workflows => self.workflow_ui.status_bar(),
             Page::Settings => Bar::text(
                 format!("设置  ›  {}", self.provider_settings.section.title()),
                 self.theme.name(),
@@ -3841,6 +3893,61 @@ impl AgentWorkspace {
                     .children(self.current_system_errors(cx))
             })
             .children(self.side_chat_panel(cx))
+            .when_some(session.pending_handoff.clone(), |panel, handoff| {
+                let (turns, files, active_todos) =
+                    external_agent::driver::HandoffContext::from_session(
+                        session.messages.clone(),
+                        session.todos.clone(),
+                        session.project.clone(),
+                        Some(handoff.from_label.clone()),
+                        Some(handoff.to_label.clone()),
+                    )
+                    .summary_counts();
+                panel.child(
+                    div()
+                        .debug_selector(|| "handoff-banner".into())
+                        .w_full()
+                        .px_3()
+                        .py_2()
+                        .rounded(px(10.))
+                        .border_1()
+                        .border_color(rgb(p.accent))
+                        .bg(rgb(p.accent_tint))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(12.))
+                                .text_color(rgb(p.text))
+                                .truncate()
+                                .child(format!(
+                                    "会话接力就绪：{} → {}（下条消息自动携带 {} 条历史 · {} 个改动文件 · {} 项待办）",
+                                    handoff.from_label, handoff.to_label, turns, files, active_todos
+                                )),
+                        )
+                        .child(
+                            div()
+                                .id("handoff-banner-dismiss")
+                                .px_2()
+                                .py(px(2.))
+                                .rounded(px(6.))
+                                .cursor_pointer()
+                                .text_size(px(11.))
+                                .text_color(rgb(p.text_muted))
+                                .hover(|s| s.bg(rgb(p.surface_subtle)))
+                                .child("取消接力")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.history.active_mut().pending_handoff = None;
+                                    this.save(cx);
+                                    cx.notify();
+                                })),
+                        ),
+                )
+            })
             .when(self.active_run().approval.is_some(), |panel| {
                 panel.child(self.approval_panel(cx))
             })
@@ -3961,6 +4068,7 @@ impl Render for AgentWorkspace {
                     self.page,
                     crate::Page::Channels
                         | crate::Page::Partners
+                        | crate::Page::Workflows
                         | crate::Page::Vault
                         | crate::Page::Settings
                         | crate::Page::Calendar
@@ -4101,7 +4209,11 @@ impl Render for AgentWorkspace {
                     Page::Chat => (self.layout.show_sessions, 260.),
                     Page::Calendar => (self.layout.show_auxiliary_sidebar, 260.),
                     Page::Settings => (self.layout.show_auxiliary_sidebar, 280.),
-                    Page::Projects | Page::Vault | Page::Partners | Page::Channels => (false, 0.),
+                    Page::Projects
+                    | Page::Workflows
+                    | Page::Vault
+                    | Page::Partners
+                    | Page::Channels => (false, 0.),
                 };
                 let has_right_drawer = self.file_preview.open
                     || self.edits_ui.open
@@ -4154,6 +4266,8 @@ impl Render for AgentWorkspace {
                         self.settings_page(cx)
                     } else if self.page == crate::Page::Calendar {
                         self.calendar_page(cx)
+                    } else if self.page == crate::Page::Workflows {
+                        self.workflows_page(cx)
                     } else {
                         div()
                             .size_full()

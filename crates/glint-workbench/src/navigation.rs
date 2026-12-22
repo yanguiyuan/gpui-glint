@@ -95,6 +95,12 @@ impl Render for Navigation {
                 "日程与定时任务",
                 Route::Agent(Agent::Calendar),
             ),
+            (
+                "nav-workflows",
+                Icon::Workflow,
+                "工作流",
+                Route::Agent(Agent::Workflows),
+            ),
             ("nav-api", Icon::Send, "API 请求", Route::Api(Api::Requests)),
             (
                 "nav-environments",
@@ -153,7 +159,8 @@ impl Render for Navigation {
         let mut agent: Vec<_> = routes[..3].iter().map(item).collect();
         agent.insert(1, NavigationItem::new("nav-projects", "项目", Icon::Box));
         agent.push(item(&routes[3]));
-        let tools: Vec<_> = routes[8..13].iter().map(item).collect();
+        agent.push(item(&routes[4]));
+        let tools: Vec<_> = routes[9..14].iter().map(item).collect();
         let git_log_item = NavigationItem::new("nav-git-log", "底部 Git 日志", Icon::Workflow)
             .active(self.git_log_open);
         let terminal_item = NavigationItem::new("nav-terminal", "项目终端", Icon::Shell)
@@ -162,8 +169,8 @@ impl Render for Navigation {
         let footer = vec![
             git_log_item,
             terminal_item,
-            item(&routes[13]),
             item(&routes[14]),
+            item(&routes[15]),
             NavigationItem::new("nav-theme", "切换明暗主题", Icon::HalfCircle),
         ];
         let selected = if self.route == Route::Agent(Agent::Projects) {
@@ -178,7 +185,7 @@ impl Render for Navigation {
         NavigationRail::new([])
             .groups([
                 NavigationGroup::new("nav-agent", agent),
-                NavigationGroup::new("nav-api-agent", routes[4..8].iter().map(item)),
+                NavigationGroup::new("nav-api-agent", routes[5..9].iter().map(item)),
                 NavigationGroup::new("nav-tools", tools),
             ])
             .footer_group(NavigationGroup::new("nav-common", footer))
@@ -216,7 +223,7 @@ mod tests {
 
     impl Render for Harness {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div().w(px(46.)).h(px(650.)).child(self.navigation.clone())
+            div().w(px(46.)).h(px(720.)).child(self.navigation.clone())
         }
     }
 
@@ -299,6 +306,10 @@ mod tests {
             (
                 "nav-calendar",
                 Action::Navigate(Route::Agent(glint_agent::Page::Calendar)),
+            ),
+            (
+                "nav-workflows",
+                Action::Navigate(Route::Agent(glint_agent::Page::Workflows)),
             ),
             (
                 "nav-settings",

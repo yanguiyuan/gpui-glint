@@ -432,15 +432,16 @@ impl Runner {
         recording: &mut Recording,
     ) -> Result<crate::generation::Completion, String> {
         let (events, receiver) = async_channel::unbounded();
-        let fut = crate::external_agent::acp::run_task(
-            agent_id,
-            config,
-            prompt,
-            cwd,
-            context.access.clone(),
+        let fut = crate::external_agent::driver::run_task(crate::external_agent::driver::TaskParams {
+            agent_id: agent_id.to_owned(),
+            config: config.clone(),
+            task: prompt.to_owned(),
+            model: config.default_model.clone(),
+            cwd: cwd.to_path_buf(),
+            access: context.access.clone(),
             events,
             timeout,
-        );
+        });
         relay_child_events(fut, receiver, None, context, recording).await
     }
 

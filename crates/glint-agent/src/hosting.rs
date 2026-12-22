@@ -5,6 +5,7 @@ use super::*;
 pub enum Page {
     Chat,
     Projects,
+    Workflows,
     Calendar,
     Partners,
     Channels,
@@ -99,6 +100,10 @@ impl AgentWorkspace {
                 self.open_channels(cx);
                 window.focus(&self.focus, cx);
             }
+            Page::Workflows => {
+                self.open_workflows(cx);
+                window.focus(&self.focus, cx);
+            }
             Page::Vault => {
                 window.focus(&self.focus, cx);
             }
@@ -157,6 +162,7 @@ impl AgentWorkspace {
         self.skills_ui.set_theme(theme, cx);
         self.mcp_ui.set_theme(theme, cx);
         self.external_agent_ui.set_theme(theme, cx);
+        self.workflow_ui.set_theme(theme, cx);
         self.sync_skill_context(cx);
     }
 

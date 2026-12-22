@@ -15,6 +15,7 @@ pub struct State {
     auth_method: Entity<TextEntry>,
     description: Entity<TextEntry>,
     timeout: Entity<TextEntry>,
+    protocol: Protocol,
     enabled: bool,
     pub(super) models: Vec<ExternalModelOption>,
     pub(super) default_model: Option<String>,
@@ -52,6 +53,7 @@ impl State {
             auth_method: entry("留空自动协商，例如 oauth-personal / gemini-api-key", ""),
             description: entry("简短描述该代理的专长，供主 Agent 编排参考", ""),
             timeout: entry("1–3600 秒，默认 300", "300"),
+            protocol: Protocol::Acp,
             enabled: true,
             models: Vec::new(),
             default_model: None,
@@ -91,8 +93,9 @@ impl State {
     }
 
     fn form_entry(&self, cx: &App) -> Result<(String, ExternalAgentConfig), String> {
-        parse_agent_form(
+        parse_agent_form_with_protocol(
             self.name.read(cx).value(),
+            self.protocol,
             self.command.read(cx).value(),
             self.args.read(cx).value(),
             self.env.read(cx).value(),
@@ -104,8 +107,35 @@ impl State {
     }
 }
 
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn parse_agent_form(
     name: &str,
+    command: &str,
+    args: &str,
+    env: &str,
+    auth_method: &str,
+    description: &str,
+    timeout: &str,
+    enabled: bool,
+) -> Result<(String, ExternalAgentConfig), String> {
+    parse_agent_form_with_protocol(
+        name,
+        Protocol::Acp,
+        command,
+        args,
+        env,
+        auth_method,
+        description,
+        timeout,
+        enabled,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn parse_agent_form_with_protocol(
+    name: &str,
+    protocol: Protocol,
     command: &str,
     args: &str,
     env: &str,
@@ -139,7 +169,7 @@ pub(crate) fn parse_agent_form(
         .parse()
         .map_err(|_| "超时必须是 1–3600 之间的整数秒。".to_owned())?;
     let config = ExternalAgentConfig {
-        protocol: Protocol::Acp,
+        protocol,
         command,
         args,
         env,
@@ -184,6 +214,7 @@ impl AgentWorkspace {
             .cloned()
             .unwrap_or_default();
         let state = &mut self.external_agent_ui;
+        state.protocol = config.protocol;
         state.enabled = config.enabled;
         state.models = config.models;
         state.default_model = config.default_model;
@@ -219,23 +250,42 @@ impl AgentWorkspace {
     }
 
     fn apply_external_agent_preset(&mut self, preset: &str, cx: &mut Context<Self>) {
-        let (id, command, args, auth_method, description) = match preset {
+        let (id, protocol, command, args, auth_method, description) = match preset {
             "antigravity" => (
                 "antigravity",
+                Protocol::Acp,
                 "agy",
                 "[\"acp\"]",
                 "oauth-personal",
                 "Google Antigravity ACP 外部代理（支持 Gemini / Claude / GPT 多模型与原生工具）",
             ),
-            "claude-code" => (
+            "claude-cli" => (
                 "claude-code",
+                Protocol::ClaudeCli,
+                "claude",
+                "[]",
+                "",
+                "Claude Code 原生 CLI 驱动（支持 stream-json 实时事件与原生 --resume 续接）",
+            ),
+            "codex-cli" => (
+                "codex",
+                Protocol::CodexCli,
+                "codex",
+                "[]",
+                "",
+                "OpenAI Codex 原生 CLI 驱动（支持 JSONL 实时事件与原生 exec resume 续接）",
+            ),
+            "claude-code" => (
+                "claude-code-acp",
+                Protocol::Acp,
                 "claude-agent-acp",
                 "[]",
                 "",
                 "Claude Code ACP 外部代理（擅长复杂重构与架构审查）",
             ),
             "codex" => (
-                "codex",
+                "codex-acp",
+                Protocol::Acp,
                 "codex-acp",
                 "[]",
                 "",
@@ -243,6 +293,7 @@ impl AgentWorkspace {
             ),
             _ => (
                 "opencode",
+                Protocol::Acp,
                 "opencode",
                 "[\"acp\"]",
                 "",
@@ -251,6 +302,7 @@ impl AgentWorkspace {
         };
         self.select_external_agent(None, cx);
         let state = &mut self.external_agent_ui;
+        state.protocol = protocol;
         state.name.update(cx, |entry, cx| entry.set_value(id, cx));
         state
             .command
@@ -324,10 +376,10 @@ impl AgentWorkspace {
             Ok(()) => {
                 self.external_agent_ui.invalidate();
                 if let Some(old) = previous_selected.as_deref() {
-                    crate::external_agent::acp::evict_agent(old);
+                    crate::external_agent::driver::evict_agent(old);
                 }
                 if let Some(cur) = evicted_id.as_deref() {
-                    crate::external_agent::acp::evict_agent(cur);
+                    crate::external_agent::driver::evict_agent(cur);
                 }
                 if remove {
                     let next = self.external_agent_ui.catalog.agents.keys().next().cloned();
@@ -348,7 +400,7 @@ impl AgentWorkspace {
             .and_then(|(_, config)| {
                 let root = self.history.active().project.clone();
                 provider::Job::start(async move {
-                    crate::external_agent::acp::probe(&config, root.as_deref()).await
+                    crate::external_agent::driver::probe(&config, root.as_deref()).await
                 })
             });
         match result {
@@ -356,7 +408,10 @@ impl AgentWorkspace {
             Ok(task) => {
                 self.external_agent_ui.invalidate();
                 let generation = self.external_agent_ui.generation;
-                self.external_agent_ui.notice = Some("正在执行 ACP 握手探测…".into());
+                self.external_agent_ui.notice = Some(format!(
+                    "正在执行 {} 探测…",
+                    self.external_agent_ui.protocol.label()
+                ));
                 self.external_agent_ui.testing = Some(cx.spawn(async move |weak, cx| {
                     let result = task.result().await;
                     let _ = weak.update(cx, |this, cx| {
@@ -395,7 +450,7 @@ impl AgentWorkspace {
             .and_then(|(id, config)| {
                 let root = self.history.active().project.clone();
                 provider::Job::start(async move {
-                    crate::external_agent::acp::discover_models(&config, root.as_deref())
+                    crate::external_agent::driver::discover_models(&config, root.as_deref())
                         .await
                         .map(|res| (id, config, res))
                 })
@@ -694,10 +749,10 @@ impl AgentWorkspace {
                     .text_color(rgb(p.text_muted))
                     .child("快速预设"),
             )
-            .child(preset_button("antigravity", "Antigravity"))
-            .child(preset_button("claude-code", "Claude Code"))
-            .child(preset_button("codex", "Codex"))
-            .child(preset_button("opencode", "OpenCode"));
+            .child(preset_button("claude-cli", "Claude Code CLI"))
+            .child(preset_button("codex-cli", "Codex CLI"))
+            .child(preset_button("antigravity", "Antigravity ACP"))
+            .child(preset_button("opencode", "OpenCode ACP"));
 
         let mut configured = Vec::new();
         let env_val = state.env.read(cx).value().trim().to_owned();
@@ -721,12 +776,73 @@ impl AgentWorkspace {
         };
 
         let switch_weak = cx.entity().downgrade();
+        let selected_protocol = state.protocol;
+        let caps = selected_protocol.capabilities();
+        let mut cap_labels = Vec::new();
+        if caps.native_resume {
+            cap_labels.push("原生续接");
+        }
+        if caps.structured_stream {
+            cap_labels.push("流式事件");
+        }
+        if caps.interactive_approval {
+            cap_labels.push("交互审批");
+        }
+        if caps.persistent_process {
+            cap_labels.push("常驻进程池");
+        }
+        let protocol_row = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child("驱动协议 (AgentDriver)"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(rgb(p.text_muted))
+                            .child(cap_labels.join(" · ")),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .children(Protocol::all().into_iter().map(|proto| {
+                        let active = selected_protocol == proto;
+                        Button::new(proto.label())
+                            .size(ButtonSize::Small)
+                            .kind(if active {
+                                ButtonKind::Tinted
+                            } else {
+                                ButtonKind::Glass
+                            })
+                            .theme(theme)
+                            .render()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.external_agent_ui.protocol = proto;
+                                this.external_agent_ui.invalidate();
+                                cx.notify();
+                            }))
+                    })),
+            );
         let form = div()
             .px_5()
             .py_4()
             .flex()
             .flex_col()
             .gap_4()
+            .child(protocol_row)
             .child(
                 div()
                     .flex()

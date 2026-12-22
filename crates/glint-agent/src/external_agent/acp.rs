@@ -1038,12 +1038,46 @@ async fn apply_session_preferences(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, dead_code)]
 pub async fn run_session_turn(
     glint_session_id: uuid::Uuid,
     agent_id: &str,
     config: ExternalAgentConfig,
     prompt: &str,
+    history: Vec<crate::model::Message>,
+    prev_external_session_id: Option<String>,
+    model: Option<String>,
+    thinking: crate::provider::Thinking,
+    cwd: PathBuf,
+    access: Arc<Mutex<AccessMode>>,
+    events: async_channel::Sender<ToolEvent>,
+    timeout_duration: Duration,
+) -> Result<crate::generation::Completion, String> {
+    run_session_turn_with_handoff(
+        glint_session_id,
+        agent_id,
+        config,
+        prompt,
+        None,
+        history,
+        prev_external_session_id,
+        model,
+        thinking,
+        cwd,
+        access,
+        events,
+        timeout_duration,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn run_session_turn_with_handoff(
+    glint_session_id: uuid::Uuid,
+    agent_id: &str,
+    config: ExternalAgentConfig,
+    prompt: &str,
+    handoff_prompt: Option<String>,
     history: Vec<crate::model::Message>,
     prev_external_session_id: Option<String>,
     model: Option<String>,
@@ -1098,6 +1132,8 @@ pub async fn run_session_turn(
 
     let effective_prompt = if resumed {
         prompt.to_owned()
+    } else if let Some(structured) = handoff_prompt {
+        structured
     } else {
         build_handoff_prompt(&history, prompt)
     };

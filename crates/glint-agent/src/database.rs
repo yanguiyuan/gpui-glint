@@ -61,7 +61,7 @@ fn ensure_schema_inner(connection: &Connection) -> Result<(), String> {
     let version: u32 = connection
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .map_err(|e| e.to_string())?;
-    if version > 4 {
+    if version > 5 {
         return Err("数据库版本高于当前应用，请使用较新版本打开".into());
     }
     if version < 2 {
@@ -107,6 +107,31 @@ PRAGMA user_version=2;"#).map_err(|e| e.to_string())?;
             CREATE TABLE IF NOT EXISTS partner_group_memories(memory_id TEXT PRIMARY KEY REFERENCES partner_memories(id) ON DELETE CASCADE);
             PRAGMA user_version=4;
             COMMIT;").map_err(|e| e.to_string())?;
+    }
+    if version < 5 {
+        connection
+            .execute_batch(
+                "BEGIN IMMEDIATE;
+            CREATE TABLE IF NOT EXISTS workflows(
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                project TEXT,
+                updated_at TEXT NOT NULL,
+                payload TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS workflow_runs(
+                id TEXT PRIMARY KEY,
+                workflow_id TEXT NOT NULL REFERENCES workflows(id) ON DELETE CASCADE,
+                status TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                payload TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS workflow_runs_workflow ON workflow_runs(workflow_id, updated_at DESC);
+            CREATE INDEX IF NOT EXISTS workflow_runs_status ON workflow_runs(status, updated_at DESC);
+            PRAGMA user_version=5;
+            COMMIT;",
+            )
+            .map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -1107,6 +1132,121 @@ pub fn remove_command_runs(anchor: &Path, ids: &[uuid::Uuid]) -> Result<(), Stri
         for key in &keys {
             stmt.execute([key]).map_err(|e| e.to_string())?;
         }
+        Ok(())
+    })
+}
+
+pub fn load_workflows(anchor: &Path) -> Result<Vec<Value>, String> {
+    let connection = open(anchor)?;
+    let mut stmt = connection
+        .prepare_cached("SELECT payload FROM workflows ORDER BY updated_at DESC")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for row in rows {
+        let raw = row.map_err(|e| e.to_string())?;
+        if let Ok(value) = serde_json::from_str::<Value>(&raw) {
+            out.push(value);
+        }
+    }
+    Ok(out)
+}
+
+pub fn save_workflow(
+    anchor: &Path,
+    id: uuid::Uuid,
+    name: &str,
+    project: Option<&str>,
+    updated_at: &str,
+    payload: &Value,
+) -> Result<(), String> {
+    let id_str = id.to_string();
+    let payload_str = payload.to_string();
+    write(anchor, |connection| {
+        connection
+            .execute(
+                "INSERT INTO workflows(id, name, project, updated_at, payload) VALUES(?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(id) DO UPDATE SET name=excluded.name, project=excluded.project, updated_at=excluded.updated_at, payload=excluded.payload",
+                params![id_str, name, project, updated_at, payload_str],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    })
+}
+
+pub fn delete_workflow(anchor: &Path, id: uuid::Uuid) -> Result<(), String> {
+    let id_str = id.to_string();
+    write(anchor, |connection| {
+        connection
+            .execute("DELETE FROM workflows WHERE id=?1", params![id_str])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    })
+}
+
+pub fn load_workflow_runs(anchor: &Path, limit: usize) -> Result<Vec<Value>, String> {
+    let connection = open(anchor)?;
+    let mut stmt = connection
+        .prepare_cached("SELECT payload FROM workflow_runs ORDER BY updated_at DESC LIMIT ?1")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([limit as i64], |row| row.get::<_, String>(0))
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for row in rows {
+        let raw = row.map_err(|e| e.to_string())?;
+        if let Ok(value) = serde_json::from_str::<Value>(&raw) {
+            out.push(value);
+        }
+    }
+    Ok(out)
+}
+
+pub fn load_workflow_run(anchor: &Path, id: uuid::Uuid) -> Result<Option<Value>, String> {
+    let connection = open(anchor)?;
+    let raw: Option<String> = connection
+        .query_row(
+            "SELECT payload FROM workflow_runs WHERE id=?1",
+            [id.to_string()],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    raw.map(|s| serde_json::from_str(&s).map_err(|e| e.to_string()))
+        .transpose()
+}
+
+pub fn save_workflow_run(
+    anchor: &Path,
+    id: uuid::Uuid,
+    workflow_id: uuid::Uuid,
+    status: &str,
+    updated_at: &str,
+    payload: &Value,
+) -> Result<(), String> {
+    let id_str = id.to_string();
+    let wf_str = workflow_id.to_string();
+    let payload_str = payload.to_string();
+    write(anchor, |connection| {
+        connection
+            .execute(
+                "INSERT INTO workflow_runs(id, workflow_id, status, updated_at, payload) VALUES(?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(id) DO UPDATE SET status=excluded.status, updated_at=excluded.updated_at, payload=excluded.payload",
+                params![id_str, wf_str, status, updated_at, payload_str],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    })
+}
+
+pub fn delete_workflow_run(anchor: &Path, id: uuid::Uuid) -> Result<(), String> {
+    let id_str = id.to_string();
+    write(anchor, |connection| {
+        connection
+            .execute("DELETE FROM workflow_runs WHERE id=?1", params![id_str])
+            .map_err(|e| e.to_string())?;
         Ok(())
     })
 }

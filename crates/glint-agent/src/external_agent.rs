@@ -1,5 +1,8 @@
 //! External coding agent configuration, catalog persistence, and protocol adapters.
 pub mod acp;
+pub mod claude_cli;
+pub mod codex_cli;
+pub mod driver;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -13,13 +16,21 @@ use std::{
 pub enum Protocol {
     #[default]
     Acp,
+    ClaudeCli,
+    CodexCli,
 }
 
 impl Protocol {
     pub fn label(self) -> &'static str {
         match self {
             Self::Acp => "ACP (stdio)",
+            Self::ClaudeCli => "Claude Code CLI",
+            Self::CodexCli => "Codex CLI",
         }
+    }
+
+    pub fn all() -> [Self; 3] {
+        [Self::Acp, Self::ClaudeCli, Self::CodexCli]
     }
 }
 

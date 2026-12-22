@@ -627,18 +627,34 @@ impl AgentWorkspace {
                 self.history.active_external_agent = Some(agent_id.clone());
                 self.history.active_external_model = effective_model.clone();
                 let active_id = self.history.active;
+                let from_label = previous_model
+                    .as_ref()
+                    .map(|sel| sel.compact_label())
+                    .unwrap_or_else(|| "原代理".into());
+                let to_label = match &effective_model {
+                    Some(m) => format!("外部代理 {agent_id} ({m})"),
+                    None => format!("外部代理 {agent_id}"),
+                };
                 let changed_agent = {
                     let session = self.history.active_mut();
                     let agent_changed = session.external_agent.as_deref() != Some(&agent_id);
+                    let had_messages = !session.messages.is_empty();
                     session.external_agent = Some(agent_id.clone());
                     session.external_model = effective_model;
                     if agent_changed {
                         session.external_session_id = None;
+                        if had_messages {
+                            session.pending_handoff = Some(model::SessionHandoff {
+                                from_label,
+                                to_label,
+                                time: chrono::Local::now(),
+                            });
+                        }
                     }
                     agent_changed
                 };
                 if changed_agent {
-                    crate::external_agent::acp::evict_session(active_id);
+                    crate::external_agent::driver::evict_session(active_id);
                 }
                 self.save(cx);
                 if ext_cfg.models.is_empty() {
@@ -656,18 +672,31 @@ impl AgentWorkspace {
             self.history.active_external_agent = None;
             self.history.active_external_model = None;
             let active_id = self.history.active;
+            let from_label = previous_model
+                .as_ref()
+                .map(|sel| sel.compact_label())
+                .unwrap_or_else(|| "外部代理".into());
+            let to_label = format!("{} ({model})", self.catalog.current().name);
             let mut changed = false;
             {
                 let session = self.history.active_mut();
                 if session.partner_id.is_none() && session.external_agent.is_some() {
+                    let had_messages = !session.messages.is_empty();
                     session.external_agent = None;
                     session.external_model = None;
                     session.external_session_id = None;
+                    if had_messages {
+                        session.pending_handoff = Some(model::SessionHandoff {
+                            from_label,
+                            to_label,
+                            time: chrono::Local::now(),
+                        });
+                    }
                     changed = true;
                 }
             }
             if changed {
-                crate::external_agent::acp::evict_session(active_id);
+                crate::external_agent::driver::evict_session(active_id);
             }
             self.save(cx);
             Ok::<_, String>(())

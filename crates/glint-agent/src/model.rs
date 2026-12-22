@@ -199,6 +199,13 @@ impl QueuedPrompt {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionHandoff {
+    pub from_label: String,
+    pub to_label: String,
+    pub time: DateTime<Local>,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Session {
     #[serde(default)]
@@ -215,6 +222,8 @@ pub struct Session {
     pub external_model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_handoff: Option<SessionHandoff>,
     #[serde(default)]
     pub wake_mode: Option<crate::schedules::WakeMode>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -263,6 +272,8 @@ impl Session {
             external_model: &'a Option<String>,
             #[serde(skip_serializing_if = "Option::is_none")]
             external_session_id: &'a Option<String>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            pending_handoff: &'a Option<SessionHandoff>,
             wake_mode: Option<crate::schedules::WakeMode>,
             #[serde(skip_serializing_if = "Vec::is_empty")]
             todos: &'a Vec<crate::todo::Item>,
@@ -285,6 +296,7 @@ impl Session {
             external_agent: &self.external_agent,
             external_model: &self.external_model,
             external_session_id: &self.external_session_id,
+            pending_handoff: &self.pending_handoff,
             wake_mode: self.wake_mode,
             todos: &self.todos,
             reverted_changes: &self.reverted_changes,
@@ -305,6 +317,7 @@ impl Session {
             external_agent: None,
             external_model: None,
             external_session_id: None,
+            pending_handoff: None,
             wake_mode: None,
             todos: Vec::new(),
             project: None,
