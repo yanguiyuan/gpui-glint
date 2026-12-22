@@ -205,6 +205,7 @@ impl ProjectFiles {
                             return false;
                         }
                         this.sync_diagnostics_from_servers(cx);
+                        this.sync_lsp_notifications(cx);
                         true
                     })
                     .unwrap_or(false);

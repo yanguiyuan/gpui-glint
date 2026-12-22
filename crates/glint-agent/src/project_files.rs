@@ -4,6 +4,7 @@ mod git_branch_history;
 mod lifecycle;
 mod lsp_ui;
 mod navigation;
+mod notifications;
 mod p2_tools;
 mod split;
 
@@ -22,6 +23,7 @@ use crate::shortcuts::DefinitionModifier;
 use git_branch_history::BranchAndHistoryState;
 use lsp_ui::LspUiState;
 use navigation::QuickPickerState;
+use notifications::{NotificationCenterState, ProjectNotificationLevel as NotificationLevel};
 use p2_tools::P2ToolsState;
 use split::SplitPane;
 use gpui::EventEmitter;
@@ -203,6 +205,7 @@ pub(super) struct ProjectFiles {
     quick_picker: Option<QuickPickerState>,
     symbol_outline_task: Option<Task<()>>,
     lsp_ui: LspUiState,
+    notifications: NotificationCenterState,
     p2: P2ToolsState,
     branch_history: BranchAndHistoryState,
     back: Vec<Location>,
@@ -474,6 +477,7 @@ impl ProjectFiles {
             bottom_panel: None,
             external_status_bar: false,
             next_document_id: 0,
+            notifications: NotificationCenterState::default(),
         };
         this.bind_commit_state(commit_state, cx);
         this
@@ -679,6 +683,7 @@ impl ProjectFiles {
         self.quick_picker = None;
         self.symbol_outline_task = None;
         self.lsp_ui.clear_all();
+        self.notifications.reset_lsp_tracking();
         self.p2.reset_project();
         self.branch_history.reset_project();
         self.back.clear();
@@ -701,6 +706,7 @@ impl ProjectFiles {
             ExplorerMode::Tree => {}
         }
         self.sync_changes_watcher(cx);
+        self.check_windows_defender_for_root(root, false, cx);
     }
 
     fn ensure_git_graph(&mut self, cx: &mut Context<Self>) {
@@ -2182,6 +2188,7 @@ impl ProjectFiles {
             let _ = self.definitions(server, &path);
             self.ensure_diagnostics_poller(cx);
             self.push_diagnostics_to_active_editor(cx);
+            self.sync_lsp_notifications(cx);
         }
         if self.p2.blame_enabled {
             self.refresh_active_git_blame(cx);
@@ -4898,6 +4905,7 @@ impl Render for ProjectFiles {
                             })),
                     )
                     .children(self.render_problems_drawer(cx))
+                    .children(self.render_notifications_drawer(cx))
                     .children(self.render_test_runner_drawer(cx))
                     .children(self.render_branch_manager_drawer(cx))
                     .children(self.render_local_history_drawer(cx))
@@ -5067,6 +5075,47 @@ impl ProjectFiles {
                     .child(branch_name),
             );
         }
+
+        let unread = self.notifications.unread_count();
+        let notif_open = self.notifications.open();
+        let notif_color = match self.notifications.highest_unread_level() {
+            Some(NotificationLevel::Error) => t.danger,
+            Some(NotificationLevel::Warning) => t.warning,
+            Some(NotificationLevel::Info | NotificationLevel::Success) => t.accent,
+            None if notif_open => t.accent,
+            None => t.text_muted,
+        };
+        right = right.child(
+            div()
+                .id("status-bar-notifications")
+                .px_1p5()
+                .py(px(1.))
+                .rounded(px(4.))
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .gap_1()
+                .text_color(rgb(notif_color))
+                .when(notif_open, |el| el.bg(rgb(t.surface_hover)))
+                .hover(|s| s.bg(rgb(t.surface_hover)))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.toggle_notifications_drawer(cx);
+                }))
+                .child(
+                    gpui_glint::components::Icon::Bell
+                        .render(12.)
+                        .text_color(rgb(notif_color)),
+                )
+                .when(unread > 0, |el| {
+                    el.child(
+                        div()
+                            .text_size(px(10.5))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(rgb(notif_color))
+                            .child(unread.to_string()),
+                    )
+                }),
+        );
 
         gpui_glint::components::WorkspaceStatusBar::new(breadcrumbs, right)
     }

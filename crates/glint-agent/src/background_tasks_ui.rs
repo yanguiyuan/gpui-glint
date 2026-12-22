@@ -229,8 +229,20 @@ impl AgentWorkspace {
         if finished.is_empty() {
             return tasks;
         }
+        let has_lsp_event = finished.iter().any(|task| task.id.starts_with(SERVER_PREFIX));
+        if has_lsp_event {
+            self.project_files
+                .update(cx, |files, cx| files.sync_lsp_notifications(cx));
+        }
         self.git_ui.toasts.update(cx, |toasts, cx| {
             for task in finished {
+                if task.id.starts_with(SERVER_PREFIX)
+                    && matches!(task.state, BackgroundTaskState::Failed)
+                {
+                    // Language server failures are surfaced in the Notification Center
+                    // with one-click install & restart actions.
+                    continue;
+                }
                 let (title, kind) = match task.state {
                     BackgroundTaskState::Completed | BackgroundTaskState::Finished => (
                         format!("后台任务已完成：{}", task.label),

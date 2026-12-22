@@ -8,6 +8,8 @@ license.workspace = true
 publish = false
 
 [dependencies]
+base64.workspace = true
+chrono = { workspace = true, features = ["serde"] }
 gpui-glint.workspace = true
 gpui.workspace = true
 ignore = "0.4"
