@@ -1,8 +1,8 @@
-//! Thin GPUI drawer & wiring layer for [`glint_ide::notifications::NotificationStore`],
-//! [`glint_ide::windows_defender`], and [`glint_ide::lsp_installer`].
+//! Thin GPUI drawer & wiring layer for [`crate::notifications::NotificationStore`],
+//! [`crate::windows_defender`], and [`crate::lsp_installer`].
 
 use super::*;
-use glint_ide::{
+use crate::{
     lsp_installer::{install_language_server, install_spec_for_binary, is_missing_server_error},
     notifications::{NotificationAction, NotificationLevel, NotificationStore},
     windows_defender::{
@@ -12,7 +12,7 @@ use glint_ide::{
 };
 use std::collections::HashMap;
 
-pub(super) use glint_ide::notifications::NotificationLevel as ProjectNotificationLevel;
+pub(super) use crate::notifications::NotificationLevel as ProjectNotificationLevel;
 
 #[derive(Default)]
 pub(super) struct NotificationCenterState {
@@ -200,7 +200,7 @@ impl ProjectFiles {
     }
 
     /// Inspect running/failed language servers and push actionable notifications for failures.
-    pub(crate) fn sync_lsp_notifications(&mut self, cx: &mut Context<Self>) {
+    pub fn sync_lsp_notifications(&mut self, cx: &mut Context<Self>) {
         let Some(root) = self.root.clone() else {
             return;
         };
@@ -317,10 +317,9 @@ impl ProjectFiles {
         );
         cx.notify();
 
-        let effective_path = crate::user_path::env_value().to_os_string();
         let work = cx.background_executor().spawn({
             let spec = spec.clone();
-            async move { install_language_server(&spec, Some(effective_path.as_os_str())) }
+            async move { install_language_server(&spec) }
         });
 
         let insert_key = binary.clone();

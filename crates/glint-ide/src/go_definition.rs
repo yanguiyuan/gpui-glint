@@ -28,7 +28,7 @@ const TIMEOUT: Duration = Duration::from_secs(60);
 type Definition = Result<(String, usize), String>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Server {
+pub struct Server {
     pub extension: String,
     pub language: String,
     pub command: Vec<String>,
@@ -89,7 +89,7 @@ struct Lookup {
     reply: oneshot::Sender<Result<Value, String>>,
 }
 
-pub(super) struct GoDefinitions {
+pub struct GoDefinitions {
     pub server: Server,
     lookups: mpsc::Sender<Lookup>,
     worker: JoinHandle<()>,
@@ -99,7 +99,7 @@ pub(super) struct GoDefinitions {
 }
 
 #[derive(Clone)]
-pub(super) enum ProcessState {
+pub enum ProcessState {
     Starting,
     Running(u32),
     Failed(String),
@@ -112,7 +112,7 @@ impl GoDefinitions {
         let (status_sender, status) = watch::channel(ProcessState::Starting);
         let diagnostics = Arc::new(Mutex::new(DiagnosticsStore::default()));
         let (diag_rev_tx, diagnostics_revision) = watch::channel(0u64);
-        let worker = crate::provider::runtime()?.spawn(run(
+        let worker = crate::async_job::runtime()?.spawn(run(
             server.clone(),
             root,
             first_file,
@@ -148,7 +148,7 @@ impl GoDefinitions {
         path: String,
         source: SharedString,
         offset: usize,
-    ) -> Result<crate::provider::Job<(String, usize)>, String> {
+    ) -> Result<crate::async_job::Job<(String, usize)>, String> {
         self.query(
             path,
             source,
@@ -164,7 +164,7 @@ impl GoDefinitions {
         source: SharedString,
         offset: usize,
         root: PathBuf,
-    ) -> Result<crate::provider::Job<crate::project_search::TextSearchOutput>, String> {
+    ) -> Result<crate::async_job::Job<crate::search_types::TextSearchOutput>, String> {
         self.query(
             path,
             source,
@@ -182,7 +182,7 @@ impl GoDefinitions {
         &self,
         path: String,
         source: SharedString,
-    ) -> Result<crate::provider::Job<Vec<DocumentSymbolItem>>, String> {
+    ) -> Result<crate::async_job::Job<Vec<DocumentSymbolItem>>, String> {
         self.query(
             path,
             source,
@@ -197,7 +197,7 @@ impl GoDefinitions {
         path: String,
         source: SharedString,
         offset: usize,
-    ) -> Result<crate::provider::Job<(String, usize)>, String> {
+    ) -> Result<crate::async_job::Job<(String, usize)>, String> {
         self.query(
             path,
             source,
@@ -212,7 +212,7 @@ impl GoDefinitions {
         path: String,
         source: SharedString,
         offset: usize,
-    ) -> Result<crate::provider::Job<Option<HoverInfo>>, String> {
+    ) -> Result<crate::async_job::Job<Option<HoverInfo>>, String> {
         self.query(path, source, offset, LookupKind::Hover, |message| async move {
             Ok(parse_hover(message))
         })
@@ -223,7 +223,7 @@ impl GoDefinitions {
         path: String,
         source: SharedString,
         offset: usize,
-    ) -> Result<crate::provider::Job<Option<SignatureInfo>>, String> {
+    ) -> Result<crate::async_job::Job<Option<SignatureInfo>>, String> {
         self.query(
             path,
             source,
@@ -238,7 +238,7 @@ impl GoDefinitions {
         path: String,
         source: SharedString,
         offset: usize,
-    ) -> Result<crate::provider::Job<Vec<CompletionEntry>>, String> {
+    ) -> Result<crate::async_job::Job<Vec<CompletionEntry>>, String> {
         self.query(
             path,
             source,
@@ -253,7 +253,7 @@ impl GoDefinitions {
         path: String,
         source: SharedString,
         offset: usize,
-    ) -> Result<crate::provider::Job<Vec<std::ops::Range<usize>>>, String> {
+    ) -> Result<crate::async_job::Job<Vec<std::ops::Range<usize>>>, String> {
         let source_copy = source.clone();
         self.query(
             path,
@@ -270,7 +270,7 @@ impl GoDefinitions {
         source: SharedString,
         offset: usize,
         new_name: String,
-    ) -> Result<crate::provider::Job<WorkspaceEdit>, String> {
+    ) -> Result<crate::async_job::Job<WorkspaceEdit>, String> {
         self.query(
             path,
             source,
@@ -290,7 +290,7 @@ impl GoDefinitions {
         path: String,
         source: SharedString,
         offset: usize,
-    ) -> Result<crate::provider::Job<Vec<CodeActionEntry>>, String> {
+    ) -> Result<crate::async_job::Job<Vec<CodeActionEntry>>, String> {
         self.query(
             path,
             source,
@@ -306,7 +306,7 @@ impl GoDefinitions {
         source: SharedString,
         offset: usize,
         root: PathBuf,
-    ) -> Result<crate::provider::Job<crate::project_search::TextSearchOutput>, String> {
+    ) -> Result<crate::async_job::Job<crate::search_types::TextSearchOutput>, String> {
         self.query(
             path,
             source,
@@ -330,10 +330,10 @@ impl GoDefinitions {
         offset: usize,
         action: LookupKind,
         parse: impl FnOnce(Value) -> Response + Send + 'static,
-    ) -> Result<crate::provider::Job<Output>, String> {
+    ) -> Result<crate::async_job::Job<Output>, String> {
         let lookups = self.lookups.clone();
         let label = self.server.label().to_owned();
-        crate::provider::Job::start(async move {
+        crate::async_job::Job::start(async move {
             let path = Path::new(&path);
             if tokio::fs::read(path).await.as_deref().ok() != Some(source.as_bytes()) {
                 return Err("文件内容已变化，请重新打开文件后再试".into());
@@ -1013,8 +1013,8 @@ fn file_uri(path: &Path) -> Option<Url> {
 fn parse_references(
     message: Value,
     root: &Path,
-) -> Result<crate::project_search::TextSearchOutput, String> {
-    use crate::project_search::{TextMatch, TextSearchOutput};
+) -> Result<crate::search_types::TextSearchOutput, String> {
+    use crate::search_types::{TextMatch, TextSearchOutput};
     let mut output = TextSearchOutput::default();
     if message.get("result") == Some(&Value::Null) {
         return Ok(output);
@@ -1094,8 +1094,8 @@ fn parse_references(
 fn parse_incoming_calls(
     message: Value,
     root: &Path,
-) -> Result<crate::project_search::TextSearchOutput, String> {
-    use crate::project_search::{TextMatch, TextSearchOutput};
+) -> Result<crate::search_types::TextSearchOutput, String> {
+    use crate::search_types::{TextMatch, TextSearchOutput};
     let mut output = TextSearchOutput::default();
     let Some(calls) = message["result"].as_array() else {
         return Ok(output);

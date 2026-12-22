@@ -1,9 +1,6 @@
 //! One-click installation helpers for common Language Server Protocol (LSP) binaries.
 
-use std::{
-    ffi::OsStr,
-    process::{Command, Stdio},
-};
+use std::process::Stdio;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LspInstallSpec {
@@ -106,21 +103,8 @@ pub fn is_missing_server_error(error: &str) -> bool {
 }
 
 /// Run the install command synchronously without allocating a console window.
-/// Pass `effective_path` to override `PATH` with the user's shell PATH.
-pub fn install_language_server(
-    spec: &LspInstallSpec,
-    effective_path: Option<&OsStr>,
-) -> Result<String, String> {
-    let mut cmd = Command::new(spec.program);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
-    }
-    if let Some(path) = effective_path {
-        cmd.env("PATH", path);
-    }
-    let output = cmd
+pub fn install_language_server(spec: &LspInstallSpec) -> Result<String, String> {
+    let output = crate::child_process::command(spec.program)
         .args(spec.args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

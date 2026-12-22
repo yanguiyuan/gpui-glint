@@ -1,7 +1,7 @@
 use super::*;
 use gpui::AnimationExt as _;
 use gpui_glint::components::{
-    Dialog, DiffCard, GitGraph, GitGraphEvent, InputField, MenuItem, SearchInput, Skeleton, Toast,
+    Dialog, GitGraph, GitGraphEvent, InputField, MenuItem, SearchInput, Skeleton, Toast,
     ToastHost, ToastKind, Tooltip,
 };
 use std::time::{Duration, Instant};
@@ -42,140 +42,7 @@ pub enum WorktreeDialog {
         tree: git_project::Worktree,
     },
 }
-pub(super) struct CommitDiff {
-    pub(super) fallback: Option<Entity<gpui_glint::components::FileFallback>>,
-    pub(super) commit: String,
-    pub(super) base: Option<String>,
-    pub(super) path: String,
-    pub(super) stash_untracked: Option<bool>,
-    pub(super) card: Option<Entity<DiffCard>>,
-    pub(super) error: Option<String>,
-}
-
-type DiffResult = Result<Vec<gpui_glint::components::DiffLine>, crate::workspace_diff::LoadError>;
-impl CommitDiff {
-    pub(super) fn new(commit: String, path: String) -> Self {
-        Self {
-            commit,
-            fallback: None,
-            base: None,
-            path,
-            stash_untracked: None,
-            card: None,
-            error: None,
-        }
-    }
-
-    pub(super) fn against_worktree(base: String, path: String) -> Self {
-        Self {
-            base: Some(base),
-            ..Self::new("工作区".into(), path)
-        }
-    }
-
-    pub(super) fn for_stash(reference: String, path: String, untracked: bool) -> Self {
-        Self {
-            stash_untracked: Some(untracked),
-            ..Self::new(reference, path)
-        }
-    }
-
-    pub(super) fn load(&self, root: PathBuf) -> Result<provider::Job<DiffResult>, String> {
-        let commit = self.commit.clone();
-        let base = self.base.clone();
-        let path = self.path.clone();
-        let stash_untracked = self.stash_untracked;
-        provider::Job::start(async move {
-            Ok(if let Some(untracked) = stash_untracked {
-                git_project::stash_file_diff(&root, &commit, &path, untracked).await
-            } else if let Some(base) = base {
-                git_project::branch_file_diff(&root, &base, &path).await
-            } else {
-                git_project::file_diff(&root, &commit, &path).await
-            })
-        })
-    }
-
-    pub(super) fn is_live_worktree(&self) -> bool {
-        self.stash_untracked.is_none()
-            && (self.base.is_some() || self.commit == "工作区" || self.commit == "已暂存")
-    }
-
-    pub(super) fn set_result(
-        &mut self,
-        result: DiffResult,
-        theme: ThemePreset,
-        diff_style: gpui_glint::components::DiffStyle,
-        fill_height: bool,
-        cx: &mut App,
-    ) {
-        use crate::workspace_diff::LoadError;
-        let existing_card = self.card.take();
-        self.error = None;
-        self.fallback = None;
-        match result {
-            Ok(lines) => {
-                if let Some(card) = existing_card {
-                    card.update(cx, |card, cx| {
-                        card.set_lines(lines, cx);
-                        card.set_diff_style(diff_style, cx);
-                        card.set_theme(theme, cx);
-                    });
-                    self.card = Some(card);
-                    return;
-                }
-                let language = crate::edits::language(std::path::Path::new(&self.path));
-                let left_title = if let Some(untracked) = self.stash_untracked {
-                    if untracked {
-                        "新建文件".to_owned()
-                    } else {
-                        format!("{}^1", self.commit)
-                    }
-                } else {
-                    self.base.clone().unwrap_or_else(|| {
-                        let short: String = self.commit.chars().take(8).collect();
-                        if short == "工作区" || short == "已暂存" {
-                            "HEAD".into()
-                        } else {
-                            format!("{short}^")
-                        }
-                    })
-                };
-                let right_title = if self.stash_untracked.is_some() {
-                    self.commit.clone()
-                } else if self.base.is_some() {
-                    "工作区".to_owned()
-                } else {
-                    self.commit.chars().take(8).collect()
-                };
-                self.card = Some(cx.new(|cx| {
-                    DiffCard::from_lines(cx, language, lines)
-                        .path(self.path.clone())
-                        .left_title(left_title)
-                        .right_title(right_title)
-                        .diff_style(diff_style)
-                        .header_visible(false)
-                        .fill_height(fill_height)
-                        .theme(theme)
-                }));
-            }
-            Err(error) => {
-                let mut view = match error {
-                    LoadError::Binary(source) => source.fallback(true),
-                    LoadError::LargeFile(source) => source.fallback(false),
-                    LoadError::Other(error) => {
-                        self.error = Some(error);
-                        return;
-                    }
-                };
-                self.fallback = Some(cx.new(|cx| {
-                    view.set_theme(theme, cx);
-                    view
-                }));
-            }
-        }
-    }
-}
+pub(super) use glint_ide::commit_diff::CommitDiff;
 
 impl State {
     pub fn new(theme: ThemePreset, cx: &mut Context<AgentWorkspace>) -> Self {

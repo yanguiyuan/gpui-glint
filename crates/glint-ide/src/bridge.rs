@@ -1,9 +1,15 @@
 //! Narrow host-bridge trait decoupling IDE views (`ProjectFiles`, editors, diff views)
 //! from `AgentWorkspace` so IDE capabilities can run independently without `glint-agent`.
 
-use gpui::{App, Window};
-use gpui_glint::components::DocumentTocStyle;
-use std::rc::Rc;
+use gpui::{AnyElement, App, Entity, EntityId, Window};
+use gpui_glint::{
+    components::{ComposerSubmission, DocumentTocStyle, PromptEditor},
+    theme::ThemePreset,
+};
+use std::{
+    path::{Path, PathBuf},
+    rc::Rc,
+};
 
 /// Narrow interface through which IDE views collaborate with an optional Agent host.
 pub trait AgentBridge: 'static {
@@ -21,6 +27,46 @@ pub trait AgentBridge: 'static {
 
     /// Notify the host workspace to re-render after an IDE panel state transition.
     fn notify_host(&self, cx: &mut App);
+
+    /// Whether an AI commit message is currently being generated for `root`.
+    fn is_commit_generating(&self, _root: &Path, _cx: &App) -> bool {
+        false
+    }
+
+    /// Optional commit-model picker element rendered inside the Git commit footer.
+    fn render_commit_model_picker(
+        &self,
+        _id: &'static str,
+        _theme: ThemePreset,
+        _cx: &App,
+    ) -> Option<AnyElement> {
+        None
+    }
+
+    /// Request AI generation of a Git commit message into `entry`.
+    fn generate_commit_message(
+        &self,
+        _root: PathBuf,
+        _entry: Entity<PromptEditor>,
+        _cx: &mut App,
+    ) {
+    }
+
+    /// Open the bottom Git log focused on a specific commit id.
+    fn show_git_log_at_commit(&self, _commit_id: String, _cx: &mut App) {}
+
+    /// Request the Agent host to resolve a Git merge conflict via a composer submission.
+    fn resolve_conflict_with_agent(
+        &self,
+        _project: &Path,
+        _submission: ComposerSubmission,
+        _cx: &mut App,
+    ) -> Result<(), String> {
+        Err("当前未连接 Agent".into())
+    }
+
+    /// Notify the host that a conflict view finished saving and staging a resolved file.
+    fn on_conflict_resolved(&self, _project: &Path, _conflict_view_id: EntityId, _cx: &mut App) {}
 }
 
 pub type AgentBridgeHandle = Rc<dyn AgentBridge>;

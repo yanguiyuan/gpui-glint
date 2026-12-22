@@ -10,7 +10,7 @@ pub(super) struct SplitPane {
 
 impl ProjectFiles {
     pub(super) fn split_file_right(&mut self, path: String, cx: &mut Context<Self>) {
-        if !crate::workbench_settings::active_feature_toggles(cx).split_editor {
+        if !crate::settings::active_feature_toggles(cx).split_editor {
             return;
         }
         let view = cx.new(|cx| {

@@ -1,9 +1,7 @@
 //! Persistent project-wide text search panel in the project explorer sidebar.
 use super::*;
-use crate::{
-    project_files::{ExplorerMode, ProjectFiles},
-    project_search::{self, Job, SearchOptions, TextMatch},
-};
+use super::{ExplorerMode, ProjectFiles};
+use crate::project_search_engine::{self as project_search, Job, SearchOptions, TextMatch};
 use gpui::MouseButton;
 use gpui_glint::components::{Icon, IconButton, TextEntry, Tooltip};
 use std::{
@@ -335,7 +333,7 @@ fn windowed_excerpt(excerpt: &str, range: Option<Range<usize>>) -> (String, Stri
 }
 
 impl ProjectFiles {
-    pub(super) fn is_search_mode(&self) -> bool {
+    pub fn is_search_mode(&self) -> bool {
         self.mode == ExplorerMode::Search
     }
 
@@ -355,7 +353,7 @@ impl ProjectFiles {
         cx.notify();
     }
 
-    pub(super) fn sync_search_results(
+    pub fn sync_search_results(
         &mut self,
         query: String,
         initial_matches: Option<Vec<TextMatch>>,
@@ -443,7 +441,7 @@ impl ProjectFiles {
     pub(super) fn show_references(
         &mut self,
         query: String,
-        job: Option<provider::Job<project_search::TextSearchOutput>>,
+        job: Option<crate::async_job::Job<project_search::TextSearchOutput>>,
         cx: &mut Context<Self>,
     ) {
         self.search.clear_for_root(cx);

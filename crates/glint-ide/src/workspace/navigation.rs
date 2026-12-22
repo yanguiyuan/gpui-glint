@@ -92,7 +92,7 @@ impl ProjectFiles {
             cx,
         );
         // Upgrade asynchronously with LSP document symbols when LSP is enabled and available.
-        if crate::workbench_settings::active_feature_toggles(cx).lsp_enabled
+        if crate::settings::active_feature_toggles(cx).lsp_enabled
             && self
                 .root()
                 .is_some_and(|root| !ssh_project::is_remote(root))

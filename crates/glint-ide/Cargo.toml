@@ -8,14 +8,22 @@ license.workspace = true
 publish = false
 
 [dependencies]
+async-channel.workspace = true
 base64.workspace = true
 chrono = { workspace = true, features = ["serde"] }
+glint-runtime.workspace = true
 gpui-glint.workspace = true
 gpui.workspace = true
+grep-regex = "0.1"
+grep-searcher = "0.1"
 ignore = "0.4"
+notify = "8.2"
 reqwest = { workspace = true, features = ["rustls-tls"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
+sha2.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "time", "net", "sync", "macros", "process", "io-util", "fs"] }
+uuid = { workspace = true, features = ["v4", "serde"] }
 
 [dev-dependencies]
 tempfile.workspace = true

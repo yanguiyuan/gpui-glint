@@ -4,7 +4,7 @@
 //! - Hunk-level Stage / Unstage / Revert & side-by-side Source Edit in Worktree Diff
 
 use super::*;
-use glint_ide::{
+use crate::{
     diff_hunk::DiffHunk,
     git_blame::{BlameLine, format_blame_annotation},
     test_runner::{

@@ -2,10 +2,10 @@
 //! Both the project explorer Changes tab and the Agent diff sidebar's Git workspace view
 //! delegate commit/amend/sync/undo state, the commit footer, context menus, and discard
 //! confirmation dialogs to this module so they stay in sync and share one implementation.
-use crate::{AgentWorkspace, git_project, provider, ssh_project, workspace_diff};
+use crate::{async_job as provider, git_project, ssh_project, workspace_diff};
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle,
-    FontWeight, KeyDownEvent, MouseButton, Pixels, Point, Task, WeakEntity, Window, div,
+    FontWeight, KeyDownEvent, MouseButton, Pixels, Point, Task, Window, div,
     prelude::*, px, rgb,
 };
 use gpui_glint::{
@@ -22,13 +22,13 @@ use std::{
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ChangeOrigin {
+pub enum ChangeOrigin {
     Project,
     DiffSidebar,
 }
 
 #[derive(Clone, Debug)]
-pub(super) enum GitCommitEvent {
+pub enum GitCommitEvent {
     /// Emitted after a commit, commit+push, branch sync, or undo-last-commit finishes.
     Mutated { root: PathBuf },
     /// Emitted after staging, conflict staging, or discarding changes in one sidebar
@@ -37,7 +37,7 @@ pub(super) enum GitCommitEvent {
 }
 
 #[derive(Default)]
-pub(super) struct GitCommitState {
+pub struct GitCommitState {
     drafts: HashMap<PathBuf, (Entity<PromptEditor>, ThemePreset)>,
     amend_last_commit: bool,
     summary_root: Option<PathBuf>,
@@ -371,7 +371,7 @@ impl GitCommitState {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct CommitFooterIds {
+pub struct CommitFooterIds {
     pub footer: &'static str,
     pub amend: &'static str,
     pub sync: &'static str,
@@ -421,7 +421,7 @@ impl CommitFooterIds {
     };
 }
 
-pub(super) struct CommitFooterProps {
+pub struct CommitFooterProps {
     pub ids: CommitFooterIds,
     pub root: PathBuf,
     pub theme: ThemePreset,
@@ -429,7 +429,7 @@ pub(super) struct CommitFooterProps {
     pub has_changes: bool,
     pub generating: bool,
     pub model_picker: Option<AnyElement>,
-    pub owner: Option<WeakEntity<AgentWorkspace>>,
+    pub bridge: Option<crate::bridge::AgentBridgeHandle>,
     pub outer_padding: Pixels,
     pub card_radius: Pixels,
     pub card_bg: u32,
@@ -438,7 +438,7 @@ pub(super) struct CommitFooterProps {
 
 /// Renders the shared Git commit footer (amend, branch sync, commit message input,
 /// AI wand + model picker, commit & push, commit submit, and undo last commit bar).
-pub(super) fn render_commit_footer<V: gpui::Render>(
+pub fn render_commit_footer<V: gpui::Render>(
     commit: &Entity<GitCommitState>,
     props: CommitFooterProps,
     cx: &mut Context<V>,
@@ -561,11 +561,11 @@ pub(super) fn render_commit_footer<V: gpui::Render>(
 
     let commit_for_undo = commit.downgrade();
     let root_for_undo = props.root.clone();
-    let owner_for_log = props.owner.clone();
+    let bridge_for_log = props.bridge.clone();
     let last_commit_row = last_commit.map(|last| {
         let can_undo = last.can_undo_to_staged && !syncing_or_undoing && !submitting;
         let commit_id = last.id.clone();
-        let owner_for_open = owner_for_log.clone();
+        let bridge_for_open = bridge_for_log.clone();
         div()
             .id(ids.last_commit_bar)
             .debug_selector(move || ids.last_commit_bar.into())
@@ -586,20 +586,13 @@ pub(super) fn render_commit_footer<V: gpui::Render>(
                     .min_w_0()
                     .truncate()
                     .text_color(rgb(p.text_muted))
-                    .when(owner_for_open.is_some(), |label| {
+                    .when(bridge_for_open.is_some(), |label| {
                         label
                             .cursor_pointer()
                             .hover(move |style| style.text_color(rgb(p.text)))
                             .on_click(move |_, _, cx| {
-                                if let Some(owner) = &owner_for_open {
-                                    let id = commit_id.clone();
-                                    let _ = owner.update(cx, |host, cx| {
-                                        host.hide_bottom_terminal_immediately();
-                                        host.project_files.update(cx, |files, cx| {
-                                            files.show_bottom_git_log_at_commit(id.clone(), cx);
-                                        });
-                                        cx.notify();
-                                    });
+                                if let Some(bridge) = &bridge_for_open {
+                                    bridge.show_git_log_at_commit(commit_id.clone(), cx);
                                 }
                             })
                     })
@@ -669,8 +662,8 @@ pub(super) fn render_commit_footer<V: gpui::Render>(
             Icon::ArrowUp.render(16.).into_any_element()
         });
 
-    let wand_enabled = !generating && !submitting && props.owner.is_some();
-    let owner_for_wand = props.owner.clone();
+    let wand_enabled = !generating && !submitting && props.bridge.is_some();
+    let bridge_for_wand = props.bridge.clone();
     let root_for_wand = props.root.clone();
     let entry_for_wand = entry.clone();
     let wand = div()
@@ -692,14 +685,12 @@ pub(super) fn render_commit_footer<V: gpui::Render>(
                 .cursor_pointer()
                 .hover(move |style| style.bg(rgb(p.accent_tint)))
                 .on_click(move |_, _, cx| {
-                    if let Some(owner) = &owner_for_wand {
-                        let _ = owner.update(cx, |workspace, cx| {
-                            workspace.generate_commit_message(
-                                root_for_wand.clone(),
-                                entry_for_wand.clone(),
-                                cx,
-                            );
-                        });
+                    if let Some(bridge) = &bridge_for_wand {
+                        bridge.generate_commit_message(
+                            root_for_wand.clone(),
+                            entry_for_wand.clone(),
+                            cx,
+                        );
                     }
                 })
         })
@@ -780,7 +771,7 @@ pub(super) fn render_commit_footer<V: gpui::Render>(
 }
 
 #[derive(Clone)]
-pub(super) enum GitChangeFileAction {
+pub enum GitChangeFileAction {
     DeleteUntracked(workspace_diff::Source),
     DiscardTracked(workspace_diff::Source),
     DiscardDirectory {
@@ -834,7 +825,7 @@ impl GitChangeFileAction {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct ChangeMenuIds {
+pub struct ChangeMenuIds {
     pub copy_relative: &'static str,
     pub copy_absolute: &'static str,
     pub discard_directory: &'static str,
@@ -870,7 +861,7 @@ impl ChangeMenuIds {
 }
 
 /// Builds the shared context menu items for a changed file or directory.
-pub(super) fn build_change_menu_entries<V: 'static>(
+pub fn build_change_menu_entries<V: 'static>(
     ids: ChangeMenuIds,
     path: &Path,
     label: &str,
@@ -919,7 +910,7 @@ pub(super) fn build_change_menu_entries<V: 'static>(
 }
 
 /// Renders the shared anchored context menu for a changed file or directory.
-pub(super) fn render_change_context_menu<V: 'static>(
+pub fn render_change_context_menu<V: 'static>(
     menu_id: &'static str,
     theme: ThemePreset,
     position: Point<Pixels>,
@@ -961,7 +952,7 @@ pub(super) fn render_change_context_menu<V: 'static>(
 }
 
 /// Renders the shared confirmation dialog for discarding changes or deleting untracked files.
-pub(super) fn render_change_action_dialog<V: 'static>(
+pub fn render_change_action_dialog<V: 'static>(
     ids: ChangeMenuIds,
     theme: ThemePreset,
     action: &GitChangeFileAction,

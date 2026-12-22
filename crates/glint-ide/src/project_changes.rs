@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub(super) struct ChangeSnapshot {
+pub struct ChangeSnapshot {
     root: PathBuf,
     sources: HashMap<PathBuf, Source>,
     conflicts: Vec<String>,
@@ -367,7 +367,7 @@ mod tests {
     }
 }
 
-pub(super) enum StageSelection<'a> {
+pub enum StageSelection<'a> {
     Files(&'a [String]),
     Group(bool),
     Directory { path: &'a str, layer: bool },
@@ -376,7 +376,7 @@ pub(super) enum StageSelection<'a> {
 /// Shared optimistic batch staging queue used by both the project Changes sidebar
 /// and the Agent diff sidebar's Git workspace view.
 #[derive(Default)]
-pub(super) struct StagingQueue {
+pub struct StagingQueue {
     pending: BTreeMap<PathBuf, bool>,
     running: BTreeMap<PathBuf, bool>,
     pub debounce: Option<Task<()>>,
@@ -506,7 +506,7 @@ impl StagingQueue {
 }
 
 #[derive(Default)]
-pub(super) struct ProjectChanges {
+pub struct ProjectChanges {
     pub snapshot: Option<ChangeSnapshot>,
     pub collapsed_directories: HashMap<String, HashSet<String>>,
     pub staging: StagingQueue,

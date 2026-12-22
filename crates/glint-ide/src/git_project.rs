@@ -133,7 +133,7 @@ fn text(output: Output) -> Result<String, String> {
 }
 
 /// One hover note per line of `path` (author, age, commit summary) from `git blame`.
-pub(super) async fn blame(root: &Path, path: &str) -> Result<Vec<String>, String> {
+pub async fn blame(root: &Path, path: &str) -> Result<Vec<String>, String> {
     let source = text(run(root, &["blame", "--porcelain", "--", path]).await?)?;
     Ok(parse_blame(&source, now_seconds()))
 }
@@ -195,7 +195,7 @@ fn parse_blame(source: &str, now: i64) -> Vec<String> {
 }
 
 #[cfg(test)]
-pub(super) async fn current_head(root: &Path) -> Result<Option<String>, String> {
+pub async fn current_head(root: &Path) -> Result<Option<String>, String> {
     let symbolic = run(root, &["symbolic-ref", "--quiet", "HEAD"]).await?;
     match symbolic.status.code() {
         Some(0) => {

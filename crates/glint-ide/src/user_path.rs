@@ -11,12 +11,16 @@
 use std::{
     ffi::OsString,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
     sync::OnceLock,
+};
+#[cfg(unix)]
+use std::{
+    process::{Command, Stdio},
     time::{Duration, Instant},
 };
 
 /// A shell configuration that hangs must not block a tool call.
+#[cfg(unix)]
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(4);
 
 /// PATH used for every locally spawned command, as directories in lookup order.
@@ -169,6 +173,7 @@ fn same(left: &Path, right: &Path) -> bool {
 }
 
 /// The last output line carrying a PATH: rc files may print a banner first.
+#[cfg(any(unix, test))]
 fn parse(bytes: &[u8]) -> Vec<PathBuf> {
     let text = String::from_utf8_lossy(bytes);
     text.lines()
@@ -202,9 +207,15 @@ mod tests {
 
     #[test]
     fn parse_ignores_banner_text_and_reads_the_last_path_line() {
-        let stdout = b"welcome to zsh\n/usr/bin:/bin:/opt/homebrew/bin\n";
+        let joined = std::env::join_paths([
+            PathBuf::from("/usr/bin"),
+            PathBuf::from("/bin"),
+            PathBuf::from("/opt/homebrew/bin"),
+        ])
+        .unwrap();
+        let stdout = format!("welcome to zsh\n{}\n", joined.to_string_lossy());
         assert_eq!(
-            parse(stdout),
+            parse(stdout.as_bytes()),
             vec![
                 PathBuf::from("/usr/bin"),
                 PathBuf::from("/bin"),

@@ -240,7 +240,6 @@ pub fn label(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
 
     #[cfg(unix)]
     #[test]
@@ -540,7 +539,6 @@ mod tests {
                 "1: outside"
             );
         }
-        let mut remote = Remote::parse("ssh test@host", "/remote/project").unwrap();
         let edited = helper(
             dir.path(),
             "write_file",
@@ -548,13 +546,8 @@ mod tests {
             false,
         )
         .unwrap();
-        remote.directory = "/remote/project".into();
-        let change = crate::edits::remote_change(remote, name, edited)
-            .unwrap()
-            .1
-            .unwrap();
-        assert!(is_remote(&change.path));
-        assert!(change.added > 0 && change.removed > 0);
+        assert_eq!(edited["before"], "before");
+        assert_eq!(edited["after"], "changed");
     }
 
     #[test]

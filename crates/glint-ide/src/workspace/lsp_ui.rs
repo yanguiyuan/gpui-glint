@@ -182,7 +182,7 @@ impl LspUiState {
 impl ProjectFiles {
     /// Ensure a lightweight background poller syncs live `publishDiagnostics` from active LSP servers.
     pub(super) fn ensure_diagnostics_poller(&mut self, cx: &mut Context<Self>) {
-        if !crate::workbench_settings::active_feature_toggles(cx).lsp_enabled
+        if !crate::settings::active_feature_toggles(cx).lsp_enabled
             || self.servers.is_empty()
         {
             self.lsp_ui.diag_poll_task = None;
@@ -198,7 +198,7 @@ impl ProjectFiles {
                     .await;
                 let keep_going = this
                     .update(cx, |this, cx| {
-                        if !crate::workbench_settings::active_feature_toggles(cx).lsp_enabled
+                        if !crate::settings::active_feature_toggles(cx).lsp_enabled
                             || this.servers.is_empty()
                         {
                             this.lsp_ui.diag_poll_task = None;
@@ -300,7 +300,7 @@ impl ProjectFiles {
     }
 
     fn server_for_symbol(&mut self, path: &str, cx: &App) -> Result<&GoDefinitions, String> {
-        if !crate::workbench_settings::active_feature_toggles(cx).lsp_enabled {
+        if !crate::settings::active_feature_toggles(cx).lsp_enabled {
             return Err("LSP 语言服务已在设置中关闭".to_owned());
         }
         let server = self
@@ -375,7 +375,7 @@ impl ProjectFiles {
         modifiers: gpui::Modifiers,
         cx: &mut Context<Self>,
     ) {
-        if !crate::workbench_settings::active_feature_toggles(cx).lsp_enabled {
+        if !crate::settings::active_feature_toggles(cx).lsp_enabled {
             self.lsp_ui.hover_debounce_task = None;
             return;
         }

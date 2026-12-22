@@ -11,14 +11,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
-pub(crate) const NORMAL_DEBOUNCE: Duration = Duration::from_millis(350);
-pub(crate) const BULK_DEBOUNCE: Duration = Duration::from_millis(1500);
-pub(crate) const BURST_EVENT_THRESHOLD: usize = 24;
-pub(crate) const MIN_REFRESH_COOLDOWN: Duration = Duration::from_millis(500);
-pub(crate) const MAX_REFRESH_COOLDOWN: Duration = Duration::from_secs(5);
+pub const NORMAL_DEBOUNCE: Duration = Duration::from_millis(350);
+pub const BULK_DEBOUNCE: Duration = Duration::from_millis(1500);
+pub const BURST_EVENT_THRESHOLD: usize = 24;
+pub const MIN_REFRESH_COOLDOWN: Duration = Duration::from_millis(500);
+pub const MAX_REFRESH_COOLDOWN: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PathRelevance {
+pub enum PathRelevance {
     /// Ignored entirely (build caches, `.git/objects`, transient lock/temp files).
     Ignore,
     /// Normal source or Git metadata change (short debounce).
@@ -51,7 +51,7 @@ const IGNORED_DIRS: &[&str] = &[
 
 const BULK_DIRS: &[&str] = &["vendor", "third_party", "Pods", "bower_components"];
 
-pub(crate) fn classify_path(root: &Path, path: &Path) -> PathRelevance {
+pub fn classify_path(root: &Path, path: &Path) -> PathRelevance {
     let rel = path.strip_prefix(root).unwrap_or(path);
     let mut components = rel.components().filter_map(|c| match c {
         Component::Normal(name) => name.to_str(),
@@ -136,13 +136,13 @@ fn is_transient_file(name: &str) -> bool {
 
 /// Adaptive cooldown based on the last refresh duration so slow `git status`
 /// runs on huge repositories cannot saturate CPU.
-pub(crate) fn cooldown_for_refresh(elapsed: Duration) -> Duration {
+pub fn cooldown_for_refresh(elapsed: Duration) -> Duration {
     elapsed
         .saturating_mul(2)
         .clamp(MIN_REFRESH_COOLDOWN, MAX_REFRESH_COOLDOWN)
 }
 
-pub(crate) fn debounce_for_batch(event_count: usize, bulk_touched: bool) -> Duration {
+pub fn debounce_for_batch(event_count: usize, bulk_touched: bool) -> Duration {
     if bulk_touched || event_count >= BURST_EVENT_THRESHOLD {
         BULK_DEBOUNCE
     } else {
@@ -151,14 +151,14 @@ pub(crate) fn debounce_for_batch(event_count: usize, bulk_touched: bool) -> Dura
 }
 
 #[derive(Default)]
-pub(crate) struct WatcherSignal {
+pub struct WatcherSignal {
     event_count: AtomicUsize,
     bulk_touched: AtomicBool,
     tree_dirty: AtomicBool,
 }
 
 impl WatcherSignal {
-    pub(crate) fn record(&self, relevance: PathRelevance, tree_dirty: bool) {
+    pub fn record(&self, relevance: PathRelevance, tree_dirty: bool) {
         if relevance == PathRelevance::Ignore {
             return;
         }
@@ -171,17 +171,17 @@ impl WatcherSignal {
         }
     }
 
-    pub(crate) fn record_rescan(&self) {
+    pub fn record_rescan(&self) {
         self.event_count.fetch_add(1, Ordering::Relaxed);
         self.bulk_touched.store(true, Ordering::Relaxed);
         self.tree_dirty.store(true, Ordering::Relaxed);
     }
 
-    pub(crate) fn has_pending(&self) -> bool {
+    pub fn has_pending(&self) -> bool {
         self.event_count.load(Ordering::Relaxed) > 0
     }
 
-    pub(crate) fn take(&self) -> (usize, bool, bool) {
+    pub fn take(&self) -> (usize, bool, bool) {
         let count = self.event_count.swap(0, Ordering::AcqRel);
         let bulk = self.bulk_touched.swap(false, Ordering::AcqRel);
         let tree_dirty = self.tree_dirty.swap(false, Ordering::AcqRel);
@@ -189,15 +189,15 @@ impl WatcherSignal {
     }
 }
 
-pub(crate) struct ChangesWatcher {
-    pub(crate) root: PathBuf,
+pub struct ChangesWatcher {
+    pub root: PathBuf,
     _watcher: RecommendedWatcher,
-    pub(crate) signal: Arc<WatcherSignal>,
+    pub signal: Arc<WatcherSignal>,
     wake_tx: async_channel::Sender<()>,
 }
 
 impl ChangesWatcher {
-    pub(crate) fn start(root: PathBuf) -> notify::Result<(Self, async_channel::Receiver<()>)> {
+    pub fn start(root: PathBuf) -> notify::Result<(Self, async_channel::Receiver<()>)> {
         let signal = Arc::new(WatcherSignal::default());
         let (wake_tx, wake_rx) = async_channel::bounded::<()>(1);
 
@@ -278,12 +278,12 @@ impl ChangesWatcher {
         ))
     }
 
-    pub(crate) fn wake(&self) {
+    pub fn wake(&self) {
         self.signal.record(PathRelevance::Normal, false);
         let _ = self.wake_tx.try_send(());
     }
 
-    pub(crate) fn wake_tree(&self) {
+    pub fn wake_tree(&self) {
         self.signal.record(PathRelevance::Normal, true);
         let _ = self.wake_tx.try_send(());
     }

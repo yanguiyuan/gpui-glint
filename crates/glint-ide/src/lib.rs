@@ -9,14 +9,37 @@
 //! - [`git_blame`]: inline `git blame --line-porcelain` parser and formatter.
 //! - [`diff_hunk`]: unified diff hunk splitter and standalone patch builder for Stage/Revert Hunk.
 
+pub mod async_job;
+pub mod atomic_file;
 pub mod bridge;
+pub mod change;
+pub mod changes_watcher;
+pub mod child_process;
+pub mod commit_diff;
+pub mod conflict_view;
 pub mod diff_hunk;
+pub mod file_loader;
 pub mod git_blame;
+pub mod git_changes_ui;
+pub mod git_project;
+pub mod go_definition;
+pub mod language_tools;
 pub mod local_history;
 pub mod lsp;
 pub mod lsp_installer;
+pub mod merge_conflicts;
 pub mod notifications;
+pub mod preview_source;
+pub mod project_changes;
+pub mod project_search_engine;
+pub mod search_types;
 pub mod settings;
+pub mod shortcuts;
+pub mod ssh_project;
 pub mod symbol_definition;
 pub mod test_runner;
+pub mod user_path;
 pub mod windows_defender;
+pub mod workspace;
+pub mod workspace_diff;
+pub mod workspace_tree;

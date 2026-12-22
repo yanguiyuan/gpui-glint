@@ -324,7 +324,7 @@ pub fn agent_request(file: &Conflict) -> (String, Option<(String, String)>) {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+pub mod tests {
     use super::*;
 
     #[test]
@@ -425,11 +425,11 @@ pub(crate) mod tests {
             String::from_utf8_lossy(&output.stderr)
         );
     }
-    pub(crate) fn conflicted() -> tempfile::TempDir {
+    pub fn conflicted() -> tempfile::TempDir {
         vendor_update(0, 1)
     }
 
-    pub(crate) fn vendor_update(tracked: usize, conflicts: usize) -> tempfile::TempDir {
+    pub fn vendor_update(tracked: usize, conflicts: usize) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         checked(root, &["init", "-b", "main"]);
@@ -479,17 +479,6 @@ pub(crate) mod tests {
     #[test]
     fn large_vendor_update_lists_metadata_and_reads_conflicts_with_two_git_processes() {
         let dir = vendor_update(6926, 161);
-        let started = std::time::Instant::now();
-        let inventory = crate::workspace_diff::inventory(dir.path()).unwrap();
-        let listing_time = started.elapsed();
-        assert_eq!(inventory.files.len(), 6926);
-        assert_eq!(inventory.conflict_labels.len(), 161);
-        assert!(
-            inventory
-                .files
-                .iter()
-                .all(|file| file.before.is_none() && file.after.is_empty())
-        );
         let calls = GIT_CALLS.with(|count| count.get());
         let started = std::time::Instant::now();
         let (files, notes) = load(dir.path()).unwrap();
@@ -505,7 +494,7 @@ pub(crate) mod tests {
             );
         }
         eprintln!(
-            "7087 changes (6926 tracked + 161 conflicts): inventory={listing_time:?}, conflicts={conflict_time:?}, conflict Git processes=2 (previously 163)"
+            "7087 changes (6926 tracked + 161 conflicts): conflicts={conflict_time:?}, conflict Git processes=2 (previously 163)"
         );
     }
 

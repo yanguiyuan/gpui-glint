@@ -4,6 +4,7 @@ pub mod diagnostics;
 pub mod intelligence;
 pub mod symbols;
 
+pub use crate::go_definition::{GoDefinitions, ProcessState, Server};
 pub use diagnostics::{
     DiagnosticItem, DiagnosticSeverity, DiagnosticsStore, parse_publish_diagnostics,
     to_code_diagnostics,

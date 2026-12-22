@@ -1,8 +1,8 @@
 //! Graceful service-level feature lifecycle management for `ProjectFiles`
-//! implementing `glint_ide::settings::ManagedFeature`.
+//! implementing `crate::settings::ManagedFeature`.
 
 use super::*;
-use glint_ide::settings::{FeatureToggles, ManagedFeature, WorkbenchSettings};
+use crate::settings::{FeatureToggles, ManagedFeature, WorkbenchSettings};
 
 struct LspFeature;
 struct GitAutoWatchFeature;
@@ -72,7 +72,7 @@ fn reconcile<F: ManagedFeature<ProjectFiles>>(
 
 impl ProjectFiles {
     /// Apply updated `FeatureToggles` immediately via `ManagedFeature` coordinators.
-    pub(crate) fn apply_feature_toggles(
+    pub fn apply_feature_toggles(
         &mut self,
         features: &FeatureToggles,
         cx: &mut Context<Self>,

@@ -1,9 +1,9 @@
 //! Directory rows for the Git inventory; file indices retain the original diff identity.
-use crate::edits::Change;
+use crate::change::Change;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 
-#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DisplayMode {
     #[default]
@@ -212,14 +212,10 @@ mod tests {
     }
 
     #[test]
-    fn workspace_tree_display_defaults_for_existing_settings_and_round_trips() {
-        let mut value = serde_json::to_value(crate::model::History::default()).unwrap();
-        value.as_object_mut().unwrap().remove("workspace_display");
-        let mut history: crate::model::History = serde_json::from_value(value).unwrap();
-        assert!(history.workspace_display == DisplayMode::List);
-        history.workspace_display = DisplayMode::Tree;
-        let loaded: crate::model::History =
-            serde_json::from_value(serde_json::to_value(history).unwrap()).unwrap();
-        assert!(loaded.workspace_display == DisplayMode::Tree);
+    fn workspace_tree_display_defaults_and_round_trips() {
+        assert_eq!(DisplayMode::default(), DisplayMode::List);
+        let serialized = serde_json::to_value(DisplayMode::Tree).unwrap();
+        let loaded: DisplayMode = serde_json::from_value(serialized).unwrap();
+        assert_eq!(loaded, DisplayMode::Tree);
     }
 }

@@ -249,7 +249,12 @@ impl AgentWorkspace {
         let entity = cx.new(|cx| {
             let mut files = project_files::ProjectFiles::new(cx);
             files.set_language_tools(tools, cx);
-            files.set_owner(owner, cx);
+            if let Some(upgraded) = owner.upgrade() {
+                cx.observe(&upgraded, |_, _, cx| cx.notify()).detach();
+            }
+            files.set_bridge(
+                project_files::bridge_adapter::WorkspaceAgentBridge::new(owner),
+            );
             files.set_commit_state(commit_state, cx);
             files.set_diff_style(diff_style, cx);
             files.set_toc_style(toc_style, cx);

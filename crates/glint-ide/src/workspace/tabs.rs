@@ -1,0 +1,244 @@
+//! Document tab activation, closing, and tab context-menu actions for ProjectFiles.
+
+use super::*;
+
+impl ProjectFiles {
+    pub(super) fn activate(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.tab_menu = None;
+        self.clear_definition_hover(cx);
+        self.definition_task = None;
+        self.definition_error = None;
+        self.active = Some(index);
+        self.format_task = None;
+        self.warm_definitions(cx);
+        if matches!(self.documents[index].view, DocumentView::File(_)) {
+            let path = self.documents[index].path.clone();
+            self.recent_files.retain(|p| p != &path);
+            self.recent_files.insert(0, path.clone());
+            if self.recent_files.len() > 40 {
+                self.recent_files.truncate(40);
+            }
+            self.tree.update(cx, |view, cx| {
+                view.set_selected_path(path, cx)
+            });
+        }
+        self.update_active_previews(cx);
+        cx.notify();
+    }
+
+    pub(super) fn close(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.close_documents(|candidate| candidate == index, index, cx);
+    }
+
+    pub(super) fn close_documents(
+        &mut self,
+        mut should_close: impl FnMut(usize) -> bool,
+        fallback: usize,
+        cx: &mut Context<Self>,
+    ) {
+        self.tab_menu = None;
+        self.clear_definition_hover(cx);
+        let selected_id = self.active.map(|index| self.documents[index].id);
+        let mut index = 0;
+        self.documents.retain(|document| {
+            let close = should_close(index);
+            index += 1;
+            if close && let DocumentView::File(view) = &document.view {
+                view.update(cx, |view, cx| view.set_active(false, cx));
+            }
+            !close
+        });
+        self.active = selected_id.and_then(|id| {
+            let last = self.documents.len().checked_sub(1)?;
+            Some(
+                self.documents
+                    .iter()
+                    .position(|doc| doc.id == id)
+                    .unwrap_or(fallback.min(last)),
+            )
+        });
+        if let Some(index) = self.active {
+            self.activate(index, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn close_tabs_around(&mut self, tab: u64, mode: CloseTabs, cx: &mut Context<Self>) {
+        let Some(anchor) = self
+            .documents
+            .iter()
+            .position(|document| document.id == tab)
+        else {
+            return;
+        };
+        let fallback = match mode {
+            CloseTabs::Others | CloseTabs::Left => 0,
+            CloseTabs::Right => anchor,
+        };
+        self.close_documents(
+            |index| match mode {
+                CloseTabs::Others => index != anchor,
+                CloseTabs::Left => index < anchor,
+                CloseTabs::Right => index > anchor,
+            },
+            fallback,
+            cx,
+        );
+    }
+
+    pub(super) fn tab_menu_entries(&self, tab: u64, cx: &Context<Self>) -> Option<Vec<PopupMenuEntry>> {
+        let anchor = self
+            .documents
+            .iter()
+            .position(|document| document.id == tab)?;
+        let features = crate::settings::active_feature_toggles(cx);
+        let mut entries: Vec<PopupMenuEntry> = Vec::new();
+        if features.split_editor && matches!(self.documents[anchor].view, DocumentView::File(_)) {
+            let split_path = self.documents[anchor].path.clone();
+            entries.push(
+                PopupMenuAction::in_context(
+                    "project-tab-split-right",
+                    "向右拆分",
+                    cx,
+                    move |this, _, cx| {
+                        this.split_file_right(split_path.clone(), cx);
+                    },
+                )
+                .into(),
+            );
+        }
+        if features.ai_editor_actions && self.bridge.is_some() {
+            entries.push(
+                PopupMenuAction::in_context(
+                    "project-tab-send-to-chat",
+                    "发送到对话",
+                    cx,
+                    move |this, _, cx| {
+                        this.send_document_tab_to_chat(tab, cx);
+                    },
+                )
+                .into(),
+            );
+            entries.push(PopupMenuEntry::Separator);
+        }
+        entries.extend(
+            [
+                (
+                    "project-tab-close-others",
+                    "关闭其他标签页",
+                    CloseTabs::Others,
+                    self.documents.len() > 1,
+                ),
+                (
+                    "project-tab-close-left",
+                    "关闭左侧标签页",
+                    CloseTabs::Left,
+                    anchor > 0,
+                ),
+                (
+                    "project-tab-close-right",
+                    "关闭右侧标签页",
+                    CloseTabs::Right,
+                    anchor + 1 < self.documents.len(),
+                ),
+            ]
+            .into_iter()
+            .map(|(id, label, mode, enabled)| {
+                PopupMenuAction::in_context(id, label, cx, move |this, _, cx| {
+                    this.close_tabs_around(tab, mode, cx);
+                })
+                .enabled(enabled)
+                .into()
+            }),
+        );
+        Some(entries)
+    }
+
+    pub(super) fn send_document_tab_to_chat(&self, tab: u64, cx: &mut Context<Self>) {
+        let Some(bridge) = self.bridge.clone() else {
+            return;
+        };
+        let Some(document) = self.documents.iter().find(|doc| doc.id == tab) else {
+            return;
+        };
+        let display_path =
+            gpui_glint::paths::display_relative_path(&document.path, self.root.as_deref());
+        let (label, content) = match &document.view {
+            DocumentView::File(_) => {
+                let name = Path::new(&document.path)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("file.txt")
+                    .to_owned();
+                let body = std::fs::read_to_string(&document.path)
+                    .ok()
+                    .filter(|s| s.len() <= 64 * 1024)
+                    .map(|s| format!("文件：{display_path}\n\n```\n{s}\n```"))
+                    .unwrap_or_else(|| format!("文件：{display_path}"));
+                (name, body)
+            }
+            DocumentView::Diff(diff) => {
+                let name = Path::new(&diff.path)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("diff")
+                    .to_owned();
+                let body = format!("变更对比（{}）：{display_path}", diff.commit);
+                (format!("{name}.diff"), body)
+            }
+            DocumentView::Conflict { .. } => {
+                let name = Path::new(&document.path)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("conflict")
+                    .to_owned();
+                (name, format!("合并冲突文件：{display_path}"))
+            }
+        };
+        cx.defer(move |cx| {
+            bridge.send_context_to_chat(label, content, cx);
+        });
+    }
+
+    pub(super) fn tab_context_menu(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        let state = self.tab_menu.as_ref()?;
+        if state.window != window.window_handle().window_id() {
+            return None;
+        }
+        let items = self.tab_menu_entries(state.tab, cx)?;
+        let menu = gpui_glint::components::context_menu_surface_with_preferences(
+            "project-document-tab-menu",
+            self.theme,
+            196.,
+            cx,
+        )
+        .track_focus(&state.focus)
+        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+            this.tab_menu = None;
+            cx.notify();
+        }))
+        .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+            if event.keystroke.key == "escape" {
+                this.tab_menu = None;
+                cx.stop_propagation();
+                cx.notify();
+            }
+        }))
+        .children(items.into_iter().map(|entry| entry.render(self.theme)));
+        Some(
+            gpui::deferred(
+                gpui::anchored()
+                    .position(state.position)
+                    .snap_to_window_with_margin(px(8.))
+                    .child(menu),
+            )
+            .with_priority(80)
+            .into_any_element(),
+        )
+    }
+
+}

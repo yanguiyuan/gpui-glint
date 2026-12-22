@@ -298,38 +298,7 @@ impl Config {
     }
 }
 
-pub struct Job<T> {
-    handle: tokio::task::JoinHandle<()>,
-    receiver: async_channel::Receiver<Result<T, String>>,
-}
-
-impl<T> Drop for Job<T> {
-    fn drop(&mut self) {
-        self.handle.abort();
-    }
-}
-
-impl<T: Send + 'static> Job<T> {
-    pub fn is_finished(&self) -> bool {
-        self.handle.is_finished()
-    }
-
-    pub fn start(
-        future: impl std::future::Future<Output = Result<T, String>> + Send + 'static,
-    ) -> Result<Self, String> {
-        let (sender, receiver) = async_channel::bounded(1);
-        let handle = crate::provider::runtime()?.spawn(async move {
-            let _ = sender.send(future.await).await;
-        });
-        Ok(Self { handle, receiver })
-    }
-    pub async fn result(self) -> Result<T, String> {
-        self.receiver
-            .recv()
-            .await
-            .unwrap_or_else(|_| Err("后台操作已中断".to_owned()))
-    }
-}
+pub use glint_ide::async_job::{Job, runtime};
 
 #[derive(Default)]
 pub struct ModelCatalog {
@@ -705,13 +674,6 @@ impl Steering {
     pub fn turn(&self, protocol: Protocol) -> Value {
         json!({"role": "user", "content": user_content(&self.text, &self.images, protocol)})
     }
-}
-
-pub fn runtime() -> Result<&'static tokio::runtime::Runtime, String> {
-    glint_runtime::tokio_runtime().map_err(|error| {
-        tracing::error!(error = %error, "failed to initialize shared tokio runtime for provider");
-        format!("无法启动 Provider 请求执行器：{error}")
-    })
 }
 
 /// Aborts the underlying HTTP task when the owning UI task is dropped.

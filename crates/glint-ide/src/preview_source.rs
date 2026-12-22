@@ -6,7 +6,7 @@ use std::{
 };
 
 #[derive(Debug)]
-pub(crate) struct PreviewSource {
+pub struct PreviewSource {
     path: PathBuf,
     size: u64,
     git: Option<(PathBuf, String)>,
@@ -80,7 +80,14 @@ mod tests {
         let repo = tempfile::tempdir().unwrap();
         let root = repo.path().canonicalize().unwrap();
         let path = root.join("sample");
-        let git = crate::workspace_diff::tests::git_ok;
+        let git = |dir: &Path, args: &[&str]| {
+            let out = crate::child_process::command("git")
+                .current_dir(dir)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        };
         git(&root, &["init"]);
         std::fs::write(&path, b"abc123").unwrap();
         git(&root, &["add", "sample"]);

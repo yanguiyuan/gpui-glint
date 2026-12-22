@@ -1,6 +1,6 @@
 //! A batched Git inventory. File contents and Rust diffs are loaded only on disclosure.
 use crate::preview_source::PreviewSource;
-use crate::edits::Change;
+use crate::change::Change;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -266,7 +266,7 @@ pub fn file_unified_hunks(
     root: &Path,
     path: &Path,
     staged: bool,
-) -> Result<Vec<glint_ide::diff_hunk::DiffHunk>, String> {
+) -> Result<Vec<crate::diff_hunk::DiffHunk>, String> {
     let rel = path.strip_prefix(root).unwrap_or(path);
     let rel_str = rel.to_string_lossy().replace('\\', "/");
     let output = if staged {
@@ -278,7 +278,7 @@ pub fn file_unified_hunks(
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
     }
     let text = String::from_utf8_lossy(&output.stdout);
-    Ok(glint_ide::diff_hunk::parse_unified_hunks(&text))
+    Ok(crate::diff_hunk::parse_unified_hunks(&text))
 }
 
 /// Apply a single-hunk unified diff patch to stage, unstage, or revert a hunk.
@@ -331,7 +331,7 @@ pub fn apply_hunk_patch(
 pub fn file_git_blame(
     root: &Path,
     path: &Path,
-) -> Result<Vec<glint_ide::git_blame::BlameLine>, String> {
+) -> Result<Vec<crate::git_blame::BlameLine>, String> {
     let rel = path.strip_prefix(root).unwrap_or(path);
     let rel_str = rel.to_string_lossy().replace('\\', "/");
     let output = git(root, &["blame", "--line-porcelain", "--", &rel_str])?;
@@ -344,7 +344,7 @@ pub fn file_git_blame(
         });
     }
     let text = String::from_utf8_lossy(&output.stdout);
-    Ok(glint_ide::git_blame::parse_blame_porcelain(&text))
+    Ok(crate::git_blame::parse_blame_porcelain(&text))
 }
 
 /// List local branches and the currently checked-out branch name.
@@ -1237,7 +1237,7 @@ impl Source {
     }
 }
 
-pub(super) fn worktree_text(root: &Path, path: &Path, manual: bool) -> Result<String, LoadError> {
+pub fn worktree_text(root: &Path, path: &Path, manual: bool) -> Result<String, LoadError> {
     let origin = |len| PreviewSource::worktree(root, path, len);
     match std::fs::symlink_metadata(path) {
         Ok(meta) if !meta.is_file() || meta.file_type().is_symlink() => {
@@ -1317,7 +1317,7 @@ pub fn load_with_options(source: &Source, manual: bool) -> Result<Change, LoadEr
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+pub mod tests {
     use super::*;
 
     #[test]
@@ -1401,7 +1401,7 @@ pub(crate) mod tests {
         assert_eq!(staged.trim(), "a.txt");
     }
 
-    pub(crate) fn git_ok(root: &Path, args: &[&str]) {
+    pub fn git_ok(root: &Path, args: &[&str]) {
         let out = crate::child_process::command("git")
             .current_dir(root)
             .args([
@@ -1538,7 +1538,7 @@ pub(crate) mod tests {
         assert!(inventory(dir.path()).unwrap().files.is_empty());
     }
 
-    pub(crate) fn many_files(count: usize) -> tempfile::TempDir {
+    pub fn many_files(count: usize) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         git_ok(dir.path(), &["init", "-b", "main"]);
         git_ok(dir.path(), &["config", "core.autocrlf", "false"]);
@@ -1967,7 +1967,12 @@ pub(crate) mod tests {
         std::fs::write(root.join("crates/app/src/main.rs"), "fn main() { 1; }\n").unwrap();
 
         let statuses = tree_git_statuses(root).unwrap();
-        let key = |rel: &str| root.join(rel).to_string_lossy().into_owned();
+        let key = |rel: &str| {
+            rel.split('/')
+                .fold(root.to_path_buf(), |path, part| path.join(part))
+                .to_string_lossy()
+                .into_owned()
+        };
         assert_eq!(
             statuses.get(&key("crates/app/src/main.rs")).copied(),
             Some(TreeGitStatus::Modified)

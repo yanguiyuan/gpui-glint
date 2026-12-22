@@ -10,11 +10,13 @@ pub use language_tools::PluginLanguageTool;
 mod agentspace;
 mod app_icon;
 mod app_tools_ui;
-mod atomic_file;
-mod changes_watcher;
+pub(crate) use glint_ide::{
+    atomic_file, changes_watcher, child_process, git_changes_ui, git_project, go_definition,
+    merge_conflicts, project_changes, ssh_project, user_path, workspace_diff,
+    workspace_tree,
+};
 mod channels;
 mod chatgpt;
-mod child_process;
 mod code_fonts;
 mod code_fonts_ui;
 mod language_tools;
@@ -42,12 +44,8 @@ mod edit_journal;
 mod edits;
 mod edits_ui;
 mod file_preview;
-mod preview_source;
 mod generation;
-mod git_changes_ui;
-mod git_project;
 mod git_ui;
-mod go_definition;
 mod images;
 mod lsp;
 pub mod workbench_settings;
@@ -56,7 +54,6 @@ mod mcp_ui;
 mod memory;
 mod memory_recall;
 mod memory_ui;
-mod merge_conflicts;
 mod message_retry;
 mod model;
 mod outline;
@@ -66,12 +63,10 @@ mod partner_transfer;
 mod partner_ui;
 mod partners;
 mod project_actions;
-mod project_changes;
 mod project_context;
 mod project_files;
 mod project_grouping;
 mod project_search;
-mod project_search_panel;
 mod project_ui;
 mod projects_page;
 mod provider;
@@ -90,7 +85,6 @@ mod side_chat;
 mod system_metrics;
 mod skills;
 mod skills_ui;
-mod ssh_project;
 mod ssh_ui;
 mod steering_ui;
 mod storage;
@@ -105,9 +99,6 @@ mod tool_registry;
 mod tools;
 mod trajectory;
 mod undo;
-mod user_path;
-mod workspace_diff;
-mod workspace_tree;
 
 use gpui::{
     AnimationExt, App, AppContext, Bounds, Context, Entity, Focusable, FontWeight, Image,
@@ -913,7 +904,12 @@ impl AgentWorkspace {
                 cx.new(|cx| {
                     let mut files = project_files::ProjectFiles::new(cx);
                     files.set_language_tools(tools, cx);
-                    files.set_owner(owner, cx);
+                    if let Some(upgraded) = owner.upgrade() {
+                        cx.observe(&upgraded, |_, _, cx| cx.notify()).detach();
+                    }
+                    files.set_bridge(
+                        project_files::bridge_adapter::WorkspaceAgentBridge::new(owner),
+                    );
                     files.set_commit_state(commit_state, cx);
                     files.set_diff_style(diff_style, cx);
                     files.set_toc_style(toc_style, cx);

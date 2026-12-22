@@ -2,7 +2,7 @@
 //! and Git-independent Local History timeline (snapshot diff & rollback).
 
 use super::*;
-use glint_ide::local_history::{LocalHistoryStore, line_delta, restore_snapshot};
+use crate::local_history::{LocalHistoryStore, line_delta, restore_snapshot};
 use gpui_glint::components::{DiffCard, TextEntry};
 
 #[derive(Default)]
