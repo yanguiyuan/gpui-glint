@@ -11,6 +11,7 @@ use std::{
 };
 
 const DISMISSED_FILE: &str = "defender_dismissed.json";
+const EXCLUDED_CACHE_FILE: &str = "defender_excluded.json";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DefenderStatus {
@@ -104,12 +105,23 @@ pub fn encode_powershell_utf16le_base64(script: &str) -> String {
 pub struct DefenderProbe {
     pub real_time_enabled: bool,
     pub exclusions: Vec<String>,
+    /// True on Windows 11 / hardened Windows 10 where non-admin `Get-MpPreference`
+    /// returns `"N/A: Must be an administrator to view exclusions"`.
+    pub exclusions_restricted: bool,
+}
+
+fn is_restricted_exclusion_entry(entry: &str) -> bool {
+    let lower = entry.trim().to_ascii_lowercase();
+    lower.starts_with("n/a:")
+        || lower.contains("must be an administrator")
+        || lower.contains("需要管理员")
 }
 
 /// Parse the structured stdout emitted by our PowerShell probe script.
 pub fn parse_probe_output(stdout: &str) -> Result<DefenderProbe, String> {
     let mut real_time_enabled = None;
     let mut exclusions = Vec::new();
+    let mut exclusions_restricted = false;
     for line in stdout.lines() {
         let line = line.trim();
         if line.is_empty() {
@@ -120,7 +132,11 @@ pub fn parse_probe_output(stdout: &str) -> Result<DefenderProbe, String> {
         } else if let Some(path) = line.strip_prefix("EXCL=") {
             let trimmed = path.trim();
             if !trimmed.is_empty() {
-                exclusions.push(trimmed.to_owned());
+                if is_restricted_exclusion_entry(trimmed) {
+                    exclusions_restricted = true;
+                } else {
+                    exclusions.push(trimmed.to_owned());
+                }
             }
         }
     }
@@ -130,6 +146,7 @@ pub fn parse_probe_output(stdout: &str) -> Result<DefenderProbe, String> {
     Ok(DefenderProbe {
         real_time_enabled,
         exclusions,
+        exclusions_restricted,
     })
 }
 
@@ -199,6 +216,10 @@ try {
                     || is_path_excluded(project_root, &probe.exclusions)
                 {
                     DefenderStatus::Excluded
+                } else if probe.exclusions_restricted
+                    && (is_cached_excluded(&target) || is_cached_excluded(project_root))
+                {
+                    DefenderStatus::Excluded
                 } else {
                     DefenderStatus::NeedsExclusion
                 }
@@ -246,28 +267,57 @@ pub fn add_project_exclusion_elevated(project_root: &Path) -> Result<(), String>
                 return Err("已取消管理员权限授权".to_owned());
             }
             return Err(if stderr.is_empty() {
-                "添加 Windows Defender 排除项失败（可能需要管理员权限）".to_owned()
+                "添加 Windows Defender 排除项失败（可能需要管理员权限，或受安全策略限制）"
+                    .to_owned()
             } else {
                 format!("添加 Windows Defender 排除项失败：{stderr}")
             });
         }
 
+        // Elevated `Add-MpPreference` exited with code 0. Record locally because
+        // Windows 11 hides `ExclusionPath` from non-elevated `Get-MpPreference`.
+        let _ = record_excluded_path(&target);
+        if target != project_root {
+            let _ = record_excluded_path(project_root);
+        }
+
         match check_project_exclusion(&target) {
-            DefenderStatus::Excluded | DefenderStatus::NotApplicable => Ok(()),
+            DefenderStatus::Excluded | DefenderStatus::NotApplicable | DefenderStatus::CheckFailed(_) => Ok(()),
             DefenderStatus::NeedsExclusion => {
                 Err("提权命令已结束，但未能确认路径已加入排除列表".to_owned())
             }
-            DefenderStatus::CheckFailed(_) => Ok(()),
         }
     }
 }
 
-fn dismissed_store_path() -> PathBuf {
+fn store_path(filename: &str) -> PathBuf {
     let home = std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
-    home.join(".glint-workbench").join(DISMISSED_FILE)
+    home.join(".glint-workbench").join(filename)
+}
+
+fn dismissed_store_path() -> PathBuf {
+    store_path(DISMISSED_FILE)
+}
+
+fn excluded_cache_path() -> PathBuf {
+    store_path(EXCLUDED_CACHE_FILE)
+}
+
+fn is_cached_excluded(project_root: &Path) -> bool {
+    let cached: Vec<String> = load_dismissed_from(&excluded_cache_path())
+        .into_iter()
+        .collect();
+    is_path_excluded(project_root, &cached)
+}
+
+fn record_excluded_path(project_root: &Path) -> Result<(), String> {
+    let store = excluded_cache_path();
+    let mut entries = load_dismissed_from(&store);
+    entries.insert(normalize_windows_path(&project_root.to_string_lossy()));
+    save_dismissed_to(&store, &entries)
 }
 
 fn load_dismissed_from(path: &Path) -> BTreeSet<String> {
@@ -344,10 +394,20 @@ mod tests {
         let out = "RTP=True\r\nEXCL=D:\\Workspace\r\nEXCL=C:\\Code\\App\r\n";
         let probe = parse_probe_output(out).unwrap();
         assert!(probe.real_time_enabled);
+        assert!(!probe.exclusions_restricted);
         assert_eq!(
             probe.exclusions,
             vec!["D:\\Workspace".to_owned(), "C:\\Code\\App".to_owned()]
         );
+    }
+
+    #[test]
+    fn parse_probe_output_detects_windows_11_restricted_exclusions() {
+        let out = "RTP=True\r\nEXCL=N/A: Must be an administrator to view exclusions\r\n";
+        let probe = parse_probe_output(out).unwrap();
+        assert!(probe.real_time_enabled);
+        assert!(probe.exclusions_restricted);
+        assert!(probe.exclusions.is_empty());
     }
 
     #[test]
