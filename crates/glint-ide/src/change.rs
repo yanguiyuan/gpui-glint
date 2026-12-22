@@ -45,6 +45,31 @@ impl Change {
         change
     }
 
+    /// Build a lightweight change backed by pre-parsed unified diff lines
+    /// (used for large tracked files without loading both full blobs into memory).
+    pub fn from_diff_lines(path: PathBuf, label: String, diff: Vec<DiffLine>) -> Self {
+        let added = diff
+            .iter()
+            .filter(|line| line.kind == DiffLineKind::Added)
+            .count();
+        let removed = diff
+            .iter()
+            .filter(|line| line.kind == DiffLineKind::Deleted)
+            .count();
+        let cache = OnceLock::new();
+        let _ = cache.set(diff);
+        Self {
+            id: uuid::Uuid::new_v4(),
+            path,
+            label,
+            before: None,
+            after: Arc::from(""),
+            added,
+            removed,
+            lines: Arc::new(cache),
+        }
+    }
+
     pub fn lines(&self) -> Vec<DiffLine> {
         self.lines
             .get_or_init(|| diff_lines(self.before.as_deref().unwrap_or(""), &self.after))

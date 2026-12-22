@@ -840,8 +840,6 @@ pub fn statistics(
     head: Option<&str>,
 ) -> Result<HashMap<String, (usize, usize)>, String> {
     let mut args = vec![
-        "-c",
-        "core.bigFileThreshold=2m",
         "diff",
         "--no-ext-diff",
         "--no-textconv",
@@ -919,8 +917,6 @@ pub fn scoped_statistics(
         for batch in path_batches(paths) {
             let mut args = vec![
                 "--literal-pathspecs",
-                "-c",
-                "core.bigFileThreshold=2m",
                 "diff",
                 "--no-ext-diff",
                 "--no-textconv",
@@ -1274,46 +1270,103 @@ pub fn load(source: &Source) -> Result<Change, String> {
     load_with_options(source, false).map_err(|error| error.to_string())
 }
 
-/// Manual loading relaxes the preview-size limit only for this request.
-pub fn load_with_options(source: &Source, manual: bool) -> Result<Change, LoadError> {
-    if let Some(staged) = source.layer {
-        let before = if staged {
-            match &source.head {
-                Some(head) => blob(source, &format!("{head}:{}", source.old_path), manual)?,
-                None => String::new(),
-            }
-        } else if source.untracked {
-            String::new()
-        } else {
-            blob(source, &format!(":0:{}", source.label), manual)?
-        };
-        let after = if staged {
-            blob(source, &format!(":0:{}", source.label), manual)?
-        } else {
-            worktree_text(&source.root, &source.path, manual)?
-        };
-        return Ok(Change::preview(
-            source.path.clone(),
-            source.label.clone(),
-            Some(before.into()),
-            after.into(),
-            None,
-        ));
+/// Fetch only changed hunks via `git diff -U3` for large tracked files so the UI
+/// renders instantly without reading both full blobs into memory.
+fn load_hunk_diff(source: &Source) -> Option<Change> {
+    if source.untracked {
+        return None;
     }
-    let after = worktree_text(&source.root, &source.path, manual)?;
-    let before = if source.untracked || source.head.is_none() {
-        None
-    } else {
-        let spec = format!("{}:{}", source.head.as_deref().unwrap(), source.old_path);
-        Some(blob(source, &spec, manual)?)
-    };
-    Ok(Change::preview(
+    let mut args = vec![
+        "--literal-pathspecs",
+        "diff",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-color",
+        "-U3",
+    ];
+    match source.layer {
+        Some(true) => {
+            args.push("--cached");
+            if let Some(head) = source.head.as_deref() {
+                args.push(head);
+            }
+        }
+        Some(false) => {}
+        None => {
+            if let Some(head) = source.head.as_deref() {
+                args.push(head);
+            }
+        }
+    }
+    args.push("--");
+    args.push(&source.label);
+    if source.old_path != source.label {
+        args.push(&source.old_path);
+    }
+    let out = checked(&source.root, &args).ok()?;
+    let text = String::from_utf8(out).ok()?;
+    if text.contains('\0') {
+        return None;
+    }
+    let lines = crate::diff_hunk::unified_diff_lines(&text);
+    if lines.is_empty() {
+        return None;
+    }
+    Some(Change::from_diff_lines(
         source.path.clone(),
         source.label.clone(),
-        before.map(Arc::from),
-        Arc::from(after),
-        None,
+        lines,
     ))
+}
+
+/// Manual loading relaxes the preview-size limit only for this request.
+pub fn load_with_options(source: &Source, manual: bool) -> Result<Change, LoadError> {
+    let result: Result<Change, LoadError> = (|| {
+        if let Some(staged) = source.layer {
+            let before = if staged {
+                match &source.head {
+                    Some(head) => blob(source, &format!("{head}:{}", source.old_path), manual)?,
+                    None => String::new(),
+                }
+            } else if source.untracked {
+                String::new()
+            } else {
+                blob(source, &format!(":0:{}", source.label), manual)?
+            };
+            let after = if staged {
+                blob(source, &format!(":0:{}", source.label), manual)?
+            } else {
+                worktree_text(&source.root, &source.path, manual)?
+            };
+            return Ok(Change::preview(
+                source.path.clone(),
+                source.label.clone(),
+                Some(before.into()),
+                after.into(),
+                None,
+            ));
+        }
+        let after = worktree_text(&source.root, &source.path, manual)?;
+        let before = if source.untracked || source.head.is_none() {
+            None
+        } else {
+            let spec = format!("{}:{}", source.head.as_deref().unwrap(), source.old_path);
+            Some(blob(source, &spec, manual)?)
+        };
+        Ok(Change::preview(
+            source.path.clone(),
+            source.label.clone(),
+            before.map(Arc::from),
+            Arc::from(after),
+            None,
+        ))
+    })();
+    match result {
+        Err(LoadError::LargeFile(origin)) if !manual && !source.untracked => {
+            load_hunk_diff(source).ok_or(LoadError::LargeFile(origin))
+        }
+        other => other,
+    }
 }
 
 #[cfg(test)]
@@ -1848,10 +1901,10 @@ pub mod tests {
         let source = data.sources.values().next().unwrap();
         for staged_layer in [true, false] {
             let layer = source.for_layer(staged_layer);
-            assert!(matches!(
-                load_with_options(&layer, false),
-                Err(LoadError::LargeFile(_))
-            ));
+            // Large tracked files automatically fall back to unified hunk diff without reading full blobs.
+            let hunk_change = load_with_options(&layer, false).unwrap();
+            assert_eq!((hunk_change.added, hunk_change.removed), (1, 0));
+            assert!(hunk_change.before.is_none());
             let change = load_with_options(&layer, true).unwrap();
             assert_eq!(
                 change.before.as_deref().unwrap(),

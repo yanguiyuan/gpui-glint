@@ -92,6 +92,57 @@ pub fn parse_unified_hunks(raw_diff: &str) -> Vec<DiffHunk> {
     hunks
 }
 
+/// Convert unified `git diff -U3` output directly into [`DiffLine`] entries
+/// with original line numbers, avoiding reading full blobs for large text files.
+pub fn unified_diff_lines(raw_diff: &str) -> Vec<gpui_glint::components::DiffLine> {
+    use gpui_glint::components::{DiffLine, DiffLineKind};
+
+    let mut lines = Vec::new();
+    let mut old_line: Option<usize> = None;
+    let mut new_line: Option<usize> = None;
+
+    for raw in raw_diff.lines() {
+        if let Some(rest) = raw.strip_prefix("@@ ") {
+            let mut parts = rest.split_whitespace();
+            let (old_start, _) = parts.next().map(parse_range).unwrap_or((1, 0));
+            let (new_start, _) = parts.next().map(parse_range).unwrap_or((1, 0));
+            old_line = Some(old_start);
+            new_line = Some(new_start);
+            continue;
+        }
+        let (Some(old_no), Some(new_no)) = (old_line.as_mut(), new_line.as_mut()) else {
+            continue;
+        };
+        if let Some(content) = raw.strip_prefix('+') {
+            lines.push(DiffLine {
+                kind: DiffLineKind::Added,
+                old_number: None,
+                new_number: Some(*new_no),
+                text: format!("{content}\n").into(),
+            });
+            *new_no += 1;
+        } else if let Some(content) = raw.strip_prefix('-') {
+            lines.push(DiffLine {
+                kind: DiffLineKind::Deleted,
+                old_number: Some(*old_no),
+                new_number: None,
+                text: format!("{content}\n").into(),
+            });
+            *old_no += 1;
+        } else if let Some(content) = raw.strip_prefix(' ') {
+            lines.push(DiffLine {
+                kind: DiffLineKind::Context,
+                old_number: Some(*old_no),
+                new_number: Some(*new_no),
+                text: format!("{content}\n").into(),
+            });
+            *old_no += 1;
+            *new_no += 1;
+        }
+    }
+    lines
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -127,5 +178,31 @@ index 1111111..2222222 100644
         assert!(hunks[1].patch.contains("--- a/src/demo.rs"));
         assert!(hunks[1].patch.contains("-fn y() {}"));
         assert!(!hunks[1].patch.contains("+fn b() {}"));
+    }
+
+    #[test]
+    fn converts_unified_diff_output_to_diff_lines_with_line_numbers() {
+        use gpui_glint::components::DiffLineKind;
+
+        let diff = "\
+diff --git a/spec/apis.yaml b/spec/apis.yaml
+index 1111111..2222222 100644
+--- a/spec/apis.yaml
++++ b/spec/apis.yaml
+@@ -53136,4 +53136,5 @@ components:
+   nullable: true
+   type: object
++  x-omitempty: true
+   identity:
+";
+        let lines = unified_diff_lines(diff);
+        assert_eq!(lines.len(), 4);
+        assert_eq!(lines[0].kind, DiffLineKind::Context);
+        assert_eq!(lines[0].old_number, Some(53136));
+        assert_eq!(lines[0].new_number, Some(53136));
+        assert_eq!(lines[2].kind, DiffLineKind::Added);
+        assert_eq!(lines[2].old_number, None);
+        assert_eq!(lines[2].new_number, Some(53138));
+        assert_eq!(lines[2].text.as_ref(), "  x-omitempty: true\n");
     }
 }

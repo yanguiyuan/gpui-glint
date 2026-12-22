@@ -1225,9 +1225,37 @@ pub async fn file_diff(root: &Path, id: &str, path: &str) -> Result<Vec<DiffLine
     if !commit.files.iter().any(|file| file.path == path) {
         return Err("该文件不属于此提交的改动".into());
     }
-    let old = blob(root, commit.parents.first().map(String::as_str), path).await?;
-    let new = blob(root, Some(&commit.id), path).await?;
-    Ok(diff_lines(&old, &new))
+    let parent = commit.parents.first().map(String::as_str);
+    let old = blob(root, parent, path).await;
+    let new = blob(root, Some(&commit.id), path).await;
+    match (old, new) {
+        (Ok(old), Ok(new)) => Ok(diff_lines(&old, &new)),
+        (Err(LoadError::LargeFile(source)), _) | (_, Err(LoadError::LargeFile(source))) => {
+            let mut args = vec!["diff", "--no-ext-diff", "--no-textconv", "--no-color", "-U3"];
+            if let Some(parent) = parent {
+                args.push(parent);
+                args.push(&commit.id);
+            } else {
+                args.push("--root");
+                args.push(&commit.id);
+            }
+            args.push("--");
+            args.push(path);
+            let output = run(root, &args).await?;
+            if output.status.success() {
+                if let Ok(raw) = String::from_utf8(output.stdout)
+                    && !raw.contains('\0')
+                {
+                    let lines = crate::diff_hunk::unified_diff_lines(&raw);
+                    if !lines.is_empty() {
+                        return Ok(lines);
+                    }
+                }
+            }
+            Err(LoadError::LargeFile(source))
+        }
+        (Err(err), _) | (_, Err(err)) => Err(err),
+    }
 }
 
 pub async fn branch_file_diff(
