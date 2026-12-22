@@ -1,8 +1,10 @@
-//! Durable multi-stage Workflow management page: declarative pipeline editor,
-//! run checkpoint inspector, restart recovery, and human approval gate controls.
+//! Durable multi-stage Workflow management page: visual stage-card pipeline editor
+//! with bidirectional JSON source view, checkpoint run inspector, restart recovery,
+//! and human approval gate controls.
 use super::*;
 use crate::workflow::{
-    ExecutionEnv, Repository, RunStatus, StageStatus, WorkflowRun, WorkflowSpec, WorkflowStage,
+    ExecutionEnv, Repository, RunStatus, StageKind, StageStatus, WorkflowRun, WorkflowSpec,
+    WorkflowStage,
 };
 use gpui_glint::components::{PromptEditor, StatusTone};
 use std::collections::HashMap;
@@ -13,14 +15,258 @@ pub enum ViewMode {
     Run,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SidebarTab {
+    Workflows,
+    Runs,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditorMode {
+    Visual,
+    Json,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StageType {
+    Agent,
+    Approval,
+    Command,
+    Script,
+}
+
+impl StageType {
+    fn all() -> [Self; 4] {
+        [Self::Agent, Self::Approval, Self::Command, Self::Script]
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Agent => "Agent",
+            Self::Approval => "人工审批",
+            Self::Command => "命令",
+            Self::Script => "脚本",
+        }
+    }
+
+    fn body_label(self) -> &'static str {
+        match self {
+            Self::Agent => "阶段指令 (Prompt)",
+            Self::Approval => "审批提示内容",
+            Self::Command => "Shell 命令",
+            Self::Script => "JavaScript 编排脚本 (code_mode)",
+        }
+    }
+
+    fn body_placeholder(self) -> &'static str {
+        match self {
+            Self::Agent => "描述本阶段目标，可点上方标签插入 {{input}} / {{prev}} …",
+            Self::Approval => "向审批人展示需要确认的内容，例如 {{prev}}",
+            Self::Command => "例如 cargo test -p glint-workbench",
+            Self::Script => "const result = await tools.read_file({path: 'Cargo.toml'}); return result;",
+        }
+    }
+}
+
+pub struct StageDraft {
+    stage_type: StageType,
+    id: Entity<TextEntry>,
+    name: Entity<TextEntry>,
+    body: Entity<PromptEditor>,
+    external_agent: Entity<TextEntry>,
+    model: Entity<TextEntry>,
+    cwd: Entity<TextEntry>,
+    timeout: Entity<TextEntry>,
+}
+
+impl StageDraft {
+    fn from_stage(
+        stage: &WorkflowStage,
+        theme: ThemePreset,
+        cx: &mut Context<AgentWorkspace>,
+    ) -> Self {
+        let (stage_type, body_text, ext_agent, model, cwd, timeout) = match &stage.kind {
+            StageKind::Agent {
+                prompt,
+                external_agent,
+                model,
+                timeout_seconds,
+            } => (
+                StageType::Agent,
+                prompt.clone(),
+                external_agent.clone().unwrap_or_default(),
+                model.clone().unwrap_or_default(),
+                String::new(),
+                timeout_seconds.unwrap_or(240).to_string(),
+            ),
+            StageKind::Approval { prompt } => (
+                StageType::Approval,
+                prompt.clone(),
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+            ),
+            StageKind::Command {
+                command,
+                cwd,
+                timeout_seconds,
+            } => (
+                StageType::Command,
+                command.clone(),
+                String::new(),
+                String::new(),
+                cwd.clone().unwrap_or_default(),
+                timeout_seconds.unwrap_or(120).to_string(),
+            ),
+            StageKind::Script {
+                code,
+                timeout_seconds,
+            } => (
+                StageType::Script,
+                code.clone(),
+                String::new(),
+                String::new(),
+                String::new(),
+                timeout_seconds.unwrap_or(120).to_string(),
+            ),
+        };
+        let id = cx.new(|cx| TextEntry::new(cx, "stage_id", stage.id.clone()).theme(theme));
+        let name = cx.new(|cx| TextEntry::new(cx, "阶段名称", stage.name.clone()).theme(theme));
+        let body = cx.new(|cx| {
+            let mut editor = PromptEditor::new(cx, stage_type.body_placeholder())
+                .min_rows(3)
+                .theme(theme);
+            editor.set_value(body_text, cx);
+            editor
+        });
+        let external_agent = cx.new(|cx| {
+            TextEntry::new(cx, "留空用内置模型，如 claude-code / codex", ext_agent).theme(theme)
+        });
+        let model = cx.new(|cx| TextEntry::new(cx, "可选：覆盖模型名", model).theme(theme));
+        let cwd = cx.new(|cx| TextEntry::new(cx, "留空为项目根目录", cwd).theme(theme));
+        let timeout = cx.new(|cx| TextEntry::new(cx, "秒", timeout).theme(theme));
+        Self {
+            stage_type,
+            id,
+            name,
+            body,
+            external_agent,
+            model,
+            cwd,
+            timeout,
+        }
+    }
+
+    fn new_blank(
+        stage_type: StageType,
+        index: usize,
+        theme: ThemePreset,
+        cx: &mut Context<AgentWorkspace>,
+    ) -> Self {
+        let stage = match stage_type {
+            StageType::Agent => WorkflowStage {
+                id: format!("agent_{index}"),
+                name: format!("Agent 阶段 {index}"),
+                kind: StageKind::Agent {
+                    prompt: "{{prev}}".into(),
+                    external_agent: None,
+                    model: None,
+                    timeout_seconds: Some(240),
+                },
+            },
+            StageType::Approval => WorkflowStage {
+                id: format!("approve_{index}"),
+                name: "人工审批".into(),
+                kind: StageKind::Approval {
+                    prompt: "请确认上一步输出无误后继续：\n\n{{prev}}".into(),
+                },
+            },
+            StageType::Command => WorkflowStage {
+                id: format!("cmd_{index}"),
+                name: format!("命令阶段 {index}"),
+                kind: StageKind::Command {
+                    command: "git status -s".into(),
+                    cwd: None,
+                    timeout_seconds: Some(120),
+                },
+            },
+            StageType::Script => WorkflowStage {
+                id: format!("script_{index}"),
+                name: format!("脚本阶段 {index}"),
+                kind: StageKind::Script {
+                    code: "return prevOutput;".into(),
+                    timeout_seconds: Some(120),
+                },
+            },
+        };
+        Self::from_stage(&stage, theme, cx)
+    }
+
+    fn set_theme(&self, theme: ThemePreset, cx: &mut Context<AgentWorkspace>) {
+        self.id.update(cx, |e, cx| e.set_theme(theme, cx));
+        self.name.update(cx, |e, cx| e.set_theme(theme, cx));
+        self.body.update(cx, |e, cx| e.set_theme(theme, cx));
+        self.external_agent
+            .update(cx, |e, cx| e.set_theme(theme, cx));
+        self.model.update(cx, |e, cx| e.set_theme(theme, cx));
+        self.cwd.update(cx, |e, cx| e.set_theme(theme, cx));
+        self.timeout.update(cx, |e, cx| e.set_theme(theme, cx));
+    }
+
+    fn to_stage(&self, cx: &App) -> Result<WorkflowStage, String> {
+        let id = self.id.read(cx).value().trim().to_owned();
+        let name = self.name.read(cx).value().trim().to_owned();
+        let body = self.body.read(cx).value().to_owned();
+        let timeout_raw = self.timeout.read(cx).value().trim().to_owned();
+        let timeout_seconds = if timeout_raw.is_empty() {
+            None
+        } else {
+            let parsed = timeout_raw
+                .parse::<u64>()
+                .map_err(|_| format!("阶段 `{id}` 的超时秒数必须为正整数"))?;
+            Some(parsed.clamp(1, 3600))
+        };
+        let kind = match self.stage_type {
+            StageType::Agent => {
+                let ext = self.external_agent.read(cx).value().trim().to_owned();
+                let model = self.model.read(cx).value().trim().to_owned();
+                StageKind::Agent {
+                    prompt: body,
+                    external_agent: (!ext.is_empty()).then_some(ext),
+                    model: (!model.is_empty()).then_some(model),
+                    timeout_seconds,
+                }
+            }
+            StageType::Approval => StageKind::Approval { prompt: body },
+            StageType::Command => {
+                let cwd = self.cwd.read(cx).value().trim().to_owned();
+                StageKind::Command {
+                    command: body,
+                    cwd: (!cwd.is_empty()).then_some(cwd),
+                    timeout_seconds,
+                }
+            }
+            StageType::Script => StageKind::Script {
+                code: body,
+                timeout_seconds,
+            },
+        };
+        Ok(WorkflowStage { id, name, kind })
+    }
+}
+
 pub struct State {
     pub workflows: Vec<WorkflowSpec>,
     pub runs: Vec<WorkflowRun>,
     pub selected_workflow: Option<Uuid>,
     pub selected_run: Option<Uuid>,
+    pub sidebar_tab: SidebarTab,
     pub view: ViewMode,
+    pub editor_mode: EditorMode,
     pub name: Entity<TextEntry>,
     pub description: Entity<TextEntry>,
+    pub stage_drafts: Vec<StageDraft>,
     pub stages_json: Entity<PromptEditor>,
     pub run_input: Entity<PromptEditor>,
     pub approval_comment: Entity<TextEntry>,
@@ -47,18 +293,24 @@ impl State {
             .as_ref()
             .map(|w| w.description.clone())
             .unwrap_or_default();
-        let init_stages = initial
+        let init_stages_vec = initial
             .as_ref()
-            .and_then(|w| serde_json::to_string_pretty(&w.stages).ok())
-            .unwrap_or_else(|| "[]".into());
+            .map(|w| w.stages.clone())
+            .unwrap_or_default();
+        let init_stages_json =
+            serde_json::to_string_pretty(&init_stages_vec).unwrap_or_else(|_| "[]".into());
+        let stage_drafts = init_stages_vec
+            .iter()
+            .map(|s| StageDraft::from_stage(s, theme, cx))
+            .collect();
         let name = cx.new(|cx| TextEntry::new(cx, "工作流名称", init_name).theme(theme));
         let description =
             cx.new(|cx| TextEntry::new(cx, "简短描述流水线用途", init_desc).theme(theme));
         let stages_json = cx.new(|cx| {
             let mut editor = PromptEditor::new(cx, "JSON 阶段数组…")
-                .min_rows(10)
+                .min_rows(12)
                 .theme(theme);
-            editor.set_value(init_stages, cx);
+            editor.set_value(init_stages_json, cx);
             editor
         });
         let run_input = cx.new(|cx| {
@@ -66,8 +318,9 @@ impl State {
                 .min_rows(2)
                 .theme(theme)
         });
-        let approval_comment =
-            cx.new(|cx| TextEntry::new(cx, "可选：填写审批意见（注入 {{approval_comment}}）", "").theme(theme));
+        let approval_comment = cx.new(|cx| {
+            TextEntry::new(cx, "可选：填写审批意见（注入 {{approval_comment}}）", "").theme(theme)
+        });
         let notice = (recovered > 0).then(|| {
             format!("检测到 {recovered} 个上次未完成的工作流运行，已标记为「已中断」，可从断点继续。")
         });
@@ -76,9 +329,12 @@ impl State {
             runs,
             selected_workflow,
             selected_run: None,
+            sidebar_tab: SidebarTab::Workflows,
             view: ViewMode::Workflow,
+            editor_mode: EditorMode::Visual,
             name,
             description,
+            stage_drafts,
             stages_json,
             run_input,
             approval_comment,
@@ -92,6 +348,9 @@ impl State {
     pub fn set_theme(&self, theme: ThemePreset, cx: &mut Context<AgentWorkspace>) {
         self.name.update(cx, |e, cx| e.set_theme(theme, cx));
         self.description.update(cx, |e, cx| e.set_theme(theme, cx));
+        for draft in &self.stage_drafts {
+            draft.set_theme(theme, cx);
+        }
         self.stages_json.update(cx, |e, cx| e.set_theme(theme, cx));
         self.run_input.update(cx, |e, cx| e.set_theme(theme, cx));
         self.approval_comment
@@ -149,9 +408,122 @@ impl AgentWorkspace {
         cx.notify();
     }
 
+    fn load_stages_into_editor(&mut self, stages: &[WorkflowStage], cx: &mut Context<Self>) {
+        let theme = self.theme;
+        self.workflow_ui.stage_drafts = stages
+            .iter()
+            .map(|s| StageDraft::from_stage(s, theme, cx))
+            .collect();
+        let json_str = serde_json::to_string_pretty(stages).unwrap_or_else(|_| "[]".into());
+        self.workflow_ui
+            .stages_json
+            .update(cx, |e, cx| e.set_value(json_str, cx));
+    }
+
+    fn collect_editor_stages(&self, cx: &App) -> Result<Vec<WorkflowStage>, String> {
+        match self.workflow_ui.editor_mode {
+            EditorMode::Visual => self
+                .workflow_ui
+                .stage_drafts
+                .iter()
+                .map(|draft| draft.to_stage(cx))
+                .collect(),
+            EditorMode::Json => {
+                let raw = self.workflow_ui.stages_json.read(cx).value();
+                serde_json::from_str(raw).map_err(|err| format!("阶段 JSON 解析失败：{err}"))
+            }
+        }
+    }
+
+    fn switch_workflow_editor_mode(&mut self, target: EditorMode, cx: &mut Context<Self>) {
+        if self.workflow_ui.editor_mode == target {
+            return;
+        }
+        match target {
+            EditorMode::Json => match self.collect_editor_stages(cx) {
+                Ok(stages) => {
+                    let pretty =
+                        serde_json::to_string_pretty(&stages).unwrap_or_else(|_| "[]".into());
+                    self.workflow_ui
+                        .stages_json
+                        .update(cx, |e, cx| e.set_value(pretty, cx));
+                    self.workflow_ui.editor_mode = EditorMode::Json;
+                    self.workflow_ui.notice = None;
+                }
+                Err(err) => self.workflow_ui.notice = Some(err),
+            },
+            EditorMode::Visual => match self.collect_editor_stages(cx) {
+                Ok(stages) => {
+                    let theme = self.theme;
+                    self.workflow_ui.stage_drafts = stages
+                        .iter()
+                        .map(|s| StageDraft::from_stage(s, theme, cx))
+                        .collect();
+                    self.workflow_ui.editor_mode = EditorMode::Visual;
+                    self.workflow_ui.notice = None;
+                }
+                Err(err) => {
+                    self.workflow_ui.notice =
+                        Some(format!("无法切回可视化模式，请先修正 JSON 语法：{err}"));
+                }
+            },
+        }
+        cx.notify();
+    }
+
+    fn add_workflow_stage(&mut self, stage_type: StageType, cx: &mut Context<Self>) {
+        let next_idx = self.workflow_ui.stage_drafts.len() + 1;
+        let draft = StageDraft::new_blank(stage_type, next_idx, self.theme, cx);
+        self.workflow_ui.stage_drafts.push(draft);
+        self.workflow_ui.editor_mode = EditorMode::Visual;
+        cx.notify();
+    }
+
+    fn remove_workflow_stage(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index < self.workflow_ui.stage_drafts.len() {
+            self.workflow_ui.stage_drafts.remove(index);
+            cx.notify();
+        }
+    }
+
+    fn move_workflow_stage(&mut self, index: usize, delta: isize, cx: &mut Context<Self>) {
+        let target = index as isize + delta;
+        if target >= 0 && (target as usize) < self.workflow_ui.stage_drafts.len() {
+            self.workflow_ui.stage_drafts.swap(index, target as usize);
+            cx.notify();
+        }
+    }
+
+    fn set_stage_draft_type(
+        &mut self,
+        index: usize,
+        stage_type: StageType,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(draft) = self.workflow_ui.stage_drafts.get_mut(index) {
+            draft.stage_type = stage_type;
+            cx.notify();
+        }
+    }
+
+    fn insert_stage_token(&mut self, index: usize, token: &str, cx: &mut Context<Self>) {
+        if let Some(draft) = self.workflow_ui.stage_drafts.get(index) {
+            draft.body.update(cx, |editor, cx| {
+                let mut value = editor.value().to_owned();
+                if !value.is_empty() && !value.ends_with([' ', '\n']) {
+                    value.push(' ');
+                }
+                value.push_str(token);
+                editor.set_value(value, cx);
+            });
+            cx.notify();
+        }
+    }
+
     fn select_workflow(&mut self, id: Option<Uuid>, cx: &mut Context<Self>) {
         self.workflow_ui.selected_workflow = id;
         self.workflow_ui.view = ViewMode::Workflow;
+        self.workflow_ui.sidebar_tab = SidebarTab::Workflows;
         self.workflow_ui.notice = None;
         let spec = id.and_then(|target| {
             self.workflow_ui
@@ -161,12 +533,8 @@ impl AgentWorkspace {
                 .cloned()
         });
         let (name, desc, stages) = match spec {
-            Some(spec) => (
-                spec.name,
-                spec.description,
-                serde_json::to_string_pretty(&spec.stages).unwrap_or_else(|_| "[]".into()),
-            ),
-            None => (String::new(), String::new(), "[]".into()),
+            Some(spec) => (spec.name, spec.description, spec.stages),
+            None => (String::new(), String::new(), Vec::new()),
         };
         self.workflow_ui
             .name
@@ -174,15 +542,14 @@ impl AgentWorkspace {
         self.workflow_ui
             .description
             .update(cx, |e, cx| e.set_value(desc, cx));
-        self.workflow_ui
-            .stages_json
-            .update(cx, |e, cx| e.set_value(stages, cx));
+        self.load_stages_into_editor(&stages, cx);
         cx.notify();
     }
 
     fn select_workflow_run(&mut self, id: Uuid, cx: &mut Context<Self>) {
         self.workflow_ui.selected_run = Some(id);
         self.workflow_ui.view = ViewMode::Run;
+        self.workflow_ui.sidebar_tab = SidebarTab::Runs;
         self.workflow_ui.notice = None;
         self.workflow_ui
             .approval_comment
@@ -197,21 +564,20 @@ impl AgentWorkspace {
         };
         self.workflow_ui.selected_workflow = None;
         self.workflow_ui.view = ViewMode::Workflow;
+        self.workflow_ui.editor_mode = EditorMode::Visual;
         self.workflow_ui
             .name
             .update(cx, |e, cx| e.set_value(spec.name, cx));
         self.workflow_ui
             .description
             .update(cx, |e, cx| e.set_value(spec.description, cx));
-        let json_str = serde_json::to_string_pretty(&spec.stages).unwrap_or_else(|_| "[]".into());
-        self.workflow_ui
-            .stages_json
-            .update(cx, |e, cx| e.set_value(json_str, cx));
-        self.workflow_ui.notice = Some("已填入工作流模板，可直接点击「保存工作流」。".into());
+        self.load_stages_into_editor(&spec.stages, cx);
+        self.workflow_ui.notice =
+            Some("已填入工作流模板，可直接调整各阶段卡片后点击右上角「保存工作流」。".into());
         cx.notify();
     }
 
-    fn save_workflow_form(&mut self, cx: &mut Context<Self>) {
+    fn save_workflow_form(&mut self, cx: &mut Context<Self>) -> Option<Uuid> {
         let name = self.workflow_ui.name.read(cx).value().trim().to_owned();
         let description = self
             .workflow_ui
@@ -220,13 +586,12 @@ impl AgentWorkspace {
             .value()
             .trim()
             .to_owned();
-        let stages_raw = self.workflow_ui.stages_json.read(cx).value().to_owned();
-        let stages: Vec<WorkflowStage> = match serde_json::from_str(&stages_raw) {
+        let stages = match self.collect_editor_stages(cx) {
             Ok(stages) => stages,
             Err(err) => {
-                self.workflow_ui.notice = Some(format!("阶段 JSON 解析失败：{err}"));
+                self.workflow_ui.notice = Some(err);
                 cx.notify();
-                return;
+                return None;
             }
         };
         let now = chrono::Local::now();
@@ -255,15 +620,20 @@ impl AgentWorkspace {
         let repo = Repository::new(self.path.clone());
         match repo.save_workflow(&spec) {
             Ok(()) => {
-                self.workflow_ui.selected_workflow = Some(spec.id);
+                let saved_id = spec.id;
+                self.workflow_ui.selected_workflow = Some(saved_id);
+                self.load_stages_into_editor(&spec.stages, cx);
                 self.reload_workflows(cx);
-                self.workflow_ui.notice = Some("工作流已持久化保存。".into());
+                self.workflow_ui.notice = Some("工作流已保存。".into());
+                cx.notify();
+                Some(saved_id)
             }
             Err(err) => {
                 self.workflow_ui.notice = Some(err);
+                cx.notify();
+                None
             }
         }
-        cx.notify();
     }
 
     fn delete_selected_workflow(&mut self, cx: &mut Context<Self>) {
@@ -285,10 +655,12 @@ impl AgentWorkspace {
     }
 
     fn start_selected_workflow(&mut self, cx: &mut Context<Self>) {
-        let Some(wf_id) = self.workflow_ui.selected_workflow else {
-            self.workflow_ui.notice = Some("请先保存工作流，再启动运行。".into());
-            cx.notify();
-            return;
+        let wf_id = match self.workflow_ui.selected_workflow {
+            Some(id) => id,
+            None => match self.save_workflow_form(cx) {
+                Some(id) => id,
+                None => return,
+            },
         };
         let Some(spec) = self
             .workflow_ui
@@ -321,6 +693,7 @@ impl AgentWorkspace {
         }
         self.workflow_ui.runs.insert(0, run.clone());
         self.workflow_ui.selected_run = Some(run_id);
+        self.workflow_ui.sidebar_tab = SidebarTab::Runs;
         self.workflow_ui.view = ViewMode::Run;
         self.workflow_ui.notice = None;
         self.spawn_workflow_execution(run_id, Ok((spec, run)), cx);
@@ -477,6 +850,12 @@ impl AgentWorkspace {
             StageStatus::Failed | StageStatus::Rejected => StatusTone::Danger,
             StageStatus::Pending => StatusTone::Neutral,
         };
+        let stage_type_color = |kind: StageType| match kind {
+            StageType::Agent => p.accent,
+            StageType::Approval => theme.tokens().warning,
+            StageType::Command => p.text,
+            StageType::Script => theme.tokens().success,
+        };
         let status_pill = |label: &'static str, tone: StatusTone| {
             let color = match tone {
                 StatusTone::Accent => p.accent,
@@ -497,7 +876,58 @@ impl AgentWorkspace {
                 .child(label)
         };
 
-        // Left sidebar: workflows + recent runs
+        let waiting_approvals = state
+            .runs
+            .iter()
+            .filter(|r| r.status == RunStatus::WaitingApproval)
+            .count();
+
+        // Left sidebar with clean segmented tab toggle: Workflows | Runs
+        let sidebar_tab_btn = |id: &'static str, label: String, active: bool, target: SidebarTab| {
+            div()
+                .id(id)
+                .flex_1()
+                .h(px(28.))
+                .rounded(px(7.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .text_size(px(12.))
+                .when(active, |el| {
+                    el.bg(if dark { rgb(p.panel) } else { rgb(p.surface) })
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(p.text))
+                        .shadow_xs()
+                })
+                .when(!active, |el| {
+                    el.text_color(rgb(p.text_muted))
+                        .hover(|s| s.text_color(rgb(p.text)))
+                })
+                .child(label)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.workflow_ui.sidebar_tab = target;
+                    if target == SidebarTab::Runs {
+                        if this.workflow_ui.selected_run.is_none() {
+                            this.workflow_ui.selected_run =
+                                this.workflow_ui.runs.first().map(|r| r.id);
+                        }
+                        if this.workflow_ui.selected_run.is_some() {
+                            this.workflow_ui.view = ViewMode::Run;
+                        }
+                    } else {
+                        this.workflow_ui.view = ViewMode::Workflow;
+                    }
+                    cx.notify();
+                }))
+        };
+
+        let runs_tab_label = if waiting_approvals > 0 {
+            format!("运行记录 · 待批 {waiting_approvals}")
+        } else {
+            format!("运行记录 ({})", state.runs.len())
+        };
+
         let mut left = div()
             .id("workflow-left-list")
             .w(px(268.))
@@ -514,163 +944,242 @@ impl AgentWorkspace {
             .gap_3()
             .child(
                 div()
+                    .p(px(3.))
+                    .rounded(px(9.))
+                    .bg(rgb(p.surface_subtle))
                     .flex()
                     .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(p.text_muted))
-                            .child(format!("工作流定义 · {}", state.workflows.len())),
-                    )
-                    .child(
-                        Button::new("＋ 新建")
-                            .size(ButtonSize::Mini)
-                            .kind(ButtonKind::Tinted)
-                            .theme(theme)
-                            .render()
-                            .on_click(cx.listener(|this, _, _, cx| this.select_workflow(None, cx))),
-                    ),
-            );
-
-        let mut wf_list = div().flex().flex_col().gap_1();
-        for (idx, wf) in state.workflows.iter().enumerate() {
-            let wf_id = wf.id;
-            let active =
-                state.view == ViewMode::Workflow && state.selected_workflow == Some(wf_id);
-            wf_list = wf_list.child(
-                div()
-                    .id(("wf-item", idx))
-                    .w_full()
-                    .px_3()
-                    .py_2()
-                    .rounded(px(8.))
-                    .cursor_pointer()
-                    .when(active, |s| {
-                        s.bg(rgb(p.accent_tint))
-                            .border_1()
-                            .border_color(rgb(p.border))
-                    })
-                    .when(!active, |s| s.hover(|h| h.bg(rgb(p.surface_subtle))))
-                    .flex()
-                    .flex_col()
                     .gap(px(2.))
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .truncate()
-                            .child(wf.name.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(rgb(p.text_muted))
-                            .truncate()
-                            .child(format!("{} 个阶段", wf.stages.len())),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.select_workflow(Some(wf_id), cx);
-                    })),
+                    .child(sidebar_tab_btn(
+                        "wf-tab-defs",
+                        format!("工作流 ({})", state.workflows.len()),
+                        state.sidebar_tab == SidebarTab::Workflows,
+                        SidebarTab::Workflows,
+                    ))
+                    .child(sidebar_tab_btn(
+                        "wf-tab-runs",
+                        runs_tab_label,
+                        state.sidebar_tab == SidebarTab::Runs,
+                        SidebarTab::Runs,
+                    )),
             );
-        }
-        if state.workflows.is_empty() {
-            wf_list = wf_list.child(
-                div()
-                    .px_2()
-                    .py_3()
-                    .text_size(px(12.))
-                    .text_color(rgb(p.text_muted))
-                    .child("暂无工作流，可点右侧预设模板快速创建。"),
-            );
-        }
-        left = left.child(wf_list).child(
-            div()
-                .pt_2()
-                .border_t_1()
-                .border_color(rgb(p.border))
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(p.text_muted))
-                        .child(format!("运行检查点 · {}", state.runs.len())),
-                )
-                .child(
-                    div()
-                        .id("wf-refresh")
-                        .cursor_pointer()
-                        .text_size(px(11.))
-                        .text_color(rgb(p.text_muted))
-                        .hover(|s| s.text_color(rgb(p.text)))
-                        .child("刷新")
-                        .on_click(cx.listener(|this, _, _, cx| this.reload_workflows(cx))),
-                ),
-        );
 
-        let mut run_list = div().flex().flex_col().gap_1();
-        for (idx, run) in state.runs.iter().enumerate() {
-            let run_id = run.id;
-            let active = state.view == ViewMode::Run && state.selected_run == Some(run_id);
-            let done_count = run
-                .stage_results
-                .iter()
-                .filter(|s| s.status == StageStatus::Completed)
-                .count();
-            run_list = run_list.child(
-                div()
-                    .id(("wf-run-item", idx))
-                    .w_full()
-                    .px_3()
-                    .py_2()
-                    .rounded(px(8.))
-                    .cursor_pointer()
-                    .when(active, |s| {
-                        s.bg(rgb(p.accent_tint))
+        match state.sidebar_tab {
+            SidebarTab::Workflows => {
+                left = left.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(p.text_muted))
+                                .child("已保存流水线"),
+                        )
+                        .child(
+                            Button::new("＋ 新建")
+                                .size(ButtonSize::Mini)
+                                .kind(ButtonKind::Tinted)
+                                .theme(theme)
+                                .render()
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.select_workflow(None, cx)),
+                                ),
+                        ),
+                );
+                let mut wf_list = div().flex().flex_col().gap_1();
+                for (idx, wf) in state.workflows.iter().enumerate() {
+                    let wf_id = wf.id;
+                    let active =
+                        state.view == ViewMode::Workflow && state.selected_workflow == Some(wf_id);
+                    wf_list = wf_list.child(
+                        div()
+                            .id(("wf-item", idx))
+                            .w_full()
+                            .px_3()
+                            .py_2()
+                            .rounded(px(9.))
+                            .cursor_pointer()
+                            .when(active, |s| {
+                                s.bg(rgb(p.accent_tint))
+                                    .border_1()
+                                    .border_color(rgb(p.border))
+                            })
+                            .when(!active, |s| s.hover(|h| h.bg(rgb(p.surface_subtle))))
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.))
+                            .child(
+                                div()
+                                    .text_size(px(13.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .truncate()
+                                    .child(wf.name.clone()),
+                            )
+                            .when(!wf.description.trim().is_empty(), |card| {
+                                card.child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(rgb(p.text_muted))
+                                        .truncate()
+                                        .child(wf.description.clone()),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .text_color(rgb(p.text_muted))
+                                    .child(format!(
+                                        "{} 个阶段 · {}",
+                                        wf.stages.len(),
+                                        wf.updated_at.format("%m-%d %H:%M")
+                                    )),
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.select_workflow(Some(wf_id), cx);
+                            })),
+                    );
+                }
+                if state.workflows.is_empty() {
+                    wf_list = wf_list.child(
+                        div()
+                            .p_3()
+                            .rounded(px(10.))
                             .border_1()
                             .border_color(rgb(p.border))
-                    })
-                    .when(!active, |s| s.hover(|h| h.bg(rgb(p.surface_subtle))))
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.))
-                    .child(
-                        div()
+                            .bg(rgb(p.surface_subtle))
                             .flex()
-                            .items_center()
-                            .justify_between()
+                            .flex_col()
                             .gap_2()
                             .child(
                                 div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_size(px(12.5))
+                                    .text_size(px(12.))
                                     .font_weight(FontWeight::MEDIUM)
-                                    .truncate()
-                                    .child(run.workflow_name.clone()),
+                                    .child("还没有保存的工作流"),
                             )
-                            .child(status_pill(run.status.label(), status_tone(run.status))),
-                    )
-                    .child(
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(rgb(p.text_muted))
+                                    .child("从预设模板起步，或直接在右侧添加阶段卡片。"),
+                            )
+                            .child(
+                                Button::new("套用：排查→审批→修复→验证")
+                                    .size(ButtonSize::Mini)
+                                    .kind(ButtonKind::Tinted)
+                                    .theme(theme)
+                                    .render()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.apply_workflow_preset("triage", cx)
+                                    })),
+                            ),
+                    );
+                }
+                left = left.child(wf_list);
+            }
+            SidebarTab::Runs => {
+                left = left.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(p.text_muted))
+                                .child("检查点历史"),
+                        )
+                        .child(
+                            div()
+                                .id("wf-refresh")
+                                .cursor_pointer()
+                                .text_size(px(11.))
+                                .text_color(rgb(p.text_muted))
+                                .hover(|s| s.text_color(rgb(p.text)))
+                                .child("刷新")
+                                .on_click(cx.listener(|this, _, _, cx| this.reload_workflows(cx))),
+                        ),
+                );
+                let mut run_list = div().flex().flex_col().gap_1();
+                for (idx, run) in state.runs.iter().enumerate() {
+                    let run_id = run.id;
+                    let active = state.view == ViewMode::Run && state.selected_run == Some(run_id);
+                    let done_count = run
+                        .stage_results
+                        .iter()
+                        .filter(|s| s.status == StageStatus::Completed)
+                        .count();
+                    run_list = run_list.child(
                         div()
-                            .text_size(px(11.))
+                            .id(("wf-run-item", idx))
+                            .w_full()
+                            .px_3()
+                            .py_2()
+                            .rounded(px(9.))
+                            .cursor_pointer()
+                            .when(active, |s| {
+                                s.bg(rgb(p.accent_tint))
+                                    .border_1()
+                                    .border_color(rgb(p.border))
+                            })
+                            .when(!active, |s| s.hover(|h| h.bg(rgb(p.surface_subtle))))
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_size(px(12.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .truncate()
+                                            .child(run.workflow_name.clone()),
+                                    )
+                                    .child(status_pill(
+                                        run.status.label(),
+                                        status_tone(run.status),
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(rgb(p.text_muted))
+                                    .child(format!(
+                                        "进度 {done_count}/{} · {}",
+                                        run.stage_results.len(),
+                                        run.updated_at.format("%m-%d %H:%M")
+                                    )),
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.select_workflow_run(run_id, cx);
+                            })),
+                    );
+                }
+                if state.runs.is_empty() {
+                    run_list = run_list.child(
+                        div()
+                            .p_3()
+                            .rounded(px(10.))
+                            .border_1()
+                            .border_color(rgb(p.border))
+                            .bg(rgb(p.surface_subtle))
+                            .text_size(px(11.5))
                             .text_color(rgb(p.text_muted))
-                            .child(format!(
-                                "进度 {done_count}/{} · {}",
-                                run.stage_results.len(),
-                                run.updated_at.format("%m-%d %H:%M")
-                            )),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.select_workflow_run(run_id, cx);
-                    })),
-            );
+                            .child("暂无运行记录。启动一个工作流后，每个阶段的检查点都会实时持久化在这里。"),
+                    );
+                }
+                left = left.child(run_list);
+            }
         }
-        left = left.child(run_list);
 
         // Right detail panel
         let mut right = div()
@@ -690,12 +1199,39 @@ impl AgentWorkspace {
                 div()
                     .px_3()
                     .py_2()
-                    .rounded(px(8.))
+                    .rounded(px(9.))
                     .border_1()
                     .border_color(rgb(p.border))
-                    .bg(rgb(p.surface_subtle))
-                    .text_size(px(12.))
-                    .child(notice.clone()),
+                    .bg(rgb(p.accent_tint))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .min_w_0()
+                            .child(Icon::Pulse.render(13.).text_color(rgb(p.accent)))
+                            .child(div().text_size(px(12.)).child(notice.clone())),
+                    )
+                    .child(
+                        div()
+                            .id("wf-notice-close")
+                            .px(px(6.))
+                            .py(px(2.))
+                            .rounded(px(5.))
+                            .cursor_pointer()
+                            .text_size(px(11.))
+                            .text_color(rgb(p.text_muted))
+                            .hover(|s| s.bg(rgb(p.surface_subtle)))
+                            .child("×")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.workflow_ui.notice = None;
+                                cx.notify();
+                            })),
+                    ),
             );
         }
 
@@ -709,151 +1245,359 @@ impl AgentWorkspace {
                     .as_ref()
                     .map(|path| path.display().to_string())
                     .unwrap_or_else(|| "未选择项目（请先在会话页打开项目）".into());
-                right = right
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .text_size(px(16.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(if has_selected {
-                                        "编辑工作流"
-                                    } else {
-                                        "新建持久化工作流"
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        Button::new("模板：排查→审批→修复→验证")
-                                            .size(ButtonSize::Small)
-                                            .kind(ButtonKind::Glass)
-                                            .theme(theme)
-                                            .render()
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.apply_workflow_preset("triage", cx)
-                                            })),
-                                    )
-                                    .child(
-                                        Button::new("模板：变更审查")
-                                            .size(ButtonSize::Small)
-                                            .kind(ButtonKind::Glass)
-                                            .theme(theme)
-                                            .render()
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.apply_workflow_preset("review", cx)
-                                            })),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .gap_3()
-                            .child(
-                                div()
-                                    .w(px(260.))
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .text_size(px(12.))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .child("名称"),
-                                    )
-                                    .child(
-                                        div()
-                                            .px_2()
-                                            .py_1()
-                                            .rounded(px(8.))
-                                            .border_1()
-                                            .border_color(rgb(p.border))
-                                            .child(state.name.clone()),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .text_size(px(12.))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .child("描述"),
-                                    )
-                                    .child(
-                                        div()
-                                            .px_2()
-                                            .py_1()
-                                            .rounded(px(8.))
-                                            .border_1()
-                                            .border_color(rgb(p.border))
-                                            .child(state.description.clone()),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child("阶段定义（JSON 数组：支持 agent / script / command / approval，模板变量 {{input}} {{prev}} {{stages.<id>}} {{approval_comment}}）"),
-                            )
-                            .child(
-                                div()
-                                    .p_2()
-                                    .rounded(px(8.))
-                                    .border_1()
-                                    .border_color(rgb(p.border))
-                                    .font_family("monospace")
-                                    .child(state.stages_json.clone()),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                Button::new("保存工作流")
-                                    .theme(theme)
-                                    .render()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.save_workflow_form(cx)
-                                    })),
-                            )
-                            .when(has_selected, |row| {
-                                row.child(
-                                    Button::new("删除")
-                                        .kind(ButtonKind::Plain)
+
+                let mode_pill = |id: &'static str, label: &'static str, target: EditorMode| {
+                    let active = state.editor_mode == target;
+                    div()
+                        .id(id)
+                        .px(px(10.))
+                        .h(px(26.))
+                        .rounded(px(6.))
+                        .flex()
+                        .items_center()
+                        .cursor_pointer()
+                        .text_size(px(11.5))
+                        .when(active, |el| {
+                            el.bg(if dark { rgb(p.panel) } else { rgb(p.surface) })
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(p.text))
+                        })
+                        .when(!active, |el| {
+                            el.text_color(rgb(p.text_muted))
+                                .hover(|s| s.text_color(rgb(p.text)))
+                        })
+                        .child(label)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.switch_workflow_editor_mode(target, cx)
+                        }))
+                };
+
+                // Sticky top header with Save / Templates / Visual-JSON switcher
+                right = right.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_3()
+                                .child(
+                                    div()
+                                        .text_size(px(16.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(if has_selected {
+                                            "编辑工作流"
+                                        } else {
+                                            "新建持久化工作流"
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .p(px(2.))
+                                        .rounded(px(8.))
+                                        .bg(rgb(p.surface_subtle))
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(2.))
+                                        .child(mode_pill(
+                                            "wf-mode-visual",
+                                            "可视化编排",
+                                            EditorMode::Visual,
+                                        ))
+                                        .child(mode_pill(
+                                            "wf-mode-json",
+                                            "JSON 源码",
+                                            EditorMode::Json,
+                                        )),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    Button::new("模板：排查→审批→修复→验证")
+                                        .size(ButtonSize::Small)
+                                        .kind(ButtonKind::Glass)
                                         .theme(theme)
                                         .render()
                                         .on_click(cx.listener(|this, _, _, cx| {
-                                            this.delete_selected_workflow(cx)
+                                            this.apply_workflow_preset("triage", cx)
                                         })),
                                 )
-                            }),
-                    )
-                    .when(has_selected, |panel| {
-                        panel.child(
+                                .child(
+                                    Button::new("模板：变更审查")
+                                        .size(ButtonSize::Small)
+                                        .kind(ButtonKind::Glass)
+                                        .theme(theme)
+                                        .render()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.apply_workflow_preset("review", cx)
+                                        })),
+                                )
+                                .when(has_selected, |row| {
+                                    row.child(
+                                        Button::new("删除")
+                                            .size(ButtonSize::Small)
+                                            .kind(ButtonKind::Plain)
+                                            .theme(theme)
+                                            .render()
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.delete_selected_workflow(cx)
+                                            })),
+                                    )
+                                })
+                                .child(
+                                    Button::new("保存工作流")
+                                        .size(ButtonSize::Small)
+                                        .theme(theme)
+                                        .render()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.save_workflow_form(cx);
+                                        })),
+                                ),
+                        ),
+                );
+
+                // Metadata card (Name + Description)
+                right = right.child(
+                    div()
+                        .p_4()
+                        .rounded(px(12.))
+                        .border_1()
+                        .border_color(rgb(p.border))
+                        .bg(if dark { rgb(p.panel) } else { rgb(p.surface) })
+                        .flex()
+                        .gap_3()
+                        .child(
                             div()
-                                .mt_2()
+                                .w(px(260.))
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(p.text_muted))
+                                        .child("工作流名称"),
+                                )
+                                .child(
+                                    div()
+                                        .px_2()
+                                        .py_1()
+                                        .rounded(px(8.))
+                                        .border_1()
+                                        .border_color(rgb(p.border))
+                                        .bg(rgb(p.workspace))
+                                        .child(state.name.clone()),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(p.text_muted))
+                                        .child("用途描述"),
+                                )
+                                .child(
+                                    div()
+                                        .px_2()
+                                        .py_1()
+                                        .rounded(px(8.))
+                                        .border_1()
+                                        .border_color(rgb(p.border))
+                                        .bg(rgb(p.workspace))
+                                        .child(state.description.clone()),
+                                ),
+                        ),
+                );
+
+                // Horizontal pipeline topology strip
+                if !state.stage_drafts.is_empty() && state.editor_mode == EditorMode::Visual {
+                    let mut strip = div()
+                        .p_3()
+                        .rounded(px(10.))
+                        .border_1()
+                        .border_color(rgb(p.border))
+                        .bg(rgb(p.surface_subtle))
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2();
+                    for (idx, draft) in state.stage_drafts.iter().enumerate() {
+                        if idx > 0 {
+                            strip = strip.child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(rgb(p.text_muted))
+                                    .child("→"),
+                            );
+                        }
+                        let title = {
+                            let val = draft.name.read(cx).value().trim().to_owned();
+                            if val.is_empty() {
+                                format!("阶段 {}", idx + 1)
+                            } else {
+                                val
+                            }
+                        };
+                        let badge_color = stage_type_color(draft.stage_type);
+                        strip = strip.child(
+                            div()
+                                .px_2()
+                                .py(px(4.))
+                                .rounded(px(7.))
+                                .border_1()
+                                .border_color(rgb(p.border))
+                                .bg(if dark { rgb(p.panel) } else { rgb(p.surface) })
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(
+                                    div()
+                                        .px(px(5.))
+                                        .py(px(1.))
+                                        .rounded(px(4.))
+                                        .bg(rgb(p.surface_subtle))
+                                        .text_size(px(10.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(badge_color))
+                                        .child(format!("{}", idx + 1)),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .child(title),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(10.5))
+                                        .text_color(rgb(badge_color))
+                                        .child(draft.stage_type.label()),
+                                ),
+                        );
+                    }
+                    right = right.child(strip);
+                }
+
+                // Stage editor body: Visual Cards OR JSON Source
+                match state.editor_mode {
+                    EditorMode::Visual => {
+                        let stage_ids: Vec<String> = state
+                            .stage_drafts
+                            .iter()
+                            .map(|d| d.id.read(cx).value().trim().to_owned())
+                            .collect();
+                        let total_stages = state.stage_drafts.len();
+                        let mut cards = div().flex().flex_col().gap_3();
+
+                        for (idx, draft) in state.stage_drafts.iter().enumerate() {
+                            let st = draft.stage_type;
+                            let type_color = stage_type_color(st);
+                            let mut type_bar = div()
+                                .p(px(2.))
+                                .rounded(px(7.))
+                                .bg(rgb(p.surface_subtle))
+                                .flex()
+                                .items_center()
+                                .gap(px(2.));
+                            for candidate in StageType::all() {
+                                let selected = candidate == st;
+                                type_bar = type_bar.child(
+                                    div()
+                                        .id(SharedString::from(format!(
+                                            "wf-stage-{idx}-type-{}",
+                                            candidate.label()
+                                        )))
+                                        .px(px(8.))
+                                        .h(px(22.))
+                                        .rounded(px(5.))
+                                        .flex()
+                                        .items_center()
+                                        .cursor_pointer()
+                                        .text_size(px(11.))
+                                        .when(selected, |el| {
+                                            el.bg(if dark {
+                                                rgb(p.panel)
+                                            } else {
+                                                rgb(p.surface)
+                                            })
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(rgb(stage_type_color(candidate)))
+                                        })
+                                        .when(!selected, |el| {
+                                            el.text_color(rgb(p.text_muted))
+                                                .hover(|s| s.text_color(rgb(p.text)))
+                                        })
+                                        .child(candidate.label())
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.set_stage_draft_type(idx, candidate, cx);
+                                        })),
+                                );
+                            }
+
+                            let mut token_chips = div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(
+                                    div()
+                                        .text_size(px(10.5))
+                                        .text_color(rgb(p.text_muted))
+                                        .child("点击插入变量："),
+                                );
+                            let mut tokens = vec![
+                                "{{input}}".to_owned(),
+                                "{{prev}}".to_owned(),
+                                "{{approval_comment}}".to_owned(),
+                            ];
+                            for prev_id in stage_ids.iter().take(idx) {
+                                if !prev_id.is_empty() {
+                                    tokens.push(format!("{{{{stages.{prev_id}}}}}"));
+                                }
+                            }
+                            for (t_idx, token) in tokens.into_iter().enumerate() {
+                                let token_click = token.clone();
+                                token_chips = token_chips.child(
+                                    div()
+                                        .id(SharedString::from(format!(
+                                            "wf-stage-{idx}-tok-{t_idx}"
+                                        )))
+                                        .px(px(6.))
+                                        .py(px(2.))
+                                        .rounded(px(5.))
+                                        .border_1()
+                                        .border_color(rgb(p.border))
+                                        .bg(rgb(p.surface_subtle))
+                                        .cursor_pointer()
+                                        .font_family("monospace")
+                                        .text_size(px(10.5))
+                                        .text_color(rgb(p.accent))
+                                        .hover(|s| s.bg(rgb(p.accent_tint)))
+                                        .child(token)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.insert_stage_token(idx, &token_click, cx);
+                                        })),
+                                );
+                            }
+
+                            let mut card = div()
                                 .p_4()
                                 .rounded(px(12.))
                                 .border_1()
@@ -865,41 +1609,396 @@ impl AgentWorkspace {
                                 .child(
                                     div()
                                         .flex()
+                                        .flex_wrap()
                                         .items_center()
                                         .justify_between()
+                                        .gap_2()
                                         .child(
                                             div()
-                                                .text_size(px(13.))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .child("启动运行"),
+                                                .flex()
+                                                .items_center()
+                                                .gap_2()
+                                                .child(
+                                                    div()
+                                                        .px(px(7.))
+                                                        .py(px(2.))
+                                                        .rounded(px(6.))
+                                                        .bg(rgb(p.surface_subtle))
+                                                        .text_size(px(11.))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(rgb(type_color))
+                                                        .child(format!("阶段 {:02}", idx + 1)),
+                                                )
+                                                .child(type_bar),
                                         )
                                         .child(
                                             div()
-                                                .text_size(px(11.))
-                                                .text_color(rgb(p.text_muted))
-                                                .child(format!("项目：{project_label}")),
+                                                .flex()
+                                                .items_center()
+                                                .gap_1()
+                                                .when(idx > 0, |row| {
+                                                    row.child(
+                                                        Button::new("↑")
+                                                            .size(ButtonSize::Mini)
+                                                            .kind(ButtonKind::Plain)
+                                                            .theme(theme)
+                                                            .render()
+                                                            .on_click(cx.listener(
+                                                                move |this, _, _, cx| {
+                                                                    this.move_workflow_stage(
+                                                                        idx, -1, cx,
+                                                                    );
+                                                                },
+                                                            )),
+                                                    )
+                                                })
+                                                .when(idx + 1 < total_stages, |row| {
+                                                    row.child(
+                                                        Button::new("↓")
+                                                            .size(ButtonSize::Mini)
+                                                            .kind(ButtonKind::Plain)
+                                                            .theme(theme)
+                                                            .render()
+                                                            .on_click(cx.listener(
+                                                                move |this, _, _, cx| {
+                                                                    this.move_workflow_stage(
+                                                                        idx, 1, cx,
+                                                                    );
+                                                                },
+                                                            )),
+                                                    )
+                                                })
+                                                .child(
+                                                    Button::new("移除")
+                                                        .size(ButtonSize::Mini)
+                                                        .kind(ButtonKind::Plain)
+                                                        .theme(theme)
+                                                        .render()
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                this.remove_workflow_stage(idx, cx);
+                                                            },
+                                                        )),
+                                                ),
                                         ),
                                 )
                                 .child(
                                     div()
-                                        .p_2()
-                                        .rounded(px(8.))
-                                        .border_1()
-                                        .border_color(rgb(p.border))
-                                        .child(state.run_input.clone()),
+                                        .flex()
+                                        .flex_wrap()
+                                        .gap_3()
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w(px(180.))
+                                                .flex()
+                                                .flex_col()
+                                                .gap_1()
+                                                .child(
+                                                    div()
+                                                        .text_size(px(11.))
+                                                        .text_color(rgb(p.text_muted))
+                                                        .child("阶段名称"),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .px_2()
+                                                        .py_1()
+                                                        .rounded(px(7.))
+                                                        .border_1()
+                                                        .border_color(rgb(p.border))
+                                                        .bg(rgb(p.workspace))
+                                                        .child(draft.name.clone()),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .w(px(140.))
+                                                .flex()
+                                                .flex_col()
+                                                .gap_1()
+                                                .child(
+                                                    div()
+                                                        .text_size(px(11.))
+                                                        .text_color(rgb(p.text_muted))
+                                                        .child("阶段 ID"),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .px_2()
+                                                        .py_1()
+                                                        .rounded(px(7.))
+                                                        .border_1()
+                                                        .border_color(rgb(p.border))
+                                                        .bg(rgb(p.workspace))
+                                                        .font_family("monospace")
+                                                        .child(draft.id.clone()),
+                                                ),
+                                        )
+                                        .when(st != StageType::Approval, |row| {
+                                            row.child(
+                                                div()
+                                                    .w(px(90.))
+                                                    .flex()
+                                                    .flex_col()
+                                                    .gap_1()
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(11.))
+                                                            .text_color(rgb(p.text_muted))
+                                                            .child("超时(秒)"),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .px_2()
+                                                            .py_1()
+                                                            .rounded(px(7.))
+                                                            .border_1()
+                                                            .border_color(rgb(p.border))
+                                                            .bg(rgb(p.workspace))
+                                                            .child(draft.timeout.clone()),
+                                                    ),
+                                            )
+                                        }),
+                                );
+
+                            if st == StageType::Agent {
+                                card = card.child(
+                                    div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .gap_3()
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w(px(180.))
+                                                .flex()
+                                                .flex_col()
+                                                .gap_1()
+                                                .child(
+                                                    div()
+                                                        .text_size(px(11.))
+                                                        .text_color(rgb(p.text_muted))
+                                                        .child("外部代理 ID（可选，留空用内置模型）"),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .px_2()
+                                                        .py_1()
+                                                        .rounded(px(7.))
+                                                        .border_1()
+                                                        .border_color(rgb(p.border))
+                                                        .bg(rgb(p.workspace))
+                                                        .font_family("monospace")
+                                                        .child(draft.external_agent.clone()),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .w(px(200.))
+                                                .flex()
+                                                .flex_col()
+                                                .gap_1()
+                                                .child(
+                                                    div()
+                                                        .text_size(px(11.))
+                                                        .text_color(rgb(p.text_muted))
+                                                        .child("指定模型（可选）"),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .px_2()
+                                                        .py_1()
+                                                        .rounded(px(7.))
+                                                        .border_1()
+                                                        .border_color(rgb(p.border))
+                                                        .bg(rgb(p.workspace))
+                                                        .font_family("monospace")
+                                                        .child(draft.model.clone()),
+                                                ),
+                                        ),
+                                );
+                            } else if st == StageType::Command {
+                                card = card.child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .text_size(px(11.))
+                                                .text_color(rgb(p.text_muted))
+                                                .child("工作目录（可选，留空为项目根目录）"),
+                                        )
+                                        .child(
+                                            div()
+                                                .px_2()
+                                                .py_1()
+                                                .rounded(px(7.))
+                                                .border_1()
+                                                .border_color(rgb(p.border))
+                                                .bg(rgb(p.workspace))
+                                                .font_family("monospace")
+                                                .child(draft.cwd.clone()),
+                                        ),
+                                );
+                            }
+
+                            card = card.child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(6.))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_wrap()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.5))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(rgb(p.text_muted))
+                                                    .child(st.body_label()),
+                                            )
+                                            .child(token_chips),
+                                    )
+                                    .child(
+                                        div()
+                                            .p_2()
+                                            .rounded(px(8.))
+                                            .border_1()
+                                            .border_color(rgb(p.border))
+                                            .bg(rgb(p.workspace))
+                                            .when(
+                                                matches!(
+                                                    st,
+                                                    StageType::Command | StageType::Script
+                                                ),
+                                                |el| el.font_family("monospace"),
+                                            )
+                                            .child(draft.body.clone()),
+                                    ),
+                            );
+                            cards = cards.child(card);
+                        }
+
+                        // Add-stage bar
+                        cards = cards.child(
+                            div()
+                                .p_3()
+                                .rounded(px(10.))
+                                .border_1()
+                                .border_color(rgb(p.border))
+                                .bg(rgb(p.surface_subtle))
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .text_color(rgb(p.text_muted))
+                                        .child("添加阶段："),
+                                )
+                                .children(StageType::all().into_iter().map(|st| {
+                                    Button::new(format!("＋ {}", st.label()))
+                                        .size(ButtonSize::Small)
+                                        .kind(ButtonKind::Glass)
+                                        .theme(theme)
+                                        .render()
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.add_workflow_stage(st, cx);
+                                        }))
+                                })),
+                        );
+                        right = right.child(cards);
+                    }
+                    EditorMode::Json => {
+                        right = right.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(p.text_muted))
+                                        .child("阶段 JSON 源码（切换回「可视化编排」自动同步）"),
                                 )
                                 .child(
-                                    div().flex().child(
-                                        Button::new("立即运行工作流")
-                                            .theme(theme)
-                                            .render()
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.start_selected_workflow(cx)
-                                            })),
-                                    ),
+                                    div()
+                                        .p_2()
+                                        .rounded(px(10.))
+                                        .border_1()
+                                        .border_color(rgb(p.border))
+                                        .bg(if dark { rgb(p.panel) } else { rgb(p.surface) })
+                                        .font_family("monospace")
+                                        .child(state.stages_json.clone()),
+                                ),
+                        );
+                    }
+                }
+
+                // Launch card (also allows save-and-run if unsaved!)
+                right = right.child(
+                    div()
+                        .mt_1()
+                        .p_4()
+                        .rounded(px(12.))
+                        .border_1()
+                        .border_color(rgb(p.border))
+                        .bg(if dark { rgb(p.panel) } else { rgb(p.surface) })
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_size(px(13.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child("启动运行"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(rgb(p.text_muted))
+                                        .child(format!("目标项目：{project_label}")),
                                 ),
                         )
-                    });
+                        .child(
+                            div()
+                                .p_2()
+                                .rounded(px(8.))
+                                .border_1()
+                                .border_color(rgb(p.border))
+                                .bg(rgb(p.workspace))
+                                .child(state.run_input.clone()),
+                        )
+                        .child(
+                            div().flex().items_center().gap_2().child(
+                                Button::new(if has_selected {
+                                    "立即运行工作流"
+                                } else {
+                                    "保存并运行工作流"
+                                })
+                                .theme(theme)
+                                .render()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.start_selected_workflow(cx)
+                                })),
+                            ),
+                        ),
+                );
             }
             ViewMode::Run => {
                 if let Some(run) = state

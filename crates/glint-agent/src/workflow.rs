@@ -123,7 +123,7 @@ impl WorkflowSpec {
         let now = Local::now();
         Self {
             id: Uuid::new_v4(),
-            name: "排查 → 修复 → 审批 → 验证".into(),
+            name: "排查 → 审批 → 修复 → 验证".into(),
             description: "先定位问题并提出方案，经人工确认后再执行修复与测试验证。".into(),
             project: None,
             stages: vec![

@@ -97,7 +97,7 @@ impl Render for Navigation {
             ),
             (
                 "nav-workflows",
-                Icon::Workflow,
+                Icon::Play,
                 "工作流",
                 Route::Agent(Agent::Workflows),
             ),

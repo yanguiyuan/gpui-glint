@@ -29,6 +29,14 @@ impl Protocol {
         }
     }
 
+    pub fn short_badge(self) -> &'static str {
+        match self {
+            Self::Acp => "ACP",
+            Self::ClaudeCli => "Claude CLI",
+            Self::CodexCli => "Codex CLI",
+        }
+    }
+
     pub fn all() -> [Self; 3] {
         [Self::Acp, Self::ClaudeCli, Self::CodexCli]
     }

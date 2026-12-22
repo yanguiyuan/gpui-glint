@@ -120,6 +120,8 @@ impl ComposerChip {
             label: label.into(),
             group: None,
             chip_label: None,
+            category: None,
+            badge: None,
         });
         self
     }
@@ -136,6 +138,8 @@ impl ComposerChip {
             label: label.into(),
             group: None,
             chip_label: Some(chip_label.into()),
+            category: None,
+            badge: None,
         });
         self
     }
@@ -152,6 +156,8 @@ impl ComposerChip {
             label: label.into(),
             group: Some(group.into()),
             chip_label: None,
+            category: None,
+            badge: None,
         });
         self
     }
@@ -170,6 +176,30 @@ impl ComposerChip {
             label: label.into(),
             group: Some(group.into()),
             chip_label: Some(chip_label.into()),
+            category: None,
+            badge: None,
+        });
+        self
+    }
+
+    /// Adds a grouped option with category tab membership, optional right-side badge,
+    /// and a compact toolbar chip label.
+    pub fn grouped_option_with_meta(
+        mut self,
+        category: impl Into<SharedString>,
+        group: impl Into<SharedString>,
+        value: impl Into<SharedString>,
+        label: impl Into<SharedString>,
+        chip_label: impl Into<SharedString>,
+        badge: Option<SharedString>,
+    ) -> Self {
+        self.options.push(ComposerOption {
+            value: value.into(),
+            label: label.into(),
+            group: Some(group.into()),
+            chip_label: Some(chip_label.into()),
+            category: Some(category.into()),
+            badge,
         });
         self
     }
@@ -194,6 +224,8 @@ pub struct ComposerOption {
     pub label: SharedString,
     pub group: Option<SharedString>,
     pub chip_label: Option<SharedString>,
+    pub category: Option<SharedString>,
+    pub badge: Option<SharedString>,
 }
 
 /// One row of the context panel: an optional icon, a label, and an optional
@@ -502,6 +534,7 @@ pub struct Composer {
     chip_values: HashMap<SharedString, SharedString>,
     chip_menu_widths: std::cell::RefCell<HashMap<SharedString, (u64, f32)>>,
     open_chip: Option<SharedString>,
+    chip_menu_category: Option<SharedString>,
     context_usage: Option<ComposerContextState>,
     queue: Vec<QueueEntry>,
     queue_editor: Option<(u64, Entity<PromptEditor>)>,
@@ -625,6 +658,7 @@ impl Composer {
             chip_values: HashMap::new(),
             chip_menu_widths: Default::default(),
             open_chip: None,
+            chip_menu_category: None,
             context_usage: None,
             queue: Vec::new(),
             queue_editor: None,
@@ -1720,7 +1754,7 @@ impl Render for Composer {
                 .h(px(26.))
                 .px(px(8.))
                 .min_w_0()
-                .max_w(px(320.))
+                .max_w(px(220.))
                 .flex_shrink_1()
                 .flex()
                 .items_center()
@@ -1759,8 +1793,10 @@ impl Render for Composer {
                         } else if has_options {
                             if this.open_chip.as_ref() == Some(&id) {
                                 this.open_chip = None;
+                                this.chip_menu_category = None;
                             } else {
                                 this.open_chip = Some(id.clone());
+                                this.chip_menu_category = None;
                                 this.context_open = false;
                             }
                         } else {
@@ -2531,14 +2567,37 @@ impl Composer {
         } else {
             28.
         };
-        let menu_width = (label_width + 64. + avatar_width)
-            .clamp(168., 360.)
-            .min((f32::from(window.viewport_size().width) - 32.).max(120.));
+        let has_badges = chip.options.iter().any(|o| o.badge.is_some());
+        let badge_width = if has_badges { 62. } else { 0. };
+        let menu_width = (label_width + 58. + avatar_width + badge_width)
+            .clamp(210., 350.)
+            .min((f32::from(window.viewport_size().width) - 32.).max(140.));
+
+        let mut categories: Vec<SharedString> = Vec::new();
+        for option in &chip.options {
+            if let Some(cat) = &option.category
+                && !categories.contains(cat)
+            {
+                categories.push(cat.clone());
+            }
+        }
+        let show_category_tabs = categories.len() >= 2;
+        let active_category = self
+            .chip_menu_category
+            .as_ref()
+            .filter(|cat| categories.contains(cat))
+            .cloned();
+
         let mut rows: Vec<gpui::AnyElement> = Vec::new();
         let mut current_group: Option<SharedString> = None;
         let mut group_index = 0;
 
         for (index, option) in chip.options.iter().enumerate() {
+            if let Some(filter) = &active_category
+                && option.category.as_ref() != Some(filter)
+            {
+                continue;
+            }
             if let Some(group) = &option.group {
                 let is_new_group = match &current_group {
                     Some(prev) => prev != group,
@@ -2570,10 +2629,10 @@ impl Composer {
                                         rgb(p.border)
                                     })
                             })
-                            .px(px(9.))
-                            .pt(px(if is_first_group { 4. } else { 0. }))
-                            .pb(px(4.))
-                            .text_size(px(11.))
+                            .px(px(8.))
+                            .pt(px(if is_first_group { 2. } else { 0. }))
+                            .pb(px(3.))
+                            .text_size(px(10.5))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(rgb(p.text_muted))
                             .child(group.clone())
@@ -2585,6 +2644,13 @@ impl Composer {
             }
 
             let is_selected = selection.as_ref() == Some(&option.value);
+            let hover_bg = if is_selected {
+                rgb(theme.tokens().accent_tint_hover)
+            } else if dark {
+                rgba(0xffffff10)
+            } else {
+                rgb(p.surface_subtle)
+            };
             rows.push(
                 div()
                     .id(SharedString::from(format!(
@@ -2596,29 +2662,30 @@ impl Composer {
                         let value = option.value.clone();
                         move || format!("composer-option:{id}:{value}")
                     })
-                    .h(px(30.))
+                    .h(px(28.))
                     .flex_shrink_0()
                     .w_full()
                     .min_w_0()
-                    .px(px(9.))
+                    .px(px(8.))
                     .flex()
                     .items_center()
-                    .gap(px(10.))
+                    .gap(px(8.))
                     .rounded(px(6.))
-                    .text_size(px(13.))
+                    .text_size(px(12.5))
+                    .when(is_selected, |el| {
+                        el.bg(rgb(p.accent_tint))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                    })
                     .text_color(rgb(if is_selected { p.accent } else { p.text }))
                     .cursor_pointer()
-                    .hover(move |style| {
-                        style
-                            .bg(rgb(p.accent))
-                            .text_color(rgb(theme.tokens().text_on_accent))
-                    })
+                    .hover(move |style| style.bg(hover_bg))
                     .on_click({
                         let chip_id = chip.id.clone();
                         let value = option.value.clone();
                         cx.listener(move |this, _, _, cx| {
                             this.chip_values.insert(chip_id.clone(), value.clone());
                             this.open_chip = None;
+                            this.chip_menu_category = None;
                             cx.emit(ComposerEvent::ChipSelected {
                                 chip: chip_id.clone(),
                                 value: value.clone(),
@@ -2649,6 +2716,23 @@ impl Composer {
                             .text_ellipsis()
                             .child(option.label.clone()),
                     )
+                    .when_some(option.badge.clone(), |row, badge| {
+                        row.child(
+                            div()
+                                .flex_shrink_0()
+                                .px(px(5.))
+                                .py(px(1.))
+                                .rounded(px(4.))
+                                .bg(if is_selected {
+                                    rgb(p.accent).opacity(0.14)
+                                } else {
+                                    rgb(p.surface_subtle)
+                                })
+                                .text_size(px(10.))
+                                .text_color(rgb(if is_selected { p.accent } else { p.text_muted }))
+                                .child(badge),
+                        )
+                    })
                     .child(
                         div()
                             .id(("composer-option-check", index))
@@ -2656,11 +2740,83 @@ impl Composer {
                             .w(px(14.))
                             .flex_shrink_0()
                             .text_size(px(12.))
+                            .text_color(rgb(p.accent))
                             .child(if is_selected { "✓" } else { "" }),
                     )
                     .into_any_element(),
             );
         }
+
+        let category_bar = show_category_tabs.then(|| {
+            let tab_btn = |id_suffix: String,
+                           label: SharedString,
+                           target: Option<SharedString>,
+                           selected: bool| {
+                div()
+                    .id(SharedString::from(format!(
+                        "composer-chip-cat-{}-{id_suffix}",
+                        chip.id
+                    )))
+                    .flex_1()
+                    .h(px(24.))
+                    .px(px(6.))
+                    .rounded(px(6.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .text_size(px(11.))
+                    .when(selected, |el| {
+                        el.bg(if dark {
+                            rgba(0xffffff16)
+                        } else {
+                            rgb(p.surface)
+                        })
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(rgb(p.text))
+                    })
+                    .when(!selected, |el| {
+                        el.text_color(rgb(p.text_muted))
+                            .hover(|s| s.text_color(rgb(p.text)))
+                    })
+                    .child(label)
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.chip_menu_category = target.clone();
+                        cx.notify();
+                    }))
+            };
+            let mut bar = div()
+                .w_full()
+                .flex_shrink_0()
+                .p(px(2.))
+                .mb(px(4.))
+                .rounded(px(8.))
+                .bg(if dark {
+                    rgba(0xffffff0a)
+                } else {
+                    rgb(p.surface_subtle)
+                })
+                .flex()
+                .items_center()
+                .gap(px(2.))
+                .child(tab_btn(
+                    "all".into(),
+                    "全部".into(),
+                    None,
+                    active_category.is_none(),
+                ));
+            for (idx, cat) in categories.iter().enumerate() {
+                bar = bar.child(tab_btn(
+                    idx.to_string(),
+                    cat.clone(),
+                    Some(cat.clone()),
+                    active_category.as_ref() == Some(cat),
+                ));
+            }
+            bar
+        });
+
         deferred(
             div()
                 .absolute()
@@ -2669,13 +2825,10 @@ impl Composer {
                 .id("glass-composer-chip-menu")
                 .debug_selector(|| "composer-chip-menu".into())
                 .w(px(menu_width))
-                .max_h(px(340.))
-                .overflow_y_scroll()
                 .p(px(6.))
                 .flex()
                 .flex_col()
-                .gap(px(1.))
-                .rounded(px(10.))
+                .rounded(px(11.))
                 .border_1()
                 .border_color(if dark {
                     rgba(theme.glass_line())
@@ -2691,12 +2844,24 @@ impl Composer {
                 .occlude()
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                     if this.open_chip.take().is_some() {
+                        this.chip_menu_category = None;
                         cx.notify();
                     }
                 }))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
-                .children(rows),
+                .children(category_bar)
+                .child(
+                    div()
+                        .id("glass-composer-chip-menu-list")
+                        .w_full()
+                        .max_h(px(300.))
+                        .overflow_y_scroll()
+                        .flex()
+                        .flex_col()
+                        .gap(px(1.))
+                        .children(rows),
+                ),
         )
         .with_priority(20)
         .into_any_element()

@@ -2593,7 +2593,7 @@ impl AgentWorkspace {
                     })),
             )
             .child(
-                IconButton::new(Icon::Workflow, "工作流")
+                IconButton::new(Icon::Play, "工作流")
                     .plain()
                     .theme(self.theme)
                     .render()
@@ -4546,64 +4546,128 @@ fn model_chip(
     active_external_model: Option<&str>,
 ) -> ComposerChip {
     let mut chip = ComposerChip::new("model").label("选择模型").chevron();
-    for profile in catalog
-        .providers
-        .iter()
-        .filter(|profile| profile.enabled && profile.validate().is_ok())
-    {
-        let models = if profile.models.is_empty() && profile.kind == provider::Kind::ChatGpt {
-            vec![String::new()]
-        } else {
-            profile.models.clone()
-        };
-        for model in models {
-            let display_model = if model.is_empty() {
-                "默认模型"
+
+    let push_builtin = |mut chip: ComposerChip| -> ComposerChip {
+        for profile in catalog
+            .providers
+            .iter()
+            .filter(|profile| profile.enabled && profile.validate().is_ok())
+        {
+            let models = if profile.models.is_empty() && profile.kind == provider::Kind::ChatGpt {
+                vec![String::new()]
             } else {
-                &model
+                profile.models.clone()
             };
-            chip = chip.grouped_option_with_chip_label(
-                profile.name.clone(),
-                format!("{}:{model}", profile.id),
-                display_model,
-                short_model_name(display_model),
-            );
-        }
-    }
-    let mut external_selected = None;
-    for (id, config) in external_agents.enabled_agents() {
-        if config.validate(id).is_err() {
-            continue;
-        }
-        if config.models.is_empty() {
-            let value = format!("external:{id}");
-            if active_external == Some(id) {
-                external_selected = Some(value.clone());
-            }
-            chip = chip.grouped_option("外部 Agent", value, id.to_owned());
-        } else {
-            let group = format!("外部 Agent · {id}");
-            let mut matched_selected = None;
-            let mut default_candidate = None;
-            let mut first_candidate = None;
-            for model in &config.models {
-                let value = format!("external:{id}:{}", model.id);
-                if first_candidate.is_none() {
-                    first_candidate = Some(value.clone());
-                }
-                if config.default_model.as_deref() == Some(model.id.as_str()) {
-                    default_candidate = Some(value.clone());
-                }
-                if active_external == Some(id) && active_external_model == Some(model.id.as_str()) {
-                    matched_selected = Some(value.clone());
-                }
-                chip = chip.grouped_option(group.clone(), value, model.display_name().to_owned());
-            }
-            if active_external == Some(id) {
-                external_selected = matched_selected.or(default_candidate).or(first_candidate);
+            for model in models {
+                let display_model = if model.is_empty() {
+                    "默认模型"
+                } else {
+                    &model
+                };
+                let short = short_model_name(display_model);
+                let badge = (short != display_model)
+                    .then(|| {
+                        display_model
+                            .split('/')
+                            .next()
+                            .unwrap_or("")
+                            .to_owned()
+                    })
+                    .filter(|s| !s.is_empty())
+                    .map(Into::into);
+                chip = chip.grouped_option_with_meta(
+                    "内置模型",
+                    profile.name.clone(),
+                    format!("{}:{model}", profile.id),
+                    short.to_owned(),
+                    short.to_owned(),
+                    badge,
+                );
             }
         }
-    }
+        chip
+    };
+
+    let push_external = |mut chip: ComposerChip| -> (ComposerChip, Option<String>) {
+        let mut external_selected = None;
+        for (id, config) in external_agents.enabled_agents() {
+            if config.validate(id).is_err() {
+                continue;
+            }
+            let badge: SharedString = config.protocol.short_badge().into();
+            if config.models.is_empty() {
+                let value = format!("external:{id}");
+                if active_external == Some(id) {
+                    external_selected = Some(value.clone());
+                }
+                chip = chip.grouped_option_with_meta(
+                    "外部 Agent",
+                    "外部 Agent",
+                    value,
+                    id.to_owned(),
+                    id.to_owned(),
+                    Some(badge),
+                );
+            } else {
+                let group = format!("{id} · {}", config.protocol.short_badge());
+                let mut matched_selected = None;
+                let mut default_candidate = None;
+                let mut first_candidate = None;
+                for model in &config.models {
+                    let value = format!("external:{id}:{}", model.id);
+                    if first_candidate.is_none() {
+                        first_candidate = Some(value.clone());
+                    }
+                    if config.default_model.as_deref() == Some(model.id.as_str()) {
+                        default_candidate = Some(value.clone());
+                    }
+                    if active_external == Some(id)
+                        && active_external_model == Some(model.id.as_str())
+                    {
+                        matched_selected = Some(value.clone());
+                    }
+                    let model_name = model.display_name().to_owned();
+                    let short = short_model_name(&model_name);
+                    let row_badge = (short != model_name)
+                        .then(|| {
+                            model_name
+                                .split('/')
+                                .next()
+                                .unwrap_or("")
+                                .to_owned()
+                        })
+                        .filter(|s| !s.is_empty())
+                        .map(Into::into);
+                    let compact_chip = format!("{id} · {short}");
+                    chip = chip.grouped_option_with_meta(
+                        "外部 Agent",
+                        group.clone(),
+                        value,
+                        short.to_owned(),
+                        compact_chip,
+                        row_badge,
+                    );
+                }
+                if active_external == Some(id) {
+                    external_selected = matched_selected.or(default_candidate).or(first_candidate);
+                }
+            }
+        }
+        (chip, external_selected)
+    };
+
+    // Place the active category first so the currently selected model/agent is immediately visible.
+    let external_selected = if active_external.is_some() {
+        let (c, ext_sel) = push_external(chip);
+        chip = push_builtin(c);
+        ext_sel
+    } else {
+        chip = push_builtin(chip);
+        let (c, ext_sel) = push_external(chip);
+        chip = c;
+        ext_sel
+    };
+
     if let Some(selected) = external_selected {
         chip = chip.default_selected(selected);
     } else if let Some(id) = catalog.active {
@@ -4928,17 +4992,21 @@ mod tests {
             Some("claude-sonnet-5-5"),
         );
         assert_eq!(ext_chip.options.len(), 6);
+        assert_eq!(ext_chip.options[0].category.as_deref(), Some("外部 Agent"));
+        assert_eq!(ext_chip.options[0].group.as_deref(), Some("antigravity · ACP"));
+        assert_eq!(ext_chip.options[0].label.as_ref(), "Gemini 4 Neon");
         assert_eq!(
-            ext_chip.options[3].group.as_deref(),
-            Some("外部 Agent · antigravity")
-        );
-        assert_eq!(ext_chip.options[3].label.as_ref(), "Gemini 4 Neon");
-        assert_eq!(
-            ext_chip.options[4].value.as_ref(),
+            ext_chip.options[1].value.as_ref(),
             "external:antigravity:claude-sonnet-5-5"
         );
-        assert_eq!(ext_chip.options[5].group.as_deref(), Some("外部 Agent"));
-        assert_eq!(ext_chip.options[5].label.as_ref(), "opencode");
+        assert_eq!(
+            ext_chip.options[1].chip_label.as_deref(),
+            Some("antigravity · Claude Sonnet 5.5")
+        );
+        assert_eq!(ext_chip.options[2].group.as_deref(), Some("外部 Agent"));
+        assert_eq!(ext_chip.options[2].label.as_ref(), "opencode");
+        assert_eq!(ext_chip.options[2].badge.as_deref(), Some("ACP"));
+        assert_eq!(ext_chip.options[3].category.as_deref(), Some("内置模型"));
         assert_eq!(
             ext_chip.default_selected.as_deref(),
             Some("external:antigravity:claude-sonnet-5-5")

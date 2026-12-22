@@ -57,11 +57,13 @@ fn open_raw(anchor: &Path) -> Result<(PathBuf, Connection), String> {
     Ok((db_path, connection))
 }
 
+const SCHEMA_VERSION: u32 = 5;
+
 fn ensure_schema_inner(connection: &Connection) -> Result<(), String> {
     let version: u32 = connection
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .map_err(|e| e.to_string())?;
-    if version > 5 {
+    if version > SCHEMA_VERSION {
         return Err("数据库版本高于当前应用，请使用较新版本打开".into());
     }
     if version < 2 {
@@ -150,10 +152,10 @@ pub fn open(anchor: &Path) -> Result<Connection, String> {
         let version: u32 = connection
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .map_err(|e| e.to_string())?;
-        if version > 4 {
+        if version > SCHEMA_VERSION {
             return Err("数据库版本高于当前应用，请使用较新版本打开".into());
         }
-        if version < 4 {
+        if version < SCHEMA_VERSION {
             let mutex = write_mutex(&db_path);
             let _guard = mutex.lock().unwrap_or_else(|e| e.into_inner());
             ensure_schema(&connection)?;
