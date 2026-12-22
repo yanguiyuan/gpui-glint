@@ -46,18 +46,88 @@ gpui::actions!(
         SaveDocument,
         CloseDocument,
         FindInDocument,
+        JumpToHeading,
         ToggleSourceMode,
         QuitWorkspace
     ]
 );
+
+fn source_heading_ratios(markdown: &str) -> Vec<f32> {
+    let lines: Vec<&str> = markdown.split('\n').collect();
+    let total = lines.len();
+    if total <= 1 {
+        return Vec::new();
+    }
+    let denom = (total - 1) as f32;
+    let mut in_fence = false;
+    let mut ratios = Vec::new();
+    for (idx, line) in lines.iter().enumerate() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence {
+            continue;
+        }
+        let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
+        if (1..=6).contains(&hashes)
+            && trimmed
+                .as_bytes()
+                .get(hashes)
+                .is_some_and(|&b| b == b' ' || b == b'\t')
+        {
+            ratios.push((idx as f32 / denom).clamp(0.0, 1.0));
+        }
+    }
+    ratios
+}
+
+fn interpolate_anchor_ratio(ratio: f32, anchors: &[(f32, f32)], forward: bool) -> f32 {
+    let r = ratio.clamp(0.0, 1.0);
+    if anchors.is_empty() {
+        return r;
+    }
+    let mut prev_x = 0.0f32;
+    let mut prev_y = 0.0f32;
+    for &(sx, py) in anchors {
+        let (x, y) = if forward { (sx, py) } else { (py, sx) };
+        if x < prev_x || y < prev_y {
+            continue;
+        }
+        if r <= x {
+            let span = x - prev_x;
+            if span <= 1e-5 {
+                return y;
+            }
+            let t = ((r - prev_x) / span).clamp(0.0, 1.0);
+            return (prev_y + (y - prev_y) * t).clamp(0.0, 1.0);
+        }
+        prev_x = x;
+        prev_y = y;
+    }
+    let span = 1.0 - prev_x;
+    if span <= 1e-5 {
+        return 1.0;
+    }
+    let t = ((r - prev_x) / span).clamp(0.0, 1.0);
+    (prev_y + (1.0 - prev_y) * t).clamp(0.0, 1.0)
+}
+
+fn markdown_stats(text: &str) -> (usize, usize) {
+    (text.split('\n').count(), text.chars().count())
+}
 
 struct OpenDoc {
     title_rename: Option<gpui::Task<()>>,
     id: u64,
     path: PathBuf,
     markdown: String,
+    line_count: usize,
+    char_count: usize,
     persistence: Arc<storage::SaveSession>,
     autosave: Option<gpui::Task<()>>,
+    preview_sync: Option<gpui::Task<()>>,
     editor: Entity<DocumentEditor>,
     source: Entity<CodeCard>,
     split_preview: Option<Entity<DocumentEditor>>,
@@ -103,9 +173,14 @@ pub struct MarkdownWorkspace {
     theme: ThemePreset,
     toc_style: DocumentTocStyle,
     split_sync_scroll: bool,
+    split_ratio: f32,
+    split_resize: Option<(gpui::Pixels, f32)>,
+    split_row_width: std::cell::Cell<f32>,
     split_sync_doc_id: std::cell::Cell<Option<u64>>,
     split_last_source_ratio: std::cell::Cell<f32>,
     split_last_preview_ratio: std::cell::Cell<f32>,
+    pending_agent_send: Option<(String, String)>,
+    _disk_watch_task: Option<gpui::Task<()>>,
     sidebar_visible: bool,
     search: Entity<TextEntry>,
     doc_search: Entity<TextEntry>,
@@ -159,7 +234,7 @@ impl MarkdownWorkspace {
             doc.editor
                 .update(cx, |editor, cx| editor.set_toc_style(style, cx));
         }
-        self.persist_session();
+        self.persist_session_async(cx);
         cx.notify();
     }
 
@@ -235,9 +310,14 @@ impl MarkdownWorkspace {
             theme: ThemePreset::Sage,
             toc_style: DocumentTocStyle::default(),
             split_sync_scroll: true,
+            split_ratio: 0.5,
+            split_resize: None,
+            split_row_width: std::cell::Cell::new(0.0),
             split_sync_doc_id: std::cell::Cell::new(None),
             split_last_source_ratio: std::cell::Cell::new(0.0),
             split_last_preview_ratio: std::cell::Cell::new(0.0),
+            pending_agent_send: None,
+            _disk_watch_task: None,
             sidebar_visible: true,
             root,
             search,
@@ -278,6 +358,9 @@ impl MarkdownWorkspace {
             this.sidebar_visible = session["sidebar_visible"].as_bool().unwrap_or(true);
             if let Some(width) = session["sidebar_width"].as_f64() {
                 this.sidebar_width = (width as f32).clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH);
+            }
+            if let Some(ratio) = session["split_ratio"].as_f64() {
+                this.split_ratio = (ratio as f32).clamp(0.25, 0.75);
             }
             this.sidebar_filter = match session["sidebar_filter"].as_u64() {
                 Some(1) => 1,
@@ -358,7 +441,111 @@ impl MarkdownWorkspace {
         for path in recent {
             this.refresh_modified(&path);
         }
+        this._disk_watch_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(2))
+                    .await;
+                let Ok(Some((doc_id, path, known_mtime))) = this.update(cx, |this, _| {
+                    let doc = this.documents.iter().find(|d| Some(d.id) == this.active)?;
+                    Some((doc.id, doc.path.clone(), this.modified.get(&doc.path).copied()))
+                }) else {
+                    break;
+                };
+                let check = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let mtime = fs::metadata(&path).and_then(|m| m.modified()).ok()?;
+                        if known_mtime.is_some_and(|prev| prev == mtime) {
+                            return None;
+                        }
+                        let content = fs::read_to_string(&path).ok()?;
+                        Some((mtime, content))
+                    })
+                    .await;
+                let Some((mtime, disk_content)) = check else {
+                    continue;
+                };
+                let _ = this.update(cx, |this, cx| {
+                    this.apply_disk_change(doc_id, mtime, disk_content, cx);
+                });
+            }
+        }));
         this
+    }
+
+    fn apply_disk_change(
+        &mut self,
+        doc_id: u64,
+        mtime: SystemTime,
+        disk_content: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = self.documents.iter().position(|d| d.id == doc_id) else {
+            return;
+        };
+        let path = self.documents[index].path.clone();
+        self.modified.insert(path.clone(), mtime);
+        if self.documents[index].markdown == disk_content {
+            return;
+        }
+        let is_clean = self.documents[index].autosave.is_none()
+            && self.documents[index]
+                .persistence
+                .is_clean(&self.documents[index].markdown);
+        if !is_clean {
+            if !self.documents[index].disk_conflict {
+                self.documents[index].disk_conflict = true;
+                self.notice = "磁盘文件已更新，请重新加载".into();
+                self.toasts.update(cx, |host, cx| {
+                    host.push(
+                        Toast::new("磁盘文件已更新")
+                            .kind(ToastKind::Warning)
+                            .description("当前有未保存改动，可点击顶部「重新加载」同步磁盘版本"),
+                        cx,
+                    );
+                });
+                cx.notify();
+            }
+            return;
+        }
+        let (line_count, char_count) = markdown_stats(&disk_content);
+        let doc = &mut self.documents[index];
+        let mode = doc.mode;
+        let saved_ratio = match mode {
+            EditorMode::Visual => doc.editor.read(cx).scroll_ratio_y(),
+            EditorMode::Source | EditorMode::Split => doc.source.read(cx).scroll_ratio_y(),
+        };
+        doc.persistence = Arc::new(storage::SaveSession::new(disk_content.clone()));
+        doc.markdown = disk_content.clone();
+        doc.line_count = line_count;
+        doc.char_count = char_count;
+        doc.disk_conflict = false;
+        let editor = doc.editor.clone();
+        let source = doc.source.clone();
+        let split_preview = doc.split_preview.clone();
+        editor.update(cx, |ed, cx| {
+            ed.set_markdown(&disk_content, cx);
+            if mode == EditorMode::Visual {
+                ed.set_scroll_ratio_y(saved_ratio, cx);
+            }
+        });
+        if mode != EditorMode::Visual {
+            source.update(cx, |src, cx| {
+                src.sync_content(disk_content.clone(), cx);
+                src.set_scroll_ratio_y(saved_ratio, cx);
+            });
+        }
+        if let Some(preview) = split_preview {
+            preview.update(cx, |ed, cx| {
+                ed.sync_preview_markdown(&disk_content, cx);
+                if mode == EditorMode::Split {
+                    ed.set_scroll_ratio_y(saved_ratio, cx);
+                }
+            });
+        }
+        self.notice = "已自动同步磁盘变更".into();
+        cx.notify();
     }
 
     /// Moves a path to the front of the recent history (deduplicated).
@@ -374,6 +561,7 @@ impl MarkdownWorkspace {
             "toc_style": self.toc_style,
             "sidebar_visible": self.sidebar_visible,
             "sidebar_width": self.sidebar_width,
+            "split_ratio": self.split_ratio,
             "recent": self.recent.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>(),
             "pinned": self.pinned.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>(),
             "sidebar_filter": self.sidebar_filter,
@@ -389,6 +577,16 @@ impl MarkdownWorkspace {
         {
             self.notice = format!("保存工作区状态失败：{error}");
         }
+    }
+
+    fn persist_session_async(&self, cx: &mut Context<Self>) {
+        let path = self.root.join("session.json");
+        let payload = self.session_json();
+        cx.background_executor()
+            .spawn(async move {
+                let _ = storage::atomic_write(&path, &payload);
+            })
+            .detach();
     }
 
     fn open_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
@@ -429,13 +627,17 @@ impl MarkdownWorkspace {
                     .title(storage::title(&path), cx)
             });
             let source = cx.new(|cx| {
-                CodeCard::new(cx, "markdown", markdown.clone())
+                CodeCard::new(cx, "markdown", "")
                     .show_header(false)
                     .viewport()
                     .theme(self.theme)
             });
             let query = self.search.read(cx).value().trim().to_owned();
-            editor.update(cx, |editor, cx| editor.set_search_query(query.clone(), cx));
+            let send_enabled = self.send_to_agent.is_some();
+            editor.update(cx, |editor, cx| {
+                editor.set_search_query(query.clone(), cx);
+                editor.set_send_to_agent_enabled(send_enabled, cx);
+            });
             source.update(cx, |source, cx| source.set_search_query(query, cx));
             let visual_subscription =
                 cx.subscribe(&editor, move |this, _, event, cx| match event {
@@ -485,6 +687,22 @@ impl MarkdownWorkspace {
                     DocumentEvent::SyncScrollToggled(enabled) => {
                         this.set_split_sync_scroll(*enabled, cx);
                     }
+                    DocumentEvent::SectionCopied(title) => {
+                        this.notice = format!("已复制本节：{title}");
+                        this.toasts.update(cx, |host, cx| {
+                            host.push(
+                                Toast::new("已复制本节 Markdown")
+                                    .kind(ToastKind::Success)
+                                    .description(title.clone()),
+                                cx,
+                            );
+                        });
+                        cx.notify();
+                    }
+                    DocumentEvent::SendToAgent { title, content } => {
+                        this.pending_agent_send = Some((title.to_string(), content.to_string()));
+                        cx.notify();
+                    }
                 });
             let source_subscription = cx.subscribe(&source, move |this, _, event, cx| match event {
                 CodeCardEvent::Changed(content) => {
@@ -498,12 +716,16 @@ impl MarkdownWorkspace {
             let source_observer = cx.observe(&source, move |this, _, cx| {
                 this.sync_split_scroll(id, true, cx);
             });
+            let (line_count, char_count) = markdown_stats(&markdown);
             self.documents.push(OpenDoc {
                 id,
                 path: path.clone(),
                 persistence: Arc::new(storage::SaveSession::new(saved)),
                 autosave: None,
+                preview_sync: None,
                 markdown,
+                line_count,
+                char_count,
                 editor,
                 source,
                 split_preview: None,
@@ -517,7 +739,7 @@ impl MarkdownWorkspace {
             self.active = Some(id);
             self.pending_reveal_tab.set(Some(id));
         }
-        self.persist_session();
+        self.persist_session_async(cx);
         cx.notify();
     }
 
@@ -668,10 +890,34 @@ impl MarkdownWorkspace {
 
     fn changed(&mut self, id: u64, content: String, cx: &mut Context<Self>) {
         let mut live_preview = None;
+        let debounce_preview = content.len() >= 4096;
+        let (line_count, char_count) = markdown_stats(&content);
         if let Some(doc) = self.documents.iter_mut().find(|d| d.id == id) {
             doc.markdown = content.clone();
+            doc.line_count = line_count;
+            doc.char_count = char_count;
             if doc.mode == EditorMode::Split {
-                live_preview = doc.split_preview.clone();
+                if debounce_preview {
+                    doc.preview_sync = Some(cx.spawn(async move |this, cx| {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(120))
+                            .await;
+                        let _ = this.update(cx, |this, cx| {
+                            if let Some(doc) = this.documents.iter().find(|d| d.id == id)
+                                && doc.mode == EditorMode::Split
+                                && let Some(preview) = &doc.split_preview
+                            {
+                                let markdown = doc.markdown.clone();
+                                preview.update(cx, |editor, cx| {
+                                    editor.sync_preview_markdown(&markdown, cx);
+                                });
+                            }
+                        });
+                    }));
+                } else {
+                    doc.preview_sync = None;
+                    live_preview = doc.split_preview.clone();
+                }
             }
             let revision = doc.persistence.advance();
             let persistence = doc.persistence.clone();
@@ -787,7 +1033,7 @@ impl MarkdownWorkspace {
         self.pinned.retain(|p| p != path);
         self.modified.remove(path);
         self.refresh_search(cx);
-        self.persist_session();
+        self.persist_session_async(cx);
         self.notice = "已删除文档".into();
         self.toasts.update(cx, |host, cx| {
             host.push(Toast::new("已删除文档").kind(ToastKind::Success), cx);
@@ -803,7 +1049,7 @@ impl MarkdownWorkspace {
         self.pinned.retain(|p| p != path);
         self.modified.remove(path);
         self.refresh_search(cx);
-        self.persist_session();
+        self.persist_session_async(cx);
         self.notice = "已从最近列表移除".into();
         cx.notify();
     }
@@ -816,7 +1062,7 @@ impl MarkdownWorkspace {
             self.pinned.insert(0, path.to_path_buf());
             self.notice = "已置顶文档".into();
         }
-        self.persist_session();
+        self.persist_session_async(cx);
         cx.notify();
     }
 
@@ -842,10 +1088,14 @@ impl MarkdownWorkspace {
             }
         };
         storage::clear_recovery(&path);
+        let (line_count, char_count) = markdown_stats(&source);
         let doc = &mut self.documents[index];
         doc.autosave = None;
+        doc.preview_sync = None;
         doc.persistence = Arc::new(storage::SaveSession::new(source.clone()));
         doc.markdown = source.clone();
+        doc.line_count = line_count;
+        doc.char_count = char_count;
         doc.disk_conflict = false;
         doc.editor
             .update(cx, |editor, cx| editor.set_markdown(&source, cx));
@@ -1336,7 +1586,7 @@ impl MarkdownWorkspace {
         if self.doc_search_open {
             self.sync_doc_search(false, cx);
         }
-        self.persist_session();
+        self.persist_session_async(cx);
         cx.notify();
     }
 
@@ -1416,7 +1666,7 @@ impl MarkdownWorkspace {
         self.close_documents(ids, Some(keep_id), cx);
         if self.documents.iter().any(|d| d.id == keep_id) {
             self.active = Some(keep_id);
-            self.persist_session();
+            self.persist_session_async(cx);
             cx.notify();
         }
     }
@@ -1582,6 +1832,53 @@ impl MarkdownWorkspace {
         .detach();
     }
 
+    fn export_html_document(&mut self, cx: &mut Context<Self>) {
+        let Some(doc) = self.documents.iter().find(|d| Some(d.id) == self.active) else {
+            return;
+        };
+        let title = storage::title(&doc.path);
+        let html_name = format!("{title}.html");
+        let html = DocumentEditor::export_standalone_html(&title, &doc.markdown);
+        let picker = cx.prompt_for_new_path(&self.root, Some(&html_name));
+        cx.spawn(async move |this, cx| {
+            let result = picker.await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(Ok(Some(path))) => match storage::atomic_write(&path, &html) {
+                        Ok(()) => {
+                            let display = path.display().to_string();
+                            this.notice = format!("已导出 HTML 到 {display}");
+                            this.toasts.update(cx, |host, cx| {
+                                host.push(
+                                    Toast::new("已导出 HTML")
+                                        .kind(ToastKind::Success)
+                                        .description(display),
+                                    cx,
+                                );
+                            });
+                        }
+                        Err(error) => {
+                            this.notice = format!("导出 HTML 失败：{error}");
+                            this.toasts.update(cx, |host, cx| {
+                                host.push(
+                                    Toast::new("导出 HTML 失败")
+                                        .kind(ToastKind::Error)
+                                        .description(error.to_string()),
+                                    cx,
+                                );
+                            });
+                        }
+                    },
+                    Ok(Ok(None)) => {}
+                    Ok(Err(error)) => this.notice = format!("导出 HTML 失败：{error}"),
+                    Err(error) => this.notice = format!("文件选择器异常：{error}"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn open_dropped_paths(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
         let mut opened = 0usize;
         for path in paths {
@@ -1624,6 +1921,18 @@ impl MarkdownWorkspace {
         let source = doc.source.clone();
         let src_ratio = source.read(cx).scroll_ratio_y();
         let prev_ratio = preview.read(cx).scroll_ratio_y();
+        let src_headings = source_heading_ratios(&doc.markdown);
+        let prev_headings = preview.read(cx).heading_anchor_ratios();
+        let anchors: Vec<(f32, f32)> = if !src_headings.is_empty()
+            && src_headings.len() == prev_headings.len()
+        {
+            src_headings
+                .into_iter()
+                .zip(prev_headings.into_iter().map(|(_, r)| r))
+                .collect()
+        } else {
+            Vec::new()
+        };
         if self.split_sync_doc_id.get() != Some(doc_id) {
             self.split_sync_doc_id.set(Some(doc_id));
             self.split_last_source_ratio.set(src_ratio);
@@ -1634,8 +1943,9 @@ impl MarkdownWorkspace {
                 return;
             }
             self.split_last_source_ratio.set(src_ratio);
+            let target = interpolate_anchor_ratio(src_ratio, &anchors, true);
             let actual = preview.update(cx, |editor, cx| {
-                editor.set_scroll_ratio_y(src_ratio, cx);
+                editor.set_scroll_ratio_y(target, cx);
                 editor.scroll_ratio_y()
             });
             self.split_last_preview_ratio.set(actual);
@@ -1644,8 +1954,9 @@ impl MarkdownWorkspace {
                 return;
             }
             self.split_last_preview_ratio.set(prev_ratio);
+            let target = interpolate_anchor_ratio(prev_ratio, &anchors, false);
             let actual = source.update(cx, |source, cx| {
-                source.set_scroll_ratio_y(prev_ratio, cx);
+                source.set_scroll_ratio_y(target, cx);
                 source.scroll_ratio_y()
             });
             self.split_last_source_ratio.set(actual);
@@ -1732,11 +2043,12 @@ impl MarkdownWorkspace {
                     });
                 } else {
                     let markdown = doc.markdown.clone();
+                    let send_enabled = self.send_to_agent.is_some();
                     let preview = cx.new(|cx| {
-                        let mut editor = DocumentEditor::new(cx, &markdown)
-                            .scrollable_preview()
-                            .theme(theme);
+                        let mut editor =
+                            DocumentEditor::virtualized_preview(cx, &markdown).theme(theme);
                         editor.set_split_sync_scroll(Some(sync_scroll), cx);
+                        editor.set_send_to_agent_enabled(send_enabled, cx);
                         if !query.is_empty() {
                             editor.set_search_query(query, cx);
                         }
@@ -1784,6 +2096,22 @@ impl MarkdownWorkspace {
                 }
                 DocumentEvent::SyncScrollToggled(enabled) => {
                     this.set_split_sync_scroll(*enabled, cx);
+                }
+                DocumentEvent::SectionCopied(title) => {
+                    this.notice = format!("已复制本节：{title}");
+                    this.toasts.update(cx, |host, cx| {
+                        host.push(
+                            Toast::new("已复制本节 Markdown")
+                                .kind(ToastKind::Success)
+                                .description(title.clone()),
+                            cx,
+                        );
+                    });
+                    cx.notify();
+                }
+                DocumentEvent::SendToAgent { title, content } => {
+                    this.pending_agent_send = Some((title.to_string(), content.to_string()));
+                    cx.notify();
                 }
                 _ => {}
             });
@@ -1869,6 +2197,7 @@ impl MarkdownWorkspace {
                 }
             }
             "导出 Markdown…" => self.export_document(cx),
+            "导出为 HTML…" => self.export_html_document(cx),
             "关闭文档" => {
                 if let Some(id) = self.active {
                     self.close_document(id, cx);
@@ -1924,6 +2253,11 @@ impl MarkdownWorkspace {
 
 impl Render for MarkdownWorkspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some((title, content)) = self.pending_agent_send.take()
+            && let Some(handler) = self.send_to_agent.clone()
+        {
+            window.defer(cx, move |window, cx| handler(title, content, window, cx));
+        }
         self.toasts
             .update(cx, |host, cx| host.set_theme(self.theme, cx));
         let p = self.theme.palette();
@@ -1955,6 +2289,7 @@ impl Render for MarkdownWorkspace {
                     .item(DropdownItem::new("从磁盘重新加载").icon(Icon::Refresh))
                     .item(DropdownItem::new("复制 Markdown").icon(Icon::Copy))
                     .item(DropdownItem::new("导出 Markdown…").icon(Icon::Download))
+                    .item(DropdownItem::new("导出为 HTML…").icon(Icon::Download))
                     .item(DropdownItem::new("关闭文档").icon(Icon::Close)),
             );
             if visual_mode {
@@ -2050,13 +2385,7 @@ impl Render for MarkdownWorkspace {
                         .hover(|style| style.bg(rgb(p.surface_subtle)))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.sidebar_visible = !this.sidebar_visible;
-                            let path = this.root.join("session.json");
-                            let payload = this.session_json();
-                            cx.background_executor()
-                                .spawn(async move {
-                                    let _ = storage::atomic_write(&path, &payload);
-                                })
-                                .detach();
+                            this.persist_session_async(cx);
                             cx.notify();
                         }))
                         .child(Icon::Sidebar.render(18.).text_color(rgb(p.text_muted))),
@@ -2849,7 +3178,7 @@ impl Render for MarkdownWorkspace {
                         .on_change(move |index, _, cx| {
                             workspace_entity.update(cx, |this, cx| {
                                 this.sidebar_filter = index;
-                                this.persist_session();
+                                this.persist_session_async(cx);
                                 cx.notify();
                             });
                         })
@@ -2870,11 +3199,27 @@ impl Render for MarkdownWorkspace {
         let mut content = div().relative().size_full().min_w_0();
         let status_bar;
         if let Some(doc) = self.documents.iter().find(|d| Some(d.id) == self.active) {
+            let progress_ratio = match doc.mode {
+                EditorMode::Visual => doc.editor.read(cx).scroll_ratio_y(),
+                EditorMode::Source | EditorMode::Split => doc.source.read(cx).scroll_ratio_y(),
+            };
+            let progress_suffix = if progress_ratio > 0.005 {
+                format!("  ·  {}%", (progress_ratio * 100.0).round() as u32)
+            } else {
+                String::new()
+            };
             let summary = if doc.mode == EditorMode::Visual {
                 let editor = doc.editor.read(cx);
-                format!("{} 个块  ·  {} 字符", editor.blocks().len(), editor.character_count())
+                format!(
+                    "{} 个块  ·  {} 字符{progress_suffix}",
+                    editor.blocks().len(),
+                    editor.character_count()
+                )
             } else {
-                format!("{} 行  ·  {} 字符", doc.markdown.split('\n').count(), doc.markdown.chars().count())
+                format!(
+                    "{} 行  ·  {} 字符{progress_suffix}",
+                    doc.line_count, doc.char_count
+                )
             };
             status_bar = gpui_glint::components::WorkspaceStatusBar::text(
                 format!("{}  ·  {}", storage::title(&doc.path), self.notice),
@@ -2884,6 +3229,26 @@ impl Render for MarkdownWorkspace {
                 let split_preview = (doc.mode == EditorMode::Split)
                     .then(|| doc.split_preview.clone())
                     .flatten();
+                let split_ratio = self.split_ratio;
+                let ws_for_split_width = cx.weak_entity();
+                let split_divider = split_preview.is_some().then(|| {
+                    ResizableDivider::horizontal("markdown-split-resize")
+                        .debug_selector("markdown-split-resize")
+                        .theme(self.theme)
+                        .dragging(self.split_resize.is_some())
+                        .on_drag_start(cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                            if event.click_count >= 2 {
+                                this.split_ratio = 0.5;
+                                this.split_resize = None;
+                                this.persist_session_async(cx);
+                                cx.stop_propagation();
+                                cx.notify();
+                                return;
+                            }
+                            this.split_resize = Some((event.position.x, this.split_ratio));
+                            cx.stop_propagation();
+                        }))
+                });
                 content = content.child(
                     div()
                         .id("markdown-source-pane")
@@ -2903,20 +3268,31 @@ impl Render for MarkdownWorkspace {
                                 .min_h_0()
                                 .w_full()
                                 .flex()
+                                .on_children_prepainted(move |children, _, cx| {
+                                    let total_w: f32 = children
+                                        .iter()
+                                        .map(|b| f32::from(b.size.width))
+                                        .sum();
+                                    if total_w > 10.0 {
+                                        let _ = ws_for_split_width.read_with(cx, |this, _| {
+                                            this.split_row_width.set(total_w);
+                                        });
+                                    }
+                                })
                                 .child(
                                     div()
                                         .id("markdown-source-editor")
                                         .debug_selector(|| "markdown-source-editor".into())
-                                        .flex_1()
+                                        .when(split_preview.is_some(), |el| {
+                                            el.w(gpui::relative(split_ratio)).flex_shrink_0()
+                                        })
+                                        .when(split_preview.is_none(), |el| el.flex_1())
                                         .min_w_0()
                                         .h_full()
                                         .child(doc.source.clone()),
                                 )
                                 .when_some(split_preview, |row, preview| {
-                                    row.child(
-                                        div().w(px(1.)).h_full().flex_shrink_0().bg(rgb(p.border)),
-                                    )
-                                    .child(
+                                    row.children(split_divider).child(
                                         div()
                                             .id("markdown-split-preview")
                                             .debug_selector(|| "markdown-split-preview".into())
@@ -3081,13 +3457,23 @@ impl Render for MarkdownWorkspace {
                     }
                     cx.stop_propagation();
                     cx.notify();
+                } else if let Some((start_x, start_ratio)) = this.split_resize {
+                    if event.dragging() {
+                        let total_w = this.split_row_width.get().max(200.0);
+                        let delta = f32::from(event.position.x - start_x) / total_w;
+                        this.split_ratio = (start_ratio + delta).clamp(0.25, 0.75);
+                    } else {
+                        this.split_resize = None;
+                    }
+                    cx.stop_propagation();
+                    cx.notify();
                 }
             }))
             .on_mouse_up(
                 gpui::MouseButton::Left,
-                cx.listener(|this, _, _, _| {
-                    if this.sidebar_resize.take().is_some() {
-                        this.persist_session();
+                cx.listener(|this, _, _, cx| {
+                    if this.sidebar_resize.take().is_some() || this.split_resize.take().is_some() {
+                        this.persist_session_async(cx);
                     }
                 }),
             )
@@ -3132,6 +3518,18 @@ impl Render for MarkdownWorkspace {
             }))
             .on_action(cx.listener(|this, _: &FindInDocument, window, cx| {
                 this.open_doc_search(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &JumpToHeading, window, cx| {
+                if let Some(doc) = this.documents.iter().find(|d| Some(d.id) == this.active) {
+                    if doc.mode == EditorMode::Split
+                        && let Some(preview) = &doc.split_preview
+                    {
+                        preview.update(cx, |ed, cx| ed.open_toc_filter(window, cx));
+                    } else {
+                        doc.editor
+                            .update(cx, |ed, cx| ed.open_toc_filter(window, cx));
+                    }
+                }
             }))
             .on_action(cx.listener(|this, _: &ToggleSourceMode, window, cx| {
                 this.toggle_source_mode(window, cx);
@@ -3192,6 +3590,11 @@ pub fn bind_workspace_keys(cx: &mut App) {
             gpui::KeyBinding::new(
                 &format!("{modifier}-f"),
                 FindInDocument,
+                Some("MarkdownWorkspace"),
+            ),
+            gpui::KeyBinding::new(
+                &format!("{modifier}-shift-o"),
+                JumpToHeading,
                 Some("MarkdownWorkspace"),
             ),
             gpui::KeyBinding::new(

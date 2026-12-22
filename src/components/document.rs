@@ -50,6 +50,11 @@ pub enum DocumentEvent {
     ContentWidthChanged(DocumentContentWidth),
     TocStyleChanged(DocumentTocStyle),
     SyncScrollToggled(bool),
+    SectionCopied(SharedString),
+    SendToAgent {
+        title: SharedString,
+        content: SharedString,
+    },
     #[cfg(feature = "mermaid")]
     Mermaid(MermaidEvent),
 }
@@ -684,6 +689,9 @@ pub struct DocumentEditor {
     context_menu: Option<(gpui::Point<gpui::Pixels>, Option<PreviewSubmenu>)>,
     collapsed_headings: HashSet<u64>,
     split_sync_scroll: Option<bool>,
+    send_to_agent_enabled: bool,
+    toc_filter: Entity<super::TextEntry>,
+    _toc_filter_subscription: Subscription,
     toc_hovered: bool,
     toc_pinned: bool,
     toc_anim_version: u64,
@@ -705,6 +713,10 @@ impl DocumentEditor {
         this
     }
 
+    pub fn virtualized_preview(cx: &mut Context<Self>, markdown: impl AsRef<str>) -> Self {
+        Self::file_preview(cx, PreparedFilePreview::parse(markdown.as_ref()))
+    }
+
     pub(super) fn file_preview(cx: &mut Context<Self>, parsed: PreparedFilePreview) -> Self {
         let mut this = Self::empty(cx).scrollable_preview();
         let count = parsed.blocks.len();
@@ -720,12 +732,14 @@ impl DocumentEditor {
         let list = gpui::ListState::new(count, gpui::ListAlignment::Top, px(320.));
         let weak = cx.entity().downgrade();
         list.set_scroll_handler(move |event, _, cx| {
-            let start = event.visible_range.start.saturating_sub(32).min(count);
-            let end = event.visible_range.end.saturating_add(32).min(count);
-            let top_index = event.visible_range.start;
+            let visible_start = event.visible_range.start;
+            let visible_end = event.visible_range.end;
             let weak = weak.clone();
             cx.defer(move |cx| {
                 let _ = weak.update(cx, |this, cx| {
+                    let len = this.blocks.len();
+                    let start = visible_start.saturating_sub(32).min(len);
+                    let end = visible_end.saturating_add(32).min(len);
                     let keep = &this.blocks[start..end];
                     this.views.retain(|id, _| {
                         keep.first()
@@ -735,11 +749,11 @@ impl DocumentEditor {
                     let scrolled_heading = this
                         .blocks
                         .iter()
-                        .take(top_index.saturating_add(1).min(this.blocks.len()))
+                        .take(visible_start.saturating_add(1).min(len))
                         .rev()
                         .find(|b| matches!(b.kind(), DocumentBlockKind::Heading(_)))
                         .map(|b| b.id);
-                    if this.reveal_block != scrolled_heading {
+                    if this.reveal_block != scrolled_heading || this.split_sync_scroll.is_some() {
                         this.reveal_block = scrolled_heading;
                         cx.notify();
                     }
@@ -760,6 +774,8 @@ impl DocumentEditor {
                 cx.notify();
             }
         });
+        let toc_filter = cx.new(|cx| super::TextEntry::new(cx, "筛选目录...", "").font_size(12.));
+        let toc_filter_subscription = cx.observe(&toc_filter, |_, _, cx| cx.notify());
         Self {
             embedded_preview: false,
             preview_links: false,
@@ -819,6 +835,9 @@ impl DocumentEditor {
             context_menu: None,
             collapsed_headings: HashSet::new(),
             split_sync_scroll: None,
+            send_to_agent_enabled: false,
+            toc_filter,
+            _toc_filter_subscription: toc_filter_subscription,
             toc_hovered: false,
             toc_pinned: false,
             toc_anim_version: 0,
@@ -1510,7 +1529,12 @@ impl DocumentEditor {
                 self.views.remove(&block.id);
             }
         }
-        self.ensure_views(cx);
+        if self.file_preview_list.is_some() {
+            self.refresh_render_blocks();
+            self.sync_file_preview_list_for_fold();
+        } else {
+            self.ensure_views(cx);
+        }
         cx.notify();
     }
 
@@ -2020,15 +2044,29 @@ impl DocumentEditor {
         }
     }
 
+    fn block_needs_view(&self, block: &RenderBlock) -> bool {
+        let id = block.id;
+        let kind = block.kind();
+        kind == DocumentBlockKind::Code
+            || kind == DocumentBlockKind::Table
+            || (self.active == Some(id) && !self.preview)
+            || self.source_mode == Some(id)
+            || self.pending_focus == Some(id)
+            || block.markdown.is_empty()
+    }
+
     fn ensure_views(&mut self, cx: &mut Context<Self>) {
         self.refresh_render_blocks();
+        let eager_all = self.blocks.len() <= 80;
         let blocks: Vec<_> = self
             .blocks
             .iter()
             .map(|block| self.render_blocks[&block.id].clone())
             .collect();
         for block in blocks {
-            self.ensure_block_view(&block, cx);
+            if eager_all || self.block_needs_view(&block) {
+                self.ensure_block_view(&block, cx);
+            }
         }
     }
 
@@ -3171,7 +3209,8 @@ impl DocumentEditor {
                 Node::Rule => div().h(px(1.)).my_3().bg(rgba(0x78788025)),
                 Node::Element(tag, children) => match tag {
                     Tag::Heading { level, .. } => {
-                        let fold_info = self.rendering_block.and_then(|block_id| {
+                        let heading_block_id = self.rendering_block;
+                        let fold_info = heading_block_id.and_then(|block_id| {
                             let idx = self.index(block_id)?;
                             let child_count = self.heading_child_count(idx);
                             (child_count > 0).then_some((
@@ -3195,9 +3234,94 @@ impl DocumentEditor {
                                 _ => 15.,
                             }))
                             .font_weight(FontWeight::BOLD);
+                        let p = theme.palette();
+                        let t = theme.tokens();
+                        let show_actions = !self.embedded_preview && heading_block_id.is_some();
+                        let send_enabled = self.send_to_agent_enabled;
+                        let action_bar = show_actions.then(|| {
+                            let block_id = heading_block_id.unwrap();
+                            div()
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .gap(px(2.))
+                                .opacity(0.35)
+                                .hover(|s| s.opacity(1.0))
+                                .child(
+                                    div()
+                                        .id(("heading-copy-section", block_id as usize))
+                                        .debug_selector(move || {
+                                            format!("heading-copy-section-{block_id}")
+                                        })
+                                        .size(px(22.))
+                                        .rounded(px(4.))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_color(rgb(p.text_muted))
+                                        .cursor_pointer()
+                                        .hover(move |s| {
+                                            s.bg(rgb(p.surface_subtle)).text_color(rgb(p.text))
+                                        })
+                                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation();
+                                        })
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            if let Some(idx) = this.index(block_id)
+                                                && let Some((title, section)) =
+                                                    this.section_markdown(idx)
+                                            {
+                                                cx.write_to_clipboard(
+                                                    gpui::ClipboardItem::new_string(section),
+                                                );
+                                                cx.emit(DocumentEvent::SectionCopied(
+                                                    title.into(),
+                                                ));
+                                            }
+                                        }))
+                                        .child(Icon::Copy.render(12.)),
+                                )
+                                .when(send_enabled, |bar| {
+                                    bar.child(
+                                        div()
+                                            .id(("heading-send-agent", block_id as usize))
+                                            .debug_selector(move || {
+                                                format!("heading-send-agent-{block_id}")
+                                            })
+                                            .size(px(22.))
+                                            .rounded(px(4.))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .text_color(rgb(p.text_muted))
+                                            .cursor_pointer()
+                                            .hover(move |s| {
+                                                s.bg(rgb(p.accent_tint)).text_color(rgb(p.accent))
+                                            })
+                                            .on_mouse_down(
+                                                gpui::MouseButton::Left,
+                                                |_, _, cx| {
+                                                    cx.stop_propagation();
+                                                },
+                                            )
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                if let Some(idx) = this.index(block_id)
+                                                    && let Some((title, section)) =
+                                                        this.section_markdown(idx)
+                                                {
+                                                    cx.emit(DocumentEvent::SendToAgent {
+                                                        title: title.into(),
+                                                        content: section.into(),
+                                                    });
+                                                }
+                                            }))
+                                            .child(Icon::Sparkles.render(12.)),
+                                    )
+                                })
+                        });
                         if let Some((block_id, collapsed, child_count)) = fold_info {
-                            let p = theme.palette();
-                            let t = theme.tokens();
                             heading
                                 .w_full()
                                 .min_w_0()
@@ -3265,6 +3389,16 @@ impl DocumentEditor {
                                             .child(format!("已折叠 {child_count} 项")),
                                     )
                                 })
+                                .children(action_bar)
+                        } else if let Some(actions) = action_bar {
+                            heading
+                                .w_full()
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(div().flex_1().min_w_0().child(self.rich(children, cx)))
+                                .child(actions)
                         } else {
                             heading.child(self.rich(children, cx))
                         }
@@ -4892,6 +5026,7 @@ impl DocumentEditor {
                 self.toc_style == DocumentTocStyle::Floating && !self.toc_pinned && has_headings,
                 |row| row.child(self.render_floating_toc(&toc_items, active_heading, cx)),
             )
+            .children(self.render_back_to_top(cx))
             .children(self.render_preview_context_menu(cx))
             .into_any_element()
     }
@@ -4902,7 +5037,13 @@ impl DocumentEditor {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let theme = self.theme;
-        let classic_items = toc_items.to_vec();
+        let query = self.toc_filter.read(cx).value().trim().to_lowercase();
+        let classic_items: Vec<_> = toc_items
+            .iter()
+            .filter(|(_, _, _, label)| query.is_empty() || label.to_lowercase().contains(&query))
+            .cloned()
+            .collect();
+        let first_match = classic_items.first().map(|(id, _, idx, _)| (*id, *idx));
         let toc = div()
             .w(px(185.))
             .flex_shrink_0()
@@ -4918,7 +5059,7 @@ impl DocumentEditor {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .mb_2()
+                    .mb_1()
                     .child(div().font_weight(FontWeight::SEMIBOLD).child("目录"))
                     .child(
                         div()
@@ -4940,21 +5081,24 @@ impl DocumentEditor {
                             .child("«"),
                     ),
             )
+            .child(self.render_toc_filter_input(first_match, cx))
             .child(
                 gpui::uniform_list(
                     "document-toc-items",
                     classic_items.len(),
-                    cx.processor(move |_, range: Range<usize>, _, cx| {
+                    cx.processor(move |this, range: Range<usize>, _, cx| {
                         range
                             .map(|item| {
                                 let (id, level, index, label) = &classic_items[item];
                                 let (id, level, index) = (*id, *level, *index);
+                                let collapsed = this.collapsed_headings.contains(&id);
                                 div()
                                     .id(("toc", id as usize))
                                     .w_full()
                                     .h(px(24.))
                                     .flex()
                                     .items_center()
+                                    .gap(px(4.))
                                     .pl(px((level.saturating_sub(1) as f32) * 10.))
                                     .pr(px(4.))
                                     .overflow_hidden()
@@ -4964,6 +5108,9 @@ impl DocumentEditor {
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.jump_to_toc_block(id, index, cx);
                                     }))
+                                    .when(collapsed, |row| {
+                                        row.child(div().text_size(px(10.)).child("▸"))
+                                    })
                                     .child(
                                         div()
                                             .flex_1()
@@ -5085,6 +5232,13 @@ impl DocumentEditor {
     }
 
     pub fn scroll_ratio_y(&self) -> f32 {
+        if let Some(list) = &self.file_preview_list {
+            let max_y = f32::from(list.max_offset_for_scrollbar().y).max(0.0);
+            if max_y <= 0.5 {
+                return 0.0;
+            }
+            return (-f32::from(list.scroll_px_offset_for_scrollbar().y) / max_y).clamp(0.0, 1.0);
+        }
         let max_y = f32::from(self.scroll.max_offset().y).max(0.0);
         if max_y <= 0.5 {
             return 0.0;
@@ -5093,8 +5247,19 @@ impl DocumentEditor {
     }
 
     pub fn set_scroll_ratio_y(&mut self, ratio: f32, cx: &mut Context<Self>) {
+        let ratio = ratio.clamp(0.0, 1.0);
+        if let Some(list) = &self.file_preview_list {
+            let max_y = f32::from(list.max_offset_for_scrollbar().y).max(0.0);
+            let target = -max_y * ratio;
+            let current = list.scroll_px_offset_for_scrollbar();
+            if (f32::from(current.y) - target).abs() > 0.5 {
+                list.set_offset_from_scrollbar(gpui::point(current.x, px(target)));
+                cx.notify();
+            }
+            return;
+        }
         let max_y = f32::from(self.scroll.max_offset().y).max(0.0);
-        let target = -max_y * ratio.clamp(0.0, 1.0);
+        let target = -max_y * ratio;
         let current = self.scroll.offset();
         if (f32::from(current.y) - target).abs() > 0.5 {
             self.scroll.set_offset(gpui::point(current.x, px(target)));
@@ -5239,8 +5404,249 @@ impl DocumentEditor {
         cx.notify();
     }
 
+    pub fn set_send_to_agent_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.send_to_agent_enabled != enabled {
+            self.send_to_agent_enabled = enabled;
+            cx.notify();
+        }
+    }
+
+    pub fn scroll_to_top(&mut self, cx: &mut Context<Self>) {
+        self.set_scroll_ratio_y(0.0, cx);
+    }
+
+    /// Render Markdown to a self-contained HTML document with responsive typography,
+    /// styled tables/code blocks, and Mermaid diagram support.
+    pub fn export_standalone_html(title: &str, markdown: &str) -> String {
+        use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd, html};
+        let mut options = Options::empty();
+        options.insert(Options::ENABLE_TABLES);
+        options.insert(Options::ENABLE_STRIKETHROUGH);
+        options.insert(Options::ENABLE_TASKLISTS);
+        options.insert(Options::ENABLE_YAML_STYLE_METADATA_BLOCKS);
+
+        let mut events = Vec::new();
+        let mut in_mermaid = false;
+        let mut mermaid_buf = String::new();
+        let mut has_mermaid = false;
+        for event in Parser::new_ext(markdown, options) {
+            match event {
+                Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(ref lang)))
+                    if lang.trim().eq_ignore_ascii_case("mermaid") =>
+                {
+                    in_mermaid = true;
+                    mermaid_buf.clear();
+                    has_mermaid = true;
+                }
+                Event::End(TagEnd::CodeBlock) if in_mermaid => {
+                    in_mermaid = false;
+                    let escaped = mermaid_buf
+                        .replace('&', "&amp;")
+                        .replace('<', "&lt;")
+                        .replace('>', "&gt;");
+                    events.push(Event::Html(
+                        format!("<div class=\"mermaid\">\n{escaped}\n</div>\n").into(),
+                    ));
+                }
+                Event::Text(text) if in_mermaid => {
+                    mermaid_buf.push_str(&text);
+                }
+                other => events.push(other),
+            }
+        }
+        let mut body = String::new();
+        html::push_html(&mut body, events.into_iter());
+        let escaped_title = title
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;");
+        let mermaid_script = if has_mermaid {
+            "<script type=\"module\">import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs';mermaid.initialize({startOnLoad:true,theme:'default'});</script>"
+        } else {
+            ""
+        };
+        format!(
+            r#"<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>{escaped_title}</title>
+<style>
+  :root {{ color-scheme: light dark; }}
+  body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; line-height: 1.7; max-width: 880px; margin: 0 auto; padding: 36px 24px 64px; color: #1f2328; background: #ffffff; }}
+  @media (prefers-color-scheme: dark) {{ body {{ color: #e6edf3; background: #0d1117; }} pre, code {{ background: #161b22; }} table th {{ background: #161b22; }} table td, table th {{ border-color: #30363d; }} blockquote {{ border-color: #30363d; color: #8b949e; }} }}
+  h1, h2, h3, h4 {{ margin-top: 1.5em; margin-bottom: 0.6em; font-weight: 600; line-height: 1.3; }}
+  h1 {{ font-size: 1.9em; border-bottom: 1px solid #d0d7de; padding-bottom: 0.3em; }}
+  h2 {{ font-size: 1.45em; border-bottom: 1px solid #eaeef2; padding-bottom: 0.25em; }}
+  pre {{ padding: 14px 16px; border-radius: 8px; overflow-x: auto; background: #f6f8fa; font-size: 0.9em; }}
+  code {{ font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; padding: 0.15em 0.35em; border-radius: 4px; background: #f6f8fa; font-size: 0.9em; }}
+  pre code {{ padding: 0; background: transparent; }}
+  table {{ border-collapse: collapse; width: 100%; margin: 16px 0; }}
+  table th, table td {{ border: 1px solid #d0d7de; padding: 8px 12px; text-align: left; }}
+  table th {{ background: #f6f8fa; font-weight: 600; }}
+  blockquote {{ margin: 12px 0; padding: 4px 16px; border-left: 4px solid #d0d7de; color: #57606a; }}
+  img {{ max-width: 100%; height: auto; border-radius: 6px; }}
+  .mermaid {{ margin: 20px 0; text-align: center; }}
+</style>
+</head>
+<body>
+{body}
+{mermaid_script}
+</body>
+</html>
+"#
+        )
+    }
+
+    pub fn open_toc_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.toc_style {
+            DocumentTocStyle::Classic => {
+                if self.toc_collapsed {
+                    self.toc_collapsed = false;
+                    self.toc_anim_version = self.toc_anim_version.wrapping_add(1);
+                }
+            }
+            DocumentTocStyle::Floating => {
+                if !self.toc_pinned {
+                    self.toc_pinned = true;
+                    self.toc_hovered = false;
+                    self.toc_anim_version = self.toc_anim_version.wrapping_add(1);
+                }
+            }
+        }
+        let focus = self.toc_filter.focus_handle(cx);
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    /// Return normalized vertical scroll ratios (0.0..=1.0) for each visible heading
+    /// so split-view sync scroll can interpolate smoothly between heading anchors.
+    pub fn heading_anchor_ratios(&self) -> Vec<(String, f32)> {
+        let hidden = self.hidden_block_flags();
+        let total_visible = hidden.iter().filter(|&&h| !h).count();
+        if total_visible <= 1 {
+            return Vec::new();
+        }
+        let denom = (total_visible - 1) as f32;
+        let mut anchors = Vec::new();
+        let mut visible_slot = 0usize;
+        for (idx, block) in self.blocks.iter().enumerate() {
+            if hidden.get(idx).copied().unwrap_or(false) {
+                continue;
+            }
+            if matches!(block.kind(), DocumentBlockKind::Heading(_)) {
+                let label = self
+                    .render_blocks
+                    .get(&block.id)
+                    .map(|rb| rb.label.to_string())
+                    .unwrap_or_default();
+                anchors.push((label, (visible_slot as f32 / denom).clamp(0.0, 1.0)));
+            }
+            visible_slot += 1;
+        }
+        anchors
+    }
+
+    fn section_markdown(&self, heading_index: usize) -> Option<(String, String)> {
+        let level = self.heading_level_at(heading_index)?;
+        let mut end = self.blocks.len();
+        for idx in (heading_index + 1)..self.blocks.len() {
+            if let Some(next_level) = self.heading_level_at(idx)
+                && next_level <= level
+            {
+                end = idx;
+                break;
+            }
+        }
+        let title = self
+            .render_blocks
+            .get(&self.blocks[heading_index].id)
+            .map(|rb| rb.label.to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "本节".to_owned());
+        let markdown = self.blocks[heading_index..end]
+            .iter()
+            .map(|b| b.markdown.as_str())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        Some((title, markdown))
+    }
+
+    fn render_back_to_top(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        if self.embedded_preview || self.scroll_ratio_y() <= 0.08 {
+            return None;
+        }
+        let p = self.theme.palette();
+        let t = self.theme.tokens();
+        Some(
+            div()
+                .id("document-back-to-top")
+                .debug_selector(|| "document-back-to-top".into())
+                .absolute()
+                .right(px(20.))
+                .bottom(px(20.))
+                .h(px(30.))
+                .px_2p5()
+                .rounded(px(999.))
+                .bg(rgb(p.surface))
+                .border_1()
+                .border_color(rgb(t.border_subtle))
+                .shadow_md()
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .text_size(px(12.))
+                .text_color(rgb(p.text_muted))
+                .cursor_pointer()
+                .hover(move |s| s.bg(rgb(p.surface_subtle)).text_color(rgb(p.text)))
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.scroll_to_top(cx);
+                }))
+                .child(Icon::ChevronUp.render(13.))
+                .child("顶部")
+                .into_any_element(),
+        )
+    }
+
+    fn render_toc_filter_input(
+        &self,
+        first_match: Option<(u64, usize)>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let p = self.theme.palette();
+        let t = self.theme.tokens();
+        div()
+            .h(px(26.))
+            .w_full()
+            .flex_shrink_0()
+            .px_2()
+            .mb_1()
+            .rounded(px(6.))
+            .bg(rgb(p.surface_subtle))
+            .border_1()
+            .border_color(rgb(t.border_subtle))
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, _, cx| {
+                if event.keystroke.key == "enter"
+                    && let Some((id, idx)) = first_match
+                {
+                    cx.stop_propagation();
+                    this.jump_to_toc_block(id, idx, cx);
+                }
+            }))
+            .child(Icon::Search.render(12.).text_color(rgb(p.text_muted)))
+            .child(div().flex_1().min_w_0().child(self.toc_filter.clone()))
+    }
+
     fn jump_to_toc_block(&mut self, id: u64, index: usize, cx: &mut Context<Self>) {
         self.expand_ancestors_of(index);
+        self.collapsed_headings.remove(&id);
         self.sync_file_preview_list_for_fold();
         let slot = self.visible_slot_for_block(index);
         self.reveal_block = Some(id);
@@ -5681,6 +6087,9 @@ impl DocumentEditor {
         let kind = block.kind();
         let active = self.active == Some(id) && !self.preview;
         let theme = self.theme;
+        if self.block_needs_view(block) {
+            self.ensure_block_view(block, cx);
+        }
         if self.file_preview_list.is_none() {
             self.rendered_blocks.insert(id);
         }
@@ -6183,6 +6592,12 @@ impl DocumentEditor {
         let p = theme.palette();
         let muted_bar = theme.tokens().border_strong;
         let secondary_text = theme.tokens().text_secondary;
+        let query = self.toc_filter.read(cx).value().trim().to_lowercase();
+        let filtered: Vec<_> = toc_items
+            .iter()
+            .filter(|(_, _, _, label)| query.is_empty() || label.to_lowercase().contains(&query))
+            .collect();
+        let first_match = filtered.first().map(|(id, _, idx, _)| (*id, *idx));
         let mut list = div()
             .id("document-floating-toc-list")
             .flex_1()
@@ -6190,10 +6605,16 @@ impl DocumentEditor {
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap(px(2.));
-        for (item_idx, (id, level, index, label)) in toc_items.iter().enumerate() {
+            .gap(px(2.))
+            .child(
+                div()
+                    .pr(px(30.))
+                    .child(self.render_toc_filter_input(first_match, cx)),
+            );
+        for (id, level, index, label) in filtered {
             let (id, level, index) = (*id, *level, *index);
             let is_active = active_heading == Some(id);
+            let is_collapsed = self.collapsed_headings.contains(&id);
             list = list.child(
                 div()
                     .id(("floating-toc-item", id as usize))
@@ -6205,7 +6626,6 @@ impl DocumentEditor {
                     .py(px(5.))
                     .rounded(px(6.))
                     .cursor_pointer()
-                    .when(item_idx == 0, |row| row.pr(px(32.)))
                     .hover(|s| s.bg(rgb(p.surface_subtle)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.jump_to_toc_block(id, index, cx);
@@ -6229,17 +6649,33 @@ impl DocumentEditor {
                             .flex_1()
                             .min_w_0()
                             .pl(px((level.saturating_sub(1) as f32) * 12.))
-                            .truncate()
-                            .text_size(px(13.))
-                            .when(level == 1 || is_active, |t| {
-                                t.font_weight(FontWeight::SEMIBOLD)
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .when(is_collapsed, |row| {
+                                row.child(
+                                    div()
+                                        .text_size(px(10.))
+                                        .text_color(rgb(p.text_muted))
+                                        .child("▸"),
+                                )
                             })
-                            .text_color(rgb(if is_active || level == 1 {
-                                p.text
-                            } else {
-                                secondary_text
-                            }))
-                            .child(label.clone()),
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(13.))
+                                    .when(level == 1 || is_active, |t| {
+                                        t.font_weight(FontWeight::SEMIBOLD)
+                                    })
+                                    .text_color(rgb(if is_active || level == 1 {
+                                        p.text
+                                    } else {
+                                        secondary_text
+                                    }))
+                                    .child(label.clone()),
+                            ),
                     ),
             );
         }
@@ -6662,45 +7098,58 @@ impl DocumentEditor {
         }
         let active_heading = active_heading.or(first_heading);
         if self.toc_style == DocumentTocStyle::Classic && !self.toc_collapsed {
-            let classic_items = toc_items.clone();
-            toc = toc.child(
-                gpui::uniform_list(
-                    "document-toc-items",
-                    classic_items.len(),
-                    cx.processor(move |_, range: Range<usize>, _, cx| {
-                        range
-                            .map(|item| {
-                                let (id, level, index, label) = &classic_items[item];
-                                let (id, level, index) = (*id, *level, *index);
-                                div()
-                                    .id(("toc", id as usize))
-                                    .w_full()
-                                    .h(px(24.))
-                                    .flex()
-                                    .items_center()
-                                    .pl(px((level.saturating_sub(1) as f32) * 10.))
-                                    .pr(px(4.))
-                                    .overflow_hidden()
-                                    .rounded(px(4.))
-                                    .cursor_pointer()
-                                    .hover(move |s| s.bg(rgba(0x78788010)))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.jump_to_toc_block(id, index, cx);
-                                    }))
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .truncate()
-                                            .child(label.clone()),
-                                    )
-                            })
-                            .collect::<Vec<_>>()
-                    }),
-                )
-                .flex_1()
-                .min_h_0(),
-            );
+            let query = self.toc_filter.read(cx).value().trim().to_lowercase();
+            let classic_items: Vec<_> = toc_items
+                .iter()
+                .filter(|(_, _, _, label)| query.is_empty() || label.to_lowercase().contains(&query))
+                .cloned()
+                .collect();
+            let first_match = classic_items.first().map(|(id, _, idx, _)| (*id, *idx));
+            toc = toc
+                .child(self.render_toc_filter_input(first_match, cx))
+                .child(
+                    gpui::uniform_list(
+                        "document-toc-items",
+                        classic_items.len(),
+                        cx.processor(move |this, range: Range<usize>, _, cx| {
+                            range
+                                .map(|item| {
+                                    let (id, level, index, label) = &classic_items[item];
+                                    let (id, level, index) = (*id, *level, *index);
+                                    let collapsed = this.collapsed_headings.contains(&id);
+                                    div()
+                                        .id(("toc", id as usize))
+                                        .w_full()
+                                        .h(px(24.))
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(4.))
+                                        .pl(px((level.saturating_sub(1) as f32) * 10.))
+                                        .pr(px(4.))
+                                        .overflow_hidden()
+                                        .rounded(px(4.))
+                                        .cursor_pointer()
+                                        .hover(move |s| s.bg(rgba(0x78788010)))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.jump_to_toc_block(id, index, cx);
+                                        }))
+                                        .when(collapsed, |row| {
+                                            row.child(div().text_size(px(10.)).child("▸"))
+                                        })
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .truncate()
+                                                .child(label.clone()),
+                                        )
+                                })
+                                .collect::<Vec<_>>()
+                        }),
+                    )
+                    .flex_1()
+                    .min_h_0(),
+                );
         }
         self.reveal_block = None;
         let last = self.blocks.last().map(|b| b.id).unwrap_or(0);
@@ -6870,7 +7319,8 @@ impl DocumentEditor {
                             && !self.toc_pinned
                             && has_headings,
                         |row| row.child(self.render_floating_toc(&toc_items, active_heading, cx)),
-                    ),
+                    )
+                    .children(self.render_back_to_top(cx)),
             )
             .when(self.status_bar_visible, |editor| {
                 let status = self

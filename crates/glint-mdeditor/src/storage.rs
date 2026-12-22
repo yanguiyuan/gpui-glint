@@ -169,6 +169,13 @@ impl SaveSession {
         }
     }
 
+    pub fn is_clean(&self, current: &str) -> bool {
+        self.saved
+            .lock()
+            .map(|saved| saved.as_str() == current)
+            .unwrap_or(false)
+    }
+
     pub fn advance(&self) -> u64 {
         self.revision
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
