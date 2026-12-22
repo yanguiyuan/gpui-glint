@@ -102,6 +102,10 @@ pub struct MarkdownWorkspace {
     next_id: u64,
     theme: ThemePreset,
     toc_style: DocumentTocStyle,
+    split_sync_scroll: bool,
+    split_sync_doc_id: std::cell::Cell<Option<u64>>,
+    split_last_source_ratio: std::cell::Cell<f32>,
+    split_last_preview_ratio: std::cell::Cell<f32>,
     sidebar_visible: bool,
     search: Entity<TextEntry>,
     doc_search: Entity<TextEntry>,
@@ -230,6 +234,10 @@ impl MarkdownWorkspace {
             next_id: 1,
             theme: ThemePreset::Sage,
             toc_style: DocumentTocStyle::default(),
+            split_sync_scroll: true,
+            split_sync_doc_id: std::cell::Cell::new(None),
+            split_last_source_ratio: std::cell::Cell::new(0.0),
+            split_last_preview_ratio: std::cell::Cell::new(0.0),
             sidebar_visible: true,
             root,
             search,
@@ -360,8 +368,8 @@ impl MarkdownWorkspace {
         self.recent.truncate(50);
     }
 
-    fn persist_session(&mut self) {
-        let session = serde_json::json!({
+    fn session_json(&self) -> String {
+        serde_json::json!({
             "theme": self.theme.id(),
             "toc_style": self.toc_style,
             "sidebar_visible": self.sidebar_visible,
@@ -371,9 +379,13 @@ impl MarkdownWorkspace {
             "sidebar_filter": self.sidebar_filter,
             "topbar_tabs": self.documents.iter().map(|d| d.path.to_string_lossy().into_owned()).collect::<Vec<_>>(),
             "active": self.documents.iter().find(|d| Some(d.id) == self.active).map(|d| d.path.to_string_lossy().into_owned()),
-        });
+        })
+        .to_string()
+    }
+
+    fn persist_session(&mut self) {
         if let Err(error) =
-            storage::atomic_write(&self.root.join("session.json"), &session.to_string())
+            storage::atomic_write(&self.root.join("session.json"), &self.session_json())
         {
             self.notice = format!("保存工作区状态失败：{error}");
         }
@@ -470,11 +482,21 @@ impl MarkdownWorkspace {
                     DocumentEvent::TocStyleChanged(style) => {
                         this.set_host_toc_style(*style, cx);
                     }
+                    DocumentEvent::SyncScrollToggled(enabled) => {
+                        this.set_split_sync_scroll(*enabled, cx);
+                    }
                 });
-            let source_subscription = cx.subscribe(&source, move |this, _, event, cx| {
-                if let CodeCardEvent::Changed(content) = event {
+            let source_subscription = cx.subscribe(&source, move |this, _, event, cx| match event {
+                CodeCardEvent::Changed(content) => {
                     this.changed(id, content.to_string(), cx);
                 }
+                CodeCardEvent::SyncScrollToggled(enabled) => {
+                    this.set_split_sync_scroll(*enabled, cx);
+                }
+                _ => {}
+            });
+            let source_observer = cx.observe(&source, move |this, _, cx| {
+                this.sync_split_scroll(id, true, cx);
             });
             self.documents.push(OpenDoc {
                 id,
@@ -487,7 +509,7 @@ impl MarkdownWorkspace {
                 split_preview: None,
                 mode: EditorMode::Visual,
                 disk_conflict: false,
-                _subscriptions: vec![visual_subscription, source_subscription],
+                _subscriptions: vec![visual_subscription, source_subscription, source_observer],
                 title_rename: None,
             });
             self.refresh_modified(&path);
@@ -900,6 +922,17 @@ impl MarkdownWorkspace {
         cx.notify();
     }
 
+    fn copy_document_path(&mut self, path: &Path, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+            path.to_string_lossy().into_owned(),
+        ));
+        self.notice = "已复制路径".into();
+        self.toasts.update(cx, |host, cx| {
+            host.push(Toast::new("已复制路径").kind(ToastKind::Success), cx);
+        });
+        cx.notify();
+    }
+
     fn send_path_to_agent(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         let Some(handler) = self.send_to_agent.clone() else {
             return;
@@ -953,6 +986,7 @@ impl MarkdownWorkspace {
         let pin_path = path.clone();
         let rename_path = path.clone();
         let copy_path = path.clone();
+        let copy_file_path = path.clone();
         let send_path = path.clone();
         let reveal_path = path.clone();
         let remove_path = path.clone();
@@ -1015,6 +1049,17 @@ impl MarkdownWorkspace {
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.sidebar_menu = None;
                             this.copy_document_markdown(&copy_path, cx);
+                        })),
+                )
+                .child(
+                    MenuItem::new("sidebar-menu-copy-path", "复制路径")
+                        .icon(Icon::Copy)
+                        .theme(self.theme)
+                        .render()
+                        .debug_selector(|| "sidebar-menu-copy-path".into())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.sidebar_menu = None;
+                            this.copy_document_path(&copy_file_path, cx);
                         })),
                 )
                 .when(can_send, |menu| {
@@ -1563,9 +1608,99 @@ impl MarkdownWorkspace {
         }
     }
 
+    fn sync_split_scroll(&mut self, doc_id: u64, from_source: bool, cx: &mut Context<Self>) {
+        if !self.split_sync_scroll || self.active != Some(doc_id) {
+            return;
+        }
+        let Some(doc) = self.documents.iter().find(|d| d.id == doc_id) else {
+            return;
+        };
+        if doc.mode != EditorMode::Split {
+            return;
+        }
+        let Some(preview) = doc.split_preview.clone() else {
+            return;
+        };
+        let source = doc.source.clone();
+        let src_ratio = source.read(cx).scroll_ratio_y();
+        let prev_ratio = preview.read(cx).scroll_ratio_y();
+        if self.split_sync_doc_id.get() != Some(doc_id) {
+            self.split_sync_doc_id.set(Some(doc_id));
+            self.split_last_source_ratio.set(src_ratio);
+            self.split_last_preview_ratio.set(prev_ratio);
+        }
+        if from_source {
+            if (src_ratio - self.split_last_source_ratio.get()).abs() <= 0.001 {
+                return;
+            }
+            self.split_last_source_ratio.set(src_ratio);
+            let actual = preview.update(cx, |editor, cx| {
+                editor.set_scroll_ratio_y(src_ratio, cx);
+                editor.scroll_ratio_y()
+            });
+            self.split_last_preview_ratio.set(actual);
+        } else {
+            if (prev_ratio - self.split_last_preview_ratio.get()).abs() <= 0.001 {
+                return;
+            }
+            self.split_last_preview_ratio.set(prev_ratio);
+            let actual = source.update(cx, |source, cx| {
+                source.set_scroll_ratio_y(prev_ratio, cx);
+                source.scroll_ratio_y()
+            });
+            self.split_last_source_ratio.set(actual);
+        }
+    }
+
+    pub fn set_split_sync_scroll(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.split_sync_scroll == enabled {
+            return;
+        }
+        self.split_sync_scroll = enabled;
+        for doc in &self.documents {
+            if doc.mode == EditorMode::Split {
+                doc.source.update(cx, |source, cx| {
+                    source.set_split_sync_scroll(Some(enabled), cx);
+                });
+                if let Some(preview) = &doc.split_preview {
+                    preview.update(cx, |editor, cx| {
+                        editor.set_split_sync_scroll(Some(enabled), cx);
+                    });
+                }
+            }
+        }
+        if enabled
+            && let Some(doc) = self.documents.iter().find(|d| Some(d.id) == self.active)
+            && doc.mode == EditorMode::Split
+            && let Some(preview) = &doc.split_preview
+        {
+            let ratio = doc.source.read(cx).scroll_ratio_y();
+            let actual = preview.update(cx, |editor, cx| {
+                editor.set_scroll_ratio_y(ratio, cx);
+                editor.scroll_ratio_y()
+            });
+            self.split_sync_doc_id.set(Some(doc.id));
+            self.split_last_source_ratio.set(ratio);
+            self.split_last_preview_ratio.set(actual);
+        }
+        self.toasts.update(cx, |host, cx| {
+            host.push(
+                Toast::new(if enabled {
+                    "已开启分屏同步滚动"
+                } else {
+                    "已关闭分屏同步滚动"
+                }),
+                cx,
+            );
+        });
+        cx.notify();
+    }
+
     fn set_editor_mode(&mut self, mode: EditorMode, cx: &mut Context<Self>) {
         let theme = self.theme;
         let query = self.active_doc_query(cx);
+        let sync_scroll = self.split_sync_scroll;
+        let mut new_split_preview: Option<(u64, Entity<DocumentEditor>)> = None;
         if let Some(doc) = self
             .documents
             .iter_mut()
@@ -1585,11 +1720,15 @@ impl MarkdownWorkspace {
                     .update(cx, |editor, cx| editor.set_markdown(&doc.markdown, cx));
             }
             if mode == EditorMode::Split {
+                doc.source.update(cx, |source, cx| {
+                    source.set_split_sync_scroll(Some(sync_scroll), cx);
+                });
                 if let Some(preview) = &doc.split_preview {
                     preview.update(cx, |editor, cx| {
                         editor.sync_preview_markdown(&doc.markdown, cx);
                         editor.set_theme(theme, cx);
                         editor.set_search_query(query, cx);
+                        editor.set_split_sync_scroll(Some(sync_scroll), cx);
                     });
                 } else {
                     let markdown = doc.markdown.clone();
@@ -1597,16 +1736,66 @@ impl MarkdownWorkspace {
                         let mut editor = DocumentEditor::new(cx, &markdown)
                             .scrollable_preview()
                             .theme(theme);
+                        editor.set_split_sync_scroll(Some(sync_scroll), cx);
                         if !query.is_empty() {
                             editor.set_search_query(query, cx);
                         }
                         editor
                     });
+                    new_split_preview = Some((doc.id, preview.clone()));
                     doc.split_preview = Some(preview);
                 }
+            } else {
+                doc.source.update(cx, |source, cx| {
+                    source.set_split_sync_scroll(None, cx);
+                });
             }
             doc.mode = mode;
         }
+        if let Some((doc_id, preview)) = new_split_preview {
+            let preview_subscription = cx.subscribe(&preview, move |this, _, event, cx| match event {
+                DocumentEvent::Mermaid(event) => {
+                    let toast = match event {
+                        gpui_glint::components::MermaidEvent::SourceCopied(_) => {
+                            Toast::new("已复制源码").kind(ToastKind::Success)
+                        }
+                        gpui_glint::components::MermaidEvent::PngExported(path) => {
+                            Toast::new("已导出 PNG")
+                                .kind(ToastKind::Success)
+                                .description(path.display().to_string())
+                        }
+                        gpui_glint::components::MermaidEvent::ExportFailed(error) => {
+                            Toast::new("导出失败")
+                                .kind(ToastKind::Error)
+                                .description(error.clone())
+                        }
+                    };
+                    this.toasts.update(cx, |host, cx| {
+                        host.push(toast, cx);
+                    });
+                }
+                DocumentEvent::LinkActivated(url) => {
+                    if url.starts_with("https://") || url.starts_with("http://") {
+                        cx.open_url(url);
+                    }
+                }
+                DocumentEvent::TocStyleChanged(style) => {
+                    this.set_host_toc_style(*style, cx);
+                }
+                DocumentEvent::SyncScrollToggled(enabled) => {
+                    this.set_split_sync_scroll(*enabled, cx);
+                }
+                _ => {}
+            });
+            let preview_observer = cx.observe(&preview, move |this, _, cx| {
+                this.sync_split_scroll(doc_id, false, cx);
+            });
+            if let Some(doc) = self.documents.iter_mut().find(|d| d.id == doc_id) {
+                doc._subscriptions.push(preview_subscription);
+                doc._subscriptions.push(preview_observer);
+            }
+        }
+        self.split_sync_doc_id.set(None);
         cx.notify();
     }
 
@@ -1861,7 +2050,13 @@ impl Render for MarkdownWorkspace {
                         .hover(|style| style.bg(rgb(p.surface_subtle)))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.sidebar_visible = !this.sidebar_visible;
-                            this.persist_session();
+                            let path = this.root.join("session.json");
+                            let payload = this.session_json();
+                            cx.background_executor()
+                                .spawn(async move {
+                                    let _ = storage::atomic_write(&path, &payload);
+                                })
+                                .detach();
                             cx.notify();
                         }))
                         .child(Icon::Sidebar.render(18.).text_color(rgb(p.text_muted))),
@@ -3673,5 +3868,84 @@ mod tests {
             assert_eq!(active.path, docs[0]);
             assert!(ws.tabs_overflow_menu.is_none());
         });
+    }
+
+    #[gpui::test]
+    fn split_mode_sync_scroll_follows_and_toggles(cx: &mut gpui::TestAppContext) {
+        let root = std::env::temp_dir().join(format!(
+            "glint-mdeditor-split-sync-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let mut long_md = String::from("# 同步滚动测试\n\n");
+        for i in 1..=60 {
+            long_md.push_str(&format!(
+                "## 第 {i} 节\n\n这是第 {i} 节的正文内容，用于制造足够的纵向滚动高度以验证分屏同步滚动。\n\n"
+            ));
+        }
+        let doc_path = root.join("sync.md");
+        fs::write(&doc_path, &long_md).unwrap();
+
+        let (workspace, window) = cx.add_window_view(|_, cx| MarkdownWorkspace::new(root.clone(), cx));
+        window.simulate_resize(gpui::size(px(1200.), px(640.)));
+        workspace.update(window, |ws, cx| {
+            ws.open_path(doc_path.clone(), cx);
+            ws.set_editor_mode(EditorMode::Split, cx);
+        });
+        window.run_until_parked();
+        window.run_until_parked();
+
+        let (source, preview) = workspace.read_with(window, |ws, _| {
+            assert!(ws.split_sync_scroll, "split sync scroll should be enabled by default");
+            let doc = ws.documents.iter().find(|d| Some(d.id) == ws.active).unwrap();
+            (doc.source.clone(), doc.split_preview.clone().unwrap())
+        });
+
+        // Source -> Preview sync
+        source.update(window, |s, cx| s.set_scroll_ratio_y(0.5, cx));
+        window.run_until_parked();
+        window.run_until_parked();
+        let preview_ratio = preview.read_with(window, |p, _| p.scroll_ratio_y());
+        assert!(
+            (preview_ratio - 0.5).abs() < 0.08,
+            "preview should follow source scroll to ~0.5, got {preview_ratio}"
+        );
+
+        // Preview -> Source sync
+        preview.update(window, |p, cx| p.set_scroll_ratio_y(0.85, cx));
+        window.run_until_parked();
+        window.run_until_parked();
+        let source_ratio = source.read_with(window, |s, _| s.scroll_ratio_y());
+        assert!(
+            (source_ratio - 0.85).abs() < 0.08,
+            "source should follow preview scroll to ~0.85, got {source_ratio}"
+        );
+
+        // Disable sync scroll: scrolling source should no longer move preview
+        workspace.update(window, |ws, cx| ws.set_split_sync_scroll(false, cx));
+        window.run_until_parked();
+        source.update(window, |s, cx| s.set_scroll_ratio_y(0.1, cx));
+        window.run_until_parked();
+        window.run_until_parked();
+        let preview_after_disable = preview.read_with(window, |p, _| p.scroll_ratio_y());
+        assert!(
+            (preview_after_disable - 0.85).abs() < 0.08,
+            "preview should stay near 0.85 when sync scroll is disabled, got {preview_after_disable}"
+        );
+
+        // Re-enable sync scroll: preview immediately aligns with source
+        workspace.update(window, |ws, cx| ws.set_split_sync_scroll(true, cx));
+        window.run_until_parked();
+        window.run_until_parked();
+        let preview_after_reenable = preview.read_with(window, |p, _| p.scroll_ratio_y());
+        assert!(
+            (preview_after_reenable - 0.1).abs() < 0.08,
+            "preview should align to source (~0.1) on re-enable, got {preview_after_reenable}"
+        );
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

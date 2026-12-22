@@ -92,7 +92,11 @@ impl RenderOnce for WindowControls {
     }
 }
 
-const SIDEBAR_DURATION: std::time::Duration = std::time::Duration::from_millis(200);
+const SIDEBAR_DURATION: std::time::Duration = std::time::Duration::from_millis(150);
+
+fn ease_out_cubic(t: f32) -> f32 {
+    1. - (1. - t).powi(3)
+}
 
 #[derive(Default)]
 struct SidebarTransition {
@@ -449,17 +453,17 @@ impl AppLayout {
                 self.sidebar
             })
             .when(is_jetbrains_islands, |el| {
-                el.child(island_mask(self.theme, !self.sidebar_visible))
+                el.child(island_mask(self.theme, transition.is_some()))
             });
 
-        // While animating, the content jumps once to its final width and the
-        // sidebar slides over it, so a long document reflows one time instead of
-        // on every animation frame.
-        let (inline_sidebar, space, overlay) = match transition {
+        // While animating, keep the content at its current width and slide the
+        // sidebar over its left edge so opening never flashes an empty gap or
+        // stalls frame 0 reflowing a long document before the sidebar appears.
+        let (inline_sidebar, overlay) = match transition {
             Some(generation) => {
                 let showing = self.sidebar_visible;
                 let overlay = if is_jetbrains_islands {
-                    sidebar.absolute().top_0().left_0()
+                    sidebar.absolute().top_0().left_0().shadow_md()
                 } else {
                     div()
                         .absolute()
@@ -470,12 +474,13 @@ impl AppLayout {
                         .when(!self.theme.is_dark(), |wrapper| {
                             wrapper.bg(rgb(palette.workspace))
                         })
+                        .shadow_md()
                         .child(sidebar)
                 };
                 let overlay = overlay
                     .with_animation(
                         SharedString::from(format!("layout-sidebar-{generation}")),
-                        gpui::Animation::new(SIDEBAR_DURATION).with_easing(gpui::ease_in_out),
+                        gpui::Animation::new(SIDEBAR_DURATION).with_easing(ease_out_cubic),
                         move |wrapper, t| {
                             let t = if showing { t } else { 1. - t };
                             if is_jetbrains_islands {
@@ -487,21 +492,13 @@ impl AppLayout {
                         },
                     )
                     .into_any_element();
-                let space = showing.then(|| {
-                    div()
-                        .w(px(sidebar_width))
-                        .h_full()
-                        .flex_shrink_0()
-                        .into_any_element()
-                });
                 // Clip only the moving layer. Its negative left offset must never
                 // paint over the navigation rail or intercept its pointer events.
                 let viewport = div().absolute().inset_0().overflow_hidden().child(overlay);
-                (None, space, Some(viewport))
+                (None, Some(viewport))
             }
             None => (
                 self.sidebar_visible.then(|| sidebar.into_any_element()),
-                None,
                 None,
             ),
         };
@@ -655,7 +652,6 @@ impl AppLayout {
                     .when(!round_bottom_left, |el| el.shadow_md())
             })
             .children(inline_sidebar)
-            .children(space)
             .children(island_seam_handle)
             .child(content)
             .children(seam_overlay_handle)

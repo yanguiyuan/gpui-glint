@@ -21,6 +21,7 @@ use mermaid_rs_renderer::{
 };
 
 mod flowchart;
+mod sequence;
 
 /// Offline SVG output suitable for export. Syntax coverage follows mermaid-rs-renderer.
 #[derive(Clone, Debug)]
@@ -56,13 +57,17 @@ pub fn render_mermaid(source: &str, theme: ThemePreset) -> Result<MermaidSvg, St
     options.theme.cluster_border = color(p.border);
     options.theme.sequence_actor_fill = color(p.accent_tint);
     options.theme.sequence_actor_border = color(p.accent);
-    let layout = layout_mermaid(&parsed.graph, &options.theme, &mut options.layout);
+    let (layout, rect_highlights) =
+        layout_mermaid(&parsed.graph, &options.theme, &mut options.layout, theme.is_dark());
     let size = measure_svg_dimensions(&layout, &options.layout, None);
     if !size.width.is_finite() || !size.height.is_finite() || size.width <= 0. || size.height <= 0.
     {
         return Err("图表尺寸无效".into());
     }
-    let svg = render_svg(&layout, &options.theme, &options.layout);
+    let svg = sequence::inject_rect_highlights(
+        render_svg(&layout, &options.theme, &options.layout),
+        &rect_highlights,
+    );
     // Embedded external images are outside the offline component's contract.
     if svg.contains("<image") {
         return Err("离线图表暂不支持 image 节点，请使用文本节点".into());
@@ -74,14 +79,24 @@ pub fn render_mermaid(source: &str, theme: ThemePreset) -> Result<MermaidSvg, St
     })
 }
 
-fn layout_mermaid(graph: &Graph, theme: &Theme, config: &mut LayoutConfig) -> Layout {
+fn layout_mermaid(
+    graph: &Graph,
+    theme: &Theme,
+    config: &mut LayoutConfig,
+    is_dark: bool,
+) -> (Layout, Vec<sequence::RectHighlight>) {
     let mut layout = choose_mermaid_layout(graph, theme, config);
     if layout.kind == DiagramKind::Flowchart && layout.edges.len() <= 96 && layout.nodes.len() <= 96
     {
         flowchart::polish(&mut layout);
         flowchart::compact_ranks(&mut layout, graph.direction, config.rank_spacing);
     }
-    layout
+    let rect_highlights = if layout.kind == DiagramKind::Sequence {
+        sequence::polish(&mut layout, graph, theme, is_dark)
+    } else {
+        Vec::new()
+    };
+    (layout, rect_highlights)
 }
 
 fn choose_mermaid_layout(graph: &Graph, theme: &Theme, config: &mut LayoutConfig) -> Layout {
@@ -1659,5 +1674,83 @@ mod tests {
         let mut zoomed = vp;
         zoomed.zoom_to(2.0, 600., 2400., 760., 480., 1.0);
         assert_eq!(zoomed.mode, FitMode::Manual(2.0));
+    }
+
+    #[test]
+    fn sequence_rect_highlights_participants_and_message_labels() {
+        let source = "\
+sequenceDiagram
+    participant Client as 客户端
+    participant Handler as HTTP Handler<br/>(api/long_handler_name)
+    rect rgb(240, 248, 255)
+        Note over Client,Handler: 1. 请求阶段
+        Client->>Handler: POST /api/items/batch_create_with_long_path
+        alt 校验失败
+            Handler-->>Client: 返回错误
+        end
+    end";
+        let rendered = render_mermaid(source, ThemePreset::Sage).unwrap();
+        assert!(rendered.svg.contains("sequence-rect-highlights"));
+        assert!(rendered.svg.contains("fill=\"rgb(240, 248, 255)\""));
+        assert!(!rendered.svg.contains("[rgb(240, 248, 255)]"));
+        // Normal alt frames remain intact.
+        assert!(rendered.svg.contains("alt"));
+        assert!(rendered.svg.contains("[校验失败]"));
+
+        // Ensure SVG rasterizes cleanly with resvg.
+        let image = rasterize(rendered).unwrap();
+        assert!(image.image.size(0).width.0 > 0);
+    }
+
+    #[test]
+    fn sequence_single_participant_alt_expands_and_rects_do_not_overlap() {
+        let source = "\
+sequenceDiagram
+    participant Client as 客户端
+    participant Handler as HTTP Handler
+    rect rgb(240, 248, 255)
+        Note over Client,Handler: 1. 第一阶段
+        Client->>Handler: 发起请求
+        Handler->>Handler: 校验参数
+        alt 特殊场景处理
+            Handler->>Handler: 过滤无效项
+        end
+    end
+    rect rgb(255, 250, 240)
+        Note over Client,Handler: 2. 第二阶段
+        Handler-->>Client: 返回响应
+    end";
+        let parsed = parse_mermaid_strict(source).unwrap();
+        let mut options = RenderOptions::default();
+        let (layout, highlights) = layout_mermaid(
+            &parsed.graph,
+            &options.theme,
+            &mut options.layout,
+            false,
+        );
+        assert_eq!(highlights.len(), 2);
+        assert!(
+            highlights[1].y >= highlights[0].y + highlights[0].height,
+            "adjacent rect highlights should not overlap: {:?}",
+            highlights
+        );
+        let mermaid_rs_renderer::layout::DiagramData::Sequence(seq) = &layout.diagram else {
+            panic!("expected sequence diagram");
+        };
+        assert_eq!(seq.frames.len(), 1);
+        let alt = &seq.frames[0];
+        // Single-participant alt frame must be widened past its pentagon + condition label.
+        assert!(
+            alt.width > alt.label_box.2 + 80.0,
+            "alt frame too narrow: width={}, label_box={:?}",
+            alt.width,
+            alt.label_box
+        );
+        assert!(
+            alt.section_labels[0].x > alt.label_box.0 + alt.label_box.2,
+            "alt condition label overlaps pentagon: label={:?}, box={:?}",
+            alt.section_labels[0].x,
+            alt.label_box
+        );
     }
 }

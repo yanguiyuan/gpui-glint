@@ -8,6 +8,7 @@ pub(super) fn options() -> Options {
         | Options::ENABLE_FOOTNOTES
         | Options::ENABLE_MATH
         | Options::ENABLE_DEFINITION_LIST
+        | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DocumentBlockKind {
@@ -146,7 +147,13 @@ pub(super) fn nodes(source: &str) -> Vec<Node> {
             Event::HardBreak => Node::Break,
             Event::Rule => Node::Rule,
             Event::TaskListMarker(checked) => Node::Task(checked),
-            Event::InlineMath(text) => Node::Math(text.to_string()),
+            Event::InlineMath(text) => {
+                if is_plausible_inline_math(&text) {
+                    Node::Math(text.to_string())
+                } else {
+                    Node::Text(format!("${text}$"))
+                }
+            }
             Event::DisplayMath(text) => Node::DisplayMath(text.to_string()),
             Event::FootnoteReference(text) => Node::Footnote(text.to_string()),
         };
@@ -157,6 +164,43 @@ pub(super) fn nodes(source: &str) -> Vec<Node> {
         }
     }
     root
+}
+
+/// Filter out false-positive inline math spans such as shell/template `${var}` pairs,
+/// multi-line prose spans, or raw CJK text between two `$` characters.
+fn is_plausible_inline_math(text: &str) -> bool {
+    if text.is_empty() || text.contains('\n') || text.contains('\r') {
+        return false;
+    }
+    if text.starts_with(char::is_whitespace) || text.ends_with(char::is_whitespace) {
+        return false;
+    }
+    if text.ends_with('=') {
+        return false;
+    }
+    if let Some(rest) = text.strip_prefix('{')
+        && let Some(close) = rest.find('}')
+    {
+        let inside = &rest[..close];
+        let after = &rest[close + 1..];
+        let is_template_ident = !inside.is_empty()
+            && inside
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'));
+        if is_template_ident && !after.starts_with('^') && !after.starts_with('_') {
+            return false;
+        }
+    }
+    let has_cjk = text.chars().any(|c| {
+        matches!(
+            c as u32,
+            0x3000..=0x303F | 0x4E00..=0x9FFF | 0x3400..=0x4DBF | 0xFF00..=0xFFEF
+        )
+    });
+    if has_cjk && !text.contains('\\') {
+        return false;
+    }
+    true
 }
 pub(super) fn code(source: &str) -> (String, String) {
     let mut language = String::new();

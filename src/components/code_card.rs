@@ -150,6 +150,7 @@ pub(super) type SymbolHandler = Rc<dyn Fn(SymbolAction, SharedString, usize, &mu
 pub enum CodeCardEvent {
     QuoteRequested,
     HistoryRequested,
+    SyncScrollToggled(bool),
     LinkActivated(SharedString),
     Changed(SharedString),
     LanguageChanged(SharedString),
@@ -419,6 +420,7 @@ pub struct CodeCard {
     format_action: bool,
     pub(super) external_formatter: Option<bool>,
     history_action: bool,
+    split_sync_scroll: Option<bool>,
     line_annotations: Option<(SharedString, Rc<Vec<SharedString>>)>,
     selection_history: Vec<Range<usize>>,
     preview_links: bool,
@@ -890,6 +892,7 @@ impl CodeCard {
             format_action: false,
             external_formatter: None,
             history_action: false,
+            split_sync_scroll: None,
             line_annotations: None,
             selection_history: Vec::new(),
             preview_links: false,
@@ -1132,7 +1135,7 @@ impl CodeCard {
     ) {
         // Embedded hosts may provide a domain-specific context menu (e.g.
         // JSONPath picking). Intercept right-click only when opted in.
-        if !self.quote_context && !self.history_action {
+        if !self.quote_context && !self.history_action && self.split_sync_scroll.is_none() {
             return;
         }
         self.activate_window(window, cx);
@@ -1293,6 +1296,29 @@ impl CodeCard {
                     |this, _, cx| {
                         this.context_menu = None;
                         cx.emit(CodeCardEvent::HistoryRequested);
+                        cx.notify();
+                    },
+                )
+                .into(),
+            ]);
+        }
+        if let Some(enabled) = self.split_sync_scroll {
+            let label = if enabled {
+                "✓ 同步滚动"
+            } else {
+                "同步滚动"
+            };
+            items.extend([
+                PopupMenuEntry::Separator,
+                PopupMenuAction::in_context(
+                    "code-card-sync-scroll",
+                    label,
+                    cx,
+                    move |this, _, cx| {
+                        let next = !enabled;
+                        this.split_sync_scroll = Some(next);
+                        this.context_menu = None;
+                        cx.emit(CodeCardEvent::SyncScrollToggled(next));
                         cx.notify();
                     },
                 )
@@ -1536,6 +1562,41 @@ impl CodeCard {
     pub fn history_action(mut self, enabled: bool) -> Self {
         self.history_action = enabled;
         self
+    }
+
+    pub fn set_split_sync_scroll(&mut self, enabled: Option<bool>, cx: &mut Context<Self>) {
+        if self.split_sync_scroll != enabled {
+            self.split_sync_scroll = enabled;
+            cx.notify();
+        }
+    }
+
+    fn active_vertical_scroll(&self) -> ScrollHandle {
+        if self.viewport && !self.soft_wrap {
+            self.viewport_scroll.0.borrow().base_handle.clone()
+        } else {
+            self.scroll_y.clone()
+        }
+    }
+
+    pub fn scroll_ratio_y(&self) -> f32 {
+        let scroll = self.active_vertical_scroll();
+        let max_y = f32::from(scroll.max_offset().y).max(0.0);
+        if max_y <= 0.5 {
+            return 0.0;
+        }
+        (-f32::from(scroll.offset().y) / max_y).clamp(0.0, 1.0)
+    }
+
+    pub fn set_scroll_ratio_y(&mut self, ratio: f32, cx: &mut Context<Self>) {
+        let scroll = self.active_vertical_scroll();
+        let max_y = f32::from(scroll.max_offset().y).max(0.0);
+        let target = -max_y * ratio.clamp(0.0, 1.0);
+        let current = scroll.offset();
+        if (f32::from(current.y) - target).abs() > 0.5 {
+            scroll.set_offset(gpui::point(current.x, px(target)));
+            cx.notify();
+        }
     }
 
     /// Per-line notes (e.g. git blame) shown while a line is hovered. They only
@@ -6041,7 +6102,19 @@ impl CodeCard {
         )
         .size_full()
         .track_scroll(&self.viewport_scroll);
+        let paint_viewport_offset = self.viewport_scroll.0.borrow().base_handle.offset();
+        let card_for_scroll = cx.entity();
         div()
+            .on_children_prepainted(move |_, _, cx| {
+                card_for_scroll.update(cx, |this, cx| {
+                    if this.viewport_scroll.0.borrow().base_handle.offset()
+                        != paint_viewport_offset
+                    {
+                        let id = cx.entity_id();
+                        cx.defer(move |cx| cx.notify(id));
+                    }
+                });
+            })
             .size_full()
             .min_h_0()
             .flex()

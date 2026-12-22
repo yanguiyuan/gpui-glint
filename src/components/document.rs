@@ -49,6 +49,7 @@ pub enum DocumentEvent {
     LinkActivated(SharedString),
     ContentWidthChanged(DocumentContentWidth),
     TocStyleChanged(DocumentTocStyle),
+    SyncScrollToggled(bool),
     #[cfg(feature = "mermaid")]
     Mermaid(MermaidEvent),
 }
@@ -681,6 +682,8 @@ pub struct DocumentEditor {
     toc_style: DocumentTocStyle,
     content_width: DocumentContentWidth,
     context_menu: Option<(gpui::Point<gpui::Pixels>, Option<PreviewSubmenu>)>,
+    collapsed_headings: HashSet<u64>,
+    split_sync_scroll: Option<bool>,
     toc_hovered: bool,
     toc_pinned: bool,
     toc_anim_version: u64,
@@ -814,6 +817,8 @@ impl DocumentEditor {
             toc_style: DocumentTocStyle::Classic,
             content_width: DocumentContentWidth::Standard,
             context_menu: None,
+            collapsed_headings: HashSet::new(),
+            split_sync_scroll: None,
             toc_hovered: false,
             toc_pinned: false,
             toc_anim_version: 0,
@@ -1668,7 +1673,8 @@ impl DocumentEditor {
         match event {
             CodeCardEvent::QuoteRequested
             | CodeCardEvent::HistoryRequested
-            | CodeCardEvent::FormatRequested => {}
+            | CodeCardEvent::FormatRequested
+            | CodeCardEvent::SyncScrollToggled(_) => {}
             CodeCardEvent::LinkActivated(url) => {
                 if self.preview && self.preview_links {
                     cx.emit(DocumentEvent::LinkActivated(url.clone()));
@@ -2832,19 +2838,76 @@ impl DocumentEditor {
             &self.search_query,
             self.theme.is_dark(),
         );
-        let styled = StyledText::new(text).with_highlights(highlights);
-        let ranges = links.iter().map(|(range, _)| range.clone()).collect();
         let entity = cx.entity();
-        InteractiveText::new("document-inline", styled)
-            .on_click(ranges, move |index, _, cx| {
-                if let Some((_, url)) = links.get(index) {
-                    entity.update(cx, |_, cx| {
-                        cx.emit(DocumentEvent::LinkActivated(url.clone().into()))
-                    });
-                    cx.stop_propagation();
-                }
-            })
-            .into_any_element()
+        let base_id = self
+            .rendering_block
+            .unwrap_or(0)
+            .wrapping_mul(1024)
+            .wrapping_add(self.leaf_cursor.get() as u64);
+        if !text.contains('\n') {
+            let styled = StyledText::new(text).with_highlights(highlights);
+            let ranges = links.iter().map(|(range, _)| range.clone()).collect();
+            return InteractiveText::new(("document-inline", base_id), styled)
+                .on_click(ranges, move |index, _, cx| {
+                    if let Some((_, url)) = links.get(index) {
+                        entity.update(cx, |_, cx| {
+                            cx.emit(DocumentEvent::LinkActivated(url.clone().into()))
+                        });
+                        cx.stop_propagation();
+                    }
+                })
+                .into_any_element();
+        }
+        // Split soft-break lines into separate flex rows so GPUI measures wrapped
+        // multi-line paragraphs accurately inside `gpui::list` without overlapping
+        // subsequent blocks.
+        let mut column = div().w_full().min_w_0().flex().flex_col();
+        let mut offset = 0usize;
+        for (line_idx, segment) in text.split('\n').enumerate() {
+            let line_start = offset;
+            let line_end = line_start + segment.len();
+            offset = line_end + 1;
+            if segment.is_empty() {
+                column = column.child(div().h(px(24.)));
+                continue;
+            }
+            let line_highlights: Vec<(std::ops::Range<usize>, HighlightStyle)> = highlights
+                .iter()
+                .filter_map(|(range, style)| {
+                    let s = range.start.max(line_start);
+                    let e = range.end.min(line_end);
+                    (s < e).then_some(((s - line_start)..(e - line_start), *style))
+                })
+                .collect();
+            let line_links: Vec<(std::ops::Range<usize>, String)> = links
+                .iter()
+                .filter_map(|(range, url)| {
+                    let s = range.start.max(line_start);
+                    let e = range.end.min(line_end);
+                    (s < e).then_some(((s - line_start)..(e - line_start), url.clone()))
+                })
+                .collect();
+            let ranges = line_links.iter().map(|(r, _)| r.clone()).collect();
+            let styled = StyledText::new(segment.to_owned()).with_highlights(line_highlights);
+            let entity = entity.clone();
+            let line_id = base_id.wrapping_mul(64).wrapping_add(line_idx as u64);
+            column = column.child(
+                div().w_full().min_w_0().child(
+                    InteractiveText::new(("document-inline-line", line_id), styled).on_click(
+                        ranges,
+                        move |index, _, cx| {
+                            if let Some((_, url)) = line_links.get(index) {
+                                entity.update(cx, |_, cx| {
+                                    cx.emit(DocumentEvent::LinkActivated(url.clone().into()))
+                                });
+                                cx.stop_propagation();
+                            }
+                        },
+                    ),
+                ),
+            );
+        }
+        column.into_any_element()
     }
     fn cached_math_block(&self, expr: &str, theme: ThemePreset) -> gpui::Div {
         let ast = {
@@ -3107,22 +3170,105 @@ impl DocumentEditor {
             let element = match node {
                 Node::Rule => div().h(px(1.)).my_3().bg(rgba(0x78788025)),
                 Node::Element(tag, children) => match tag {
-                    Tag::Heading { level, .. } => div()
-                        .pt(px(8.))
-                        .line_height(px(match *level as u8 {
-                            1 => 40.,
-                            2 => 32.,
-                            3 => 26.,
-                            _ => 24.,
-                        }))
-                        .text_size(px(match *level as u8 {
-                            1 => 28.,
-                            2 => 22.,
-                            3 => 18.,
-                            _ => 15.,
-                        }))
-                        .font_weight(FontWeight::BOLD)
-                        .child(self.rich(children, cx)),
+                    Tag::Heading { level, .. } => {
+                        let fold_info = self.rendering_block.and_then(|block_id| {
+                            let idx = self.index(block_id)?;
+                            let child_count = self.heading_child_count(idx);
+                            (child_count > 0).then_some((
+                                block_id,
+                                self.collapsed_headings.contains(&block_id),
+                                child_count,
+                            ))
+                        });
+                        let heading = div()
+                            .pt(px(8.))
+                            .line_height(px(match *level as u8 {
+                                1 => 40.,
+                                2 => 32.,
+                                3 => 26.,
+                                _ => 24.,
+                            }))
+                            .text_size(px(match *level as u8 {
+                                1 => 28.,
+                                2 => 22.,
+                                3 => 18.,
+                                _ => 15.,
+                            }))
+                            .font_weight(FontWeight::BOLD);
+                        if let Some((block_id, collapsed, child_count)) = fold_info {
+                            let p = theme.palette();
+                            let t = theme.tokens();
+                            heading
+                                .w_full()
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .id(("heading-fold", block_id as usize))
+                                        .debug_selector(move || format!("heading-fold-{block_id}"))
+                                        .size(px(20.))
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded(px(4.))
+                                        .text_color(rgb(p.text_muted))
+                                        .cursor_pointer()
+                                        .hover(move |s| {
+                                            s.bg(rgb(p.surface_subtle)).text_color(rgb(p.text))
+                                        })
+                                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation();
+                                        })
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.toggle_heading_collapse(block_id, cx);
+                                        }))
+                                        .child(
+                                            if collapsed {
+                                                Icon::ChevronRight
+                                            } else {
+                                                Icon::ChevronDown
+                                            }
+                                            .render(14.),
+                                        ),
+                                )
+                                .child(div().flex_1().min_w_0().child(self.rich(children, cx)))
+                                .when(collapsed, |row| {
+                                    row.child(
+                                        div()
+                                            .id(("heading-fold-badge", block_id as usize))
+                                            .flex_shrink_0()
+                                            .px_1p5()
+                                            .py_0p5()
+                                            .rounded(px(999.))
+                                            .bg(rgb(p.surface_subtle))
+                                            .border_1()
+                                            .border_color(rgb(t.border_subtle))
+                                            .text_size(px(11.))
+                                            .line_height(px(16.))
+                                            .font_weight(FontWeight::NORMAL)
+                                            .text_color(rgb(p.text_muted))
+                                            .cursor_pointer()
+                                            .hover(move |s| {
+                                                s.bg(rgb(p.accent_tint)).text_color(rgb(p.text))
+                                            })
+                                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                                cx.stop_propagation();
+                                            })
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.toggle_heading_collapse(block_id, cx);
+                                            }))
+                                            .child(format!("已折叠 {child_count} 项")),
+                                    )
+                                })
+                        } else {
+                            heading.child(self.rich(children, cx))
+                        }
+                    }
                     Tag::BlockQuote(_) => {
                         if let Some(callout) = self.cached_extract_callout(children) {
                             let (header, body_nodes, evidence) = callout.as_ref().clone();
@@ -3245,7 +3391,7 @@ impl DocumentEditor {
                     | Tag::Item
                     | Tag::DefinitionListTitle
                     | Tag::DefinitionListDefinition => {
-                        div().w_full().child(self.rich(children, cx))
+                        div().w_full().min_w_0().child(self.rich(children, cx))
                     }
                     Tag::Image {
                         dest_url, title, ..
@@ -3645,6 +3791,95 @@ impl DocumentEditor {
                     Tag::FootnoteDefinition(label) => div()
                         .text_size(px(12.))
                         .child(self.highlighted_text(format!("[{label}] {}", plain(children)))),
+                    Tag::MetadataBlock(_) => {
+                        let raw = plain(children);
+                        let p = theme.palette();
+                        let t = theme.tokens();
+                        let mut rows: Vec<(String, String)> = Vec::new();
+                        for line in raw.lines() {
+                            let trimmed = line.trim();
+                            if trimmed.is_empty() {
+                                continue;
+                            }
+                            if !line.starts_with(char::is_whitespace)
+                                && let Some((k, v)) = line.split_once(':')
+                            {
+                                let key = k.trim();
+                                if !key.is_empty() {
+                                    rows.push((key.to_owned(), v.trim().to_owned()));
+                                    continue;
+                                }
+                            }
+                            if let Some((_, last_val)) = rows.last_mut() {
+                                if !last_val.is_empty() {
+                                    last_val.push('\n');
+                                }
+                                last_val.push_str(trimmed);
+                            } else {
+                                rows.push((String::new(), trimmed.to_owned()));
+                            }
+                        }
+                        let mut card = div()
+                            .w_full()
+                            .min_w_0()
+                            .px_3()
+                            .py_2p5()
+                            .rounded(px(8.))
+                            .border_1()
+                            .border_color(rgb(t.border_subtle))
+                            .bg(rgb(p.surface_subtle))
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(p.text_muted))
+                                    .child("文档属性"),
+                            );
+                        if rows.is_empty() {
+                            card = card.child(
+                                div()
+                                    .text_size(px(12.))
+                                    .line_height(px(18.))
+                                    .font_family(crate::code_font::family())
+                                    .text_color(rgb(p.text_muted))
+                                    .child(raw.trim().to_owned()),
+                            );
+                        } else {
+                            for (key, value) in rows {
+                                card = card.child(
+                                    div()
+                                        .w_full()
+                                        .min_w_0()
+                                        .flex()
+                                        .items_start()
+                                        .gap_3()
+                                        .text_size(px(12.))
+                                        .line_height(px(20.))
+                                        .when(!key.is_empty(), |row| {
+                                            row.child(
+                                                div()
+                                                    .w(px(136.))
+                                                    .flex_shrink_0()
+                                                    .font_family(crate::code_font::family())
+                                                    .text_color(rgb(p.text_muted))
+                                                    .child(self.highlighted_text(key)),
+                                            )
+                                        })
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .text_color(rgb(p.text))
+                                                .child(self.highlighted_text(value)),
+                                        ),
+                                );
+                            }
+                        }
+                        card
+                    }
                     _ => self.render_nodes(children, cx),
                 },
                 Node::DisplayMath(expr)
@@ -4556,8 +4791,22 @@ impl DocumentEditor {
                 }
             }
         }
+        let hidden_flags = self.hidden_block_flags();
+        let visible_indices: Rc<Vec<usize>> = Rc::new(
+            (0..self.blocks.len())
+                .filter(|&i| !hidden_flags[i])
+                .collect(),
+        );
+        if list.item_count() != visible_indices.len() {
+            list.reset(visible_indices.len());
+            list.clone().with_uniform_item_height(px(52.));
+        }
         let has_headings = !toc_items.is_empty();
-        let top_index = list.logical_scroll_top().item_ix;
+        let top_slot = list.logical_scroll_top().item_ix;
+        let top_index = visible_indices
+            .get(top_slot)
+            .copied()
+            .unwrap_or(self.blocks.len());
         let scrolled_heading = toc_items
             .iter()
             .rev()
@@ -4570,14 +4819,19 @@ impl DocumentEditor {
             .or(first_heading);
         let viewport = list.clone();
         let document = entity.clone();
-        let rows = gpui::list(list, move |index, _, cx| {
+        let row_indices = visible_indices.clone();
+        let rows = gpui::list(list, move |slot, _, cx| {
+            let Some(&index) = row_indices.get(slot) else {
+                return div().into_any_element();
+            };
+            let total_rows = row_indices.len();
             entity.update(cx, |this, cx| {
                 let block = this.render_blocks[&this.blocks[index].id].clone();
                 this.ensure_block_view(&block, cx);
                 div()
                     .w_full()
-                    .pt(px(if index == 0 { 8. } else { 12. }))
-                    .when(index + 1 == this.blocks.len(), |row| row.pb(px(8.)))
+                    .pt(px(if slot == 0 { 8. } else { 12. }))
+                    .when(slot + 1 == total_rows, |row| row.pb(px(8.)))
                     .child(this.render_block(&block, index, selected_blocks, cx))
                     .into_any_element()
             })
@@ -4708,15 +4962,7 @@ impl DocumentEditor {
                                     .cursor_pointer()
                                     .hover(move |s| s.bg(rgba(0x78788010)))
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.reveal_block = Some(id);
-                                        if let Some(list) = &this.file_preview_list {
-                                            list.scroll_to_reveal_item(index);
-                                        } else {
-                                            this.scroll.scroll_to_top_of_item(
-                                                index + usize::from(this.title.is_some()),
-                                            );
-                                        }
-                                        cx.notify();
+                                        this.jump_to_toc_block(id, index, cx);
                                     }))
                                     .child(
                                         div()
@@ -4829,6 +5075,182 @@ impl DocumentEditor {
             });
             cx.notify();
         }
+    }
+
+    pub fn set_split_sync_scroll(&mut self, enabled: Option<bool>, cx: &mut Context<Self>) {
+        if self.split_sync_scroll != enabled {
+            self.split_sync_scroll = enabled;
+            cx.notify();
+        }
+    }
+
+    pub fn scroll_ratio_y(&self) -> f32 {
+        let max_y = f32::from(self.scroll.max_offset().y).max(0.0);
+        if max_y <= 0.5 {
+            return 0.0;
+        }
+        (-f32::from(self.scroll.offset().y) / max_y).clamp(0.0, 1.0)
+    }
+
+    pub fn set_scroll_ratio_y(&mut self, ratio: f32, cx: &mut Context<Self>) {
+        let max_y = f32::from(self.scroll.max_offset().y).max(0.0);
+        let target = -max_y * ratio.clamp(0.0, 1.0);
+        let current = self.scroll.offset();
+        if (f32::from(current.y) - target).abs() > 0.5 {
+            self.scroll.set_offset(gpui::point(current.x, px(target)));
+            cx.notify();
+        }
+    }
+
+    fn heading_level_at(&self, index: usize) -> Option<u8> {
+        let block = self.blocks.get(index)?;
+        let kind = self
+            .render_blocks
+            .get(&block.id)
+            .map(|b| b.kind())
+            .unwrap_or_else(|| block.kind());
+        match kind {
+            DocumentBlockKind::Heading(level) => Some(level),
+            _ => None,
+        }
+    }
+
+    fn heading_child_count(&self, index: usize) -> usize {
+        let Some(level) = self.heading_level_at(index) else {
+            return 0;
+        };
+        let mut count = 0usize;
+        for next in (index + 1)..self.blocks.len() {
+            if let Some(next_level) = self.heading_level_at(next)
+                && next_level <= level
+            {
+                break;
+            }
+            count += 1;
+        }
+        count
+    }
+
+    fn hidden_block_flags(&self) -> Vec<bool> {
+        let mut hidden = vec![false; self.blocks.len()];
+        if self.collapsed_headings.is_empty() {
+            return hidden;
+        }
+        let mut collapsed_level: Option<u8> = None;
+        for (index, block) in self.blocks.iter().enumerate() {
+            if let Some(level) = self.heading_level_at(index) {
+                if let Some(cl) = collapsed_level {
+                    if level > cl {
+                        hidden[index] = true;
+                        continue;
+                    }
+                    collapsed_level = None;
+                }
+                if self.collapsed_headings.contains(&block.id) {
+                    collapsed_level = Some(level);
+                }
+            } else if collapsed_level.is_some() {
+                hidden[index] = true;
+            }
+        }
+        hidden
+    }
+
+    fn has_foldable_headings(&self) -> bool {
+        (0..self.blocks.len()).any(|i| self.heading_child_count(i) > 0)
+    }
+
+    fn expand_ancestors_of(&mut self, target_index: usize) {
+        if self.collapsed_headings.is_empty() || target_index >= self.blocks.len() {
+            return;
+        }
+        let mut current_level = self.heading_level_at(target_index).unwrap_or(u8::MAX);
+        for i in (0..target_index).rev() {
+            if let Some(level) = self.heading_level_at(i)
+                && level < current_level
+            {
+                self.collapsed_headings.remove(&self.blocks[i].id);
+                current_level = level;
+                if level == 1 {
+                    break;
+                }
+            }
+        }
+    }
+
+    fn visible_slot_for_block(&self, target_index: usize) -> usize {
+        let hidden = self.hidden_block_flags();
+        hidden
+            .iter()
+            .take(target_index.min(hidden.len()))
+            .filter(|&&is_hidden| !is_hidden)
+            .count()
+    }
+
+    fn sync_file_preview_list_for_fold(&mut self) {
+        if let Some(list) = self.file_preview_list.clone() {
+            let visible = self
+                .hidden_block_flags()
+                .into_iter()
+                .filter(|&is_hidden| !is_hidden)
+                .count();
+            list.reset(visible);
+            list.with_uniform_item_height(px(52.));
+        }
+    }
+
+    pub fn toggle_heading_collapse(&mut self, id: u64, cx: &mut Context<Self>) {
+        if !self.collapsed_headings.remove(&id) {
+            self.collapsed_headings.insert(id);
+        }
+        if let Some(active) = self.active
+            && let Some(idx) = self.index(active)
+            && self.hidden_block_flags().get(idx).copied().unwrap_or(false)
+        {
+            self.active = None;
+        }
+        self.sync_file_preview_list_for_fold();
+        cx.notify();
+    }
+
+    pub fn collapse_all_headings(&mut self, cx: &mut Context<Self>) {
+        self.collapsed_headings.clear();
+        for index in 0..self.blocks.len() {
+            if self.heading_child_count(index) > 0 {
+                self.collapsed_headings.insert(self.blocks[index].id);
+            }
+        }
+        if let Some(active) = self.active
+            && let Some(idx) = self.index(active)
+            && self.hidden_block_flags().get(idx).copied().unwrap_or(false)
+        {
+            self.active = None;
+        }
+        self.sync_file_preview_list_for_fold();
+        cx.notify();
+    }
+
+    pub fn expand_all_headings(&mut self, cx: &mut Context<Self>) {
+        if self.collapsed_headings.is_empty() {
+            return;
+        }
+        self.collapsed_headings.clear();
+        self.sync_file_preview_list_for_fold();
+        cx.notify();
+    }
+
+    fn jump_to_toc_block(&mut self, id: u64, index: usize, cx: &mut Context<Self>) {
+        self.expand_ancestors_of(index);
+        self.sync_file_preview_list_for_fold();
+        let slot = self.visible_slot_for_block(index);
+        self.reveal_block = Some(id);
+        if let Some(list) = &self.file_preview_list {
+            list.scroll_to_reveal_item(slot);
+        } else {
+            self.scroll
+                .scroll_to_top_of_item(slot + usize::from(self.title.is_some()));
+        }
+        cx.notify();
     }
 
     fn render_preview_context_menu(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
@@ -5032,6 +5454,9 @@ impl DocumentEditor {
             "Ctrl+A"
         };
 
+        let has_foldable = self.has_foldable_headings();
+        let any_collapsed = !self.collapsed_headings.is_empty();
+        let split_sync = self.split_sync_scroll;
         let menu = super::context_menu_surface_with_preferences(
             "document-preview-context-menu",
             self.theme,
@@ -5111,6 +5536,112 @@ impl DocumentEditor {
                         .child(select_all_shortcut),
                 ),
         )
+        .when(has_foldable, |menu| {
+            menu.child(super::menu_separator(self.theme))
+                .child(
+                    div()
+                        .id("document-context-collapse-all")
+                        .debug_selector(|| "document-context-collapse-all".into())
+                        .h(px(30.))
+                        .px(px(10.))
+                        .rounded(px(6.))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .text_size(px(12.))
+                        .text_color(rgb(p.text))
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(rgb(p.surface_subtle)))
+                        .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                            if *hovered
+                                && let Some((pos, Some(_))) = this.context_menu
+                            {
+                                this.context_menu = Some((pos, None));
+                                cx.notify();
+                            }
+                        }))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.context_menu = None;
+                            this.collapse_all_headings(cx);
+                        }))
+                        .child("折叠全部"),
+                )
+                .child(
+                    div()
+                        .id("document-context-expand-all")
+                        .debug_selector(|| "document-context-expand-all".into())
+                        .h(px(30.))
+                        .px(px(10.))
+                        .rounded(px(6.))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .text_size(px(12.))
+                        .text_color(rgb(if any_collapsed { p.text } else { p.text_muted }))
+                        .when(any_collapsed, |row| {
+                            row.cursor_pointer().hover(move |s| s.bg(rgb(p.surface_subtle)))
+                        })
+                        .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                            if *hovered
+                                && let Some((pos, Some(_))) = this.context_menu
+                            {
+                                this.context_menu = Some((pos, None));
+                                cx.notify();
+                            }
+                        }))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.context_menu = None;
+                            if any_collapsed {
+                                this.expand_all_headings(cx);
+                            } else {
+                                cx.notify();
+                            }
+                        }))
+                        .child("展开全部"),
+                )
+        })
+        .when_some(split_sync, |menu, enabled| {
+            menu.child(super::menu_separator(self.theme)).child(
+                div()
+                    .id("document-context-sync-scroll")
+                    .debug_selector(|| "document-context-sync-scroll".into())
+                    .h(px(30.))
+                    .px(px(10.))
+                    .rounded(px(6.))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .text_size(px(12.))
+                    .text_color(rgb(p.text))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(rgb(p.surface_subtle)))
+                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                        if *hovered
+                            && let Some((pos, Some(_))) = this.context_menu
+                        {
+                            this.context_menu = Some((pos, None));
+                            cx.notify();
+                        }
+                    }))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        let next = !enabled;
+                        this.split_sync_scroll = Some(next);
+                        this.context_menu = None;
+                        cx.emit(DocumentEvent::SyncScrollToggled(next));
+                        cx.notify();
+                    }))
+                    .child("同步滚动")
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(rgb(if enabled { p.accent } else { p.text_muted }))
+                            .child(if enabled { "✓" } else { "" }),
+                    ),
+            )
+        })
         .child(super::menu_separator(self.theme))
         .child(width_row)
         .child(toc_row);
@@ -5677,14 +6208,7 @@ impl DocumentEditor {
                     .when(item_idx == 0, |row| row.pr(px(32.)))
                     .hover(|s| s.bg(rgb(p.surface_subtle)))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.reveal_block = Some(id);
-                        if let Some(list) = &this.file_preview_list {
-                            list.scroll_to_reveal_item(index);
-                        } else {
-                            this.scroll
-                                .scroll_to_top_of_item(index + usize::from(this.title.is_some()));
-                        }
-                        cx.notify();
+                        this.jump_to_toc_block(id, index, cx);
                     }))
                     .child(
                         div()
@@ -6088,10 +6612,17 @@ impl DocumentEditor {
         let selected_blocks = self
             .ordered_selection()
             .and_then(|(start, end)| Some((self.index(start.block)?, self.index(end.block)?)));
+        let hidden_flags = self.hidden_block_flags();
+        let mut visible_slot = 0usize;
         for (index, block) in blocks.iter().enumerate() {
             let id = block.id;
             let kind = block.kind();
-            let bounds = self.scroll.bounds_for_item(index + title_offset);
+            let is_hidden = hidden_flags.get(index).copied().unwrap_or(false);
+            let bounds = if is_hidden {
+                None
+            } else {
+                self.scroll.bounds_for_item(visible_slot + title_offset)
+            };
             if let DocumentBlockKind::Heading(level) = kind {
                 has_headings = true;
                 first_heading.get_or_insert(id);
@@ -6102,6 +6633,10 @@ impl DocumentEditor {
                     toc_items.push((id, level, index, block.label.clone()));
                 }
             }
+            if is_hidden {
+                continue;
+            }
+            visible_slot += 1;
             let nearby = bounds.is_none_or(|bounds| {
                 bounds.bottom() + offset >= viewport.top() - px(500.)
                     && bounds.top() + offset <= viewport.bottom() + px(500.)
@@ -6150,11 +6685,7 @@ impl DocumentEditor {
                                     .cursor_pointer()
                                     .hover(move |s| s.bg(rgba(0x78788010)))
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.reveal_block = Some(id);
-                                        this.scroll.scroll_to_top_of_item(
-                                            index + usize::from(this.title.is_some()),
-                                        );
-                                        cx.notify();
+                                        this.jump_to_toc_block(id, index, cx);
                                     }))
                                     .child(
                                         div()
@@ -6409,6 +6940,90 @@ mod tests {
 
         let nested = md::nodes(r"重点公式 **$x^2 + y^2$**。");
         assert!(nodes_contain_math(&nested));
+
+        // Shell/template placeholders across lines must not be misparsed as inline math.
+        let template_nodes = md::nodes(
+            "首屏 name=${keyword}、owner_id=${owner_id}\n续页 page_token=${next_page_token}\n时间 active_start_time=${G1_last_active_time}",
+        );
+        assert!(!nodes_contain_math(&template_nodes));
+        let rendered_plain = plain(&template_nodes);
+        assert!(rendered_plain.contains("${keyword}"));
+        assert!(rendered_plain.contains("${owner_id}"));
+        assert!(rendered_plain.contains("${next_page_token}"));
+    }
+
+    #[test]
+    fn yaml_frontmatter_parses_as_metadata_block_instead_of_heading() {
+        use super::*;
+        let source = "---\ntflow: api-testcase\nstatus: approved\n---\n\n# 标题\n\n正文";
+        let blocks = md::split(source);
+        assert_eq!(blocks.len(), 3);
+        assert_eq!(md::kind(&blocks[0]), DocumentBlockKind::Other);
+        assert_eq!(md::kind(&blocks[1]), DocumentBlockKind::Heading(1));
+        assert_eq!(md::kind(&blocks[2]), DocumentBlockKind::Paragraph);
+        let parsed_nodes = md::nodes(&blocks[0]);
+        assert!(matches!(
+            parsed_nodes.as_slice(),
+            [md::Node::Element(Tag::MetadataBlock(_), _)]
+        ));
+    }
+
+    #[gpui::test]
+    fn heading_folding_toggles_sections_and_supports_collapse_and_expand_all(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::*;
+        let source = "\
+# 第一章
+
+导语
+
+## 第一节
+
+### 细节 A
+
+正文 A
+
+### 细节 B
+
+正文 B
+
+## 第二节
+
+正文 2";
+        let (document, window) = cx.add_window_view(|_, cx| DocumentEditor::new(cx, source));
+        document.update(window, |editor, cx| {
+            // Blocks: 0:#第一章, 1:导语, 2:##第一节, 3:###细节A, 4:正文A, 5:###细节B, 6:正文B, 7:##第二节, 8:正文2
+            assert_eq!(editor.blocks.len(), 9);
+            assert!(editor.has_foldable_headings());
+            assert_eq!(editor.heading_child_count(3), 1); // ### 细节 A -> 正文 A
+            assert_eq!(editor.heading_child_count(2), 4); // ## 第一节 -> 3,4,5,6
+
+            // Collapse ### 细节 A (index 3)
+            let h3_a = editor.blocks[3].id;
+            editor.toggle_heading_collapse(h3_a, cx);
+            let flags = editor.hidden_block_flags();
+            assert!(!flags[3]);
+            assert!(flags[4]);
+            assert!(!flags[5]);
+
+            // Collapse all headings -> only top-level # 第一章 remains visible.
+            editor.collapse_all_headings(cx);
+            let all_collapsed = editor.hidden_block_flags();
+            assert!(!all_collapsed[0]);
+            assert!(all_collapsed[1..].iter().all(|&h| h));
+
+            // Jumping to ### 细节 B (index 5) expands its ancestors (# 第一章 and ## 第一节).
+            editor.expand_ancestors_of(5);
+            let after_jump = editor.hidden_block_flags();
+            assert!(!after_jump[0]);
+            assert!(!after_jump[2]);
+            assert!(!after_jump[5]);
+
+            // Expand all restores every block.
+            editor.expand_all_headings(cx);
+            assert!(editor.hidden_block_flags().iter().all(|&h| !h));
+        });
     }
     #[gpui::test]
     fn file_preview_mounts_only_nearby_blocks_and_keeps_its_scroll_anchor(
