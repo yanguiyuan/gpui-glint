@@ -23,7 +23,7 @@ impl ProjectFiles {
         let active_path_and_is_file = self
             .active
             .and_then(|idx| self.documents.get(idx))
-            .map(|doc| (doc.path.clone(), true))
+            .map(|doc| (self.resolve_preview_path(&doc.path), true))
             .or_else(|| root_prefix.clone().map(|r| (r, false)));
         self.status_breadcrumb.update(cx, |b, cx| {
             b.set_root_prefix(root_prefix.clone(), cx);

@@ -340,6 +340,7 @@ pub struct GitGraph {
     tab: GraphTab,
     branch_files: Entity<ChangeNavigation>,
     branch_file_tree_collapsed: std::collections::HashSet<String>,
+    commit_file_tree_collapsed: std::collections::HashSet<String>,
     header_visible: bool,
     background_visible: bool,
     horizontal: bool,
@@ -487,6 +488,7 @@ impl GitGraph {
             tab: GraphTab::History,
             branch_files,
             branch_file_tree_collapsed: std::collections::HashSet::new(),
+            commit_file_tree_collapsed: std::collections::HashSet::new(),
             header_visible: true,
             background_visible: true,
             horizontal: false,
@@ -632,6 +634,7 @@ impl GitGraph {
         self.selected = None;
         self.details = None;
         self.commit_details = None;
+        self.commit_file_tree_collapsed.clear();
         self.copied_hash = false;
         self.copied_message = false;
         self.copied_commit = None;
@@ -652,6 +655,7 @@ impl GitGraph {
         self.selected = None;
         self.details = None;
         self.commit_details = None;
+        self.commit_file_tree_collapsed.clear();
         self.copied_hash = false;
         self.copied_message = false;
         self.copied_commit = None;
@@ -697,6 +701,13 @@ impl GitGraph {
                 .update(cx, |card, cx| card.set_content(author, cx));
             self.detail_committer
                 .update(cx, |card, cx| card.set_content(committer, cx));
+            let commit_changed = self
+                .commit_details
+                .as_ref()
+                .is_none_or(|prev| prev.id != details.id);
+            if commit_changed {
+                self.commit_file_tree_collapsed.clear();
+            }
             self.commit_details = Some(details);
             self.details = None;
             self.copied_hash = false;
@@ -812,6 +823,7 @@ impl GitGraph {
         self.selected = Some(id.to_owned());
         self.details = None;
         self.commit_details = None;
+        self.commit_file_tree_collapsed.clear();
         self.copied_hash = false;
         self.copied_message = false;
         let (indices, _) = self.cached_visible_history();
@@ -833,6 +845,7 @@ impl GitGraph {
         self.selected = None;
         self.details = None;
         self.commit_details = None;
+        self.commit_file_tree_collapsed.clear();
         self.copied_hash = false;
         self.copied_message = false;
         cx.notify();
@@ -1106,6 +1119,13 @@ impl GitGraph {
         }
         let additions: usize = details.files.iter().filter_map(|f| f.additions).sum();
         let deletions: usize = details.files.iter().filter_map(|f| f.deletions).sum();
+        let (tree_rows, all_dir_paths) =
+            build_commit_file_tree_rows(&details.files, &self.commit_file_tree_collapsed);
+        let all_collapsed = !all_dir_paths.is_empty()
+            && all_dir_paths
+                .iter()
+                .all(|dir| self.commit_file_tree_collapsed.contains(dir));
+        let toggle_dirs = all_dir_paths.clone();
         panel = panel.child(
             div()
                 .mt_3()
@@ -1123,7 +1143,35 @@ impl GitGraph {
                     div()
                         .text_color(rgb(self.theme.tokens().danger))
                         .child(format!("−{deletions}")),
-                ),
+                )
+                .when(!all_dir_paths.is_empty(), |row| {
+                    row.child(div().flex_1()).child(
+                        div()
+                            .id("git-commit-files-toggle-all")
+                            .debug_selector(|| "git-commit-files-toggle-all".into())
+                            .px(px(5.))
+                            .py(px(2.))
+                            .rounded(px(4.))
+                            .cursor_pointer()
+                            .text_size(px(10.5))
+                            .text_color(rgb(p.text_muted))
+                            .hover(|s| s.bg(rgb(p.surface_subtle)).text_color(rgb(p.text)))
+                            .child(if all_collapsed {
+                                "展开全部"
+                            } else {
+                                "折叠全部"
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if all_collapsed {
+                                    this.commit_file_tree_collapsed.clear();
+                                } else {
+                                    this.commit_file_tree_collapsed =
+                                        toggle_dirs.iter().cloned().collect();
+                                }
+                                cx.notify();
+                            })),
+                    )
+                }),
         );
         if details.parents.len() > 1 {
             panel = panel.child(
@@ -1133,69 +1181,118 @@ impl GitGraph {
                     .child("合并提交：以下改动相对第一父提交"),
             );
         }
-        for file in &details.files {
-            let path = file.path.clone();
-            let commit = details.id.clone();
-            panel = panel.child(
-                div()
-                    .id(SharedString::from(format!("git-file:{}", file.path)))
-                    .debug_selector({
-                        let path = path.clone();
-                        move || format!("git-file:{path}")
-                    })
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_2()
-                    .py_2()
-                    .rounded(px(5.))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(rgb(p.surface_subtle)))
-                    .child(Icon::Code.render(13.))
-                    .child(
+        let mut tree_container = div().flex().flex_col().gap(px(1.));
+        for row in tree_rows {
+            match row {
+                CommitFileTreeRow::Directory {
+                    path,
+                    label,
+                    depth,
+                    count,
+                    collapsed,
+                } => {
+                    let toggle_path = path.clone();
+                    tree_container = tree_container.child(
+                        ChangeNavigation::directory_element(
+                            format!("git-file-dir:{path}"),
+                            label,
+                            depth,
+                            count,
+                            collapsed,
+                            self.theme,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if !this.commit_file_tree_collapsed.remove(&toggle_path) {
+                                this.commit_file_tree_collapsed.insert(toggle_path.clone());
+                            }
+                            cx.notify();
+                        })),
+                    );
+                }
+                CommitFileTreeRow::File {
+                    index,
+                    label,
+                    depth,
+                } => {
+                    let file = &details.files[index];
+                    let path = file.path.clone();
+                    let commit = details.id.clone();
+                    let file_icon = Icon::for_file_name(&label).render(14.);
+                    let file_icon = if let Some(color) = Icon::color_for_file_name(&label) {
+                        file_icon.text_color(rgb(color))
+                    } else {
+                        file_icon.text_color(rgb(p.text_muted))
+                    };
+                    tree_container = tree_container.child(
                         div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child(crate::paths::display_path(&path)),
-                    )
-                    .when(file.additions.is_none(), |d| {
-                        d.child(
-                            div()
-                                .text_size(px(10.))
-                                .text_color(rgb(p.text_muted))
-                                .child("二进制"),
-                        )
-                    })
-                    .when_some(file.additions, |d, count| {
-                        d.child(
-                            div()
-                                .text_size(px(10.))
-                                .text_color(rgb(self.theme.tokens().success))
-                                .child(format!("+{count}")),
-                        )
-                    })
-                    .when_some(file.deletions, |d, count| {
-                        d.child(
-                            div()
-                                .text_size(px(10.))
-                                .text_color(rgb(self.theme.tokens().danger))
-                                .child(format!("−{count}")),
-                        )
-                    })
-                    .child(Icon::ChevronRight.render(12.))
-                    .on_click(cx.listener(move |_, event: &gpui::ClickEvent, _, cx| {
-                        if event.click_count() >= 2 {
-                            cx.emit(GitGraphEvent::OpenFilePreview { path: path.clone() });
-                        } else {
-                            cx.emit(GitGraphEvent::OpenFile {
-                                commit: commit.clone(),
-                                path: path.clone(),
-                            });
-                        }
-                    })),
-            );
+                            .id(SharedString::from(format!("git-file:{}", file.path)))
+                            .debug_selector({
+                                let path = path.clone();
+                                move || format!("git-file:{path}")
+                            })
+                            .h(px(28.))
+                            .flex_shrink_0()
+                            .w_full()
+                            .pr_2()
+                            .pl(px(if depth == 0 {
+                                8.
+                            } else {
+                                20. + depth as f32 * 16.
+                            }))
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .text_size(px(12.))
+                            .hover(|s| s.bg(rgb(p.surface_subtle)))
+                            .child(file_icon)
+                            .child(div().flex_1().min_w_0().truncate().child(label))
+                            .when(file.additions.is_none(), |d| {
+                                d.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_size(px(10.))
+                                        .text_color(rgb(p.text_muted))
+                                        .child("二进制"),
+                                )
+                            })
+                            .when_some(file.additions, |d, count| {
+                                d.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .font_family("monospace")
+                                        .text_size(px(10.))
+                                        .text_color(rgb(self.theme.tokens().success))
+                                        .child(format!("+{count}")),
+                                )
+                            })
+                            .when_some(file.deletions, |d, count| {
+                                d.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .font_family("monospace")
+                                        .text_size(px(10.))
+                                        .text_color(rgb(self.theme.tokens().danger))
+                                        .child(format!("−{count}")),
+                                )
+                            })
+                            .child(Icon::ChevronRight.render(12.).text_color(rgb(p.text_muted)))
+                            .on_click(cx.listener(move |_, event: &gpui::ClickEvent, _, cx| {
+                                if event.click_count() >= 2 {
+                                    cx.emit(GitGraphEvent::OpenFilePreview { path: path.clone() });
+                                } else {
+                                    cx.emit(GitGraphEvent::OpenFile {
+                                        commit: commit.clone(),
+                                        path: path.clone(),
+                                    });
+                                }
+                            })),
+                    );
+                }
+            }
         }
+        panel = panel.child(tree_container);
         panel
     }
     fn commit_row(
@@ -2388,6 +2485,106 @@ fn build_branch_file_tree_rows(
     rows
 }
 
+enum CommitFileTreeRow {
+    Directory {
+        path: String,
+        label: String,
+        depth: usize,
+        count: usize,
+        collapsed: bool,
+    },
+    File {
+        index: usize,
+        label: String,
+        depth: usize,
+    },
+}
+
+fn build_commit_file_tree_rows(
+    files: &[GitCommitFile],
+    collapsed: &std::collections::HashSet<String>,
+) -> (Vec<CommitFileTreeRow>, Vec<String>) {
+    let mut root = BranchFileTreeNode::default();
+    let display_paths: Vec<String> = files
+        .iter()
+        .map(|file| crate::paths::display_path(&file.path).replace('\\', "/"))
+        .collect();
+    for (index, display) in display_paths.iter().enumerate() {
+        let mut parts = display.split('/').filter(|p| !p.is_empty()).peekable();
+        let mut node = &mut root;
+        node.count += 1;
+        let mut inserted = false;
+        while let Some(part) = parts.next() {
+            if parts.peek().is_none() {
+                node.files.entry(part.to_owned()).or_default().push(index);
+                inserted = true;
+            } else {
+                node = node.directories.entry(part.to_owned()).or_default();
+                node.count += 1;
+            }
+        }
+        if !inserted {
+            node.files.entry(display.clone()).or_default().push(index);
+        }
+    }
+
+    fn flatten(
+        node: &BranchFileTreeNode,
+        prefix: &str,
+        depth: usize,
+        collapsed: &std::collections::HashSet<String>,
+        rows: &mut Vec<CommitFileTreeRow>,
+        all_dirs: &mut Vec<String>,
+    ) {
+        for (dir_name, child) in &node.directories {
+            let mut path = if prefix.is_empty() {
+                dir_name.clone()
+            } else {
+                format!("{prefix}/{dir_name}")
+            };
+            let mut label = dir_name.clone();
+            let mut child = child;
+            while child.files.is_empty()
+                && child.directories.len() == 1
+                && !collapsed.contains(&path)
+            {
+                let (next_label, next) = child.directories.first_key_value().unwrap();
+                path.push('/');
+                path.push_str(next_label);
+                label.push('/');
+                label.push_str(next_label);
+                child = next;
+            }
+            all_dirs.push(path.clone());
+            let is_collapsed = collapsed.contains(&path);
+            rows.push(CommitFileTreeRow::Directory {
+                path: path.clone(),
+                label,
+                depth,
+                count: child.count,
+                collapsed: is_collapsed,
+            });
+            if !is_collapsed {
+                flatten(child, &path, depth + 1, collapsed, rows, all_dirs);
+            }
+        }
+        for (file_name, indices) in &node.files {
+            for &index in indices {
+                rows.push(CommitFileTreeRow::File {
+                    index,
+                    label: file_name.clone(),
+                    depth,
+                });
+            }
+        }
+    }
+
+    let mut rows = Vec::with_capacity(files.len());
+    let mut all_dirs = Vec::new();
+    flatten(&root, "", 0, collapsed, &mut rows, &mut all_dirs);
+    (rows, all_dirs)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2981,6 +3178,83 @@ mod tests {
                 .debug_bounds("change-file:internal/imlogic/app/chat_rule.go:false")
                 .is_some(),
             "children should reappear when directory is expanded"
+        );
+        let _ = graph;
+    }
+
+    #[gpui::test]
+    fn commit_details_files_render_as_collapsible_tree(cx: &mut gpui::TestAppContext) {
+        const ID: &str = "bfe3e7e2331bf8745c12bc6f968dc1ef63fcb267";
+        let (graph, window) = cx.add_window_view(|_, cx| {
+            let mut graph = GitGraph::new(cx);
+            graph.selected = Some(ID.into());
+            graph.set_commit_details(
+                GitCommitDetails {
+                    id: ID.into(),
+                    author: "Yanguiyuan".into(),
+                    message: "refactor(glint-agent): 重构模型选择器".into(),
+                    files: vec![
+                        GitCommitFile {
+                            path: "crates/glint-agent/src/database.rs".into(),
+                            additions: Some(5),
+                            deletions: Some(3),
+                        },
+                        GitCommitFile {
+                            path: "crates/glint-agent/src/external_agent.rs".into(),
+                            additions: Some(8),
+                            deletions: Some(0),
+                        },
+                        GitCommitFile {
+                            path: "Cargo.toml".into(),
+                            additions: Some(1),
+                            deletions: Some(0),
+                        },
+                    ],
+                    ..Default::default()
+                },
+                cx,
+            );
+            graph
+        });
+        window.simulate_resize(gpui::size(px(460.), px(700.)));
+        window.run_until_parked();
+
+        // Single-child directory chain `crates -> glint-agent -> src` is compacted.
+        let dir_bounds = window
+            .debug_bounds("git-file-dir:crates/glint-agent/src")
+            .expect("compacted commit directory row should render");
+        assert!(
+            window
+                .debug_bounds("git-file:crates/glint-agent/src/database.rs")
+                .is_some()
+        );
+        assert!(
+            window
+                .debug_bounds("git-file:crates/glint-agent/src/external_agent.rs")
+                .is_some()
+        );
+        assert!(window.debug_bounds("git-file:Cargo.toml").is_some());
+
+        // Clicking the directory collapses its children while keeping root files visible.
+        window.simulate_click(dir_bounds.center(), Default::default());
+        window.run_until_parked();
+        assert!(
+            window
+                .debug_bounds("git-file:crates/glint-agent/src/database.rs")
+                .is_none()
+        );
+        assert!(window.debug_bounds("git-file:Cargo.toml").is_some());
+
+        // Clicking "展开全部" expands all directories back.
+        let toggle_all = window
+            .debug_bounds("git-commit-files-toggle-all")
+            .expect("toggle-all button should render");
+        window.simulate_click(toggle_all.center(), Default::default());
+        window.run_until_parked();
+        assert!(
+            window
+                .debug_bounds("git-file:crates/glint-agent/src/database.rs")
+                .is_some()
         );
         let _ = graph;
     }

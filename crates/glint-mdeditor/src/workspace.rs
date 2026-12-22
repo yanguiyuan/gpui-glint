@@ -294,12 +294,17 @@ impl MarkdownWorkspace {
         });
         let status_breadcrumb_subscription = cx.subscribe(
             &status_breadcrumb,
-            |this, _, event: &gpui_glint::components::PathBreadcrumbEvent, cx| {
-                if let gpui_glint::components::PathBreadcrumbEvent::OpenPath(path) = event {
+            |this, _, event: &gpui_glint::components::PathBreadcrumbEvent, cx| match event {
+                gpui_glint::components::PathBreadcrumbEvent::OpenPath(path) => {
                     let target = PathBuf::from(path);
                     if target.is_file() {
                         this.open_external(target, cx);
                     }
+                }
+                gpui_glint::components::PathBreadcrumbEvent::DirectoryRequested(dir_path) => {
+                    this.status_breadcrumb.update(cx, |breadcrumb, cx| {
+                        breadcrumb.set_directory_error(dir_path.clone(), "目录不可用", cx);
+                    });
                 }
             },
         );

@@ -412,11 +412,14 @@ impl ProjectFiles {
         });
         let status_breadcrumb_subscription = cx.subscribe(
             &status_breadcrumb,
-            |this, _, event: &gpui_glint::components::PathBreadcrumbEvent, cx| {
-                if let gpui_glint::components::PathBreadcrumbEvent::OpenPath(path) = event
-                    && Path::new(path).is_file()
-                {
-                    this.open(path.clone(), cx);
+            |this, _, event: &gpui_glint::components::PathBreadcrumbEvent, cx| match event {
+                gpui_glint::components::PathBreadcrumbEvent::OpenPath(path) => {
+                    if path.starts_with("ssh://") || Path::new(path).is_file() {
+                        this.open(path.clone(), cx);
+                    }
+                }
+                gpui_glint::components::PathBreadcrumbEvent::DirectoryRequested(dir_path) => {
+                    this.load_status_breadcrumb_directory(dir_path.clone(), cx);
                 }
             },
         );
@@ -658,6 +661,8 @@ impl ProjectFiles {
             return;
         }
         self.root = Some(root.clone());
+        self.status_breadcrumb
+            .update(cx, |breadcrumb, _| breadcrumb.clear_directory_cache());
         self.format_task = None;
         self.graph = None;
         self.changes = None;
@@ -1916,6 +1921,14 @@ impl ProjectFiles {
             Some(root) if !ssh_project::is_remote(root) => {
                 gpui_glint::paths::display_path(root.join(&clean))
             }
+            Some(root) if !clean.starts_with("ssh://") && !clean.is_empty() => {
+                let root_str = root.to_string_lossy();
+                format!(
+                    "{}/{}",
+                    root_str.trim_end_matches('/'),
+                    clean.trim_start_matches('/')
+                )
+            }
             _ => clean,
         }
     }
@@ -2114,6 +2127,30 @@ impl ProjectFiles {
             });
         }));
         cx.notify();
+    }
+
+    fn load_status_breadcrumb_directory(&mut self, dir_path: String, cx: &mut Context<Self>) {
+        let resolved = self.resolve_preview_path(&dir_path);
+        let target = Target {
+            root: self.root.clone(),
+            path: resolved,
+            line: None,
+            end_line: None,
+        };
+        let work = cx.background_executor().spawn(read(target));
+        cx.spawn(async move |weak, cx| {
+            let result = work.await.and_then(|(_, _, data)| match data {
+                Loaded::Directory(entries, _) => Ok(entries),
+                _ => Err("目录不可用".into()),
+            });
+            let _ = weak.update(cx, |this, cx| {
+                this.status_breadcrumb.update(cx, |breadcrumb, cx| match result {
+                    Ok(entries) => breadcrumb.set_directory_entries(dir_path, entries, cx),
+                    Err(error) => breadcrumb.set_directory_error(dir_path, error, cx),
+                });
+            });
+        })
+        .detach();
     }
 
     fn expand(&mut self, path: String, request: u64, cx: &mut Context<Self>) {
