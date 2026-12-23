@@ -5,8 +5,9 @@ use gpui::{
 };
 use gpui_glint::{
     components::{
-        AppLayout, Button, ButtonKind, ButtonSize, CodeCard, CodeCardEvent, DocumentEditor,
-        DocumentEvent, DocumentTocStyle, DropdownGroup, DropdownItem, GroupedDropdown, Icon,
+        AppLayout, Button, ButtonKind, ButtonSize, CodeCard, CodeCardEvent, DocumentContentWidth,
+        DocumentEditor, DocumentEvent, DocumentTocStyle, DropdownGroup, DropdownItem,
+        GroupedDropdown, Icon,
         IconButton, MenuItem, ResizableDivider, SearchInput, SegmentOption, SegmentedControl,
         ShellRenderer, TextEntry, Toast, ToastHost, ToastKind, Tooltip, WorkspaceSlots,
         bind_document_editor_keys, bind_text_entry_keys, context_menu_surface_with_preferences,
@@ -172,6 +173,7 @@ pub struct MarkdownWorkspace {
     next_id: u64,
     theme: ThemePreset,
     toc_style: DocumentTocStyle,
+    content_width: DocumentContentWidth,
     split_sync_scroll: bool,
     split_ratio: f32,
     split_resize: Option<(gpui::Pixels, f32)>,
@@ -235,6 +237,27 @@ impl MarkdownWorkspace {
         for doc in &self.documents {
             doc.editor
                 .update(cx, |editor, cx| editor.set_toc_style(style, cx));
+        }
+        self.persist_session_async(cx);
+        cx.notify();
+    }
+
+    pub fn host_content_width(&self) -> DocumentContentWidth {
+        self.content_width
+    }
+
+    pub fn set_host_content_width(
+        &mut self,
+        width: DocumentContentWidth,
+        cx: &mut Context<Self>,
+    ) {
+        if self.content_width == width {
+            return;
+        }
+        self.content_width = width;
+        for doc in &self.documents {
+            doc.editor
+                .update(cx, |editor, cx| editor.set_content_width(width, cx));
         }
         self.persist_session_async(cx);
         cx.notify();
@@ -335,6 +358,7 @@ impl MarkdownWorkspace {
             next_id: 1,
             theme: ThemePreset::Sage,
             toc_style: DocumentTocStyle::default(),
+            content_width: DocumentContentWidth::default(),
             split_sync_scroll: true,
             split_ratio: 0.5,
             split_resize: None,
@@ -400,6 +424,11 @@ impl MarkdownWorkspace {
                 serde_json::from_value::<DocumentTocStyle>(session["toc_style"].clone())
             {
                 this.toc_style = toc_style;
+            }
+            if let Ok(content_width) =
+                serde_json::from_value::<DocumentContentWidth>(session["content_width"].clone())
+            {
+                this.content_width = content_width;
             }
             if let Some(pinned) = session["pinned"].as_array() {
                 this.pinned = pinned
@@ -585,6 +614,7 @@ impl MarkdownWorkspace {
         serde_json::json!({
             "theme": self.theme.id(),
             "toc_style": self.toc_style,
+            "content_width": self.content_width,
             "sidebar_visible": self.sidebar_visible,
             "sidebar_width": self.sidebar_width,
             "split_ratio": self.split_ratio,
@@ -649,6 +679,7 @@ impl MarkdownWorkspace {
                     .rounded_corners(false)
                     .toc_collapsed(true)
                     .toc_style(self.toc_style)
+                    .content_width(self.content_width)
                     .title_editable(title_editable)
                     .title(storage::title(&path), cx)
             });
@@ -706,7 +737,9 @@ impl MarkdownWorkspace {
                             cx.open_url(url);
                         }
                     }
-                    DocumentEvent::ContentWidthChanged(_) => {}
+                    DocumentEvent::ContentWidthChanged(width) => {
+                        this.set_host_content_width(*width, cx);
+                    }
                     DocumentEvent::TocStyleChanged(style) => {
                         this.set_host_toc_style(*style, cx);
                     }
@@ -2145,6 +2178,9 @@ impl MarkdownWorkspace {
                     if url.starts_with("https://") || url.starts_with("http://") {
                         cx.open_url(url);
                     }
+                }
+                DocumentEvent::ContentWidthChanged(width) => {
+                    this.set_host_content_width(*width, cx);
                 }
                 DocumentEvent::TocStyleChanged(style) => {
                     this.set_host_toc_style(*style, cx);

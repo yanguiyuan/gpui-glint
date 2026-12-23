@@ -1543,7 +1543,43 @@ impl AgentWorkspace {
                             })
                             .render()
                         }))
-                    .child(div().mt_4().font_weight(FontWeight::SEMIBOLD).child("文档"))
+                    .child(div().mt_4().font_weight(FontWeight::SEMIBOLD).child("文档与对话"))
+                    .child(div().py_4().flex().items_center().gap_3()
+                        .child(div().flex_1().min_w_0().flex().flex_col().gap_1()
+                            .child("正文宽度")
+                            .child(div().text_size(px(12.)).text_color(rgb(p.text_muted))
+                                .child("控制 Agent 消息流与 Markdown 文档的正文最大宽度：标准（820px）、较宽（1120px）或铺满窗口。")))
+                        .child({
+                            let weak = cx.entity().downgrade();
+                            let selected = match self.history.content_width {
+                                gpui_glint::components::DocumentContentWidth::Standard => 0,
+                                gpui_glint::components::DocumentContentWidth::Wide => 1,
+                                gpui_glint::components::DocumentContentWidth::Full => 2,
+                            };
+                            SegmentedControl::new([
+                                SegmentOption::new("标准").debug_selector("content-width-standard"),
+                                SegmentOption::new("较宽").debug_selector("content-width-wide"),
+                                SegmentOption::new("铺满").debug_selector("content-width-full"),
+                            ])
+                            .id("document-content-width")
+                            .selected(selected)
+                            .theme(self.theme)
+                            .on_change(move |index, _, cx| {
+                                let width = match index {
+                                    1 => gpui_glint::components::DocumentContentWidth::Wide,
+                                    2 => gpui_glint::components::DocumentContentWidth::Full,
+                                    _ => gpui_glint::components::DocumentContentWidth::Standard,
+                                };
+                                let _ = weak.update(cx, |this, cx| {
+                                    this.history.content_width = width;
+                                    this.apply_content_width(cx);
+                                    this.save(cx);
+                                    cx.notify();
+                                });
+                            })
+                            .render()
+                        }))
+                    .child(div().border_t_1().border_color(rgb(p.border)))
                     .child(div().py_4().flex().items_center().gap_3()
                         .child(div().flex_1().min_w_0().flex().flex_col().gap_1()
                             .child("目录展示形态")

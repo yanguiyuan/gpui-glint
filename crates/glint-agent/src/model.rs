@@ -577,6 +577,8 @@ pub struct History {
     #[serde(default)]
     pub toc_style: gpui_glint::components::DocumentTocStyle,
     #[serde(default)]
+    pub content_width: gpui_glint::components::DocumentContentWidth,
+    #[serde(default)]
     pub theme_preferences: ThemePreferences,
     #[serde(default)]
     pub workbench_settings: glint_ide::settings::WorkbenchSettings,
@@ -646,6 +648,7 @@ impl Default for History {
             workspace_display: Default::default(),
             diff_style: Default::default(),
             toc_style: Default::default(),
+            content_width: Default::default(),
             theme_preferences: Default::default(),
             workbench_settings: Default::default(),
             removed_projects: Default::default(),

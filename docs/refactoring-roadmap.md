@@ -218,7 +218,16 @@
   - **涉及文件**：`crates/glint-agent/src/app_tools_ui/{mod,presentation,tool_panel,transcript,interactions,tests}.rs`（删除原 `app_tools_ui.rs`）、`crates/glint-ide/src/workspace.rs`、`crates/glint-ide/src/workspace/{git_changes,editor_nav,render}.rs`
   - **动作**：将 `app_tools_ui.rs` 拆分为核心事件订阅/缓存、纯展示与 Todo 分组函数、工具面板渲染、消息流/Markdown 预览、提问与审批交互及测试 6 个子模块（非测试文件均控制在 1,500 行以内）；将 `glint-ide/src/workspace.rs` 中 Git 变更与 Diff/冲突、文件导航与设置、`impl Render` 分别抽离至 `workspace/{git_changes,editor_nav,render}.rs`，主文件缩减 80%。
   - **验收**：`cargo check --workspace --lib` 0 报错、0 警告通过；`cargo check -p glint-agent --tests` 0 报错通过。
-- [ ] **P3-10 后续可选专项**：按模块拆解剩余 3,000+ 行大文件（`glint-api/src/plugins.rs`、`src/components/file_preview.rs`、`src/components/diff_card.rs`、`external_agent/acp.rs`、`src/components/git_graph.rs`），或将 `schedule_ui` / `channels` / `provider_ui` 抽离为独立 `Entity<View>`。
+- [x] **P3-10 按模块拆解剩余全部 3,000+ 行大文件（5 个文件共 18,782 行）**
+  - **涉及文件**：
+    - `crates/glint-api/src/plugins/{mod,specs,header_actions,worker,tests}.rs`（原 `plugins.rs` 4,293 行）
+    - `src/components/file_preview/{mod,tree,render,tests}.rs`（原 `file_preview.rs` 4,162 行）
+    - `src/components/diff_card/{mod,selection,render,tests,bridge}.rs`（原 `diff_card.rs` 3,638 行）
+    - `crates/glint-agent/src/external_agent/acp/{mod,transport,updates,tests}.rs`（原 `acp.rs` 3,427 行）
+    - `src/components/git_graph/{mod,render,horizontal,tests}.rs`（原 `git_graph.rs` 3,262 行）
+  - **动作**：按协议/规范、运行期/传输、选区/目录树/渲染与测试拆分模块目录，保持全部对外 `pub` API 与 `include_str!` 路径兼容。
+  - **验收**：`cargo check --workspace --lib`、`cargo check -p gpui-glint --tests`、`cargo check -p glint-api --tests` 均 **0 报错、0 警告**；`cargo check -p glint-agent --tests` **0 报错**。
+- [ ] **P3-11 后续可选专项**：按模块拆解剩余 2,000+ 行文件（`plugin_ui.rs`、`projects_page.rs`、`environment_ui.rs`、`prompt_editor.rs`、`table.rs`、`tools.rs`），或将 `schedule_ui` / `channels` / `provider_ui` 进一步抽离为独立 `Entity<View>`。
 
 ## 5. 执行约定与验证基线
 

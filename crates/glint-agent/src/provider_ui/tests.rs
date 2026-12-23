@@ -505,5 +505,54 @@ mod context_tests {
             );
         }
     }
+
+    #[gpui::test]
+    fn appearance_content_width_persists_in_settings(cx: &mut gpui::TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let sessions_path = directory.path().join("sessions.json");
+        std::fs::write(
+            directory.path().join("providers.json"),
+            r#"{"providers":[],"active":null,"active_model":""}"#,
+        )
+        .unwrap();
+        let (host, window) = cx.add_window_view(|_, cx| {
+            let mut h = AgentWorkspace::with_path(sessions_path.clone(), cx);
+            h.page = crate::Page::Settings;
+            h.provider_settings.section = Section::Appearance;
+            h
+        });
+        window.simulate_resize(size(px(1440.), px(1200.)));
+        window.run_until_parked();
+
+        for (selector, expected) in [
+            (
+                "content-width-wide",
+                gpui_glint::components::DocumentContentWidth::Wide,
+            ),
+            (
+                "content-width-full",
+                gpui_glint::components::DocumentContentWidth::Full,
+            ),
+            (
+                "content-width-standard",
+                gpui_glint::components::DocumentContentWidth::Standard,
+            ),
+        ] {
+            let option = window.debug_bounds(selector).unwrap();
+            window.simulate_click(option.center(), gpui::Modifiers::default());
+            window.run_until_parked();
+            host.read_with(window, |h, _| {
+                assert_eq!(h.history.content_width, expected);
+                assert_eq!(h.host_content_width(), expected);
+                h.history.save(&sessions_path).unwrap();
+            });
+            assert_eq!(
+                crate::model::History::load(&sessions_path)
+                    .unwrap()
+                    .content_width,
+                expected
+            );
+        }
+    }
 }
 

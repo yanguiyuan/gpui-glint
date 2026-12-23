@@ -270,9 +270,9 @@ pub fn file_unified_hunks(
     let rel = path.strip_prefix(root).unwrap_or(path);
     let rel_str = rel.to_string_lossy().replace('\\', "/");
     let output = if staged {
-        git(root, &["diff", "--cached", "--no-color", "-U3", "--", &rel_str])?
+        git(root, &["diff", "--cached", "--no-color", "-U0", "--", &rel_str])?
     } else {
-        git(root, &["diff", "--no-color", "-U3", "--", &rel_str])?
+        git(root, &["diff", "--no-color", "-U0", "--", &rel_str])?
     };
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());

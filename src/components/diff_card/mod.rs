@@ -1,0 +1,1334 @@
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    ops::Range,
+    rc::Rc,
+};
+
+use gpui::prelude::FluentBuilder;
+use gpui::{
+    App, Bounds, Context, Element, ElementId, FocusHandle, GlobalElementId, InspectorElementId,
+    InteractiveElement, IntoElement, LayoutId, ParentElement, Pixels, Point, Render, ScrollHandle,
+    SharedString, StatefulInteractiveElement, Style, Styled, TextAlign, TextRun, Window, div, px,
+    rgb,
+};
+
+use super::code_card::{CodeColors, EditorLine, estimate_wrapped_lines, line_visual_columns};
+use super::scroll_chain::ChainScroll;
+use super::{Icon, Scrollbar, ScrollbarState};
+use crate::theme::ThemePreset;
+
+mod bridge;
+mod render;
+mod selection;
+use render::*;
+#[cfg(test)]
+mod tests;
+
+/// Presentation mode of a `DiffCard`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiffStyle {
+    #[default]
+    Classic,
+    Split,
+    Bridge,
+}
+
+/// One rendered line of a diff: context, added, or deleted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiffLineKind {
+    Context,
+    Added,
+    Deleted,
+}
+
+/// A single line of a unified diff with its origin line numbers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiffLine {
+    pub kind: DiffLineKind,
+    pub old_number: Option<usize>,
+    pub new_number: Option<usize>,
+    pub text: SharedString,
+}
+
+pub use crate::theme::DiffColors;
+
+/// Line-level diff with bounded computation time and original line numbers.
+pub fn diff_lines(old_text: &str, new_text: &str) -> Vec<DiffLine> {
+    let diff = similar::TextDiff::configure()
+        .timeout(std::time::Duration::from_millis(250))
+        .diff_lines(old_text, new_text);
+    diff.iter_all_changes()
+        .map(|change| DiffLine {
+            kind: match change.tag() {
+                similar::ChangeTag::Equal => DiffLineKind::Context,
+                similar::ChangeTag::Insert => DiffLineKind::Added,
+                similar::ChangeTag::Delete => DiffLineKind::Deleted,
+            },
+            old_number: change.old_index().map(|index| index + 1),
+            new_number: change.new_index().map(|index| index + 1),
+            text: change
+                .value()
+                .trim_end_matches('\n')
+                .trim_end_matches('\r')
+                .to_owned()
+                .into(),
+        })
+        .collect()
+}
+/// Byte ranges of changed words between a deleted and its replacement line,
+/// for the word-level tint used on paired rows.
+pub(crate) fn changed_word_ranges(
+    deleted: &str,
+    added: &str,
+) -> (Vec<Range<usize>>, Vec<Range<usize>>) {
+    fn words(text: &str) -> Vec<(Range<usize>, &str)> {
+        let mut result = Vec::new();
+        let mut start = None;
+        let mut wordlike = false;
+        for (index, ch) in text.char_indices() {
+            let current = ch.is_alphanumeric() || ch == '_';
+            if current != wordlike
+                && let Some(begin) = start.take()
+            {
+                result.push((begin..index, &text[begin..index]));
+            }
+            if current != wordlike || start.is_none() {
+                start = Some(index);
+            }
+            wordlike = current;
+        }
+        if let Some(begin) = start {
+            result.push((begin..text.len(), &text[begin..]));
+        }
+        result
+    }
+    let old_words = words(deleted);
+    let new_words = words(added);
+    // Generated/minified lines can contain thousands of tokens. Keep optional
+    // word highlighting from allocating a quadratic table on the UI thread.
+    if old_words.len().saturating_mul(new_words.len()) > 100_000 {
+        return (vec![0..deleted.len()], vec![0..added.len()]);
+    }
+    // LCS over word tokens.
+    let mut lcs = vec![vec![0u32; new_words.len() + 1]; old_words.len() + 1];
+    for i in (0..old_words.len()).rev() {
+        for j in (0..new_words.len()).rev() {
+            lcs[i][j] = if old_words[i].1 == new_words[j].1 {
+                lcs[i + 1][j + 1] + 1
+            } else {
+                lcs[i + 1][j].max(lcs[i][j + 1])
+            };
+        }
+    }
+    let mut deleted_changed: Vec<Range<usize>> = Vec::new();
+    let mut added_changed: Vec<Range<usize>> = Vec::new();
+    let (mut i, mut j) = (0, 0);
+    while i < old_words.len() && j < new_words.len() {
+        if old_words[i].1 == new_words[j].1 {
+            i += 1;
+            j += 1;
+        } else if lcs[i + 1][j] >= lcs[i][j + 1] {
+            deleted_changed.push(old_words[i].0.clone());
+            i += 1;
+        } else {
+            added_changed.push(new_words[j].0.clone());
+            j += 1;
+        }
+    }
+    while i < old_words.len() {
+        deleted_changed.push(old_words[i].0.clone());
+        i += 1;
+    }
+    while j < new_words.len() {
+        added_changed.push(new_words[j].0.clone());
+        j += 1;
+    }
+    (deleted_changed, added_changed)
+}
+
+const LINE_HEIGHT: f32 = 21.;
+const CONTEXT_VISIBLE: usize = 3;
+const CONTEXT_STEP: usize = 10;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct HunkExpansion {
+    /// Extra hidden lines revealed from the start (top) of the folded run.
+    top: usize,
+    /// Extra hidden lines revealed from the end (bottom) of the folded run.
+    bottom: usize,
+    /// Whether the entire folded run has been expanded.
+    all: bool,
+}
+
+impl HunkExpansion {
+    const ALL: Self = Self {
+        top: 0,
+        bottom: 0,
+        all: true,
+    };
+}
+
+/// Action metadata attached to a diff hunk so [`DiffCard`] can render inline
+/// stage / unstage / revert controls directly above each changed block.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiffHunkAction {
+    pub index: usize,
+    pub old_start: usize,
+    pub old_count: usize,
+    pub new_start: usize,
+    pub new_count: usize,
+    pub primary_label: SharedString,
+    pub secondary_label: Option<SharedString>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DiffCardEvent {
+    TitleClicked,
+    HunkAction {
+        index: usize,
+        secondary: bool,
+    },
+}
+/// A read-only unified diff card: file header with add/delete stats, numbered
+/// rows tinted per kind with word-level highlights, and collapsible
+/// "N unmodified lines" hunks. Built for reviewing AI-produced code changes.
+pub struct DiffCard {
+    language: SharedString,
+    name: SharedString,
+    path: SharedString,
+    lines: Vec<DiffLine>,
+    word_tints: Vec<Option<(Vec<Range<usize>>, Vec<Range<usize>>)>>,
+    expanded_hunks: HashMap<usize, HunkExpansion>,
+    body_visible: bool,
+    header_visible: bool,
+    title_clickable: bool,
+    side_by_side: bool,
+    diff_style: DiffStyle,
+    left_title: SharedString,
+    right_title: SharedString,
+    fill_height: bool,
+    theme: ThemePreset,
+    soft_wrap: bool,
+    wrap_width_px: u32,
+    line_columns: Vec<usize>,
+    shaped_lines: HashMap<usize, Rc<EditorLine>>,
+    measured_visual_lines: HashMap<usize, usize>,
+    rows: Option<Rc<Vec<Row>>>,
+    row_offsets: Vec<f32>,
+    bridge: Option<Rc<bridge::BridgeLayout>>,
+    active_change: usize,
+    runs: HashMap<usize, Vec<TextRun>>,
+    scroll: ScrollHandle,
+    horizontal_scroll: ScrollHandle,
+    horizontal_bar: ScrollbarState,
+    vertical_bar: ScrollbarState,
+    viewport_width: Pixels,
+    viewport_height: Pixels,
+    max_columns: usize,
+    measured_width: Rc<std::cell::Cell<Pixels>>,
+    rendered_rows: Range<usize>,
+    totals: (usize, usize),
+    /// Line indices belonging to replaced pairs that differ only in whitespace.
+    whitespace_pairs: HashSet<usize>,
+    hide_whitespace: bool,
+    focus: Option<FocusHandle>,
+    selection: Option<DiffSelection>,
+    hunk_actions: Vec<DiffHunkAction>,
+}
+
+type DiffCursor = (usize, usize); // Display row and source byte offset.
+
+use super::code_card::{ClickSelectionMode, line_click_selection};
+
+struct DiffSelection {
+    old: bool,
+    anchor: (DiffCursor, DiffCursor),
+    head: (DiffCursor, DiffCursor),
+    mode: ClickSelectionMode,
+    dragging: bool,
+}
+
+impl DiffSelection {
+    fn unit_for(
+        row: usize,
+        offset: usize,
+        source: &str,
+        mode: ClickSelectionMode,
+    ) -> (DiffCursor, DiffCursor) {
+        let range = line_click_selection(source, offset, mode);
+        ((row, range.start), (row, range.end))
+    }
+
+    fn span(&self) -> (DiffCursor, DiffCursor) {
+        (
+            self.anchor.0.min(self.head.0),
+            self.anchor.1.max(self.head.1),
+        )
+    }
+
+    fn is_empty(&self) -> bool {
+        let (start, end) = self.span();
+        start == end
+    }
+
+    fn range(&self, row: usize, len: usize) -> Option<Range<usize>> {
+        let (start, end) = self.span();
+        (start.0..=end.0).contains(&row).then(|| {
+            let start = if row == start.0 { start.1 } else { 0 };
+            let end = if row == end.0 { end.1 } else { len };
+            start.min(len)..end.min(len)
+        })
+    }
+}
+
+type DiffTextHits = Rc<RefCell<HashMap<(usize, bool), DiffTextHit>>>;
+
+struct DiffTextHit {
+    bounds: Bounds<Pixels>,
+    origin_x: Pixels,
+    shape: Rc<EditorLine>,
+    display: SharedString,
+    source: SharedString,
+}
+
+pub struct PreparedDiff {
+    lines: Vec<DiffLine>,
+    word_tints: Vec<Option<(Vec<Range<usize>>, Vec<Range<usize>>)>>,
+    line_columns: Vec<usize>,
+    max_columns: usize,
+    totals: (usize, usize),
+    whitespace_pairs: HashSet<usize>,
+    rows: Vec<Row>,
+    row_offsets: Vec<f32>,
+    side_by_side: bool,
+}
+
+fn offset_in(from: &str, to: &str, offset: usize) -> usize {
+    if from == to {
+        offset
+    } else {
+        // Visible whitespace substitutes one glyph for each source character.
+        to.char_indices()
+            .nth(from[..offset].chars().count())
+            .map_or(to.len(), |(offset, _)| offset)
+    }
+}
+
+impl gpui::EventEmitter<DiffCardEvent> for DiffCard {}
+impl DiffCard {
+    /// Opt into title navigation while keeping the disclosure arrow independent.
+    pub fn title_clickable(mut self, enabled: bool) -> Self {
+        self.title_clickable = enabled;
+        self
+    }
+    pub fn new(
+        cx: &mut Context<Self>,
+        language: impl Into<SharedString>,
+        old_text: impl Into<SharedString>,
+        new_text: impl Into<SharedString>,
+    ) -> Self {
+        let mut card = Self::with_lines(language.into(), Vec::new());
+        card.set_diff(old_text, new_text, cx);
+        card
+    }
+
+    /// Builds from precomputed rows; hosts that already hold a diff skip the
+    /// internal LCS.
+    pub fn from_lines(
+        cx: &mut Context<Self>,
+        language: impl Into<SharedString>,
+        lines: Vec<DiffLine>,
+    ) -> Self {
+        let mut card = Self::with_lines(language.into(), lines);
+        card.recompute_word_tints();
+        cx.notify();
+        card
+    }
+
+    fn with_lines(language: SharedString, lines: Vec<DiffLine>) -> Self {
+        Self {
+            language,
+            name: "diff".into(),
+            path: "".into(),
+            lines,
+            word_tints: Vec::new(),
+            expanded_hunks: HashMap::new(),
+            body_visible: true,
+            header_visible: true,
+            title_clickable: false,
+            side_by_side: false,
+            diff_style: DiffStyle::default(),
+            left_title: "修改前".into(),
+            right_title: "修改后".into(),
+            fill_height: false,
+            theme: ThemePreset::default(),
+            soft_wrap: true,
+            wrap_width_px: 0,
+            line_columns: Vec::new(),
+            shaped_lines: HashMap::new(),
+            measured_visual_lines: HashMap::new(),
+            rows: None,
+            row_offsets: Vec::new(),
+            bridge: None,
+            active_change: 0,
+            runs: HashMap::new(),
+            scroll: ScrollHandle::new(),
+            horizontal_scroll: ScrollHandle::new(),
+            horizontal_bar: ScrollbarState::default(),
+            vertical_bar: ScrollbarState::default(),
+            viewport_width: px(0.),
+            viewport_height: px(0.),
+            max_columns: 0,
+            measured_width: Default::default(),
+            rendered_rows: 0..0,
+            totals: (0, 0),
+            whitespace_pairs: HashSet::new(),
+            hide_whitespace: false,
+            focus: None,
+            selection: None,
+            hunk_actions: Vec::new(),
+        }
+    }
+
+    /// Compute all initial row metadata away from the UI thread. Syntax styling
+    /// and shaping remain lazy and are limited to the visible viewport.
+    pub fn prepare(lines: Vec<DiffLine>, side_by_side: bool) -> PreparedDiff {
+        let mut card = Self::with_lines("".into(), lines);
+        card.side_by_side = side_by_side;
+        card.recompute_word_tints();
+        let _ = card.visible_rows();
+        PreparedDiff {
+            lines: card.lines,
+            word_tints: card.word_tints,
+            line_columns: card.line_columns,
+            max_columns: card.max_columns,
+            totals: card.totals,
+            whitespace_pairs: card.whitespace_pairs,
+            rows: Rc::try_unwrap(card.rows.take().unwrap()).expect("exclusive prepared rows"),
+            row_offsets: card.row_offsets,
+            side_by_side,
+        }
+    }
+
+    pub fn from_prepared(
+        cx: &mut Context<Self>,
+        language: impl Into<SharedString>,
+        prepared: PreparedDiff,
+    ) -> Self {
+        let mut card = Self::with_lines(language.into(), prepared.lines);
+        card.word_tints = prepared.word_tints;
+        card.line_columns = prepared.line_columns;
+        card.max_columns = prepared.max_columns;
+        card.totals = prepared.totals;
+        card.whitespace_pairs = prepared.whitespace_pairs;
+        card.rows = Some(Rc::new(prepared.rows));
+        card.row_offsets = prepared.row_offsets;
+        card.side_by_side = prepared.side_by_side;
+        cx.notify();
+        card
+    }
+
+    pub fn name(mut self, name: impl Into<SharedString>) -> Self {
+        self.name = name.into();
+        self
+    }
+
+    pub fn path(mut self, path: impl Into<SharedString>) -> Self {
+        self.path = path.into();
+        self
+    }
+
+    /// Hosts with their own file disclosure header can display just the diff.
+    pub fn header_visible(mut self, visible: bool) -> Self {
+        self.header_visible = visible;
+        self
+    }
+
+    pub fn theme(mut self, theme: ThemePreset) -> Self {
+        self.theme = theme;
+        self
+    }
+
+    pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
+        if self.theme != theme {
+            self.theme = theme;
+            self.runs.clear();
+            self.shaped_lines.clear();
+            self.measured_visual_lines.clear();
+            self.wrap_width_px = 0;
+            cx.notify();
+        }
+    }
+
+    /// Wrap long lines instead of scrolling horizontally.
+    pub fn soft_wrap(mut self, enabled: bool) -> Self {
+        if self.soft_wrap != enabled {
+            self.soft_wrap = enabled;
+            self.rows = None;
+            self.bridge = None;
+            self.shaped_lines.clear();
+            self.measured_visual_lines.clear();
+            self.wrap_width_px = 0;
+            self.selection = None;
+        }
+        self
+    }
+
+    pub fn set_soft_wrap(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.soft_wrap != enabled {
+            self.soft_wrap = enabled;
+            self.rows = None;
+            self.bridge = None;
+            self.shaped_lines.clear();
+            self.measured_visual_lines.clear();
+            self.wrap_width_px = 0;
+            self.selection = None;
+            cx.notify();
+        }
+    }
+
+    /// Align old/new lines in two columns, with blank cells for unmatched lines.
+    pub fn side_by_side(mut self, enabled: bool) -> Self {
+        if self.side_by_side != enabled {
+            self.rows = None;
+            self.bridge = None;
+            self.shaped_lines.clear();
+            self.measured_visual_lines.clear();
+            self.wrap_width_px = 0;
+            self.selection = None;
+        }
+        self.side_by_side = enabled;
+        self
+    }
+
+    pub fn set_side_by_side(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.side_by_side != enabled {
+            self.side_by_side = enabled;
+            self.rows = None;
+            self.bridge = None;
+            self.shaped_lines.clear();
+            self.measured_visual_lines.clear();
+            self.wrap_width_px = 0;
+            self.selection = None;
+            cx.notify();
+        }
+    }
+
+    /// Select the overall diff presentation style (`Classic`, `Split`, or `Bridge`).
+    pub fn diff_style(mut self, style: DiffStyle) -> Self {
+        if self.diff_style != style {
+            self.diff_style = style;
+            self.rows = None;
+            self.bridge = None;
+            self.runs.clear();
+            self.shaped_lines.clear();
+            self.measured_visual_lines.clear();
+            self.wrap_width_px = 0;
+            self.selection = None;
+        }
+        self
+    }
+
+    pub fn set_diff_style(&mut self, style: DiffStyle, cx: &mut Context<Self>) {
+        if self.diff_style != style {
+            self.diff_style = style;
+            self.rows = None;
+            self.bridge = None;
+            self.runs.clear();
+            self.shaped_lines.clear();
+            self.measured_visual_lines.clear();
+            self.wrap_width_px = 0;
+            self.selection = None;
+            cx.notify();
+        }
+    }
+
+    /// Attach per-hunk inline actions (e.g., Stage / Unstage / Revert) to be
+    /// rendered directly above each changed block in the diff body.
+    pub fn set_hunk_actions(&mut self, actions: Vec<DiffHunkAction>, cx: &mut Context<Self>) {
+        if self.hunk_actions != actions {
+            self.hunk_actions = actions;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn hunk_action_for_lines(
+        &self,
+        old_line: Option<usize>,
+        new_line: Option<usize>,
+    ) -> Option<&DiffHunkAction> {
+        self.hunk_actions.iter().find(|h| {
+            let new_match = h.new_count > 0
+                && new_line.is_some_and(|line| {
+                    let start = h.new_start.max(1);
+                    let end = start + h.new_count;
+                    line >= start && line < end
+                });
+            let old_match = h.old_count > 0
+                && old_line.is_some_and(|line| {
+                    let start = h.old_start.max(1);
+                    let end = start + h.old_count;
+                    line >= start && line < end
+                });
+            new_match || old_match
+        })
+    }
+
+    pub(super) fn render_hunk_action_pill(
+        &self,
+        action: &DiffHunkAction,
+        id_prefix: &'static str,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let p = self.theme.palette();
+        let t = self.theme.tokens();
+        let idx = action.index;
+        let primary_label = action.primary_label.clone();
+        let secondary_label = action.secondary_label.clone();
+        div()
+            .h(px(20.))
+            .px(px(4.))
+            .rounded(px(5.))
+            .bg(rgb(p.surface))
+            .border_1()
+            .border_color(rgb(p.border))
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .text_size(px(10.5))
+            .font_family(".SystemUIFont")
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .id(SharedString::from(format!(
+                        "{id_prefix}-hunk-primary-{idx}"
+                    )))
+                    .px(px(5.))
+                    .h(px(16.))
+                    .rounded(px(3.))
+                    .flex()
+                    .items_center()
+                    .cursor_pointer()
+                    .text_color(rgb(p.accent))
+                    .hover(|s| s.bg(rgb(p.surface_subtle)))
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.stop_propagation();
+                        cx.emit(DiffCardEvent::HunkAction {
+                            index: idx,
+                            secondary: false,
+                        });
+                    }))
+                    .child(primary_label),
+            )
+            .when_some(secondary_label, |pill, label| {
+                pill.child(div().w(px(1.)).h(px(10.)).bg(rgb(p.border)))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!(
+                                "{id_prefix}-hunk-secondary-{idx}"
+                            )))
+                            .px(px(5.))
+                            .h(px(16.))
+                            .rounded(px(3.))
+                            .flex()
+                            .items_center()
+                            .cursor_pointer()
+                            .text_color(rgb(t.danger))
+                            .hover(|s| s.bg(rgb(p.surface_subtle)))
+                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation()
+                            })
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.stop_propagation();
+                                cx.emit(DiffCardEvent::HunkAction {
+                                    index: idx,
+                                    secondary: true,
+                                });
+                            }))
+                            .child(label),
+                    )
+            })
+    }
+
+    pub fn diff_style_mode(&self) -> DiffStyle {
+        self.diff_style
+    }
+
+    pub fn left_title(mut self, title: impl Into<SharedString>) -> Self {
+        self.left_title = title.into();
+        self
+    }
+
+    pub fn right_title(mut self, title: impl Into<SharedString>) -> Self {
+        self.right_title = title.into();
+        self
+    }
+
+    pub fn set_titles(
+        &mut self,
+        left: impl Into<SharedString>,
+        right: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        self.left_title = left.into();
+        self.right_title = right.into();
+        cx.notify();
+    }
+
+    /// Use a host's bounded flex height; only the source rows scroll.
+    pub fn fill_height(mut self, enabled: bool) -> Self {
+        self.fill_height = enabled;
+        self
+    }
+
+    pub fn set_fill_height(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.fill_height != enabled {
+            self.fill_height = enabled;
+            cx.notify();
+        }
+    }
+
+    /// Number of replaced line pairs whose only difference is whitespace.
+    pub fn whitespace_changed_pairs(&self) -> usize {
+        self.whitespace_pairs.len() / 2
+    }
+
+    pub fn hide_whitespace_enabled(&self) -> bool {
+        self.hide_whitespace
+    }
+
+    pub fn hide_whitespace(mut self, enabled: bool) -> Self {
+        self.hide_whitespace = enabled;
+        self
+    }
+
+    /// Treats formatting-only rows as foldable context; stats stay raw.
+    pub fn set_hide_whitespace(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.hide_whitespace != enabled {
+            self.hide_whitespace = enabled;
+            self.rows = None;
+            self.bridge = None;
+            self.selection = None;
+            self.runs.clear();
+            self.shaped_lines.clear();
+            self.measured_visual_lines.clear();
+            self.wrap_width_px = 0;
+            cx.notify();
+        }
+    }
+
+    pub fn set_name(&mut self, name: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.name = name.into();
+        cx.notify();
+    }
+
+    pub fn set_path(&mut self, path: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.path = path.into();
+        cx.notify();
+    }
+
+    /// Recomputes the diff from raw texts; expansion state resets.
+    pub fn set_diff(
+        &mut self,
+        old_text: impl Into<SharedString>,
+        new_text: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        let old_text = old_text.into();
+        let new_text = new_text.into();
+        self.lines = diff_lines(&old_text, &new_text);
+        self.recompute_word_tints();
+        self.expanded_hunks.clear();
+        self.active_change = 0;
+        self.body_visible = true;
+        cx.notify();
+    }
+
+    pub fn set_lines(&mut self, lines: Vec<DiffLine>, cx: &mut Context<Self>) {
+        if self.lines == lines {
+            return;
+        }
+        self.lines = lines;
+        self.recompute_word_tints();
+        self.expanded_hunks.clear();
+        self.rows = None;
+        self.bridge = None;
+        self.selection = None;
+        self.active_change = 0;
+        cx.notify();
+    }
+
+    pub fn toggle_body(&mut self, cx: &mut Context<Self>) {
+        self.body_visible = !self.body_visible;
+        cx.notify();
+    }
+
+    pub fn expand_all(&mut self, cx: &mut Context<Self>) {
+        self.expanded_hunks.clear();
+        self.expanded_hunks = (0..self.hunk_count())
+            .map(|id| (id, HunkExpansion::ALL))
+            .collect();
+        self.rows = None;
+        self.bridge = None;
+        self.selection = None;
+        cx.notify();
+    }
+
+    fn expand_hunk_all(&mut self, id: usize, cx: &mut Context<Self>) {
+        self.expanded_hunks.insert(id, HunkExpansion::ALL);
+        self.rows = None;
+        self.bridge = None;
+        self.selection = None;
+        cx.notify();
+    }
+
+    fn expand_hunk_top(&mut self, id: usize, count: usize, cx: &mut Context<Self>) {
+        let entry = self.expanded_hunks.entry(id).or_default();
+        entry.top = entry.top.saturating_add(count);
+        self.rows = None;
+        self.bridge = None;
+        self.selection = None;
+        cx.notify();
+    }
+
+    fn expand_hunk_bottom(&mut self, id: usize, count: usize, cx: &mut Context<Self>) {
+        let entry = self.expanded_hunks.entry(id).or_default();
+        entry.bottom = entry.bottom.saturating_add(count);
+        self.rows = None;
+        self.bridge = None;
+        self.selection = None;
+        cx.notify();
+    }
+
+    pub fn body_visible(&self) -> bool {
+        self.body_visible
+    }
+
+    pub fn stats(&self) -> (usize, usize) {
+        self.totals
+    }
+
+    /// Returns the 1-based new-file line number of the active, visible, or first
+    /// changed hunk so hosts jumping from a diff to file preview land directly
+    /// on a modification instead of line 1.
+    pub fn primary_changed_line(&self) -> Option<usize> {
+        let mut groups: Vec<(usize, usize, usize)> = Vec::new();
+        let mut index = 0;
+        while index < self.lines.len() {
+            if self.lines[index].kind == DiffLineKind::Context {
+                index += 1;
+                continue;
+            }
+            let start = index;
+            while index < self.lines.len() && self.lines[index].kind != DiffLineKind::Context {
+                index += 1;
+            }
+            let end = index;
+            let target = self.lines[start..end]
+                .iter()
+                .find_map(|line| {
+                    (line.kind == DiffLineKind::Added)
+                        .then_some(line.new_number)
+                        .flatten()
+                })
+                .or_else(|| self.lines[end..].iter().find_map(|line| line.new_number))
+                .or_else(|| {
+                    self.lines[..start]
+                        .iter()
+                        .rev()
+                        .find_map(|line| line.new_number)
+                })
+                .unwrap_or(1);
+            groups.push((start, end, target));
+        }
+        if groups.is_empty() {
+            return None;
+        }
+        if self.active_change > 0
+            && let Some(&(_, _, target)) = groups.get(self.active_change)
+        {
+            return Some(target);
+        }
+        if f32::from(self.scroll.offset().y) < -1.
+            && let Some(rows) = self.rows.as_ref()
+            && !self.rendered_rows.is_empty()
+        {
+            let top = (-f32::from(self.scroll.offset().y)).max(0.);
+            let first_visible = if self.row_offsets.len() == rows.len() + 1 {
+                self.row_offsets
+                    .partition_point(|offset| *offset < top)
+                    .min(rows.len())
+            } else {
+                self.rendered_rows.start.min(rows.len())
+            };
+            let end_visible = self.rendered_rows.end.min(rows.len());
+            for row in &rows[first_visible..end_visible] {
+                let line_idx = match *row {
+                    Row::Line(i) if self.lines[i].kind != DiffLineKind::Context => Some(i),
+                    Row::Pair(old, new) => new
+                        .filter(|&i| self.lines[i].kind != DiffLineKind::Context)
+                        .or_else(|| old.filter(|&i| self.lines[i].kind != DiffLineKind::Context)),
+                    _ => None,
+                };
+                if let Some(i) = line_idx
+                    && let Some(&(_, _, target)) =
+                        groups.iter().find(|&&(s, e, _)| (s..e).contains(&i))
+                {
+                    return Some(target);
+                }
+            }
+        }
+        Some(groups[0].2)
+    }
+
+    fn hunk_count(&self) -> usize {
+        self.hunks()
+            .iter()
+            .filter(|row| matches!(row, Row::Hunk { .. }))
+            .count()
+    }
+
+    fn recompute_word_tints(&mut self) {
+        self.selection = None;
+        self.measured_width.set(px(0.));
+        // A cheap upper bound avoids shaping every line just to size a rail.
+        self.line_columns = self
+            .lines
+            .iter()
+            .map(|line| line_visual_columns(&line.text))
+            .collect();
+        self.max_columns = self.line_columns.iter().copied().max().unwrap_or(0);
+        self.rows = None;
+        self.row_offsets.clear();
+        self.bridge = None;
+        self.runs.clear();
+        self.shaped_lines.clear();
+        self.measured_visual_lines.clear();
+        self.wrap_width_px = 0;
+        self.whitespace_pairs.clear();
+        self.totals = self.lines.iter().fold((0, 0), |(adds, dels), line| {
+            (
+                adds + usize::from(line.kind == DiffLineKind::Added),
+                dels + usize::from(line.kind == DiffLineKind::Deleted),
+            )
+        });
+        self.word_tints = vec![None; self.lines.len()];
+        // Anchor pairs by whitespace-normalized content before pairing the
+        // remaining replacements. Insertions must not shift every later pair.
+        let mut index = 0;
+        while index < self.lines.len() {
+            if self.lines[index].kind == DiffLineKind::Deleted {
+                let deleted_start = index;
+                let mut end = index;
+                while end < self.lines.len() && self.lines[end].kind == DiffLineKind::Deleted {
+                    end += 1;
+                }
+                let deleted_end = end;
+                let added_start = end;
+                let mut added_end = added_start;
+                while added_end < self.lines.len()
+                    && self.lines[added_end].kind == DiffLineKind::Added
+                {
+                    added_end += 1;
+                }
+                if added_end > added_start {
+                    let deleted: Vec<_> = (deleted_start..deleted_end).collect();
+                    let added: Vec<_> = (added_start..added_end).collect();
+                    for (deleted, added) in align_replacements(&deleted, &added, &self.lines) {
+                        let (Some(deleted), Some(added)) = (deleted, added) else {
+                            continue;
+                        };
+                        let (deleted_words, added_words) =
+                            changed_word_ranges(&self.lines[deleted].text, &self.lines[added].text);
+                        self.word_tints[deleted] = Some((deleted_words, Vec::new()));
+                        self.word_tints[added] = Some((Vec::new(), added_words));
+                        if is_whitespace_only_change(
+                            &self.lines[deleted].text,
+                            &self.lines[added].text,
+                        ) {
+                            self.whitespace_pairs.insert(deleted);
+                            self.whitespace_pairs.insert(added);
+                        }
+                    }
+                }
+                index = if added_end > added_start {
+                    added_end
+                } else {
+                    deleted_end
+                };
+            } else {
+                index += 1;
+            }
+        }
+    }
+
+    fn ensure_rows(&mut self) -> Rc<Vec<Row>> {
+        let effective_side_by_side = self.diff_style == DiffStyle::Split || self.side_by_side;
+        if let Some(rows) = &self.rows {
+            return rows.clone();
+        }
+        let rows = Rc::new(if effective_side_by_side {
+            split_rows(self.hunks(), &self.lines)
+        } else {
+            self.hunks()
+        });
+        self.rows = Some(rows.clone());
+        self.row_offsets.clear();
+        rows
+    }
+
+    pub(super) fn wrap_width(&self, effective_side_by_side: bool) -> Option<Pixels> {
+        if !self.soft_wrap || self.viewport_width <= px(0.) {
+            return None;
+        }
+        let width = if self.diff_style == DiffStyle::Bridge {
+            (self.viewport_width - px(bridge::BRIDGE_GUTTER_WIDTH)) / 2.
+                - px(bridge::BRIDGE_NUMBER_WIDTH + 24.)
+        } else if effective_side_by_side {
+            (self.viewport_width - px(12. + 1.)) / 2. - px(50. + 8.)
+        } else {
+            self.viewport_width - px(12. + 6. + 88. + 8.)
+        };
+        Some(width.max(px(60.)))
+    }
+
+    pub(super) fn visual_lines_for(
+        &self,
+        index: usize,
+        advance: Pixels,
+        wrap_width: Option<Pixels>,
+    ) -> usize {
+        let Some(wrap_width) = wrap_width else {
+            return 1;
+        };
+        if let Some(&count) = self.measured_visual_lines.get(&index) {
+            return count;
+        }
+        let columns = self.line_columns.get(index).copied().unwrap_or(0);
+        estimate_wrapped_lines(columns, advance, wrap_width)
+    }
+
+    fn rebuild_row_offsets(&mut self, advance: Pixels, wrap_width: Option<Pixels>) {
+        let rows = self.ensure_rows();
+        self.row_offsets.clear();
+        self.row_offsets.reserve(rows.len() + 1);
+        self.row_offsets.push(0.);
+        for row in rows.iter() {
+            let height = match row {
+                Row::Line(i) | Row::Whitespace(_, i) => {
+                    self.visual_lines_for(*i, advance, wrap_width) as f32 * LINE_HEIGHT
+                }
+                Row::Pair(l, r) => {
+                    let lh = l.map_or(1, |i| self.visual_lines_for(i, advance, wrap_width));
+                    let rh = r.map_or(1, |i| self.visual_lines_for(i, advance, wrap_width));
+                    lh.max(rh) as f32 * LINE_HEIGHT
+                }
+                Row::Hunk { .. } => 46.,
+            };
+            self.row_offsets
+                .push(self.row_offsets.last().copied().unwrap_or(0.) + height);
+        }
+    }
+
+    pub(super) fn ensure_shaped_line(
+        &mut self,
+        index: usize,
+        display_text: &SharedString,
+        runs: &[TextRun],
+        wrap_width: Option<Pixels>,
+        window: &Window,
+    ) -> Rc<EditorLine> {
+        if let Some(existing) = self.shaped_lines.get(&index) {
+            return existing.clone();
+        }
+        let mut font = window.text_style().font();
+        font.family = crate::code_font::family();
+        let mut font_runs = runs.to_vec();
+        for run in &mut font_runs {
+            run.font = font.clone();
+        }
+        let shaped = Rc::new(EditorLine::shape_wrapped(
+            window,
+            false,
+            display_text.clone(),
+            px(13.),
+            &font_runs,
+            wrap_width,
+        ));
+        self.shaped_lines.insert(index, shaped.clone());
+        shaped
+    }
+
+    fn line_display_and_runs(
+        &mut self,
+        index: usize,
+        colors: CodeColors,
+        diff_colors: DiffColors,
+    ) -> (SharedString, Vec<TextRun>) {
+        let line = &self.lines[index];
+        let whitespace_only = self.whitespace_pairs.contains(&index);
+        let hidden_whitespace = whitespace_only && self.hide_whitespace;
+        let display_text: SharedString = if whitespace_only && !hidden_whitespace {
+            visualize_whitespace(&line.text)
+        } else {
+            line.text.clone()
+        };
+        let runs = self
+            .runs
+            .entry(index)
+            .or_insert_with(|| {
+                if whitespace_only && !hidden_whitespace {
+                    dim_runs(&display_text, diff_colors.whitespace_text)
+                } else {
+                    let (word_bg, word_ranges) = if hidden_whitespace {
+                        (None, None)
+                    } else {
+                        match line.kind {
+                            DiffLineKind::Added => (
+                                Some(diff_colors.added_word),
+                                self.word_tints[index].as_ref().map(|(_, a)| a.as_slice()),
+                            ),
+                            DiffLineKind::Deleted => (
+                                Some(diff_colors.deleted_word),
+                                self.word_tints[index].as_ref().map(|(d, _)| d.as_slice()),
+                            ),
+                            DiffLineKind::Context => (None, None),
+                        }
+                    };
+                    line_runs(&line.text, &self.language, colors, word_ranges, word_bg)
+                }
+            })
+            .clone();
+        (display_text, runs)
+    }
+
+    fn visible_rows(&mut self) -> (Rc<Vec<Row>>, Range<usize>) {
+        let rows = self.ensure_rows();
+        if self.row_offsets.len() != rows.len() + 1 {
+            self.rebuild_row_offsets(px(8.), None);
+        }
+        let top = (-f32::from(self.scroll.offset().y)).max(0.);
+        let height = f32::from(self.scroll.bounds().size.height).max(24. * LINE_HEIGHT);
+        let start = self
+            .row_offsets
+            .partition_point(|offset| *offset < top)
+            .saturating_sub(9)
+            .min(rows.len());
+        let end = (self
+            .row_offsets
+            .partition_point(|offset| *offset <= top + height)
+            + 8)
+        .min(rows.len());
+        self.rendered_rows = start..end;
+        // Bound accumulated syntax runs when browsing very large diffs.
+        if self.runs.len() > 2048 {
+            self.runs.clear();
+        }
+        if self.shaped_lines.len() > 2048 {
+            self.shaped_lines.clear();
+        }
+        (rows, self.rendered_rows.clone())
+    }
+
+    /// Walks the rows, grouping long context runs into collapsible hunks.
+    fn hunks(&self) -> Vec<Row> {
+        let mut rows = Vec::new();
+        let mut hunk_index = 0usize;
+        let mut run: Vec<Row> = Vec::new();
+        let flush_run = |rows: &mut Vec<Row>,
+                         run: &mut Vec<Row>,
+                         hunk_index: &mut usize,
+                         expanded: &HashMap<usize, HunkExpansion>| {
+            if run.len() > CONTEXT_VISIBLE * 2 + 1 {
+                rows.extend_from_slice(&run[..CONTEXT_VISIBLE]);
+                let total_hidden = run.len() - CONTEXT_VISIBLE * 2;
+                let id = *hunk_index;
+                *hunk_index += 1;
+                let expansion = expanded.get(&id).copied().unwrap_or_default();
+                if expansion.all || expansion.top.saturating_add(expansion.bottom) >= total_hidden {
+                    rows.extend_from_slice(&run[CONTEXT_VISIBLE..]);
+                } else {
+                    let start = CONTEXT_VISIBLE + expansion.top;
+                    let end = run.len() - CONTEXT_VISIBLE - expansion.bottom;
+                    rows.extend_from_slice(&run[CONTEXT_VISIBLE..start]);
+                    rows.push(Row::Hunk {
+                        id,
+                        count: end - start,
+                        whitespace_count: run[start..end]
+                            .iter()
+                            .filter(|row| matches!(row, Row::Whitespace(_, _)))
+                            .count(),
+                        first: match run[start] {
+                            Row::Line(i) | Row::Whitespace(_, i) => i,
+                            _ => unreachable!(),
+                        },
+                    });
+                    rows.extend_from_slice(&run[end..]);
+                }
+            } else {
+                rows.extend_from_slice(run);
+            }
+            run.clear();
+        };
+        for row in unified_rows(&self.lines) {
+            let context = match row {
+                Row::Line(index) => self.lines[index].kind == DiffLineKind::Context,
+                Row::Whitespace(_, _) => self.hide_whitespace,
+                _ => false,
+            };
+            if context {
+                run.push(row);
+            } else {
+                flush_run(&mut rows, &mut run, &mut hunk_index, &self.expanded_hunks);
+                rows.push(row);
+            }
+        }
+        flush_run(&mut rows, &mut run, &mut hunk_index, &self.expanded_hunks);
+        rows
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Row {
+    Line(usize),
+    /// One neutral row for a formatting-only replacement, with both origins.
+    Whitespace(usize, usize),
+    Pair(Option<usize>, Option<usize>),
+    Hunk {
+        id: usize,
+        count: usize,
+        whitespace_count: usize,
+        first: usize,
+    },
+}
+
+/// Align exact token sequences first, then pair only within the gaps between
+/// anchors. Keep token boundaries: removing all spaces could merge identifiers.
+fn align_replacements(
+    deleted: &[usize],
+    added: &[usize],
+    lines: &[DiffLine],
+) -> Vec<(Option<usize>, Option<usize>)> {
+    if deleted.is_empty() {
+        return added.iter().map(|&i| (None, Some(i))).collect();
+    }
+    if added.is_empty() {
+        return deleted.iter().map(|&i| (Some(i), None)).collect();
+    }
+    let keys = |indices: &[usize]| -> Vec<String> {
+        indices
+            .iter()
+            .map(|&i| {
+                lines[i]
+                    .text
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .collect()
+    };
+    let old_keys = keys(deleted);
+    let new_keys = keys(added);
+    let old_refs: Vec<_> = old_keys.iter().map(String::as_str).collect();
+    let new_refs: Vec<_> = new_keys.iter().map(String::as_str).collect();
+    let diff = similar::TextDiff::configure()
+        .timeout(std::time::Duration::from_millis(50))
+        .diff_slices(&old_refs, &new_refs);
+    let mut pairs = Vec::new();
+    let (mut old, mut new) = (0, 0);
+    let gap = |pairs: &mut Vec<_>, old: Range<usize>, new: Range<usize>| {
+        for offset in 0..old.len().max(new.len()) {
+            pairs.push((
+                (offset < old.len()).then(|| deleted[old.start + offset]),
+                (offset < new.len()).then(|| added[new.start + offset]),
+            ));
+        }
+    };
+    for change in diff.iter_all_changes() {
+        if change.tag() != similar::ChangeTag::Equal {
+            continue;
+        }
+        let i = change.old_index().unwrap();
+        let j = change.new_index().unwrap();
+        gap(&mut pairs, old..i, new..j);
+        pairs.push((Some(deleted[i]), Some(added[j])));
+        old = i + 1;
+        new = j + 1;
+    }
+    gap(&mut pairs, old..deleted.len(), new..added.len());
+    pairs
+}
+
+fn unified_rows(lines: &[DiffLine]) -> Vec<Row> {
+    let pairs = split_rows((0..lines.len()).map(Row::Line).collect(), lines);
+    let mut rows = Vec::new();
+    let mut deleted = Vec::new();
+    let mut added = Vec::new();
+    let flush = |rows: &mut Vec<Row>, deleted: &mut Vec<Row>, added: &mut Vec<Row>| {
+        rows.append(deleted);
+        rows.append(added);
+    };
+    for row in pairs {
+        let Row::Pair(old, new) = row else {
+            unreachable!()
+        };
+        match (old, new) {
+            (Some(old), Some(new)) if old == new => {
+                flush(&mut rows, &mut deleted, &mut added);
+                rows.push(Row::Line(new));
+            }
+            (Some(old), Some(new))
+                if is_whitespace_only_change(&lines[old].text, &lines[new].text) =>
+            {
+                flush(&mut rows, &mut deleted, &mut added);
+                rows.push(Row::Whitespace(old, new));
+            }
+            (old, new) => {
+                if let Some(old) = old {
+                    deleted.push(Row::Line(old));
+                }
+                if let Some(new) = new {
+                    added.push(Row::Line(new));
+                }
+            }
+        }
+    }
+    flush(&mut rows, &mut deleted, &mut added);
+    rows
+}
+
+fn split_rows(rows: Vec<Row>, lines: &[DiffLine]) -> Vec<Row> {
+    let mut output = Vec::new();
+    let mut deleted = Vec::new();
+    let mut added = Vec::new();
+    let flush = |output: &mut Vec<Row>, deleted: &mut Vec<usize>, added: &mut Vec<usize>| {
+        for (old, new) in align_replacements(deleted, added, lines) {
+            output.push(Row::Pair(old, new));
+        }
+        deleted.clear();
+        added.clear();
+    };
+    for row in rows {
+        match row {
+            Row::Line(i) if lines[i].kind == DiffLineKind::Deleted => deleted.push(i),
+            Row::Line(i) if lines[i].kind == DiffLineKind::Added => added.push(i),
+            Row::Line(i) => {
+                flush(&mut output, &mut deleted, &mut added);
+                output.push(Row::Pair(Some(i), Some(i)));
+            }
+            Row::Whitespace(old, new) => {
+                flush(&mut output, &mut deleted, &mut added);
+                output.push(Row::Pair(Some(old), Some(new)));
+            }
+            other => {
+                flush(&mut output, &mut deleted, &mut added);
+                output.push(other);
+            }
+        }
+    }
+    flush(&mut output, &mut deleted, &mut added);
+    output
+}

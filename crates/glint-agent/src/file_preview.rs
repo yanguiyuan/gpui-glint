@@ -108,8 +108,9 @@ impl State {
                 this.reveal_preview_in_project(path.clone(), cx);
             }
             FilePreviewEvent::ContentWidthChanged(width) => {
-                this.project_files
-                    .update(cx, |files, cx| files.set_md_content_width(*width, cx));
+                this.history.content_width = *width;
+                this.apply_content_width(cx);
+                this.save(cx);
             }
             FilePreviewEvent::TocStyleChanged(style) => {
                 this.history.toc_style = *style;

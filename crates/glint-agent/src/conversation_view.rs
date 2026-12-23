@@ -258,6 +258,7 @@ impl AgentWorkspace {
             || (self.terminal_ui.open && !self.terminal_ui.bottom)
             || (self.page == crate::Page::Projects && self.layout.project_agent_open);
         let content_px: f32 = if right_sidebar_open { 20. } else { 40. };
+        let content_max_w = self.history.content_width.max_width();
         let session = self.history.active();
         let conversation = if self.trajectory.open {
             self.trajectory_page(cx)
@@ -454,7 +455,7 @@ impl AgentWorkspace {
                                             format!("message-spacer-{index}").into()
                                         })
                                         .w_full()
-                                        .max_w(px(800.))
+                                        .when_some(content_max_w, |el, w| el.max_w(px(w)))
                                         .h(bounds.size.height)
                                         .flex_shrink_0(),
                                 );
@@ -480,7 +481,7 @@ impl AgentWorkspace {
                                 .id(("message", index))
                                 .debug_selector(move || format!("message-spacer-{index}").into())
                                 .w_full()
-                                .max_w(px(800.))
+                                .when_some(content_max_w, |el, w| el.max_w(px(w)))
                                 .h(est_height)
                                 .flex_shrink_0(),
                         );
@@ -507,14 +508,22 @@ impl AgentWorkspace {
                         messages = messages.child(
                             div()
                                 .id(("message", index))
-                                .group(SharedString::from(format!("message-actions-{index}")))
-                                .flex_shrink_0()
                                 .w_full()
-                                .max_w(px(800.))
+                                .flex_shrink_0()
                                 .flex()
-                                .flex_col()
-                                .items_end()
-                                .gap_2()
+                                .justify_center()
+                                .child(
+                                    div()
+                                        .group(SharedString::from(format!(
+                                            "message-actions-{index}"
+                                        )))
+                                        .flex_1()
+                                        .min_w_0()
+                                        .when_some(content_max_w, |el, w| el.max_w(px(w)))
+                                        .flex()
+                                        .flex_col()
+                                        .items_end()
+                                        .gap_2()
                                 .when(index == 0, |col| col.children(self.system_events(0, false)))
                                 .when(
                                     !self.is_editing_message(index) && !message.images.is_empty(),
@@ -679,22 +688,30 @@ impl AgentWorkspace {
                                         .children(self.message_copy_action(index, cx)),
                                 )
                                 .children(events),
+                                ),
                         );
                     } else {
                         let live_steering =
                             running && self.active_run().is_live_steering_message(index);
-                        messages =
-                            messages.child(
-                                div()
-                                    .id(("message", index))
-                                    .group(SharedString::from(format!("message-actions-{index}")))
-                                    .flex_shrink_0()
-                                    .w_full()
-                                    .max_w(px(800.))
-                                    .flex()
-                                    .flex_col()
-                                    .items_start()
-                                    .gap_2()
+                        messages = messages.child(
+                            div()
+                                .id(("message", index))
+                                .w_full()
+                                .flex_shrink_0()
+                                .flex()
+                                .justify_center()
+                                .child(
+                                    div()
+                                        .group(SharedString::from(format!(
+                                            "message-actions-{index}"
+                                        )))
+                                        .flex_1()
+                                        .min_w_0()
+                                        .when_some(content_max_w, |el, w| el.max_w(px(w)))
+                                        .flex()
+                                        .flex_col()
+                                        .items_start()
+                                        .gap_2()
                                     .when(index == 0, |col| col.children(self.system_events(0, false)))
                                     .children(self.message_retry_editor(index, cx))
                                     .when(!self.is_editing_message(index), |body| {
@@ -827,6 +844,7 @@ impl AgentWorkspace {
                                     )
                                     .children(events)
                                     .children(self.recovery_actions(index, cx)),
+                                ),
                             );
                     }
                 }
@@ -842,22 +860,31 @@ impl AgentWorkspace {
                         .map(|session| session.messages.len())
                         .unwrap_or(0)
                 );
+                // Wrap in a full-width flex row so Taffy resolves the 800px cap on the
+                // row's main axis before measuring wrapped text/command-card height.
                 messages = messages.child(
                     div()
-                        .debug_selector(|| "live-response".into())
-                        .flex_shrink_0()
                         .w_full()
-                        .max_w(px(800.))
+                        .flex_shrink_0()
                         .flex()
-                        .flex_col()
-                        .child(self.response_view(
-                            &key,
-                            self.active_run().visible_transcript(),
-                            None,
-                            &self.active_run().segment_timings(),
-                            false,
-                            cx,
-                        )),
+                        .justify_center()
+                        .child(
+                            div()
+                                .debug_selector(|| "live-response".into())
+                                .flex_1()
+                                .min_w_0()
+                                .when_some(content_max_w, |el, w| el.max_w(px(w)))
+                                .flex()
+                                .flex_col()
+                                .child(self.response_view(
+                                    &key,
+                                    self.active_run().visible_transcript(),
+                                    None,
+                                    &self.active_run().segment_timings(),
+                                    false,
+                                    cx,
+                                )),
+                        ),
                 );
             }
             messages = messages.children(self.current_system_errors(cx));
@@ -871,39 +898,48 @@ impl AgentWorkspace {
             if running && !awaiting_answer {
                 messages = messages.child(
                     div()
-                        .id("reply-pending")
-                        .debug_selector(|| "reply-pending".into())
                         .w_full()
-                        .max_w(px(800.))
                         .flex_shrink_0()
                         .flex()
-                        .items_center()
-                        .gap_2()
-                        .mt_1()
-                        .px_2()
-                        .py_2()
-                        .child(
-                            Icon::Spinner
-                                .render(15.)
-                                .text_color(rgb(p.accent))
-                                .with_animation(
-                                    "agent-reply-pending",
-                                    gpui::Animation::new(std::time::Duration::from_millis(900))
-                                        .repeat(),
-                                    |spinner, delta| {
-                                        spinner.with_transformation(
-                                            gpui::Transformation::rotate(gpui::radians(
-                                                std::f32::consts::TAU * delta,
-                                            )),
-                                        )
-                                    },
-                                ),
-                        )
+                        .justify_center()
                         .child(
                             div()
-                                .text_size(px(12.))
-                                .text_color(rgb(self.theme.tokens().text_secondary))
-                                .child(run.activity_label()),
+                                .id("reply-pending")
+                                .debug_selector(|| "reply-pending".into())
+                                .flex_1()
+                                .min_w_0()
+                                .when_some(content_max_w, |el, w| el.max_w(px(w)))
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .mt_1()
+                                .px_2()
+                                .py_2()
+                                .child(
+                                    Icon::Spinner
+                                        .render(15.)
+                                        .text_color(rgb(p.accent))
+                                        .with_animation(
+                                            "agent-reply-pending",
+                                            gpui::Animation::new(
+                                                std::time::Duration::from_millis(900),
+                                            )
+                                            .repeat(),
+                                            |spinner, delta| {
+                                                spinner.with_transformation(
+                                                    gpui::Transformation::rotate(gpui::radians(
+                                                        std::f32::consts::TAU * delta,
+                                                    )),
+                                                )
+                                            },
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .text_color(rgb(self.theme.tokens().text_secondary))
+                                        .child(run.activity_label()),
+                                ),
                         ),
                 );
             }
@@ -918,7 +954,7 @@ impl AgentWorkspace {
         };
         let composer = div()
             .w_full()
-            .max_w(px(800.))
+            .when_some(content_max_w, |el, w| el.max_w(px(w)))
             .flex()
             .flex_col()
             .gap_2()

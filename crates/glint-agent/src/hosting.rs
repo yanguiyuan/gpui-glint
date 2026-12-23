@@ -218,6 +218,23 @@ impl AgentWorkspace {
         self.history.toc_style
     }
 
+    pub fn host_content_width(&self) -> gpui_glint::components::DocumentContentWidth {
+        self.history.content_width
+    }
+
+    pub fn set_host_content_width(
+        &mut self,
+        width: gpui_glint::components::DocumentContentWidth,
+        cx: &mut Context<Self>,
+    ) {
+        if self.history.content_width == width {
+            return;
+        }
+        self.history.content_width = width;
+        self.apply_content_width(cx);
+        self.save(cx);
+    }
+
     pub fn active_session_busy(&self) -> bool {
         self.active_run().busy()
     }

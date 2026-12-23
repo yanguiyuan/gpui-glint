@@ -448,7 +448,11 @@ impl ProjectFiles {
                     .detach();
                 }
                 FilePreviewEvent::ContentWidthChanged(width) => {
-                    this.set_md_content_width(*width, cx);
+                    let width = *width;
+                    this.set_md_content_width(width, cx);
+                    if let Some(bridge) = this.bridge.clone() {
+                        cx.defer(move |cx| bridge.on_content_width_changed(width, cx));
+                    }
                 }
                 FilePreviewEvent::TocStyleChanged(style) => {
                     let style = *style;

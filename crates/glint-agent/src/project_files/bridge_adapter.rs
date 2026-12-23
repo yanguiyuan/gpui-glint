@@ -4,7 +4,7 @@ use crate::{AgentWorkspace, commit_message};
 use glint_ide::bridge::{AgentBridge, AgentBridgeHandle};
 use gpui::{AnyElement, App, Entity, EntityId, WeakEntity, Window};
 use gpui_glint::{
-    components::{ComposerSubmission, DocumentTocStyle, PromptEditor},
+    components::{ComposerSubmission, DocumentContentWidth, DocumentTocStyle, PromptEditor},
     theme::ThemePreset,
 };
 use std::{
@@ -47,6 +47,14 @@ impl AgentBridge for WorkspaceAgentBridge {
         let _ = self.owner.update(cx, |host, cx| {
             host.history.toc_style = style;
             host.apply_toc_style(cx);
+            host.save(cx);
+        });
+    }
+
+    fn on_content_width_changed(&self, width: DocumentContentWidth, cx: &mut App) {
+        let _ = self.owner.update(cx, |host, cx| {
+            host.history.content_width = width;
+            host.apply_content_width(cx);
             host.save(cx);
         });
     }

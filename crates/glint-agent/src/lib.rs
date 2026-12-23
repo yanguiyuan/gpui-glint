@@ -410,6 +410,17 @@ impl AgentWorkspace {
         cx.notify();
     }
 
+    pub(crate) fn apply_content_width(&mut self, cx: &mut Context<Self>) {
+        let width = self.history.content_width;
+        self.for_each_project_files(|files, cx| {
+            files.update(cx, |files, cx| files.set_md_content_width(width, cx));
+        }, cx);
+        self.file_preview
+            .view
+            .update(cx, |view, cx| view.set_content_width(width, cx));
+        cx.notify();
+    }
+
     pub(crate) fn apply_workbench_settings(&mut self, cx: &mut Context<Self>) {
         let settings = self.history.workbench_settings.clone();
         cx.set_global(settings.editor);
@@ -919,6 +930,7 @@ impl AgentWorkspace {
                 let owner = cx.entity().downgrade();
                 let diff_style = history.diff_style;
                 let toc_style = history.toc_style;
+                let content_width = history.content_width;
                 let commit_state = git_commit.clone();
                 cx.new(|cx| {
                     let mut files = project_files::ProjectFiles::new(cx);
@@ -932,6 +944,7 @@ impl AgentWorkspace {
                     files.set_commit_state(commit_state, cx);
                     files.set_diff_style(diff_style, cx);
                     files.set_toc_style(toc_style, cx);
+                    files.set_md_content_width(content_width, cx);
                     files
                 })
             },

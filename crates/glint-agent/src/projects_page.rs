@@ -239,13 +239,11 @@ impl AgentWorkspace {
         let owner = cx.entity().downgrade();
         let diff_style = self.history.diff_style;
         let toc_style = self.history.toc_style;
+        let md_width = self.history.content_width;
         let definition_modifier = self.history.definition_modifier;
         let commit_state = self.git_commit.clone();
         let theme = self.theme;
-        let (tools, md_width) = {
-            let current = self.project_files.read(cx);
-            (current.language_tools().clone(), current.md_content_width())
-        };
+        let tools = self.project_files.read(cx).language_tools().clone();
         let entity = cx.new(|cx| {
             let mut files = project_files::ProjectFiles::new(cx);
             files.set_language_tools(tools, cx);

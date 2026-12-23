@@ -55,6 +55,7 @@ struct Workbench {
     route: Route,
     theme: ThemePreset,
     toc_style: gpui_glint::components::DocumentTocStyle,
+    content_width: gpui_glint::components::DocumentContentWidth,
     git_log_open: bool,
     terminal_open: bool,
     terminal_running: bool,
@@ -116,13 +117,14 @@ impl Workbench {
             }));
             agent
         });
-        let (initial_theme, initial_light, initial_dark, toc_style) = {
+        let (initial_theme, initial_light, initial_dark, toc_style, content_width) = {
             let agent = agent.read(cx);
             (
                 agent.host_theme(),
                 agent.host_light_theme(),
                 agent.host_dark_theme(),
                 agent.host_toc_style(),
+                agent.host_content_width(),
             )
         };
         gpui_glint::desktop::set_active_theme(cx, initial_theme);
@@ -205,13 +207,23 @@ impl Workbench {
                 } else {
                     this.route
                 };
-                let (theme, light_theme, dark_theme, toc_style, git_log_open, terminal_open, terminal_running) = {
+                let (
+                    theme,
+                    light_theme,
+                    dark_theme,
+                    toc_style,
+                    content_width,
+                    git_log_open,
+                    terminal_open,
+                    terminal_running,
+                ) = {
                     let agent = this.agent.read(cx);
                     (
                         agent.host_theme(),
                         agent.host_light_theme(),
                         agent.host_dark_theme(),
                         agent.host_toc_style(),
+                        agent.host_content_width(),
                         agent.project_git_log_open(cx),
                         agent.project_terminal_open(),
                         agent.project_terminal_running(cx),
@@ -223,6 +235,7 @@ impl Workbench {
                 if route != this.route
                     || theme != this.theme
                     || toc_style != this.toc_style
+                    || content_width != this.content_width
                     || git_log_open != this.git_log_open
                     || terminal_open != this.terminal_open
                     || terminal_running != this.terminal_running
@@ -235,6 +248,13 @@ impl Workbench {
                         this.toc_style = toc_style;
                         if let Some(markdown) = &this.markdown {
                             markdown.update(cx, |md, cx| md.set_host_toc_style(toc_style, cx));
+                        }
+                    }
+                    if content_width != this.content_width {
+                        this.content_width = content_width;
+                        if let Some(markdown) = &this.markdown {
+                            markdown
+                                .update(cx, |md, cx| md.set_host_content_width(content_width, cx));
                         }
                     }
                     this.sync_theme(theme, cx);
@@ -256,6 +276,7 @@ impl Workbench {
             route: Route::Agent(glint_agent::Page::Chat),
             theme: initial_theme,
             toc_style,
+            content_width,
             git_log_open: false,
             terminal_open: false,
             terminal_running: false,
@@ -340,10 +361,12 @@ impl Workbench {
         let agent_handle = self.agent.clone();
         let theme = self.theme;
         let toc_style = self.toc_style;
+        let content_width = self.content_width;
         let markdown = cx.new(|cx| {
             let mut markdown = glint_mdeditor::MarkdownWorkspace::hosted(self.shell.clone(), cx);
             markdown.set_host_theme(theme, cx);
             markdown.set_host_toc_style(toc_style, cx);
+            markdown.set_host_content_width(content_width, cx);
             markdown.set_send_to_agent(std::rc::Rc::new(move |title, content, window, cx| {
                 let _ = workbench.update(cx, |this, cx| {
                     this.dispatch(
@@ -372,10 +395,23 @@ impl Workbench {
         });
         let sub = cx.observe(&markdown, |this, _, cx| {
             if let Some(markdown) = &this.markdown {
-                let theme = markdown.read(cx).host_theme();
+                let (theme, content_width) = {
+                    let md = markdown.read(cx);
+                    (md.host_theme(), md.host_content_width())
+                };
+                let mut changed = false;
                 if theme != this.theme {
                     this.sync_theme(theme, cx);
                     this.sync_navigation(cx);
+                    changed = true;
+                }
+                if content_width != this.content_width {
+                    this.content_width = content_width;
+                    this.agent
+                        .update(cx, |agent, cx| agent.set_host_content_width(content_width, cx));
+                    changed = true;
+                }
+                if changed {
                     cx.notify();
                 }
             }

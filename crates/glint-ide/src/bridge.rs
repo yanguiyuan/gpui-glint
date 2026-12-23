@@ -3,7 +3,7 @@
 
 use gpui::{AnyElement, App, Entity, EntityId, Window};
 use gpui_glint::{
-    components::{ComposerSubmission, DocumentTocStyle, PromptEditor},
+    components::{ComposerSubmission, DocumentContentWidth, DocumentTocStyle, PromptEditor},
     theme::ThemePreset,
 };
 use std::{
@@ -24,6 +24,9 @@ pub trait AgentBridge: 'static {
 
     /// Persist a Markdown TOC style change triggered from an IDE preview tab.
     fn on_toc_style_changed(&self, style: DocumentTocStyle, cx: &mut App);
+
+    /// Persist a content width change triggered from an IDE preview tab.
+    fn on_content_width_changed(&self, _width: DocumentContentWidth, _cx: &mut App) {}
 
     /// Notify the host workspace to re-render after an IDE panel state transition.
     fn notify_host(&self, cx: &mut App);

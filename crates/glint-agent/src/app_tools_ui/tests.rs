@@ -2445,6 +2445,199 @@ mod tests {
             "latest streaming block should keep generous breathing room above composer: pending={pending:?}, composer={composer:?}"
         );
     }
+
+    #[gpui::test]
+    fn reply_pending_never_overlaps_expanded_command_card_with_wrapped_output(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(
+            directory.path().join("providers.json"),
+            r#"{"providers":[],"active":null,"active_model":""}"#,
+        )
+        .unwrap();
+        let long_cmd = "python -c 'with open(r\"C:\\Users\\WPS\\AppData\\Roaming\\Glint Agent\\command-runs\\da9e25a8-228c-4551-8d5f-d1f36081a870\\stdout.log\", encoding=\"utf-8\") as f: lines = f.readlines() for idx, line in enumerate(lines, 1): if line.startswith(\"# 2026-12-23\") or line.startswith(\"# 2026-12-16\"): print(idx, line.strip()) elif \"颜圭源\" in line and idx < 200: print(idx, line.strip()[:120])'";
+        let wrapped_out = [
+            "13 # 2026-12-23@李川",
+            "43 @颜圭源",
+            "50 | \\#2483190 【服务端】【开放】群聊管控后台接口开放-建群规模策略api (新建、修改、排序、删除) (第二期) <br>[https://ones.dig.kso.net/project/\\#/team/MuZLKcYe/task/",
+            "114 # 2026-12-16@韦浩",
+            "152 @颜圭源",
+            "159 | \\#2483190 【服务端】【开放】群聊管控后台接口开放-建群规模策略api (新建、修改、排序、删除) (第二期) <br>[https://ones.dig.kso.net/project/\\#/team/MuZLKcYe/task/",
+        ]
+        .join("\n");
+        let (host, window) = cx.add_window_view(|_, cx| {
+            let mut host = AgentWorkspace::with_path(directory.path().join("sessions.json"), cx);
+            let session = host.history.active;
+            host.history
+                .active_mut()
+                .push_message(Role::User, "查看周报".into(), vec![]);
+            let task = cx.spawn(async move |_, _| std::future::pending::<()>().await);
+            let run = host.run_mut(session);
+            run.pending = Some((session, task));
+            run.transcript = vec![
+                generation::ContentBlock::ToolResult(tools::ToolRecord {
+                    call: tools::ToolCall {
+                        id: "cmd-0".into(),
+                        name: "run_command".into(),
+                        arguments: serde_json::json!({
+                            "description": "获取文件元信息确认文档类型与名称",
+                            "command": "python -c 'print(1)'",
+                        }),
+                    },
+                    result: "ok".into(),
+                    success: true,
+                    elapsed_ms: 1200,
+                    change: None,
+                    subagent: None,
+                    live_output: None,
+                    nested_tools: Default::default(),
+                }),
+                generation::ContentBlock::ToolCall(tools::ToolCall {
+                    id: "cmd-1".into(),
+                    name: "run_command".into(),
+                    arguments: serde_json::json!({
+                        "description": "读取文档正文内容",
+                        "command": long_cmd,
+                    }),
+                }),
+            ];
+            host
+        });
+        window.simulate_resize(size(px(1100.), px(760.)));
+        window.run_until_parked();
+        // cmd-1 finishes (stays expanded), then 4 more tools finish, then cmd-2 starts
+        host.update(window, |host, cx| {
+            let session = host.history.active;
+            let t = &mut host.run_mut(session).transcript;
+            t.push(generation::ContentBlock::ToolResult(tools::ToolRecord {
+                call: tools::ToolCall {
+                    id: "cmd-1".into(),
+                    name: "run_command".into(),
+                    arguments: serde_json::json!({
+                        "description": "读取文档正文内容",
+                        "command": long_cmd,
+                    }),
+                },
+                result: (0..40)
+                    .map(|i| format!("line {i}: 群会话信息接口 v4 按钮优化测试行 https://ones.dig.kso.net/project/team/MuZLKcYe/task/{i}"))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                success: true,
+                elapsed_ms: 8700,
+                change: None,
+                subagent: None,
+                live_output: None,
+                nested_tools: Default::default(),
+            }));
+            for (id, name, args) in [
+                ("r1", "read_file", serde_json::json!({"path": "stdout.log", "offset": 1, "limit": 120})),
+                ("g1", "search_files", serde_json::json!({"query": "^# 2026-12-23|颜圭源"})),
+                ("r2", "read_file", serde_json::json!({"path": "stdout.log", "offset": 42, "limit": 100})),
+                ("r3", "read_file", serde_json::json!({"path": "stdout.log", "offset": 12, "limit": 120})),
+            ] {
+                t.push(generation::ContentBlock::ToolResult(tools::ToolRecord {
+                    call: tools::ToolCall {
+                        id: id.into(),
+                        name: name.into(),
+                        arguments: args,
+                    },
+                    result: "ok".into(),
+                    success: true,
+                    elapsed_ms: 50,
+                    change: None,
+                    subagent: None,
+                    live_output: None,
+                    nested_tools: Default::default(),
+                }));
+            }
+            t.push(generation::ContentBlock::ToolCall(tools::ToolCall {
+                id: "cmd-2".into(),
+                name: "run_command".into(),
+                arguments: serde_json::json!({
+                    "description": "核对 2026-12-23 节范围与颜圭源出现位置",
+                    "command": long_cmd,
+                }),
+            }));
+            host.layout.scroll.scroll_to_bottom();
+            cx.notify();
+        });
+        // Manually expand cmd-1 (like in the user's screenshot where both cmd-1 and cmd-2 are expanded)
+        host.update(window, |host, cx| {
+            let panels: Vec<_> = host
+                .tool_panels
+                .borrow()
+                .iter()
+                .filter(|(k, _)| k.ends_with(":tool:cmd-1"))
+                .map(|(_, v)| v.panel.clone())
+                .collect();
+            for p in panels {
+                p.update(cx, |panel, cx| panel.set_expanded(true, cx));
+            }
+            host.layout.scroll.scroll_to_bottom();
+            cx.notify();
+        });
+        window.run_until_parked();
+        // Now cmd-2 finishes
+        host.update(window, |host, cx| {
+            let session = host.history.active;
+            host.run_mut(session).transcript.push(
+                generation::ContentBlock::ToolResult(tools::ToolRecord {
+                    call: tools::ToolCall {
+                        id: "cmd-2".into(),
+                        name: "run_command".into(),
+                        arguments: serde_json::json!({
+                            "description": "核对 2026-12-23 节范围与颜圭源出现位置",
+                            "command": long_cmd,
+                        }),
+                    },
+                    result: wrapped_out.clone(),
+                    success: true,
+                    elapsed_ms: 200,
+                    change: None,
+                    subagent: None,
+                    live_output: None,
+                    nested_tools: Default::default(),
+                }),
+            );
+            host.layout.scroll.scroll_to_bottom();
+            cx.notify();
+        });
+        let _ = window.refresh();
+        window.run_until_parked();
+
+        for (label, w, h) in [
+            ("wide-1400x900", 1400., 900.),
+            ("narrow-900x760", 900., 760.),
+            ("screenshot-1280x960", 1280., 960.),
+        ] {
+            window.simulate_resize(size(px(w), px(h)));
+            let _ = window.refresh();
+            let live_r = window.debug_bounds("live-response").unwrap();
+            let pending_r = window.debug_bounds("reply-pending").unwrap();
+            let card_r = window.debug_bounds("command-card").unwrap();
+            assert!(
+                live_r.bottom() >= card_r.bottom(),
+                "[{label} REFRESH] command-card overflows live-response: live={live_r:?}, card={card_r:?}"
+            );
+            assert!(
+                pending_r.top() >= card_r.bottom(),
+                "[{label} REFRESH] pending overlaps card: live={live_r:?}, card={card_r:?}, pending={pending_r:?}"
+            );
+            window.run_until_parked();
+            let live_p = window.debug_bounds("live-response").unwrap();
+            let pending_p = window.debug_bounds("reply-pending").unwrap();
+            let card_p = window.debug_bounds("command-card").unwrap();
+            assert!(
+                live_p.bottom() >= card_p.bottom(),
+                "[{label} PARKED] command-card overflows live-response: live={live_p:?}, card={card_p:?}"
+            );
+            assert!(
+                pending_p.top() >= card_p.bottom(),
+                "[{label} PARKED] pending overlaps card: live={live_p:?}, card={card_p:?}, pending={pending_p:?}"
+            );
+        }
+    }
 }
 
 #[cfg(test)]
