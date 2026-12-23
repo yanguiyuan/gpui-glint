@@ -5,6 +5,19 @@ use gpui_glint::components::{
 };
 use std::collections::HashMap;
 
+pub(crate) fn settings_page_container(page: gpui::Div) -> gpui::Div {
+    div().size_full().child(
+        div()
+            .id("settings-content")
+            .size_full()
+            .overflow_y_scroll()
+            .px(px(48.))
+            .pt(px(48.))
+            .pb(px(56.))
+            .child(div().w_full().max_w(px(900.)).mx_auto().child(page)),
+    )
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum ChatGptAuth {
     Login,

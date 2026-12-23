@@ -1,16 +1,10 @@
 use super::*;
 
-impl AgentWorkspace {
-    pub fn open_workflows(&mut self, cx: &mut Context<Self>) {
-        self.set_page(crate::Page::Workflows, cx);
-        self.reload_workflows(cx);
-        cx.notify();
-    }
-
+impl WorkflowView {
     pub(super) fn clear_workflow_notice(&mut self) {
-        self.workflow_ui.notice = None;
-        self.workflow_ui.notice_is_error = false;
-        self.workflow_ui.notice_dismiss = None;
+        self.notice = None;
+        self.notice_is_error = false;
+        self.notice_dismiss = None;
     }
 
     pub(super) fn set_workflow_notice(
@@ -19,9 +13,9 @@ impl AgentWorkspace {
         is_error: bool,
         cx: &mut Context<Self>,
     ) {
-        self.workflow_ui.notice = Some(message.into());
-        self.workflow_ui.notice_is_error = is_error;
-        self.workflow_ui.notice_dismiss = if is_error {
+        self.notice = Some(message.into());
+        self.notice_is_error = is_error;
+        self.notice_dismiss = if is_error {
             None
         } else {
             Some(cx.spawn(async move |weak, cx| {
@@ -29,9 +23,9 @@ impl AgentWorkspace {
                     .timer(std::time::Duration::from_secs(4))
                     .await;
                 let _ = weak.update(cx, |this, cx| {
-                    if !this.workflow_ui.notice_is_error {
-                        this.workflow_ui.notice = None;
-                        this.workflow_ui.notice_dismiss = None;
+                    if !this.notice_is_error {
+                        this.notice = None;
+                        this.notice_dismiss = None;
                         cx.notify();
                     }
                 });
@@ -40,17 +34,16 @@ impl AgentWorkspace {
     }
 
     pub fn reload_workflows(&mut self, cx: &mut Context<Self>) {
-        let repo = Repository::new(self.path.clone());
+        let repo = Repository::new(self.anchor.clone());
         match (repo.list_workflows(), repo.list_runs(50)) {
             (Ok(workflows), Ok(runs)) => {
-                self.workflow_ui.workflows = workflows;
-                self.workflow_ui.runs = runs;
+                self.workflows = workflows;
+                self.runs = runs;
                 if self
-                    .workflow_ui
                     .selected_workflow
-                    .is_some_and(|id| !self.workflow_ui.workflows.iter().any(|w| w.id == id))
+                    .is_some_and(|id| !self.workflows.iter().any(|w| w.id == id))
                 {
-                    let next = self.workflow_ui.workflows.first().map(|w| w.id);
+                    let next = self.workflows.first().map(|w| w.id);
                     self.select_workflow(next, cx);
                 }
             }
@@ -63,33 +56,32 @@ impl AgentWorkspace {
 
     pub(super) fn load_stages_into_editor(&mut self, stages: &[WorkflowStage], cx: &mut Context<Self>) {
         let theme = self.theme;
-        self.workflow_ui.stage_drafts = stages
+        self.stage_drafts = stages
             .iter()
             .map(|s| StageDraft::from_stage(s, theme, cx))
             .collect();
         let json_str = serde_json::to_string_pretty(stages).unwrap_or_else(|_| "[]".into());
-        self.workflow_ui
+        self
             .stages_json
             .update(cx, |e, cx| e.set_value(json_str, cx));
     }
 
     pub(super) fn collect_editor_stages(&self, cx: &App) -> Result<Vec<WorkflowStage>, String> {
-        match self.workflow_ui.editor_mode {
+        match self.editor_mode {
             EditorMode::Visual => self
-                .workflow_ui
                 .stage_drafts
                 .iter()
                 .map(|draft| draft.to_stage(cx))
                 .collect(),
             EditorMode::Json => {
-                let raw = self.workflow_ui.stages_json.read(cx).value();
+                let raw = self.stages_json.read(cx).value();
                 serde_json::from_str(raw).map_err(|err| format!("阶段 JSON 解析失败：{err}"))
             }
         }
     }
 
     pub(super) fn switch_workflow_editor_mode(&mut self, target: EditorMode, cx: &mut Context<Self>) {
-        if self.workflow_ui.editor_mode == target {
+        if self.editor_mode == target {
             return;
         }
         match target {
@@ -97,10 +89,10 @@ impl AgentWorkspace {
                 Ok(stages) => {
                     let pretty =
                         serde_json::to_string_pretty(&stages).unwrap_or_else(|_| "[]".into());
-                    self.workflow_ui
+                    self
                         .stages_json
                         .update(cx, |e, cx| e.set_value(pretty, cx));
-                    self.workflow_ui.editor_mode = EditorMode::Json;
+                    self.editor_mode = EditorMode::Json;
                     self.clear_workflow_notice();
                 }
                 Err(err) => self.set_workflow_notice(err, true, cx),
@@ -108,11 +100,11 @@ impl AgentWorkspace {
             EditorMode::Visual => match self.collect_editor_stages(cx) {
                 Ok(stages) => {
                     let theme = self.theme;
-                    self.workflow_ui.stage_drafts = stages
+                    self.stage_drafts = stages
                         .iter()
                         .map(|s| StageDraft::from_stage(s, theme, cx))
                         .collect();
-                    self.workflow_ui.editor_mode = EditorMode::Visual;
+                    self.editor_mode = EditorMode::Visual;
                     self.clear_workflow_notice();
                 }
                 Err(err) => {
@@ -128,24 +120,24 @@ impl AgentWorkspace {
     }
 
     pub(super) fn add_workflow_stage(&mut self, stage_type: StageType, cx: &mut Context<Self>) {
-        let next_idx = self.workflow_ui.stage_drafts.len() + 1;
+        let next_idx = self.stage_drafts.len() + 1;
         let draft = StageDraft::new_blank(stage_type, next_idx, self.theme, cx);
-        self.workflow_ui.stage_drafts.push(draft);
-        self.workflow_ui.editor_mode = EditorMode::Visual;
+        self.stage_drafts.push(draft);
+        self.editor_mode = EditorMode::Visual;
         cx.notify();
     }
 
     pub(super) fn remove_workflow_stage(&mut self, index: usize, cx: &mut Context<Self>) {
-        if index < self.workflow_ui.stage_drafts.len() {
-            self.workflow_ui.stage_drafts.remove(index);
+        if index < self.stage_drafts.len() {
+            self.stage_drafts.remove(index);
             cx.notify();
         }
     }
 
     pub(super) fn move_workflow_stage(&mut self, index: usize, delta: isize, cx: &mut Context<Self>) {
         let target = index as isize + delta;
-        if target >= 0 && (target as usize) < self.workflow_ui.stage_drafts.len() {
-            self.workflow_ui.stage_drafts.swap(index, target as usize);
+        if target >= 0 && (target as usize) < self.stage_drafts.len() {
+            self.stage_drafts.swap(index, target as usize);
             cx.notify();
         }
     }
@@ -156,14 +148,14 @@ impl AgentWorkspace {
         stage_type: StageType,
         cx: &mut Context<Self>,
     ) {
-        if let Some(draft) = self.workflow_ui.stage_drafts.get_mut(index) {
+        if let Some(draft) = self.stage_drafts.get_mut(index) {
             draft.stage_type = stage_type;
             cx.notify();
         }
     }
 
     pub(super) fn insert_stage_token(&mut self, index: usize, token: &str, cx: &mut Context<Self>) {
-        if let Some(draft) = self.workflow_ui.stage_drafts.get(index) {
+        if let Some(draft) = self.stage_drafts.get(index) {
             draft.body.update(cx, |editor, cx| {
                 let mut value = editor.value().to_owned();
                 if !value.is_empty() && !value.ends_with([' ', '\n']) {
@@ -177,12 +169,12 @@ impl AgentWorkspace {
     }
 
     pub(super) fn select_workflow(&mut self, id: Option<Uuid>, cx: &mut Context<Self>) {
-        self.workflow_ui.selected_workflow = id;
-        self.workflow_ui.view = ViewMode::Workflow;
-        self.workflow_ui.sidebar_tab = SidebarTab::Workflows;
+        self.selected_workflow = id;
+        self.view = ViewMode::Workflow;
+        self.sidebar_tab = SidebarTab::Workflows;
         self.clear_workflow_notice();
         let spec = id.and_then(|target| {
-            self.workflow_ui
+            self
                 .workflows
                 .iter()
                 .find(|w| w.id == target)
@@ -192,10 +184,10 @@ impl AgentWorkspace {
             Some(spec) => (spec.name, spec.description, spec.stages),
             None => (String::new(), String::new(), Vec::new()),
         };
-        self.workflow_ui
+        self
             .name
             .update(cx, |e, cx| e.set_value(name, cx));
-        self.workflow_ui
+        self
             .description
             .update(cx, |e, cx| e.set_value(desc, cx));
         self.load_stages_into_editor(&stages, cx);
@@ -203,11 +195,11 @@ impl AgentWorkspace {
     }
 
     pub(super) fn select_workflow_run(&mut self, id: Uuid, cx: &mut Context<Self>) {
-        self.workflow_ui.selected_run = Some(id);
-        self.workflow_ui.view = ViewMode::Run;
-        self.workflow_ui.sidebar_tab = SidebarTab::Runs;
+        self.selected_run = Some(id);
+        self.view = ViewMode::Run;
+        self.sidebar_tab = SidebarTab::Runs;
         self.clear_workflow_notice();
-        self.workflow_ui
+        self
             .approval_comment
             .update(cx, |e, cx| e.set_value("", cx));
         cx.notify();
@@ -218,13 +210,13 @@ impl AgentWorkspace {
             "review" => WorkflowSpec::preset_code_review(),
             _ => WorkflowSpec::preset_triage_fix_verify(),
         };
-        self.workflow_ui.selected_workflow = None;
-        self.workflow_ui.view = ViewMode::Workflow;
-        self.workflow_ui.editor_mode = EditorMode::Visual;
-        self.workflow_ui
+        self.selected_workflow = None;
+        self.view = ViewMode::Workflow;
+        self.editor_mode = EditorMode::Visual;
+        self
             .name
             .update(cx, |e, cx| e.set_value(spec.name, cx));
-        self.workflow_ui
+        self
             .description
             .update(cx, |e, cx| e.set_value(spec.description, cx));
         self.load_stages_into_editor(&spec.stages, cx);
@@ -237,9 +229,8 @@ impl AgentWorkspace {
     }
 
     pub(super) fn save_workflow_form(&mut self, cx: &mut Context<Self>) -> Option<Uuid> {
-        let name = self.workflow_ui.name.read(cx).value().trim().to_owned();
+        let name = self.name.read(cx).value().trim().to_owned();
         let description = self
-            .workflow_ui
             .description
             .read(cx)
             .value()
@@ -254,8 +245,8 @@ impl AgentWorkspace {
             }
         };
         let now = chrono::Local::now();
-        let existing = self.workflow_ui.selected_workflow.and_then(|id| {
-            self.workflow_ui
+        let existing = self.selected_workflow.and_then(|id| {
+            self
                 .workflows
                 .iter()
                 .find(|w| w.id == id)
@@ -271,16 +262,16 @@ impl AgentWorkspace {
             project: existing
                 .as_ref()
                 .and_then(|w| w.project.clone())
-                .or_else(|| self.history.active().project.clone()),
+                .or_else(|| self.active_project.clone()),
             stages,
             created_at: existing.as_ref().map(|w| w.created_at).unwrap_or(now),
             updated_at: now,
         };
-        let repo = Repository::new(self.path.clone());
+        let repo = Repository::new(self.anchor.clone());
         match repo.save_workflow(&spec) {
             Ok(()) => {
                 let saved_id = spec.id;
-                self.workflow_ui.selected_workflow = Some(saved_id);
+                self.selected_workflow = Some(saved_id);
                 self.load_stages_into_editor(&spec.stages, cx);
                 self.reload_workflows(cx);
                 self.set_workflow_notice("工作流已保存。", false, cx);
@@ -296,15 +287,15 @@ impl AgentWorkspace {
     }
 
     pub(super) fn delete_selected_workflow(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.workflow_ui.selected_workflow else {
+        let Some(id) = self.selected_workflow else {
             return;
         };
-        let repo = Repository::new(self.path.clone());
+        let repo = Repository::new(self.anchor.clone());
         match repo.delete_workflow(id) {
             Ok(()) => {
-                self.workflow_ui.selected_workflow = None;
+                self.selected_workflow = None;
                 self.reload_workflows(cx);
-                let next = self.workflow_ui.workflows.first().map(|w| w.id);
+                let next = self.workflows.first().map(|w| w.id);
                 self.select_workflow(next, cx);
                 self.set_workflow_notice("工作流已删除。", false, cx);
             }
@@ -314,7 +305,7 @@ impl AgentWorkspace {
     }
 
     pub(super) fn start_selected_workflow(&mut self, cx: &mut Context<Self>) {
-        let wf_id = match self.workflow_ui.selected_workflow {
+        let wf_id = match self.selected_workflow {
             Some(id) => id,
             None => match self.save_workflow_form(cx) {
                 Some(id) => id,
@@ -322,7 +313,6 @@ impl AgentWorkspace {
             },
         };
         let Some(spec) = self
-            .workflow_ui
             .workflows
             .iter()
             .find(|w| w.id == wf_id)
@@ -330,10 +320,7 @@ impl AgentWorkspace {
         else {
             return;
         };
-        let Some(project) = self
-            .history
-            .active()
-            .project
+        let Some(project) = self.active_project
             .clone()
             .or_else(|| spec.project.clone())
         else {
@@ -341,19 +328,19 @@ impl AgentWorkspace {
             cx.notify();
             return;
         };
-        let input = self.workflow_ui.run_input.read(cx).value().trim().to_owned();
+        let input = self.run_input.read(cx).value().trim().to_owned();
         let run = WorkflowRun::new(&spec, project, input);
         let run_id = run.id;
-        let repo = Repository::new(self.path.clone());
+        let repo = Repository::new(self.anchor.clone());
         if let Err(err) = repo.save_run(&run) {
             self.set_workflow_notice(err, true, cx);
             cx.notify();
             return;
         }
-        self.workflow_ui.runs.insert(0, run.clone());
-        self.workflow_ui.selected_run = Some(run_id);
-        self.workflow_ui.sidebar_tab = SidebarTab::Runs;
-        self.workflow_ui.view = ViewMode::Run;
+        self.runs.insert(0, run.clone());
+        self.selected_run = Some(run_id);
+        self.sidebar_tab = SidebarTab::Runs;
+        self.view = ViewMode::Run;
         self.clear_workflow_notice();
         self.spawn_workflow_execution(run_id, Ok((spec, run)), cx);
     }
@@ -370,8 +357,8 @@ impl AgentWorkspace {
     }
 
     pub(super) fn stop_workflow_run(&mut self, run_id: Uuid, cx: &mut Context<Self>) {
-        self.workflow_ui.running_tasks.remove(&run_id);
-        let repo = Repository::new(self.path.clone());
+        self.running_tasks.remove(&run_id);
+        let repo = Repository::new(self.anchor.clone());
         if let Ok(Some(mut run)) = repo.get_run(run_id)
             && run.status == RunStatus::Running
         {
@@ -388,14 +375,14 @@ impl AgentWorkspace {
     }
 
     pub(super) fn delete_workflow_run_ui(&mut self, run_id: Uuid, cx: &mut Context<Self>) {
-        self.workflow_ui.running_tasks.remove(&run_id);
-        let repo = Repository::new(self.path.clone());
+        self.running_tasks.remove(&run_id);
+        let repo = Repository::new(self.anchor.clone());
         let _ = repo.delete_run(run_id);
-        self.workflow_ui.runs.retain(|r| r.id != run_id);
-        if self.workflow_ui.selected_run == Some(run_id) {
-            self.workflow_ui.selected_run = self.workflow_ui.runs.first().map(|r| r.id);
-            if self.workflow_ui.selected_run.is_none() {
-                self.workflow_ui.view = ViewMode::Workflow;
+        self.runs.retain(|r| r.id != run_id);
+        if self.selected_run == Some(run_id) {
+            self.selected_run = self.runs.first().map(|r| r.id);
+            if self.selected_run.is_none() {
+                self.view = ViewMode::Workflow;
             }
         }
         cx.notify();
@@ -403,14 +390,13 @@ impl AgentWorkspace {
 
     pub(super) fn upsert_workflow_run_in_ui(&mut self, updated: WorkflowRun) {
         if let Some(slot) = self
-            .workflow_ui
             .runs
             .iter_mut()
             .find(|r| r.id == updated.id)
         {
             *slot = updated;
         } else {
-            self.workflow_ui.runs.insert(0, updated);
+            self.runs.insert(0, updated);
         }
     }
 
@@ -420,11 +406,20 @@ impl AgentWorkspace {
         mode: Result<(WorkflowSpec, WorkflowRun), (bool, Option<String>)>,
         cx: &mut Context<Self>,
     ) {
-        let anchor = self.path.clone();
-        let mut provider = self.provider.clone();
+        cx.emit(WorkflowViewEvent::RequestExecution { run_id, mode });
+    }
+
+    pub fn launch_execution(
+        &mut self,
+        run_id: Uuid,
+        mode: Result<(WorkflowSpec, WorkflowRun), (bool, Option<String>)>,
+        mut provider: provider::Config,
+        thinking: provider::Thinking,
+        access: std::sync::Arc<std::sync::Mutex<tools::AccessMode>>,
+        cx: &mut Context<Self>,
+    ) {
+        let anchor = self.anchor.clone();
         provider.credential_store = Some(anchor.clone());
-        let thinking = self.thinking;
-        let access = self.access.clone();
         let (update_tx, update_rx) = async_channel::unbounded::<WorkflowRun>();
         let on_update: std::sync::Arc<dyn Fn(WorkflowRun) + Send + Sync> =
             std::sync::Arc::new(move |run| {
@@ -473,7 +468,7 @@ impl AgentWorkspace {
                             });
                         }
                         let _ = weak.update(cx, |this, cx| {
-                            this.workflow_ui.running_tasks.remove(&run_id);
+                            this.running_tasks.remove(&run_id);
                             match result {
                                 Ok(run) => this.upsert_workflow_run_in_ui(run),
                                 Err(err) => this.set_workflow_notice(err, true, cx),
@@ -485,7 +480,7 @@ impl AgentWorkspace {
                 }
             }
         });
-        self.workflow_ui.running_tasks.insert(run_id, task);
+        self.running_tasks.insert(run_id, task);
         cx.notify();
     }
 

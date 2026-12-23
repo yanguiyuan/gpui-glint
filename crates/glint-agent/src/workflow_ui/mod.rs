@@ -83,7 +83,7 @@ impl StageDraft {
     fn from_stage(
         stage: &WorkflowStage,
         theme: ThemePreset,
-        cx: &mut Context<AgentWorkspace>,
+        cx: &mut Context<WorkflowView>,
     ) -> Self {
         let (stage_type, body_text, ext_agent, model, cwd, timeout) = match &stage.kind {
             StageKind::Agent {
@@ -162,7 +162,7 @@ impl StageDraft {
         stage_type: StageType,
         index: usize,
         theme: ThemePreset,
-        cx: &mut Context<AgentWorkspace>,
+        cx: &mut Context<WorkflowView>,
     ) -> Self {
         let stage = match stage_type {
             StageType::Agent => WorkflowStage {
@@ -203,7 +203,7 @@ impl StageDraft {
         Self::from_stage(&stage, theme, cx)
     }
 
-    fn set_theme(&self, theme: ThemePreset, cx: &mut Context<AgentWorkspace>) {
+    fn set_theme(&self, theme: ThemePreset, cx: &mut Context<WorkflowView>) {
         self.id.update(cx, |e, cx| e.set_theme(theme, cx));
         self.name.update(cx, |e, cx| e.set_theme(theme, cx));
         self.body.update(cx, |e, cx| e.set_theme(theme, cx));
@@ -256,7 +256,17 @@ impl StageDraft {
     }
 }
 
-pub struct State {
+pub enum WorkflowViewEvent {
+    RequestExecution {
+        run_id: Uuid,
+        mode: Result<(WorkflowSpec, WorkflowRun), (bool, Option<String>)>,
+    },
+}
+
+pub struct WorkflowView {
+    pub(super) anchor: PathBuf,
+    pub(super) theme: ThemePreset,
+    pub(super) active_project: Option<PathBuf>,
     pub workflows: Vec<WorkflowSpec>,
     pub runs: Vec<WorkflowRun>,
     pub selected_workflow: Option<Uuid>,
@@ -278,11 +288,13 @@ pub struct State {
     list_scroll: ScrollHandle,
 }
 
-impl State {
+impl gpui::EventEmitter<WorkflowViewEvent> for WorkflowView {}
+
+impl WorkflowView {
     pub fn new(
         path: &std::path::Path,
         theme: ThemePreset,
-        cx: &mut Context<AgentWorkspace>,
+        cx: &mut Context<WorkflowView>,
     ) -> Self {
         let repo = Repository::new(path.to_path_buf());
         let recovered = repo.recover_interrupted_runs().unwrap_or(0);
@@ -327,6 +339,9 @@ impl State {
             format!("检测到 {recovered} 个上次未完成的工作流运行，已标记为「已中断」，可从断点继续。")
         });
         Self {
+            anchor: path.to_path_buf(),
+            theme,
+            active_project: None,
             workflows,
             runs,
             selected_workflow,
@@ -349,7 +364,12 @@ impl State {
         }
     }
 
-    pub fn set_theme(&self, theme: ThemePreset, cx: &mut Context<AgentWorkspace>) {
+    pub fn set_active_project(&mut self, project: Option<PathBuf>) {
+        self.active_project = project;
+    }
+
+    pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<WorkflowView>) {
+        self.theme = theme;
         self.name.update(cx, |e, cx| e.set_theme(theme, cx));
         self.description.update(cx, |e, cx| e.set_theme(theme, cx));
         for draft in &self.stage_drafts {
@@ -359,6 +379,7 @@ impl State {
         self.run_input.update(cx, |e, cx| e.set_theme(theme, cx));
         self.approval_comment
             .update(cx, |e, cx| e.set_theme(theme, cx));
+        cx.notify();
     }
 
     pub fn status_bar(&self) -> gpui_glint::components::WorkspaceStatusBar {

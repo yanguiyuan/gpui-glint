@@ -116,6 +116,15 @@ impl AgentWorkspace {
         cx.notify();
     }
 
+    pub fn open_workflows(&mut self, cx: &mut Context<Self>) {
+        self.set_page(crate::Page::Workflows, cx);
+        let project = self.history.active().project.clone();
+        self.workflow_ui.update(cx, |view, cx| {
+            view.set_active_project(project);
+            view.reload_workflows(cx);
+        });
+    }
+
     pub fn create_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.new_session(window, cx);
     }
@@ -161,8 +170,10 @@ impl AgentWorkspace {
         self.channels.set_theme(theme, cx);
         self.skills_ui.set_theme(theme, cx);
         self.mcp_ui.set_theme(theme, cx);
-        self.external_agent_ui.set_theme(theme, cx);
-        self.workflow_ui.set_theme(theme, cx);
+        self.external_agent_ui
+            .update(cx, |view, cx| view.set_theme(theme, cx));
+        self.workflow_ui
+            .update(cx, |view, cx| view.set_theme(theme, cx));
         self.sync_skill_context(cx);
     }
 

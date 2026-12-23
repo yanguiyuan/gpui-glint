@@ -1,11 +1,11 @@
 use super::*;
 
-impl AgentWorkspace {
-    pub fn workflows_page(&self, cx: &mut Context<Self>) -> gpui::Div {
+impl gpui::Render for WorkflowView {
+    fn render(&mut self, _window: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         let p = theme.palette();
         let dark = theme.is_dark();
-        let state = &self.workflow_ui;
+        let state = self;
 
         let status_tone = |status: RunStatus| match status {
             RunStatus::Running => StatusTone::Accent,
@@ -77,17 +77,17 @@ impl AgentWorkspace {
                 })
                 .child(label)
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.workflow_ui.sidebar_tab = target;
+                    this.sidebar_tab = target;
                     if target == SidebarTab::Runs {
-                        if this.workflow_ui.selected_run.is_none() {
-                            this.workflow_ui.selected_run =
-                                this.workflow_ui.runs.first().map(|r| r.id);
+                        if this.selected_run.is_none() {
+                            this.selected_run =
+                                this.runs.first().map(|r| r.id);
                         }
-                        if this.workflow_ui.selected_run.is_some() {
-                            this.workflow_ui.view = ViewMode::Run;
+                        if this.selected_run.is_some() {
+                            this.view = ViewMode::Run;
                         }
                     } else {
-                        this.workflow_ui.view = ViewMode::Workflow;
+                        this.view = ViewMode::Workflow;
                     }
                     cx.notify();
                 }))
@@ -376,10 +376,7 @@ impl AgentWorkspace {
         match state.view {
             ViewMode::Workflow => {
                 let has_selected = state.selected_workflow.is_some();
-                let project_label = self
-                    .history
-                    .active()
-                    .project
+                let project_label = state.active_project
                     .as_ref()
                     .map(|path| path.display().to_string())
                     .unwrap_or_else(|| "未选择项目（请先在会话页打开项目）".into());
@@ -1296,7 +1293,6 @@ impl AgentWorkspace {
                                                 .render()
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     let comment = this
-                                                        .workflow_ui
                                                         .approval_comment
                                                         .read(cx)
                                                         .value()
@@ -1317,7 +1313,6 @@ impl AgentWorkspace {
                                                 .render()
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     let comment = this
-                                                        .workflow_ui
                                                         .approval_comment
                                                         .read(cx)
                                                         .value()

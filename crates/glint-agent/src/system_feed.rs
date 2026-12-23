@@ -54,12 +54,13 @@ fn http_detail(detail: &str) -> (Option<&str>, &str) {
 }
 
 impl AgentWorkspace {
-    pub(super) fn feed_selection(&self) -> Option<Selection> {
+    pub(super) fn feed_selection(&self, cx: &App) -> Option<Selection> {
         let id = self.history.active;
         if let Some(agent) = self.session_external_agent(id) {
             let model = self.session_external_model(id).unwrap_or_default();
             let label = self
                 .external_agent_ui
+                .read(cx)
                 .catalog
                 .agents
                 .get(&agent)
@@ -97,7 +98,7 @@ impl AgentWorkspace {
         before: Option<Selection>,
         cx: &mut Context<Self>,
     ) {
-        let (Some(before), Some(after)) = (before, self.feed_selection()) else {
+        let (Some(before), Some(after)) = (before, self.feed_selection(cx)) else {
             return;
         };
         if before.source == after.source && before.model == after.model {

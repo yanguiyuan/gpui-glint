@@ -178,6 +178,28 @@
   - **动作**：按子领域与渲染/测试层拆分模块。
   - **验收**：`cargo check --workspace --lib`、`cargo check -p glint-mdeditor --tests`、`cargo check -p glint-db --tests`、`cargo check -p glint-agent --tests` 全部通过。
 
+### Phase 3（P3）：深度解耦专项
+
+> 目标：将独立页面真正抽离为独立 GPUI `Entity<View>`（零 `impl AgentWorkspace` 耦合），并按 PTY/视图/宿主集成边界拆解超大子系统。
+
+- [x] **P3-1 将 `WorkflowView` 抽离为独立 GPUI `Entity<WorkflowView>`**
+  - **涉及文件**：`crates/glint-agent/src/workflow_ui/{mod,actions,render}.rs`、`crates/glint-agent/src/lib.rs`、`crates/glint-agent/src/hosting.rs`
+  - **动作**：将 `workflow_ui::State` 升级为实现 `gpui::Render` 与 `gpui::EventEmitter<WorkflowViewEvent>` 的独立 `WorkflowView`，移除 `workflow_ui/` 中全部 `impl AgentWorkspace` 耦合；宿主通过 `Entity<WorkflowView>` + `cx.subscribe` / `cx.observe` 注入执行上下文（`provider` / `thinking` / `access`）与当前项目路径。
+  - **验收**：`cargo check --workspace --lib` 与 `cargo check -p glint-agent --tests` 0 报错、0 新增警告通过。
+- [x] **P3-2 按层次模块化拆解 `terminal_ui.rs`（3,888 行 → 6 文件）**
+  - **涉及文件**：`crates/glint-agent/src/terminal_ui/{mod,session,view,render,workspace,tests}.rs`
+  - **动作**：拆分状态/事件定义（`mod.rs`）、PTY/alacritty `Session` 与输出链接解析（`session.rs`）、`TerminalView` 交互与绘制逻辑（`view.rs`）、`Render` + `EntityInputHandler`（`render.rs`）、`AgentWorkspace` 面板集成（`workspace.rs`）及单测（`tests.rs`），为后续跨 crate 下沉或独立终端容器扫清边界障碍。
+  - **验收**：`cargo check --workspace --lib` 与 `cargo check -p glint-agent --tests` 0 报错、0 新增警告通过。
+- [x] **P3-3 将 `ExternalAgentView` 抽离为独立 GPUI `Entity<ExternalAgentView>`**
+  - **涉及文件**：`crates/glint-agent/src/external_agent_ui/{mod,actions,render}.rs`、`crates/glint-agent/src/provider_ui/{mod,actions,render}.rs`、`crates/glint-agent/src/lib.rs`、`crates/glint-agent/src/hosting.rs`、`crates/glint-agent/src/partner_model.rs`、`crates/glint-agent/src/system_feed.rs`
+  - **动作**：将 `external_agent_ui::State` 升级为实现 `gpui::Render` 与 `gpui::EventEmitter<ExternalAgentViewEvent>` 的独立 `ExternalAgentView`，移除 `external_agent_ui/` 中全部 `impl AgentWorkspace` 耦合；提取无状态 `settings_page_container` 供设置子页复用；宿主通过 `cx.subscribe` 响应 `CatalogChanged` / `ModelsCached` 事件并统一从单一数据源读取目录。
+  - **验收**：`cargo check --workspace --lib` 与 `cargo check -p glint-agent --tests` 0 报错、0 新增警告通过。
+- [x] **P3-4 拆解 `crates/glint-agent/src/lib.rs`（5,092 行 → 1,718 行，-66%）**
+  - **涉及文件**：`crates/glint-agent/src/lib.rs`、新建 `session_dispatch.rs`（1,034 行）、`workspace_chrome.rs`（1,025 行）、`conversation_view.rs`（1,143 行）、`composer_chips.rs`（196 行）
+  - **动作**：按职责分离会话生命周期与请求调度（`session_dispatch.rs`）、窗口顶栏/导航轨/侧栏/状态栏与根 `Render`（`workspace_chrome.rs`）、消息流/大纲/图片预览/欢迎页（`conversation_view.rs`）及输入框芯片纯函数（`composer_chips.rs`）。
+  - **验收**：`cargo check --workspace --lib` 与 `cargo check -p glint-agent --tests` 0 报错、0 新增警告通过。
+- [ ] **P3-5 后续可选专项**：按 `WorkflowView` / `ExternalAgentView` 模式继续将 `mcp_ui` / `skills_ui` / `memory_ui` / `provider_ui` 等设置子页独立为 `Entity<View>`，或进一步将 `glint-agent` 中残留的纯领域逻辑下沉至独立 crate。
+
 ## 5. 执行约定与验证基线
 
 1. **小步提交、结构与功能分离**：每个 Todo 项单独成 PR / Commit；纯搬迁与纯拆分不夹带行为变更，降低排查成本。

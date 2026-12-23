@@ -1,13 +1,13 @@
 use super::*;
 
-impl AgentWorkspace {
-    pub fn external_agents_page(&self, cx: &mut Context<Self>) -> gpui::Div {
+impl gpui::Render for ExternalAgentView {
+    fn render(&mut self, _window: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
         use gpui::ColorExt as _;
         use gpui_glint::components::Switch;
         let p = self.theme.palette();
         let dark = self.theme.is_dark();
         let theme = self.theme;
-        let state = &self.external_agent_ui;
+        let state = &*self;
         let agents = &state.catalog.agents;
         let count = agents.len();
         let quiet = |label: &str| {
@@ -318,8 +318,8 @@ impl AgentWorkspace {
                             .theme(theme)
                             .render()
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.external_agent_ui.protocol = proto;
-                                this.external_agent_ui.invalidate();
+                                this.protocol = proto;
+                                this.invalidate();
                                 cx.notify();
                             }))
                     })),
@@ -463,7 +463,7 @@ impl AgentWorkspace {
                                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(
                                         cmd_copy.clone(),
                                     ));
-                                    this.external_agent_ui.notice =
+                                    this.notice =
                                         Some(format!("已复制安装命令：{cmd_copy}"));
                                     cx.notify();
                                 })),
@@ -577,7 +577,7 @@ impl AgentWorkspace {
                                         cx.write_to_clipboard(gpui::ClipboardItem::new_string(
                                             BUN_INSTALL_DISPLAY_COMMAND.to_owned(),
                                         ));
-                                        this.external_agent_ui.notice = Some(format!(
+                                        this.notice = Some(format!(
                                             "已复制 Bun 安装命令：{BUN_INSTALL_DISPLAY_COMMAND}"
                                         ));
                                         cx.notify();
@@ -658,7 +658,7 @@ impl AgentWorkspace {
                 .summary(advanced_summary)
                 .theme(theme)
                 .on_toggle(cx.listener(|this, _, _, cx| {
-                    this.external_agent_ui.show_advanced = !this.external_agent_ui.show_advanced;
+                    this.show_advanced = !this.show_advanced;
                     cx.notify();
                 }))
                 .child(
@@ -764,7 +764,7 @@ impl AgentWorkspace {
                             .theme(theme)
                             .on_change(move |enabled, _, cx| {
                                 let _ = switch_weak.update(cx, |this, cx| {
-                                    this.external_agent_ui.enabled = enabled;
+                                    this.enabled = enabled;
                                     cx.notify();
                                 });
                             })
@@ -790,14 +790,14 @@ impl AgentWorkspace {
                             .confirm_label("确认删除")
                             .theme(theme)
                             .on_request(cx.listener(|this, _, _, cx| {
-                                this.external_agent_ui.confirm_delete = true;
+                                this.confirm_delete = true;
                                 cx.notify();
                             }))
                             .on_confirm(cx.listener(|this, _, _, cx| {
                                 this.save_external_agent(true, cx);
                             }))
                             .on_cancel(cx.listener(|this, _, _, cx| {
-                                this.external_agent_ui.confirm_delete = false;
+                                this.confirm_delete = false;
                                 cx.notify();
                             })),
                         )
@@ -938,7 +938,7 @@ impl AgentWorkspace {
             );
         }
 
-        self.settings_container(
+        crate::provider_ui::settings_page_container(
             div()
                 .flex()
                 .flex_col()
@@ -987,14 +987,14 @@ impl AgentWorkspace {
                                 .child(Icon::disclosure(11., state.show_path))
                                 .child("配置文件位置")
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.external_agent_ui.show_path =
-                                        !this.external_agent_ui.show_path;
+                                    this.show_path =
+                                        !this.show_path;
                                     cx.notify();
                                 })),
                         )
                         .when(state.show_path, |s| {
                             s.child(caption(&gpui_glint::paths::display_path(
-                                crate::external_agent::config_path(&self.path),
+                                crate::external_agent::config_path(&state.anchor),
                             )))
                         }),
                 ),

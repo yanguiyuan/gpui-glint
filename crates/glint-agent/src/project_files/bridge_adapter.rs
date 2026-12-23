@@ -139,7 +139,7 @@ impl AgentBridge for WorkspaceAgentBridge {
             {
                 return Err("Agent 正在处理任务，请完成当前任务后重试".into());
             }
-            if !workspace.active_model_enabled() {
+            if !workspace.active_model_enabled(cx) {
                 return Err("请先连接并启用一个 Agent 模型".into());
             }
             if in_projects_page {

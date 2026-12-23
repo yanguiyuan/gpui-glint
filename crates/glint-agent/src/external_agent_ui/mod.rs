@@ -12,9 +12,21 @@ use std::{
     path::PathBuf,
 };
 
-pub struct State {
-    pub(super) catalog: ExternalAgentCatalog,
-    pub(super) selected: Option<String>,
+pub enum ExternalAgentViewEvent {
+    CatalogChanged,
+    ModelsCached {
+        agent_id: String,
+        models: Vec<ExternalModelOption>,
+        default_model: Option<String>,
+    },
+}
+
+pub struct ExternalAgentView {
+    pub(super) anchor: PathBuf,
+    pub(super) theme: ThemePreset,
+    pub(super) active_project: Option<PathBuf>,
+    pub(crate) catalog: ExternalAgentCatalog,
+    pub(crate) selected: Option<String>,
     name: Entity<TextEntry>,
     command: Entity<TextEntry>,
     args: Entity<TextEntry>,
@@ -24,10 +36,10 @@ pub struct State {
     timeout: Entity<TextEntry>,
     protocol: Protocol,
     enabled: bool,
-    pub(super) models: Vec<ExternalModelOption>,
-    pub(super) default_model: Option<String>,
-    pub(super) auto_fetched: HashSet<String>,
-    pub(super) auto_fetch_task: Option<Task<()>>,
+    pub(crate) models: Vec<ExternalModelOption>,
+    pub(crate) default_model: Option<String>,
+    pub(crate) auto_fetched: HashSet<String>,
+    pub(crate) auto_fetch_task: Option<Task<()>>,
     notice: Option<String>,
     probe_info: Option<ProbeInfo>,
     testing: Option<Task<()>>,
@@ -43,20 +55,30 @@ pub struct State {
     show_advanced: bool,
 }
 
-impl State {
-    pub fn new(theme: ThemePreset, cx: &mut Context<AgentWorkspace>) -> Self {
+impl gpui::EventEmitter<ExternalAgentViewEvent> for ExternalAgentView {}
+
+impl ExternalAgentView {
+    pub fn new(
+        anchor: PathBuf,
+        theme: ThemePreset,
+        catalog: ExternalAgentCatalog,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mut entry = |hint: &str, value: &str| {
             let input =
                 cx.new(|cx| TextEntry::new(cx, hint.to_owned(), value.to_owned()).theme(theme));
             cx.observe(&input, |this, _, cx| {
-                this.external_agent_ui.invalidate();
+                this.invalidate();
                 cx.notify();
             })
             .detach();
             input
         };
         Self {
-            catalog: ExternalAgentCatalog::default(),
+            anchor,
+            theme,
+            active_project: None,
+            catalog,
             selected: None,
             name: entry("例如 claude-code 或 codex", ""),
             command: entry("程序名称或绝对路径，例如 claude-agent-acp", ""),
@@ -87,7 +109,12 @@ impl State {
         }
     }
 
-    pub fn set_theme(&self, theme: ThemePreset, cx: &mut Context<AgentWorkspace>) {
+    pub fn set_active_project(&mut self, project: Option<PathBuf>) {
+        self.active_project = project;
+    }
+
+    pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
+        self.theme = theme;
         for input in [
             &self.name,
             &self.command,

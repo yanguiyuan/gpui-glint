@@ -68,14 +68,15 @@ impl AgentWorkspace {
         let active_external_model = self.session_external_model(self.history.active);
         let chip = model_chip(
             &self.catalog,
-            &self.external_agent_ui.catalog,
+            &self.external_agent_ui.read(cx).catalog,
             active_external.as_deref(),
             active_external_model.as_deref(),
         );
+        let model_enabled = self.active_model_enabled(cx);
         self.composer.update(cx, |composer, cx| {
             composer.set_menu_chip(chip, cx);
             composer.set_disabled(
-                !self.active_model_enabled() || self.active_run().preparing.is_some(),
+                !model_enabled || self.active_run().preparing.is_some(),
                 cx,
             );
         });
@@ -128,7 +129,7 @@ impl AgentWorkspace {
     }
 
     pub(crate) fn choose_model(&mut self, value: &str, cx: &mut Context<Self>) {
-        let previous_model = self.feed_selection();
+        let previous_model = self.feed_selection(cx);
         let result = (|| {
             if self.session_busy(self.history.active) {
                 return Err("请先停止当前回复，再切换模型".to_owned());
@@ -140,23 +141,26 @@ impl AgentWorkspace {
                             .to_owned(),
                     );
                 }
-                if !self.external_agent_ui.catalog.agents.contains_key(rest)
-                    && !rest.split_once(':').is_some_and(|(id, _)| {
-                        self.external_agent_ui.catalog.agents.contains_key(id)
-                    })
-                {
+                let needs_reload = {
+                    let catalog = &self.external_agent_ui.read(cx).catalog;
+                    !catalog.agents.contains_key(rest)
+                        && !rest
+                            .split_once(':')
+                            .is_some_and(|(id, _)| catalog.agents.contains_key(id))
+                };
+                if needs_reload {
                     if let Ok(loaded) = crate::external_agent::ExternalAgentCatalog::load(
                         &crate::external_agent::config_path(&self.path),
                     ) {
-                        self.external_agent_ui.catalog = loaded;
+                        self.external_agent_ui
+                            .update(cx, |view, _| view.catalog = loaded);
                     }
                 }
-                let (agent_id, chosen_model): (String, Option<String>) =
-                    if self.external_agent_ui.catalog.agents.contains_key(rest) {
+                let (agent_id, chosen_model): (String, Option<String>) = {
+                    let catalog = &self.external_agent_ui.read(cx).catalog;
+                    if catalog.agents.contains_key(rest) {
                         (rest.to_owned(), None)
-                    } else if let Some(prefix_match) = self
-                        .external_agent_ui
-                        .catalog
+                    } else if let Some(prefix_match) = catalog
                         .agents
                         .keys()
                         .filter(|id| {
@@ -175,9 +179,11 @@ impl AgentWorkspace {
                         )
                     } else {
                         (rest.to_owned(), None)
-                    };
+                    }
+                };
                 let Some(ext_cfg) = self
                     .external_agent_ui
+                    .read(cx)
                     .catalog
                     .get_enabled(&agent_id)
                     .cloned()
@@ -395,7 +401,7 @@ impl AgentWorkspace {
 
     /// 删除供应商：清掉本地密钥和 ChatGPT 授权，正在使用的会自动换到别的供应商。
     pub(crate) fn remove_provider(&mut self, id: Uuid, cx: &mut Context<Self>) {
-        let previous_model = self.feed_selection();
+        let previous_model = self.feed_selection(cx);
         if self.provider_settings.confirming_remove != Some(id) {
             return;
         }
@@ -514,7 +520,7 @@ impl AgentWorkspace {
     }
 
     pub(crate) fn save_provider(&mut self, activate: bool, cx: &mut Context<Self>) {
-        let previous_model = self.feed_selection();
+        let previous_model = self.feed_selection(cx);
         let config = self.edited_provider(cx);
         let result = (|| {
             parse_response_timeout(self.provider_settings.response_timeout.read(cx).value())?;

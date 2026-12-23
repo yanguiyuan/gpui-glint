@@ -30,10 +30,11 @@ impl AgentWorkspace {
             .and_then(|s| s.external_model.clone())
     }
 
-    pub(crate) fn active_model_enabled(&self) -> bool {
+    pub(crate) fn active_model_enabled(&self, cx: &App) -> bool {
         if let Some(agent_id) = self.session_external_agent(self.history.active) {
             return self
                 .external_agent_ui
+                .read(cx)
                 .catalog
                 .get_enabled(&agent_id)
                 .is_some();

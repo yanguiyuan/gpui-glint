@@ -54,7 +54,7 @@ impl AgentWorkspace {
                 .icon(Icon::Shuffle)
                 .group("会话")
                 .keywords("压缩 上下文 context compact summarize")
-                .disabled(busy || !self.active_model_enabled() || !can_compact),
+                .disabled(busy || !self.active_model_enabled(cx) || !can_compact),
             CommandItem::new("local", "打开本地项目")
                 .icon(Icon::Folder)
                 .group("项目"),

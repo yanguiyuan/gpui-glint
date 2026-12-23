@@ -6,7 +6,7 @@ impl AgentWorkspace {
             return self.mcp_page(cx);
         }
         if self.provider_settings.section == Section::ExternalAgents {
-            return self.external_agents_page(cx);
+            return div().size_full().child(self.external_agent_ui.clone());
         }
         if self.provider_settings.section == Section::Tools {
             return self.tools_page(cx);
@@ -703,7 +703,11 @@ impl AgentWorkspace {
                             this.reload_mcp(cx);
                         }
                         if section == Section::ExternalAgents {
-                            this.reload_external_agents(cx);
+                            let project = this.history.active().project.clone();
+                            this.external_agent_ui.update(cx, |view, cx| {
+                                view.set_active_project(project);
+                                view.reload_external_agents(cx);
+                            });
                         }
                         if section == Section::Skills {
                             this.reload_skills(cx);
@@ -857,16 +861,7 @@ impl AgentWorkspace {
             .child(navigation)
     }
     pub(crate) fn settings_container(&self, page: gpui::Div) -> gpui::Div {
-        div().size_full().child(
-            div()
-                .id("settings-content")
-                .size_full()
-                .overflow_y_scroll()
-                .px(px(48.))
-                .pt(px(48.))
-                .pb(px(56.))
-                .child(div().w_full().max_w(px(900.)).mx_auto().child(page)),
-        )
+        settings_page_container(page)
     }
 
     pub(crate) fn overview_card(&self) -> gpui::Div {

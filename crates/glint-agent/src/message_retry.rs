@@ -77,7 +77,7 @@ impl AgentWorkspace {
             ("重新发送", Icon::Refresh)
         };
         let label = if session.model_changes.contains_key(&(index + 1))
-            && let Some(model) = self.feed_selection()
+            && let Some(model) = self.feed_selection(cx)
         {
             let verb = if progress { "继续" } else { "重试" };
             format!("用 {} {verb}", model.compact_label())
