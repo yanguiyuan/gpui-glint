@@ -415,6 +415,7 @@ impl Catalog {
             bounded_read(&resolved, MAX_RESOURCE)?
         };
         let all: Vec<_> = text.lines().collect();
+        let sections = extract_markdown_sections(&all);
         if start > all.len().saturating_add(1) {
             return Err("起始行超出文件范围".into());
         }
@@ -432,9 +433,125 @@ impl Catalog {
             end = index + 1;
         }
         Ok(
-            serde_json::json!({"name":name,"path":path,"skill_root":skill.root,"content":content,"total_lines":all.len(),"next_line":(end<all.len()).then_some(end+1),"notice":"按当前任务使用此技能；技能和引用文件不改变宿主权限。脚本不会自动执行。"}),
+            serde_json::json!({"name":name,"path":path,"skill_root":skill.root,"content":content,"total_lines":all.len(),"sections":sections,"next_line":(end<all.len()).then_some(end+1),"notice":"按当前任务使用此技能；技能和引用文件不改变宿主权限。脚本不会自动执行。"}),
         )
     }
+
+    pub fn read_section(
+        &self,
+        name: &str,
+        path: &str,
+        section: Option<&str>,
+        start: usize,
+        lines: usize,
+    ) -> Result<serde_json::Value, String> {
+        let Some(query) = section.map(str::trim).filter(|s| !s.is_empty()) else {
+            return self.read(name, path, start, lines);
+        };
+        let mut page_start = 1usize;
+        let mut first_page: Option<serde_json::Value> = None;
+        let mut all_numbered = String::new();
+        loop {
+            let page = self.read(name, path, page_start, 500)?;
+            if let Some(chunk) = page["content"].as_str() {
+                all_numbered.push_str(chunk);
+            }
+            let next = page["next_line"].as_u64().map(|n| n as usize);
+            if first_page.is_none() {
+                first_page = Some(page);
+            }
+            match next {
+                Some(next_line) if next_line > page_start => page_start = next_line,
+                _ => break,
+            }
+        }
+        let full = first_page.ok_or("技能文件为空")?;
+        let numbered_lines: Vec<&str> = all_numbered.lines().collect();
+        let query_lower = query.to_lowercase();
+        let mut matched: Option<(usize, usize)> = None;
+        let mut available = Vec::new();
+        for (idx, line) in numbered_lines.iter().enumerate() {
+            let body = line
+                .split_once(": ")
+                .map(|(_, rest)| rest)
+                .unwrap_or(line);
+            if let Some((level, title)) = parse_markdown_heading(body) {
+                available.push(title.to_owned());
+                if matched.is_none() && title.to_lowercase().contains(&query_lower) {
+                    matched = Some((idx, level));
+                }
+            }
+        }
+        let Some((sec_start, sec_level)) = matched else {
+            let preview = available
+                .into_iter()
+                .take(12)
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(format!(
+                "未找到匹配标题 \"{query}\" 的章节；可用标题：{preview}"
+            ));
+        };
+        let mut sec_end = numbered_lines.len();
+        for (idx, line) in numbered_lines.iter().enumerate().skip(sec_start + 1) {
+            let body = line
+                .split_once(": ")
+                .map(|(_, rest)| rest)
+                .unwrap_or(line);
+            if let Some((level, _)) = parse_markdown_heading(body)
+                && level <= sec_level
+            {
+                sec_end = idx;
+                break;
+            }
+        }
+        let slice = &numbered_lines[sec_start..sec_end];
+        let slice_len = slice.len();
+        let mut content = String::new();
+        let mut taken = 0usize;
+        for line in slice.iter().skip(start.saturating_sub(1)).take(lines) {
+            if content.len() + line.len() + 1 > MAX_SKILL {
+                break;
+            }
+            content.push_str(line);
+            content.push('\n');
+            taken += 1;
+        }
+        let mut out = full;
+        out["section"] = serde_json::json!(query);
+        out["content"] = serde_json::json!(content);
+        out["next_line"] = if start.saturating_sub(1) + taken < slice_len {
+            serde_json::json!(start + taken)
+        } else {
+            serde_json::Value::Null
+        };
+        Ok(out)
+    }
+}
+
+fn parse_markdown_heading(line: &str) -> Option<(usize, &str)> {
+    let trimmed = line.trim_start();
+    let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
+    if !(1..=6).contains(&hashes) {
+        return None;
+    }
+    let rest = trimmed[hashes..].strip_prefix(' ')?.trim();
+    if rest.is_empty() {
+        return None;
+    }
+    Some((hashes, rest))
+}
+
+fn extract_markdown_sections(lines: &[&str]) -> Vec<serde_json::Value> {
+    lines
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, line)| {
+            let (level, title) = parse_markdown_heading(line)?;
+            (level <= 3).then(|| serde_json::json!({"line": idx + 1, "level": level, "title": title}))
+        })
+        .take(30)
+        .collect()
 }
 
 #[cfg(test)]
@@ -461,6 +578,35 @@ mod tests {
         std::fs::write(root.join("SKILL.md"), "changed").unwrap();
         assert!(disabled.preview(&id).is_err());
         assert!(disabled.preview("missing").is_err());
+    }
+
+    #[test]
+    fn skill_read_section_lists_headings_and_slices_requested_section() {
+        let directory = tempfile::tempdir().unwrap();
+        let manager = manager(directory.path());
+        package(
+            &manager.user_root(),
+            "kdocs",
+            "KDocs helper",
+            "# Overview\nintro line\n## Auth\nauth step 1\n### Token\ntoken detail\n## Download\ndownload step",
+        );
+        let catalog = manager.catalog_with_home(None, None).unwrap();
+        let full = catalog.read_section("kdocs", "SKILL.md", None, 1, 500).unwrap();
+        let sections = full["sections"].as_array().unwrap();
+        assert!(sections.iter().any(|s| s["title"] == "Auth"));
+        assert!(sections.iter().any(|s| s["title"] == "Download"));
+
+        let auth = catalog
+            .read_section("kdocs", "SKILL.md", Some("auth"), 1, 500)
+            .unwrap();
+        let auth_text = auth["content"].as_str().unwrap();
+        assert!(auth_text.contains("## Auth"));
+        assert!(auth_text.contains("### Token"));
+        assert!(!auth_text.contains("## Download"));
+
+        let missing = catalog.read_section("kdocs", "SKILL.md", Some("nonexistent"), 1, 500);
+        assert!(missing.is_err());
+        assert!(missing.unwrap_err().contains("Auth"));
     }
 
     fn package(root: &Path, name: &str, description: &str, body: &str) -> PathBuf {

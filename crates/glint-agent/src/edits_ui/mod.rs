@@ -728,6 +728,188 @@ impl AgentWorkspace {
         }));
         cx.notify();
     }
+
+    pub(super) fn checkpoint_rollback_file_count(&self, index: usize) -> usize {
+        let session = self.history.active();
+        if index + 1 >= session.messages.len() {
+            return 0;
+        }
+        let records: Vec<_> = session.messages[index + 1..]
+            .iter()
+            .flat_map(|m| m.tools.iter())
+            .collect();
+        edits::aggregate_records_excluding(records, &session.reverted_changes).len()
+    }
+
+    pub(super) fn rollback_checkpoint_at(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.confirm_rollback = None;
+        if self.any_run_busy()
+            || !self.queued_requests.is_empty()
+            || self.edits_ui.undo_task.is_some()
+        {
+            cx.notify();
+            return;
+        }
+        let session_id = self.history.active;
+        let session = self.history.active();
+        if session.channel_group_member || index + 1 >= session.messages.len() {
+            cx.notify();
+            return;
+        }
+        let root = session.project.clone();
+        let records: Vec<_> = session.messages[index + 1..]
+            .iter()
+            .flat_map(|m| m.tools.iter())
+            .collect();
+        let files = edits::aggregate_records_excluding(records.clone(), &session.reverted_changes);
+        if files.is_empty() {
+            self.finish_checkpoint_rollback(session_id, index, &[], root, cx);
+            return;
+        }
+        let paths = files
+            .iter()
+            .map(|c| c.path.clone())
+            .collect::<std::collections::HashSet<_>>();
+        if let Err(error) =
+            edits::verify_reversal_chain(records.clone(), &paths, &session.reverted_changes)
+        {
+            self.provider_error = Some(format!("无法回滚检查点：{error}"));
+            self.edits_ui.undo_notice = Some((session_id, error));
+            cx.notify();
+            return;
+        }
+        let by_path = edits::ids_by_path(records, &paths);
+        self.provider_error = None;
+        self.edits_ui.undo_notice = Some((
+            session_id,
+            format!("正在回滚检查点（{} 个文件）…", files.len()),
+        ));
+        self.composer.update(cx, |c, cx| c.set_disabled(true, cx));
+        self.edits_ui.undo_task = Some(cx.spawn(async move |weak, cx| {
+            let work_root = root.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    if work_root.as_deref().is_some_and(ssh_project::is_remote) {
+                        provider::Job::start(async move {
+                            Ok(crate::undo::apply(files, work_root).await)
+                        })
+                        .map_err(|e| e.to_string())?
+                        .result()
+                        .await
+                    } else {
+                        Ok(crate::undo::apply(files, work_root).await)
+                    }
+                })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                if let Some(task) = this.edits_ui.undo_task.take() {
+                    task.detach();
+                }
+                let busy = this.session_busy(this.history.active);
+                this.composer.update(cx, |c, cx| c.set_disabled(busy, cx));
+                let outcome = result.unwrap_or_else(|error| crate::undo::Outcome {
+                    error: Some(error),
+                    ..Default::default()
+                });
+                if let Some(error) = outcome.error {
+                    if let Some(session) = this
+                        .history
+                        .sessions
+                        .iter_mut()
+                        .find(|s| s.id == session_id)
+                    {
+                        for path in &outcome.restored {
+                            if let Some(ids) = by_path.get(path) {
+                                session.reverted_changes.extend(ids);
+                            }
+                        }
+                        session.updated = chrono::Local::now();
+                    }
+                    let message = if outcome.restored.is_empty() {
+                        format!("无法回滚检查点：{error}")
+                    } else {
+                        format!(
+                            "已恢复 {} 个文件，但回滚未完成（对话未截断）：{error}",
+                            outcome.restored.len()
+                        )
+                    };
+                    this.provider_error = Some(message.clone());
+                    this.edits_ui.undo_notice = Some((session_id, message));
+                    this.edits_ui.aggregates.borrow_mut().clear();
+                    this.reload_preview_after_undo(&outcome.restored, cx);
+                    this.save(cx);
+                    cx.notify();
+                    return;
+                }
+                this.finish_checkpoint_rollback(session_id, index, &outcome.restored, root, cx);
+            });
+        }));
+        cx.notify();
+    }
+
+    fn finish_checkpoint_rollback(
+        &mut self,
+        session_id: Uuid,
+        index: usize,
+        restored: &[PathBuf],
+        root: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(session) = self
+            .history
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == session_id)
+        {
+            if index + 1 < session.messages.len() {
+                session.messages.truncate(index + 1);
+            }
+            session.model_changes.retain(|boundary, _| *boundary <= index);
+            if session
+                .compaction
+                .as_ref()
+                .is_some_and(|c| c.through > index)
+            {
+                session.compaction = None;
+            }
+            let remaining_records: Vec<_> = session
+                .messages
+                .iter()
+                .flat_map(|m| m.tools.iter())
+                .collect();
+            let remaining_ids: std::collections::BTreeSet<_> =
+                edits::ids(&remaining_records).into_iter().collect();
+            session
+                .reverted_changes
+                .retain(|id| remaining_ids.contains(id));
+            session.updated = chrono::Local::now();
+        }
+        let message = if restored.is_empty() {
+            "已回滚对话到此检查点".to_owned()
+        } else {
+            format!("已回滚到此检查点，并恢复 {} 个文件", restored.len())
+        };
+        self.provider_error = None;
+        self.edits_ui.undo_notice = Some((session_id, message));
+        if self.history.active == session_id {
+            self.clear_edit_review();
+            self.open_conversation_at_latest();
+        }
+        self.edits_ui.aggregates.borrow_mut().clear();
+        if !restored.is_empty() {
+            self.reload_preview_after_undo(restored, cx);
+        }
+        if self.edits_ui.open
+            && self.edits_ui.workspace_mode
+            && self.history.active().project == root
+        {
+            self.refresh_workspace_edits(cx);
+        }
+        self.sync_skill_context(cx);
+        self.save(cx);
+        cx.notify();
+    }
     fn cached_edits(&self, key: &str, records: Vec<&tools::ToolRecord>) -> Rc<Vec<Change>> {
         let excluded = &self.history.active().reverted_changes;
         let ids = edits::ids(&records)

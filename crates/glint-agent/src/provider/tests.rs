@@ -1540,7 +1540,7 @@
         };
         assert_eq!(
             text_only.turn(Protocol::OpenAi),
-            json!({"role":"user","content":"执行中补充"})
+            json!({"role":"user","content":format!("{STEERING_PREFIX}执行中补充")})
         );
         let with_image = Steering {
             text: "看图".into(),
@@ -1553,10 +1553,179 @@
         assert_eq!(
             with_image.turn(Protocol::Anthropic),
             json!({"role":"user","content":[
-                {"type":"text","text":"看图"},
+                {"type":"text","text":format!("{STEERING_PREFIX}看图")},
                 {"type":"image","source":{"type":"base64","media_type":"image/png","data":"aGVsbG8="}}
             ]})
         );
+    }
+
+    #[test]
+    fn interrupted_notice_bounds_single_and_total_result_budgets() {
+        let mut session = crate::model::Session::new();
+        session.push(Role::User, "排查轨迹".into());
+        session.push(Role::Notice, "检查点".into());
+        let notice = session.messages.last_mut().unwrap();
+        notice.checkpoint = true;
+
+        // 20 large records (each 5000 chars) + 1 trajectory tool record.
+        let mut tools = Vec::new();
+        for i in 0..20 {
+            let rec = crate::tools::ToolRecord {
+                nested_tools: Default::default(),
+                change: None,
+                subagent: None,
+                call: crate::tools::ToolCall {
+                    id: format!("big-{i}"),
+                    name: "read_file".into(),
+                    arguments: json!({"path": format!("file_{i}.rs")}),
+                },
+                result: format!("line-{i}-{}", "X".repeat(5_000)),
+                success: true,
+                elapsed_ms: 10,
+                live_output: None,
+            };
+            notice
+                .blocks
+                .push(crate::generation::ContentBlock::ToolResult(rec.clone()));
+            tools.push(rec);
+        }
+        let traj = crate::tools::ToolRecord {
+            nested_tools: Default::default(),
+            change: None,
+            subagent: None,
+            call: crate::tools::ToolCall {
+                id: "traj-raw".into(),
+                name: "session_trajectory".into(),
+                arguments: json!({"limit": 100}),
+            },
+            result: json!({
+                "status": "all",
+                "total": 77,
+                "all_total": 77,
+                "offset": 0,
+                "entries": [{"tool": "read_file", "result": "Z".repeat(10_000)}],
+                "next": {"offset": 20}
+            })
+            .to_string(),
+            success: true,
+            elapsed_ms: 50,
+            live_output: None,
+        };
+        notice
+            .blocks
+            .push(crate::generation::ContentBlock::ToolResult(traj.clone()));
+        tools.push(traj);
+        notice.tools = tools;
+
+        let openai = messages(&session.messages, Protocol::OpenAi);
+        let tool_contents: Vec<&str> = openai
+            .iter()
+            .filter(|m| m["role"] == "tool")
+            .filter_map(|m| m["content"].as_str())
+            .collect();
+        assert_eq!(tool_contents.len(), 21);
+        // Trajectory tool is always summarized, never raw JSON.
+        assert!(tool_contents.last().unwrap().starts_with("[摘要 session_trajectory:"));
+        // Oldest records are collapsed when total exceeds NOTICE_MAX_TOTAL_RESULT_CHARS.
+        assert!(tool_contents[0].starts_with("[检查点早期工具已省略：tool=read_file"));
+        // Every individual tool result stays bounded, and total stays well below raw 110k chars.
+        let total_chars: usize = tool_contents.iter().map(|s| s.chars().count()).sum();
+        assert!(
+            total_chars <= NOTICE_MAX_TOTAL_RESULT_CHARS + 2_000,
+            "total_chars={total_chars}"
+        );
+    }
+
+    #[test]
+    fn format_folded_tool_result_preserves_json_skill_and_command_skeletons() {
+        let json_payload = json!({
+            "status": "all",
+            "total": 77,
+            "offset": 0,
+            "entries": vec!["a"; 20],
+            "next": {"offset": 20, "limit": 20},
+            "padding": "P".repeat(2000)
+        })
+        .to_string();
+        let folded_json = format_folded_tool_result(&json_payload, 200);
+        assert!(folded_json.starts_with(FOLDED_TOOL_RESULT_PREFIX));
+        assert!(folded_json.contains("JSON骨架"));
+        assert!(folded_json.contains("entries[20]"));
+        assert!(folded_json.contains("total=77"));
+        assert!(folded_json.contains("next="));
+
+        let skill_payload = json!({
+            "name": "kdocs",
+            "path": "SKILL.md",
+            "skill_root": "/skills/kdocs",
+            "total_lines": 120,
+            "sections": [
+                {"line": 1, "level": 1, "title": "KDocs CLI"},
+                {"line": 20, "level": 2, "title": "Authentication"}
+            ],
+            "content": format!("1: # KDocs CLI\n{}", "body\n".repeat(400))
+        })
+        .to_string();
+        let folded_skill = format_folded_tool_result(&skill_payload, 200);
+        assert!(folded_skill.contains("已加载技能摘要"));
+        assert!(folded_skill.contains("skill=kdocs"));
+        assert!(folded_skill.contains("Authentication"));
+
+        let cmd_payload = format!(
+            "exit: 1\n{}\nerror: HTTP 401 Unauthorized\n{}",
+            "stdout line\n".repeat(100),
+            "tail line\n".repeat(50)
+        );
+        let folded_cmd = format_folded_tool_result(&cmd_payload, 200);
+        assert!(folded_cmd.contains("命令输出(exit: 1"));
+        assert!(folded_cmd.contains("HTTP 401 Unauthorized"));
+    }
+
+    #[test]
+    fn serial_tool_batch_short_circuits_remaining_calls_when_steering_arrives() {
+        let (steering_sender, steering_receiver) = async_channel::unbounded();
+        let (events, _) = async_channel::unbounded();
+        let directory = tempfile::tempdir().unwrap();
+        let anchor = directory.path().join("sessions.json");
+        let root = directory.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let context = crate::tools::ToolContext {
+            agentspace: None,
+            steering: Some(steering_receiver),
+            todos: Default::default(),
+            subagents: Default::default(),
+            delegation: Default::default(),
+            registry: Default::default(),
+            skills: std::sync::Arc::new(crate::skills::Catalog::empty(anchor.clone())),
+            memory: crate::memory::Repository::new(anchor.clone()),
+            access: std::sync::Arc::new(std::sync::Mutex::new(
+                crate::tools::AccessMode::AutoApprove,
+            )),
+            root: Some(root),
+            schedules: std::sync::Arc::new(std::sync::Mutex::new(
+                crate::schedules::ScheduleStore::open(anchor.with_file_name("schedules.json"))
+                    .unwrap(),
+            )),
+            provider_id: Uuid::new_v4(),
+            model: "test".into(),
+            events,
+            recall: None,
+            session_id: None,
+            changes: Default::default(),
+            trajectory: Default::default(),
+            trajectory_depth: 0,
+        };
+        assert!(!context.has_pending_steering());
+        steering_sender
+            .try_send(Steering {
+                text: "改查另一个文件".into(),
+                images: Vec::new(),
+            })
+            .unwrap();
+        assert!(context.has_pending_steering());
+        let drained = context.take_steering();
+        assert_eq!(drained.len(), 1);
+        assert!(!context.has_pending_steering());
     }
 
     #[test]

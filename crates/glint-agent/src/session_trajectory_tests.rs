@@ -193,16 +193,36 @@ fn filters_pages_merges_live_records_and_enforces_visibility() {
     assert_eq!(running["status"], "running");
     assert_eq!(running["live"], true);
 
-    let long = all["entries"]
+    // Default compact summary mode omits bulky arguments/result payloads.
+    let long_summary = all["entries"]
         .as_array()
         .unwrap()
         .iter()
         .find(|entry| entry["call_id"] == "long")
         .unwrap();
+    assert_eq!(long_summary["result_chars"], 2_500);
+    assert!(long_summary.get("result").is_none());
+    assert!(long_summary.get("arguments").is_none());
+
+    // Single-entry lookup by call_id returns bounded detail previews.
+    let single = read(json!({"call_id": "long"}));
+    assert_eq!(single["total"], 1);
+    assert_eq!(single["include_details"], true);
+    let long = &single["entries"][0];
     assert_eq!(long["result_chars"], 2_500);
     assert_eq!(long["result_truncated"], true);
     assert_eq!(long["arguments_truncated"], true);
     assert!(long["result"].as_str().unwrap().ends_with('…'));
+
+    // Explicit include_details=true also returns bounded previews.
+    let detailed = read(json!({"limit": 10, "include_details": true}));
+    let long_detailed = detailed["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["call_id"] == "long")
+        .unwrap();
+    assert!(long_detailed["result"].as_str().unwrap().ends_with('…'));
 
     let top = read(json!({"include_nested": false, "limit": 10}));
     assert_eq!(top["all_total"], 5);
@@ -313,6 +333,24 @@ async fn registered_tool_captures_live_records_filters_and_excludes_itself() {
         .unwrap();
     assert_eq!(live["live"], true);
     assert_eq!(live["tool"], "session_trajectory");
+    // Trajectory-class tools only record compact summaries, never raw output.
+    assert!(live["summary"].as_str().unwrap().starts_with("[摘要 session_trajectory:"));
+    assert!(live.get("result").is_none());
+
+    let traj_detail = crate::tools::execute(
+        ToolCall {
+            id: "traj-detail".into(),
+            arguments: json!({"call_id": "traj-1"}),
+            ..call.clone()
+        },
+        &context,
+    )
+    .await;
+    assert!(traj_detail.success, "{}", traj_detail.result);
+    let traj_detail: Value = serde_json::from_str(&traj_detail.result).unwrap();
+    let traj_entry = &traj_detail["entries"][0];
+    assert!(traj_entry["result"].as_str().unwrap().starts_with("[摘要 session_trajectory:"));
+    assert!(!traj_entry["result"].as_str().unwrap().contains("exit-fail"));
 
     let invalid = crate::tools::execute(
         ToolCall {

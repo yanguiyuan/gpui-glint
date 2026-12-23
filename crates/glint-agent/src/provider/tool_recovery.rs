@@ -764,20 +764,162 @@ pub(super) fn response_read_error(error: reqwest::Error) -> RequestError {
 
 pub(super) const FOLDED_TOOL_RESULT_PREFIX: &str = "[早期工具结果已折叠";
 
+fn structured_json_skeleton(text: &str) -> Option<String> {
+    let trimmed = text.trim();
+    if !(trimmed.starts_with('{') || trimmed.starts_with('[')) {
+        return None;
+    }
+    let value = serde_json::from_str::<Value>(trimmed).ok()?;
+    if let Some(arr) = value.as_array() {
+        return Some(format!("JSON数组(len={})", arr.len()));
+    }
+    let obj = value.as_object()?;
+    // Preserve skill identity + section headings when folding skill_read output
+    // so the model remembers which skill/sections were already loaded.
+    if let (Some(name), Some(path), Some(content)) = (
+        obj.get("name").and_then(Value::as_str),
+        obj.get("path").and_then(Value::as_str),
+        obj.get("content").and_then(Value::as_str),
+    ) && (obj.contains_key("skill_root") || obj.contains_key("total_lines"))
+    {
+        let mut meta = vec![format!("skill={name}"), format!("path={path}")];
+        if let Some(total) = obj.get("total_lines").and_then(Value::as_u64) {
+            meta.push(format!("total_lines={total}"));
+        }
+        if let Some(next_line) = obj.get("next_line").and_then(Value::as_u64) {
+            meta.push(format!("next_line={next_line}"));
+        }
+        let headings: Vec<String> = if let Some(sections) = obj.get("sections").and_then(Value::as_array) {
+            sections
+                .iter()
+                .filter_map(|s| {
+                    let title = s.get("title")?.as_str()?;
+                    Some(title.to_owned())
+                })
+                .take(10)
+                .collect()
+        } else {
+            content
+                .lines()
+                .filter_map(|line| {
+                    let body = line.split_once(": ").map(|(_, r)| r).unwrap_or(line).trim_start();
+                    let hashes = body.bytes().take_while(|&b| b == b'#').count();
+                    if (1..=3).contains(&hashes) {
+                        body[hashes..].strip_prefix(' ').map(|t| t.trim().to_owned())
+                    } else {
+                        None
+                    }
+                })
+                .filter(|t| !t.is_empty())
+                .take(10)
+                .collect()
+        };
+        if !headings.is_empty() {
+            meta.push(format!("sections=[{}]", headings.join(" | ")));
+        }
+        return Some(format!("已加载技能摘要({})", meta.join(", ")));
+    }
+
+    let mut keys = Vec::new();
+    for (k, v) in obj.iter().take(12) {
+        if let Some(arr) = v.as_array() {
+            keys.push(format!("{k}[{}]", arr.len()));
+        } else {
+            keys.push(k.clone());
+        }
+    }
+    let mut extras = Vec::new();
+    for key in [
+        "status",
+        "total",
+        "all_total",
+        "offset",
+        "limit",
+        "next_offset",
+        "next_line",
+        "has_more",
+        "counts",
+        "next",
+    ] {
+        if let Some(val) = obj.get(key)
+            && !val.is_null()
+        {
+            let compact = compact_chars(&val.to_string(), 120);
+            extras.push(format!("{key}={compact}"));
+        }
+    }
+    let mut summary = format!("JSON骨架 keys=[{}]", keys.join(","));
+    if !extras.is_empty() {
+        summary.push_str(&format!(" {}", extras.join(" ")));
+    }
+    Some(compact_chars(&summary, 320))
+}
+
+fn structured_command_skeleton(text: &str) -> Option<String> {
+    let trimmed = text.trim();
+    if !trimmed.starts_with("exit: ") {
+        return None;
+    }
+    let mut lines = trimmed.lines();
+    let exit_line = lines.next().unwrap_or("").trim();
+    let mut total_lines = 1usize;
+    let mut error_lines = Vec::new();
+    for line in lines {
+        total_lines += 1;
+        if error_lines.len() < 3 {
+            let lower = line.to_lowercase();
+            if lower.contains("error")
+                || lower.contains("failed")
+                || lower.contains("panic")
+                || lower.contains("exception")
+                || lower.contains("unauthorized")
+                || lower.contains("401")
+                || lower.contains("403")
+            {
+                let clean = compact_chars(line.trim(), 100);
+                if !clean.is_empty() {
+                    error_lines.push(clean);
+                }
+            }
+        }
+    }
+    if error_lines.is_empty() {
+        Some(format!("命令输出({exit_line}, 共 {total_lines} 行)"))
+    } else {
+        Some(compact_chars(
+            &format!(
+                "命令输出({exit_line}, 共 {total_lines} 行, 关键错误: {})",
+                error_lines.join(" | ")
+            ),
+            280,
+        ))
+    }
+}
+
 pub(super) fn format_folded_tool_result(text: &str, head_chars: usize) -> String {
     let char_len = text.chars().count();
+    let trimmed = text.trim();
+    let skeleton = structured_json_skeleton(trimmed).or_else(|| structured_command_skeleton(trimmed));
     // Keep the trailing error/exit status as well as the start of the output.
-    let text = text.trim();
-    let head: String = text.chars().take(head_chars.div_ceil(2)).collect();
-    let tail: String = text
+    let excerpt_budget = if let Some(ref skel) = skeleton {
+        head_chars.saturating_sub(skel.chars().count().min(head_chars / 2))
+    } else {
+        head_chars
+    };
+    let head: String = trimmed.chars().take(excerpt_budget.div_ceil(2)).collect();
+    let tail: String = trimmed
         .chars()
         .rev()
-        .take(head_chars / 2)
+        .take(excerpt_budget / 2)
         .collect::<Vec<_>>()
         .into_iter()
         .rev()
         .collect();
-    format!("{FOLDED_TOOL_RESULT_PREFIX}，原长 {char_len} 字符，首尾节选：{head}…{tail}]")
+    if let Some(skel) = skeleton {
+        format!("{FOLDED_TOOL_RESULT_PREFIX}，原长 {char_len} 字符，{skel}，首尾节选：{head}…{tail}]")
+    } else {
+        format!("{FOLDED_TOOL_RESULT_PREFIX}，原长 {char_len} 字符，首尾节选：{head}…{tail}]")
+    }
 }
 
 pub(super) fn maybe_fold_old_tool_results(

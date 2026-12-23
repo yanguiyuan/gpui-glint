@@ -17,6 +17,9 @@ pub struct Message {
     /// Preserves the structured tool history of a run interrupted by process exit.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub checkpoint: bool,
+    /// Marks a pre-steering agent segment whose structured tool history must be replayed on later turns.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub steered: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compacted_at: Option<DateTime<Local>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -408,6 +411,7 @@ impl Session {
         self.updated = Local::now();
         self.messages.push(Message {
             checkpoint: false,
+            steered: false,
             compacted_at: None,
             display: None,
             quick_replies: Vec::new(),

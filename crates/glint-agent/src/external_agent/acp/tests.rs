@@ -900,6 +900,7 @@
         let mut msgs = Vec::new();
         let make = |role, text: String| crate::model::Message {
             checkpoint: false,
+            steered: false,
             compacted_at: None,
             display: None,
             quick_replies: vec![],

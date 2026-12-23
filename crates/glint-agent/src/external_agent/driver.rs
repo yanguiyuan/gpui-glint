@@ -649,6 +649,7 @@ mod tests {
     fn structured_handoff_includes_todos_changed_files_and_recent_history() {
         let mut agent_msg = Message {
             checkpoint: false,
+            steered: false,
             compacted_at: None,
             display: None,
             quick_replies: Vec::new(),
@@ -678,6 +679,7 @@ mod tests {
         agent_msg.tools[0].success = true;
         let user_msg = Message {
             checkpoint: false,
+            steered: false,
             compacted_at: None,
             display: None,
             quick_replies: Vec::new(),

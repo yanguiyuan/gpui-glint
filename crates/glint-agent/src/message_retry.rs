@@ -316,6 +316,7 @@ impl AgentWorkspace {
 
     pub(super) fn fork_session_at(&mut self, index: usize, cx: &mut Context<Self>) {
         self.capture_draft(cx);
+        self.confirm_rollback = None;
         let source_id = self.history.active;
         if self.history.fork_session(source_id, index).is_some() {
             self.restore_draft(cx);
@@ -325,6 +326,96 @@ impl AgentWorkspace {
             self.save(cx);
             cx.notify();
         }
+    }
+
+    pub(super) fn message_rollback_action(
+        &self,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Div> {
+        let session = self.history.active();
+        if self.any_run_busy()
+            || !self.queued_requests.is_empty()
+            || self.edits_ui.undo_task.is_some()
+            || session.channel_group_member
+            || self.is_editing_message(index)
+            || index + 1 >= session.messages.len()
+        {
+            return None;
+        }
+        let message = session.messages.get(index)?;
+        if !matches!(message.role, Role::User | Role::Agent) {
+            return None;
+        }
+        let session_id = session.id;
+        let p = self.theme.palette();
+        if self.confirm_rollback == Some((session_id, index)) {
+            let file_count = self.checkpoint_rollback_file_count(index);
+            let label = if file_count > 0 {
+                format!("确认回滚 ({file_count} 个文件)")
+            } else {
+                "确认回滚".to_owned()
+            };
+            return Some(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .h(px(24.))
+                    .child(
+                        div()
+                            .id(("confirm-rollback-checkpoint", index))
+                            .debug_selector(move || format!("confirm-rollback-checkpoint-{index}"))
+                            .px_2()
+                            .py(px(2.))
+                            .rounded(px(4.))
+                            .bg(rgb(0xdc2626))
+                            .text_size(px(11.))
+                            .text_color(rgb(0xffffff))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.rollback_checkpoint_at(index, cx);
+                            }))
+                            .child(label),
+                    )
+                    .child(
+                        div()
+                            .id(("cancel-rollback-checkpoint", index))
+                            .debug_selector(move || format!("cancel-rollback-checkpoint-{index}"))
+                            .px(px(6.))
+                            .py(px(2.))
+                            .rounded(px(4.))
+                            .bg(rgb(p.surface))
+                            .border_1()
+                            .border_color(rgb(p.border))
+                            .text_size(px(11.))
+                            .text_color(rgb(p.text_muted))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.confirm_rollback = None;
+                                cx.notify();
+                            }))
+                            .child("取消"),
+                    ),
+            );
+        }
+        let button = IconButton::new(Icon::Clock, "回滚到此检查点")
+            .id(("rollback-checkpoint-message", index))
+            .plain()
+            .theme(self.theme)
+            .render()
+            .debug_selector(move || format!("rollback-checkpoint-message-{index}"))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.confirm_rollback = Some((session_id, index));
+                cx.notify();
+            }));
+        Some(
+            div().flex().items_center().h(px(24.)).child(
+                Tooltip::new(button, "回滚代码与对话到此节点")
+                    .theme(self.theme)
+                    .render(cx),
+            ),
+        )
     }
 
     pub(super) fn message_copy_action(
@@ -608,5 +699,159 @@ mod tests {
                 .as_deref(),
             Some("## 任务总结\n- 完成 `A`\n- 验证 `B`")
         );
+    }
+
+    #[gpui::test]
+    fn checkpoint_rollback_restores_modified_and_created_files_and_truncates_messages(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let project = project.canonicalize().unwrap();
+        let existing = project.join("app.rs");
+        let created = project.join("extra.rs");
+        std::fs::write(&existing, "fn main() { /* v2 */ }\n").unwrap();
+        std::fs::write(&created, "// created in turn 2\n").unwrap();
+
+        let (host, window) =
+            cx.add_window_view(|_, cx| AgentWorkspace::with_path(dir.path().join("s.json"), cx));
+        host.update(window, |host, cx| {
+            let session = host.history.active_mut();
+            session.project = Some(project.clone());
+            session.push(Role::User, "Turn 1".into());
+            session.push(Role::Agent, "Done 1".into());
+            session.push(Role::User, "Turn 2".into());
+            session.push(Role::Agent, "Done 2".into());
+            let c1 = crate::undo::tests::change(
+                existing.clone(),
+                Some("fn main() { /* v1 */ }\n"),
+                "fn main() { /* v2 */ }\n",
+            );
+            let c2 = crate::undo::tests::change(
+                created.clone(),
+                None,
+                "// created in turn 2\n",
+            );
+            session.messages[3].tools = vec![
+                crate::tools::ToolRecord {
+                    call: crate::tools::ToolCall {
+                        id: "edit-1".into(),
+                        name: "replace_in_file".into(),
+                        arguments: serde_json::json!({}),
+                    },
+                    result: "ok".into(),
+                    success: true,
+                    change: Some(c1),
+                    subagent: None,
+                    elapsed_ms: 5,
+                    live_output: None,
+                    nested_tools: Default::default(),
+                },
+                crate::tools::ToolRecord {
+                    call: crate::tools::ToolCall {
+                        id: "write-2".into(),
+                        name: "write_file".into(),
+                        arguments: serde_json::json!({}),
+                    },
+                    result: "ok".into(),
+                    success: true,
+                    change: Some(c2),
+                    subagent: None,
+                    elapsed_ms: 5,
+                    live_output: None,
+                    nested_tools: Default::default(),
+                },
+            ];
+            cx.notify();
+        });
+        window.run_until_parked();
+
+        // First click opens inline confirmation; last message has no rollback button.
+        assert!(window.debug_bounds("rollback-checkpoint-message-3").is_none());
+        let rollback_btn = window.debug_bounds("rollback-checkpoint-message-1").unwrap();
+        window.simulate_click(rollback_btn.center(), gpui::Modifiers::default());
+        window.run_until_parked();
+
+        let confirm_btn = window.debug_bounds("confirm-rollback-checkpoint-1").unwrap();
+        window.simulate_click(confirm_btn.center(), gpui::Modifiers::default());
+        window.run_until_parked();
+
+        assert_eq!(
+            std::fs::read_to_string(&existing).unwrap(),
+            "fn main() { /* v1 */ }\n"
+        );
+        assert!(!created.exists());
+        host.read_with(window, |host, _| {
+            let session = host.history.active();
+            assert_eq!(session.messages.len(), 2);
+            assert_eq!(session.messages[0].text, "Turn 1");
+            assert_eq!(session.messages[1].text, "Done 1");
+            assert!(host.provider_error.is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn checkpoint_rollback_aborts_without_truncating_on_external_file_conflict(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let project = project.canonicalize().unwrap();
+        let existing = project.join("app.rs");
+        // Disk content differs from recorded `after` (simulating external edit).
+        std::fs::write(&existing, "fn main() { /* external edit */ }\n").unwrap();
+
+        let (host, window) =
+            cx.add_window_view(|_, cx| AgentWorkspace::with_path(dir.path().join("s.json"), cx));
+        host.update(window, |host, cx| {
+            let session = host.history.active_mut();
+            session.project = Some(project.clone());
+            session.push(Role::User, "Turn 1".into());
+            session.push(Role::Agent, "Done 1".into());
+            session.push(Role::User, "Turn 2".into());
+            session.push(Role::Agent, "Done 2".into());
+            let c1 = crate::undo::tests::change(
+                existing.clone(),
+                Some("fn main() { /* v1 */ }\n"),
+                "fn main() { /* v2 */ }\n",
+            );
+            session.messages[3].tools = vec![crate::tools::ToolRecord {
+                call: crate::tools::ToolCall {
+                    id: "edit-1".into(),
+                    name: "replace_in_file".into(),
+                    arguments: serde_json::json!({}),
+                },
+                result: "ok".into(),
+                success: true,
+                change: Some(c1),
+                subagent: None,
+                elapsed_ms: 5,
+                live_output: None,
+                nested_tools: Default::default(),
+            }];
+            cx.notify();
+        });
+        window.run_until_parked();
+
+        let rollback_btn = window.debug_bounds("rollback-checkpoint-message-1").unwrap();
+        window.simulate_click(rollback_btn.center(), gpui::Modifiers::default());
+        window.run_until_parked();
+        let confirm_btn = window.debug_bounds("confirm-rollback-checkpoint-1").unwrap();
+        window.simulate_click(confirm_btn.center(), gpui::Modifiers::default());
+        window.run_until_parked();
+
+        // External edit must NOT be overwritten, and conversation must NOT be truncated.
+        assert_eq!(
+            std::fs::read_to_string(&existing).unwrap(),
+            "fn main() { /* external edit */ }\n"
+        );
+        host.read_with(window, |host, _| {
+            assert_eq!(host.history.active().messages.len(), 4);
+            assert!(host.provider_error.is_some());
+        });
     }
 }

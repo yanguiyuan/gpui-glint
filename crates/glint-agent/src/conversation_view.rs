@@ -685,6 +685,7 @@ impl AgentWorkspace {
                                         .child(time_label)
                                         .children(self.message_retry_action(index, cx))
                                         .children(self.message_fork_action(index, cx))
+                                        .children(self.message_rollback_action(index, cx))
                                         .children(self.message_copy_action(index, cx)),
                                 )
                                 .children(events),
@@ -825,6 +826,7 @@ impl AgentWorkspace {
                                                 .children(self.turn_review_action(index, cx))
                                                 .children(self.message_retry_action(index, cx))
                                                 .children(self.message_fork_action(index, cx))
+                                                .children(self.message_rollback_action(index, cx))
                                                 .children(self.message_copy_action(index, cx)),
                                         )
                                     })

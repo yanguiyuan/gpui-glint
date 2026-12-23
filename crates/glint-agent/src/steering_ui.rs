@@ -63,6 +63,7 @@ impl AgentWorkspace {
                 session.push(Role::Agent, block_text(&blocks));
                 let index = session.messages.len() - 1;
                 let message = &mut session.messages[index];
+                message.steered = true;
                 message.blocks = blocks;
                 message.tools = tools;
                 message.thinking_ms = timings;
@@ -95,6 +96,7 @@ impl AgentWorkspace {
                 session.messages.insert(index, message);
             }
             if let Some(message) = session.messages.get_mut(index) {
+                message.steered = true;
                 message.text = block_text(&blocks);
                 message.blocks = blocks;
                 message.tools = tools;
@@ -232,6 +234,49 @@ mod tests {
             assert_eq!(history.active().messages.len(), 5);
             assert_eq!(history.active().messages[1].text, "old answer");
             assert_eq!(history.active().messages[3].text, "new answer");
+            assert!(history.active().messages[1].steered);
+            assert!(history.active().messages[3].steered);
+            assert!(!history.active().messages[1].checkpoint);
+            assert!(!history.active().messages[3].checkpoint);
+
+            let openai = provider::messages(&history.active().messages, provider::Protocol::OpenAi);
+            assert!(
+                openai.iter().any(|m| m["role"] == "assistant"
+                    && m["tool_calls"][0]["id"] == "old-tool"
+                    && m["tool_calls"][0]["function"]["name"] == "read_file"),
+                "steered segment must replay pre-steering tool_calls in OpenAI protocol: {openai:?}"
+            );
+            assert!(
+                openai.iter().any(|m| m["role"] == "tool"
+                    && m["tool_call_id"] == "old-tool"
+                    && m["content"] == "old result"),
+                "steered segment must replay pre-steering tool result in OpenAI protocol: {openai:?}"
+            );
+            assert!(
+                openai.iter().any(|m| m["role"] == "tool"
+                    && m["tool_call_id"] == "new-tool"
+                    && m["content"] == "new result"),
+                "second steered segment must replay its tool result in OpenAI protocol: {openai:?}"
+            );
+
+            let anthropic =
+                provider::messages(&history.active().messages, provider::Protocol::Anthropic);
+            assert!(
+                anthropic.iter().any(|m| m["role"] == "assistant"
+                    && m["content"].as_array().is_some_and(|parts| parts
+                        .iter()
+                        .any(|p| p["type"] == "tool_use" && p["id"] == "old-tool"))),
+                "steered segment must replay pre-steering tool_use in Anthropic protocol: {anthropic:?}"
+            );
+            assert!(
+                anthropic.iter().any(|m| m["role"] == "user"
+                    && m["content"].as_array().is_some_and(|parts| parts
+                        .iter()
+                        .any(|p| p["type"] == "tool_result"
+                            && p["tool_use_id"] == "old-tool"
+                            && p["content"] == "old result"))),
+                "steered segment must replay pre-steering tool_result in Anthropic protocol: {anthropic:?}"
+            );
             let _ = cx;
         });
     }

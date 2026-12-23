@@ -411,8 +411,12 @@ pub fn messages(messages: &[Message], protocol: Protocol) -> Vec<Value> {
         .iter()
         .enumerate()
         .flat_map(|(index, message)| {
-            if message.role == Role::Notice || message.checkpoint {
-                return interrupted_notice_messages(message, protocol);
+            if message.role == Role::Notice || message.checkpoint || message.steered {
+                let mut result = interrupted_notice_messages(message, protocol);
+                if let Some(context) = recalls.remove(&index) {
+                    result.push(json!({"role":"system","content":context}));
+                }
+                return result;
             }
             let content = if message.role == Role::User {
                 user_content(&message.text, &message.images, protocol)
@@ -431,9 +435,14 @@ pub fn messages(messages: &[Message], protocol: Protocol) -> Vec<Value> {
         .collect()
 }
 
-/// Replays completed tool calls, full tool results, and partial text from an
-/// interrupted turn (e.g. HTTP error, leaked-tool-call abort, or manual stop)
-/// as structured protocol messages without summarizing or truncating context.
+/// Per-record and per-Notice character caps when replaying interrupted/checkpoint/steered
+/// tool history so a single Notice can never explode the context window.
+const NOTICE_MAX_SINGLE_RESULT_CHARS: usize = 2_000;
+const NOTICE_MAX_TOTAL_RESULT_CHARS: usize = 24_000;
+
+/// Replays completed tool calls, bounded tool results, and partial text from an
+/// interrupted/checkpoint/steered turn as structured protocol messages while
+/// enforcing per-result and total Notice character budgets.
 fn interrupted_notice_messages(message: &Message, protocol: Protocol) -> Vec<Value> {
     if message.blocks.is_empty() && message.tools.is_empty() {
         return Vec::new();
@@ -513,7 +522,101 @@ fn interrupted_notice_messages(message: &Message, protocol: Protocol) -> Vec<Val
         &mut emitted_result_ids,
         protocol,
     );
+    enforce_notice_result_budget(&mut out, protocol);
     out
+}
+
+fn bound_notice_result(record: &crate::tools::ToolRecord) -> String {
+    if crate::session_trajectory::is_trajectory_tool(&record.call.name) {
+        return crate::session_trajectory::summarize_trajectory_result(
+            &record.call.name,
+            &record.result,
+        );
+    }
+    let char_len = record.result.chars().count();
+    if char_len <= NOTICE_MAX_SINGLE_RESULT_CHARS {
+        record.result.clone()
+    } else {
+        format_folded_tool_result(&record.result, NOTICE_MAX_SINGLE_RESULT_CHARS.saturating_sub(160))
+    }
+}
+
+/// Enforces the total Notice character budget across replayed tool results,
+/// keeping the most recent results intact and collapsing older ones to compact
+/// metadata summaries.
+fn enforce_notice_result_budget(messages: &mut [Value], protocol: Protocol) {
+    let mut call_names: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    for message in messages.iter() {
+        match protocol {
+            Protocol::OpenAi if message["role"] == "assistant" => {
+                if let Some(calls) = message["tool_calls"].as_array() {
+                    for call in calls {
+                        if let (Some(id), Some(name)) =
+                            (call["id"].as_str(), call["function"]["name"].as_str())
+                        {
+                            call_names.insert(id.to_owned(), name.to_owned());
+                        }
+                    }
+                }
+            }
+            Protocol::Anthropic if message["role"] == "assistant" => {
+                if let Some(blocks) = message["content"].as_array() {
+                    for block in blocks {
+                        if block["type"] == "tool_use"
+                            && let (Some(id), Some(name)) =
+                                (block["id"].as_str(), block["name"].as_str())
+                        {
+                            call_names.insert(id.to_owned(), name.to_owned());
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut slots: Vec<(String, bool, &mut String)> = Vec::new();
+    for message in messages.iter_mut() {
+        match protocol {
+            Protocol::OpenAi if message["role"] == "tool" => {
+                let id = message["tool_call_id"].as_str().unwrap_or("").to_owned();
+                if let Some(Value::String(text)) = message.get_mut("content") {
+                    slots.push((id, true, text));
+                }
+            }
+            Protocol::Anthropic if message["role"] == "user" => {
+                if let Some(Value::Array(parts)) = message.get_mut("content") {
+                    for part in parts {
+                        if part["type"] == "tool_result" {
+                            let id = part["tool_use_id"].as_str().unwrap_or("").to_owned();
+                            let ok = !part["is_error"].as_bool().unwrap_or(false);
+                            if let Some(Value::String(text)) = part.get_mut("content") {
+                                slots.push((id, ok, text));
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut remaining = NOTICE_MAX_TOTAL_RESULT_CHARS;
+    for (id, ok, text) in slots.into_iter().rev() {
+        let len = text.chars().count();
+        if len <= remaining {
+            remaining -= len;
+        } else {
+            let tool = call_names
+                .get(&id)
+                .map(String::as_str)
+                .unwrap_or("tool");
+            let status = if ok { "success" } else { "failed" };
+            *text = format!(
+                "[检查点早期工具已省略：tool={tool}, status={status}, 原长 {len} 字符]"
+            );
+        }
+    }
 }
 
 fn flush_interrupted_turn(
@@ -573,7 +676,7 @@ fn flush_interrupted_turn(
                     json!({
                         "type": "tool_result",
                         "tool_use_id": record.call.id,
-                        "content": record.result,
+                        "content": bound_notice_result(record),
                         "is_error": !record.success,
                     })
                 })
@@ -608,7 +711,7 @@ fn flush_interrupted_turn(
                 out.push(json!({
                     "role": "tool",
                     "tool_call_id": record.call.id,
-                    "content": record.result,
+                    "content": bound_notice_result(record),
                 }));
             }
         }
@@ -661,6 +764,8 @@ pub fn user_content(
     json!(parts)
 }
 
+pub(super) const STEERING_PREFIX: &str = "[用户中途引导] 以下为任务执行中途补充的新指引，请保留前序有效进展，并优先按此调整后续步骤：\n";
+
 /// A prompt injected into a running generation through the 引导 control:
 /// text plus any images the queued submission carried.
 #[derive(Clone, Debug)]
@@ -672,7 +777,12 @@ pub struct Steering {
 impl Steering {
     /// The JSON user turn for this payload under `protocol`.
     pub fn turn(&self, protocol: Protocol) -> Value {
-        json!({"role": "user", "content": user_content(&self.text, &self.images, protocol)})
+        let prompt = if self.text.trim().is_empty() {
+            "[用户中途引导] 以下为任务执行中途补充的图片指引，请保留前序有效进展，并优先按此调整后续步骤。".to_owned()
+        } else {
+            format!("{STEERING_PREFIX}{}", self.text)
+        };
+        json!({"role": "user", "content": user_content(&prompt, &self.images, protocol)})
     }
 }
 
@@ -1357,12 +1467,16 @@ async fn complete_with_budget(
             let mut out = Vec::with_capacity(reply.tool_calls.len());
             let mut executed_count = 0usize;
             for call in reply.tool_calls {
+                let steered_skip = executed_count > 0 && context.has_pending_steering();
                 let over_limit = executed_count >= remaining;
-                let rejected = over_limit
+                let rejected = steered_skip
+                    || over_limit
                     || skipped
                     || repair_limit
                     || reply.argument_errors.contains_key(&call.id);
-                let record = if over_limit {
+                let record = if steered_skip {
+                    crate::tools::rejected(call, "未执行：用户已发送新的引导指令。".into())
+                } else if over_limit {
                     crate::tools::rejected(call, "未执行：本轮工具调用额度已用完。".into())
                 } else if skipped {
                     crate::tools::rejected(
