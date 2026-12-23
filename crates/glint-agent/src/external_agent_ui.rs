@@ -3,7 +3,296 @@ use super::*;
 use crate::external_agent::{
     ExternalAgentCatalog, ExternalAgentConfig, ExternalModelOption, ProbeInfo, Protocol,
 };
-use std::collections::{BTreeMap, HashSet};
+use std::{
+    collections::{BTreeMap, HashSet},
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+const INSTALL_TIMEOUT: Duration = Duration::from_secs(300);
+const BUN_DOCS_URL: &str = "https://bun.sh";
+
+#[cfg(windows)]
+const BUN_INSTALL_DISPLAY_COMMAND: &str = r#"powershell -c "irm bun.sh/install.ps1 | iex""#;
+#[cfg(not(windows))]
+const BUN_INSTALL_DISPLAY_COMMAND: &str = "curl -fsSL https://bun.sh/install | bash";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PackageManager {
+    Bun,
+    Npm,
+}
+
+impl PackageManager {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Bun => "bun",
+            Self::Npm => "npm",
+        }
+    }
+
+    pub(crate) fn install_command(self, package: &str) -> String {
+        match self {
+            Self::Bun => format!("bun add -g {package}"),
+            Self::Npm => format!("npm install -g {package}"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct InstallRecipe {
+    pub(crate) label: &'static str,
+    pub(crate) package: Option<&'static str>,
+    pub(crate) docs_url: &'static str,
+    pub(crate) note: &'static str,
+}
+
+impl InstallRecipe {
+    pub(crate) fn command_for(self, pm: Option<PackageManager>) -> Option<String> {
+        let pkg = self.package?;
+        Some(pm.unwrap_or(PackageManager::Npm).install_command(pkg))
+    }
+}
+
+pub(crate) fn install_recipe_for(command: &str) -> Option<InstallRecipe> {
+    let trimmed = command.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let file_name = Path::new(trimmed)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(trimmed)
+        .to_ascii_lowercase();
+    let stem = file_name
+        .strip_suffix(".exe")
+        .or_else(|| file_name.strip_suffix(".cmd"))
+        .or_else(|| file_name.strip_suffix(".bat"))
+        .unwrap_or(&file_name);
+    match stem {
+        "claude" => Some(InstallRecipe {
+            label: "Claude Code CLI",
+            package: Some("@anthropic-ai/claude-code"),
+            docs_url: "https://docs.anthropic.com/en/docs/claude-code/overview",
+            note: "优先使用 bun（更快），未安装时自动回退 npm；安装后首次运行 claude 登录账号。",
+        }),
+        "codex" => Some(InstallRecipe {
+            label: "Codex CLI",
+            package: Some("@openai/codex"),
+            docs_url: "https://github.com/openai/codex",
+            note: "优先使用 bun（更快），未安装时自动回退 npm；安装后运行 codex login 登录。",
+        }),
+        "opencode" => Some(InstallRecipe {
+            label: "OpenCode ACP",
+            package: Some("opencode-ai"),
+            docs_url: "https://opencode.ai",
+            note: "优先使用 bun（更快），未安装时自动回退 npm。",
+        }),
+        "agy" => Some(InstallRecipe {
+            label: "Antigravity ACP",
+            package: None,
+            docs_url: "https://antigravity.google",
+            note: "请从官网安装 Antigravity 客户端，并确保 agy 命令已加入 PATH。",
+        }),
+        "claude-agent-acp" => Some(InstallRecipe {
+            label: "Claude Code ACP",
+            package: Some("@zed-industries/claude-agent-acp"),
+            docs_url: "https://github.com/zed-industries/claude-agent-acp",
+            note: "优先使用 bun（更快），未安装时自动回退 npm。",
+        }),
+        "codex-acp" => Some(InstallRecipe {
+            label: "Codex ACP",
+            package: Some("@zed-industries/codex-acp"),
+            docs_url: "https://github.com/zed-industries/codex-acp",
+            note: "优先使用 bun（更快），未安装时自动回退 npm。",
+        }),
+        _ => None,
+    }
+}
+
+fn detect_command_installed(command: &str) -> Option<PathBuf> {
+    let trimmed = command.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let path = Path::new(trimmed);
+    if path.components().count() > 1 || path.is_absolute() {
+        return path.is_file().then(|| path.to_path_buf());
+    }
+    for dir in crate::executable::search_directories() {
+        let candidate = dir.join(trimmed);
+        #[cfg(windows)]
+        {
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+            if candidate.extension().is_none() {
+                for ext in ["exe", "cmd", "bat"] {
+                    let with_ext = candidate.with_extension(ext);
+                    if with_ext.is_file() {
+                        return Some(with_ext);
+                    }
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if candidate
+                .metadata()
+                .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+                .unwrap_or(false)
+            {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+fn detect_package_manager() -> Option<(PackageManager, PathBuf)> {
+    if let Some(bun) = detect_command_installed("bun") {
+        return Some((PackageManager::Bun, bun));
+    }
+    if let Some(npm) = detect_command_installed("npm") {
+        return Some((PackageManager::Npm, npm));
+    }
+    None
+}
+
+fn tail_install_output(stdout: &str, stderr: &str, max_lines: usize) -> String {
+    let mut lines: Vec<&str> = stderr
+        .lines()
+        .chain(stdout.lines())
+        .map(str::trim_end)
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    if lines.len() > max_lines {
+        lines = lines.split_off(lines.len() - max_lines);
+    }
+    lines.join("\n")
+}
+
+async fn run_package_global_install(package: &'static str) -> Result<(PackageManager, String), String> {
+    let (pm, bin_path) = detect_package_manager().ok_or_else(|| {
+        "未检测到 bun 或 npm，请先点击下方「安装 Bun」，或安装 Node.js（https://nodejs.org）后重试。"
+            .to_owned()
+    })?;
+    let args: [&str; 3] = match pm {
+        PackageManager::Bun => ["add", "-g", package],
+        PackageManager::Npm => ["install", "-g", package],
+    };
+    let mut cmd = {
+        #[cfg(windows)]
+        {
+            let is_script = bin_path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
+            if is_script {
+                let mut c = crate::child_process::async_command("cmd.exe");
+                c.arg("/C").arg(&bin_path).args(args);
+                c
+            } else {
+                let mut c = crate::child_process::async_command(&bin_path);
+                c.args(args);
+                c
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let mut c = crate::child_process::async_command(&bin_path);
+            c.args(args);
+            c
+        }
+    };
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    let pm_label = pm.label();
+    let output = tokio::time::timeout(INSTALL_TIMEOUT, cmd.output())
+        .await
+        .map_err(|_| {
+            format!(
+                "通过 {pm_label} 安装 `{package}` 超时（超过 {} 秒），请检查网络或代理设置。",
+                INSTALL_TIMEOUT.as_secs()
+            )
+        })?
+        .map_err(|e| format!("无法启动 {pm_label} 安装 `{package}`：{e}"))?;
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    if output.status.success() {
+        Ok((pm, tail_install_output(&stdout, &stderr, 6)))
+    } else {
+        let code = output
+            .status
+            .code()
+            .map(|c| format!("退出码 {c}"))
+            .unwrap_or_else(|| "异常终止".into());
+        let tail = tail_install_output(&stdout, &stderr, 8);
+        if tail.is_empty() {
+            Err(format!("通过 {pm_label} 安装 `{package}` 失败（{code}）。"))
+        } else {
+            Err(format!(
+                "通过 {pm_label} 安装 `{package}` 失败（{code}）：\n{tail}"
+            ))
+        }
+    }
+}
+
+async fn run_bun_install() -> Result<String, String> {
+    let mut cmd = {
+        #[cfg(windows)]
+        {
+            let mut c = crate::child_process::async_command("powershell.exe");
+            c.args([
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                "irm bun.sh/install.ps1 | iex",
+            ]);
+            c
+        }
+        #[cfg(not(windows))]
+        {
+            let mut c = crate::child_process::async_command("sh");
+            c.args(["-c", "curl -fsSL https://bun.sh/install | bash"]);
+            c
+        }
+    };
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    let output = tokio::time::timeout(INSTALL_TIMEOUT, cmd.output())
+        .await
+        .map_err(|_| {
+            format!(
+                "安装 Bun 超时（超过 {} 秒），请检查网络或代理设置。",
+                INSTALL_TIMEOUT.as_secs()
+            )
+        })?
+        .map_err(|e| format!("无法启动 Bun 安装脚本：{e}"))?;
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    if output.status.success() {
+        Ok(tail_install_output(&stdout, &stderr, 6))
+    } else {
+        let code = output
+            .status
+            .code()
+            .map(|c| format!("退出码 {c}"))
+            .unwrap_or_else(|| "异常终止".into());
+        let tail = tail_install_output(&stdout, &stderr, 8);
+        if tail.is_empty() {
+            Err(format!("安装 Bun 失败（{code}）。"))
+        } else {
+            Err(format!("安装 Bun 失败（{code}）：\n{tail}"))
+        }
+    }
+}
 
 pub struct State {
     pub(super) catalog: ExternalAgentCatalog,
@@ -24,6 +313,11 @@ pub struct State {
     notice: Option<String>,
     probe_info: Option<ProbeInfo>,
     testing: Option<Task<()>>,
+    installing: Option<Task<()>>,
+    installing_bun: bool,
+    install_log: Option<String>,
+    detected_command: std::cell::RefCell<Option<(String, Option<PathBuf>)>>,
+    detected_pm: std::cell::RefCell<Option<Option<PackageManager>>>,
     syncing_models: bool,
     generation: u64,
     confirm_delete: bool,
@@ -62,6 +356,11 @@ impl State {
             notice: None,
             probe_info: None,
             testing: None,
+            installing: None,
+            installing_bun: false,
+            install_log: None,
+            detected_command: std::cell::RefCell::new(None),
+            detected_pm: std::cell::RefCell::new(None),
             syncing_models: false,
             generation: 0,
             confirm_delete: false,
@@ -90,6 +389,34 @@ impl State {
         self.syncing_models = false;
         self.probe_info = None;
         self.confirm_delete = false;
+        self.detected_command.borrow_mut().take();
+        self.detected_pm.borrow_mut().take();
+    }
+
+    fn resolved_command_path(&self, command: &str) -> Option<PathBuf> {
+        let key = command.trim();
+        if key.is_empty() {
+            return None;
+        }
+        let mut cache = self.detected_command.borrow_mut();
+        if let Some((cached_cmd, cached_path)) = cache.as_ref()
+            && cached_cmd == key
+        {
+            return cached_path.clone();
+        }
+        let found = detect_command_installed(key);
+        *cache = Some((key.to_owned(), found.clone()));
+        found
+    }
+
+    fn resolved_package_manager(&self) -> Option<PackageManager> {
+        let mut cache = self.detected_pm.borrow_mut();
+        if let Some(cached) = *cache {
+            return cached;
+        }
+        let found = detect_package_manager().map(|(pm, _)| pm);
+        *cache = Some(found);
+        found
     }
 
     fn form_entry(&self, cx: &App) -> Result<(String, ExternalAgentConfig), String> {
@@ -390,6 +717,118 @@ impl AgentWorkspace {
             }
             Err(error) => error,
         });
+        cx.notify();
+    }
+
+    fn install_external_agent(&mut self, recipe: InstallRecipe, cx: &mut Context<Self>) {
+        let Some(package) = recipe.package else {
+            cx.open_url(recipe.docs_url);
+            return;
+        };
+        if self.external_agent_ui.installing.is_some() {
+            return;
+        }
+        let label = recipe.label;
+        let pm_hint = self.external_agent_ui.resolved_package_manager();
+        let display_cmd = recipe
+            .command_for(pm_hint)
+            .unwrap_or_else(|| format!("npm install -g {package}"));
+        match provider::Job::start(async move { run_package_global_install(package).await }) {
+            Err(error) => {
+                self.external_agent_ui.notice = Some(error);
+            }
+            Ok(task) => {
+                self.external_agent_ui.installing_bun = false;
+                self.external_agent_ui.install_log = None;
+                self.external_agent_ui.notice = Some(format!(
+                    "正在安装 {label}（{display_cmd}），请稍候…"
+                ));
+                self.external_agent_ui.installing = Some(cx.spawn(async move |weak, cx| {
+                    let result = task.result().await;
+                    let _ = weak.update(cx, |this, cx| {
+                        this.external_agent_ui.installing = None;
+                        this.external_agent_ui.detected_command.borrow_mut().take();
+                        this.external_agent_ui.detected_pm.borrow_mut().take();
+                        match result {
+                            Ok((pm, log)) => {
+                                if !log.is_empty() {
+                                    this.external_agent_ui.install_log = Some(log);
+                                }
+                                this.external_agent_ui.notice = Some(format!(
+                                    "{label} 已通过 {} 安装完成，正在自动测试连接…",
+                                    pm.label()
+                                ));
+                                this.test_external_agent(cx);
+                            }
+                            Err(error) => {
+                                if let Some((headline, tail)) = error.split_once('\n') {
+                                    this.external_agent_ui.notice = Some(headline.to_owned());
+                                    this.external_agent_ui.install_log = Some(tail.to_owned());
+                                } else {
+                                    this.external_agent_ui.notice = Some(error);
+                                }
+                            }
+                        }
+                        cx.notify();
+                    });
+                }));
+            }
+        }
+        cx.notify();
+    }
+
+    fn install_bun(&mut self, cx: &mut Context<Self>) {
+        if self.external_agent_ui.installing.is_some() {
+            return;
+        }
+        match provider::Job::start(async move { run_bun_install().await }) {
+            Err(error) => {
+                self.external_agent_ui.notice = Some(error);
+            }
+            Ok(task) => {
+                self.external_agent_ui.installing_bun = true;
+                self.external_agent_ui.install_log = None;
+                self.external_agent_ui.notice = Some(format!(
+                    "正在安装 Bun（{BUN_INSTALL_DISPLAY_COMMAND}），请稍候…"
+                ));
+                self.external_agent_ui.installing = Some(cx.spawn(async move |weak, cx| {
+                    let result = task.result().await;
+                    let _ = weak.update(cx, |this, cx| {
+                        this.external_agent_ui.installing = None;
+                        this.external_agent_ui.installing_bun = false;
+                        this.external_agent_ui.detected_command.borrow_mut().take();
+                        this.external_agent_ui.detected_pm.borrow_mut().take();
+                        match result {
+                            Ok(log) => {
+                                if !log.is_empty() {
+                                    this.external_agent_ui.install_log = Some(log);
+                                }
+                                if detect_command_installed("bun").is_some() {
+                                    this.external_agent_ui.notice = Some(
+                                        "Bun 安装完成，现在可点击「一键安装」极速安装外部代理。"
+                                            .into(),
+                                    );
+                                } else {
+                                    this.external_agent_ui.notice = Some(
+                                        "Bun 安装脚本已执行完成；若尚未识别，请重启应用后再试。"
+                                            .into(),
+                                    );
+                                }
+                            }
+                            Err(error) => {
+                                if let Some((headline, tail)) = error.split_once('\n') {
+                                    this.external_agent_ui.notice = Some(headline.to_owned());
+                                    this.external_agent_ui.install_log = Some(tail.to_owned());
+                                } else {
+                                    this.external_agent_ui.notice = Some(error);
+                                }
+                            }
+                        }
+                        cx.notify();
+                    });
+                }));
+            }
+        }
         cx.notify();
     }
 
@@ -714,9 +1153,9 @@ impl AgentWorkspace {
         );
 
         let active_name = state.name.read(cx).value().trim().to_owned();
-        let preset_button = |id: &'static str, label: &'static str| {
+        let preset_button = |id: &'static str, expected_name: &'static str, label: &'static str| {
             Button::new(label)
-                .kind(if active_name == id {
+                .kind(if active_name == expected_name {
                     ButtonKind::Tinted
                 } else {
                     ButtonKind::Glass
@@ -749,10 +1188,10 @@ impl AgentWorkspace {
                     .text_color(rgb(p.text_muted))
                     .child("快速预设"),
             )
-            .child(preset_button("claude-cli", "Claude Code CLI"))
-            .child(preset_button("codex-cli", "Codex CLI"))
-            .child(preset_button("antigravity", "Antigravity ACP"))
-            .child(preset_button("opencode", "OpenCode ACP"));
+            .child(preset_button("claude-cli", "claude-code", "Claude Code CLI"))
+            .child(preset_button("codex-cli", "codex", "Codex CLI"))
+            .child(preset_button("antigravity", "antigravity", "Antigravity ACP"))
+            .child(preset_button("opencode", "opencode", "OpenCode ACP"));
 
         let mut configured = Vec::new();
         let env_val = state.env.read(cx).value().trim().to_owned();
@@ -836,6 +1275,290 @@ impl AgentWorkspace {
                             }))
                     })),
             );
+        let current_command = state.command.read(cx).value().trim().to_owned();
+        let install_recipe = install_recipe_for(&current_command);
+        let detected_path = install_recipe
+            .as_ref()
+            .and_then(|_| state.resolved_command_path(&current_command));
+        let detected_pm = install_recipe
+            .as_ref()
+            .filter(|r| r.package.is_some())
+            .and_then(|_| state.resolved_package_manager());
+        let installing = state.installing.is_some();
+        let installing_bun = installing && state.installing_bun;
+        let installing_agent = installing && !state.installing_bun;
+        let install_banner = install_recipe.map(|recipe| {
+            let install_cmd = recipe.command_for(detected_pm);
+            let has_bun = detected_pm == Some(PackageManager::Bun);
+            let mut box_div = div()
+                .debug_selector(|| "external-agent-install-banner".into())
+                .px_3()
+                .py_2p5()
+                .rounded(px(8.))
+                .border_1()
+                .border_color(rgb(p.border))
+                .bg(if dark {
+                    rgb(p.surface_subtle).opacity(0.45)
+                } else {
+                    rgb(p.surface_subtle).opacity(0.55)
+                })
+                .flex()
+                .flex_col()
+                .gap_2();
+
+            let top_row = if let Some(found) = detected_path.as_ref() {
+                let mut row = div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .w(px(7.))
+                            .h(px(7.))
+                            .rounded_full()
+                            .flex_shrink_0()
+                            .bg(rgb(theme.tokens().success)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .flex_shrink_0()
+                            .child("已安装"),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_family("monospace")
+                            .text_size(px(11.))
+                            .text_color(rgb(p.text_muted))
+                            .child(gpui_glint::paths::display_path(found)),
+                    );
+                if recipe.package.is_some() {
+                    row = row.child(
+                        Button::new(if installing_agent { "更新中…" } else { "更新" })
+                            .icon(Icon::Download)
+                            .kind(ButtonKind::Plain)
+                            .size(ButtonSize::Mini)
+                            .theme(theme)
+                            .when(installing, |b| b.disabled())
+                            .render()
+                            .debug_selector(|| "external-agent-quick-install".into())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.install_external_agent(recipe, cx);
+                            })),
+                    );
+                }
+                row.child(
+                    Button::new("官网")
+                        .icon(Icon::External)
+                        .kind(ButtonKind::Plain)
+                        .size(ButtonSize::Mini)
+                        .theme(theme)
+                        .render()
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.open_url(recipe.docs_url);
+                        })),
+                )
+            } else {
+                let mut row = div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .w(px(7.))
+                            .h(px(7.))
+                            .rounded_full()
+                            .flex_shrink_0()
+                            .bg(rgb(theme.tokens().warning)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(format!("未检测到本机命令 `{current_command}`")),
+                    );
+                if let Some(cmd_copy) = install_cmd.clone() {
+                    row = row
+                        .child(
+                            Button::new(if installing_agent { "安装中…" } else { "一键安装" })
+                                .icon(Icon::Download)
+                                .kind(ButtonKind::Tinted)
+                                .size(ButtonSize::Mini)
+                                .theme(theme)
+                                .when(installing, |b| b.disabled())
+                                .render()
+                                .debug_selector(|| "external-agent-quick-install".into())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.install_external_agent(recipe, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("复制命令")
+                                .icon(Icon::Copy)
+                                .kind(ButtonKind::Plain)
+                                .size(ButtonSize::Mini)
+                                .theme(theme)
+                                .render()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                        cmd_copy.clone(),
+                                    ));
+                                    this.external_agent_ui.notice =
+                                        Some(format!("已复制安装命令：{cmd_copy}"));
+                                    cx.notify();
+                                })),
+                        );
+                } else {
+                    row = row.child(
+                        Button::new("打开下载页")
+                            .icon(Icon::External)
+                            .kind(ButtonKind::Tinted)
+                            .size(ButtonSize::Mini)
+                            .theme(theme)
+                            .render()
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.open_url(recipe.docs_url);
+                            })),
+                    );
+                }
+                row.when(recipe.package.is_some(), |r| {
+                    r.child(
+                        Button::new("官网")
+                            .icon(Icon::External)
+                            .kind(ButtonKind::Plain)
+                            .size(ButtonSize::Mini)
+                            .theme(theme)
+                            .render()
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.open_url(recipe.docs_url);
+                            })),
+                    )
+                })
+            };
+
+            box_div = box_div.child(top_row);
+            if detected_path.is_none() {
+                if let Some(cmd_text) = install_cmd {
+                    box_div = box_div.child(
+                        div()
+                            .px_2p5()
+                            .py_1p5()
+                            .rounded(px(6.))
+                            .bg(input_bg)
+                            .border_1()
+                            .border_color(rgb(p.border))
+                            .font_family("monospace")
+                            .text_size(px(11.))
+                            .text_color(rgb(p.text))
+                            .child(cmd_text),
+                    );
+                }
+                box_div = box_div.child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(rgb(p.text_muted))
+                        .child(recipe.note),
+                );
+                if recipe.package.is_some() && !has_bun {
+                    let bun_hint = if detected_pm == Some(PackageManager::Npm) {
+                        "当前将使用 npm 安装；安装 Bun 后可大幅提速"
+                    } else {
+                        "未检测到 bun 或 npm，推荐先一键安装 Bun"
+                    };
+                    box_div = box_div.child(
+                        div()
+                            .pt_1p5()
+                            .border_t_1()
+                            .border_color(rgb(p.border))
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(11.))
+                                    .text_color(rgb(p.text_muted))
+                                    .child(bun_hint),
+                            )
+                            .child(
+                                Button::new(if installing_bun {
+                                    "安装 Bun 中…"
+                                } else {
+                                    "安装 Bun"
+                                })
+                                .icon(Icon::Download)
+                                .kind(if detected_pm.is_none() {
+                                    ButtonKind::Tinted
+                                } else {
+                                    ButtonKind::Plain
+                                })
+                                .size(ButtonSize::Mini)
+                                .theme(theme)
+                                .when(installing, |b| b.disabled())
+                                .render()
+                                .debug_selector(|| "external-agent-install-bun".into())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.install_bun(cx);
+                                })),
+                            )
+                            .child(
+                                Button::new("复制 Bun 命令")
+                                    .icon(Icon::Copy)
+                                    .kind(ButtonKind::Plain)
+                                    .size(ButtonSize::Mini)
+                                    .theme(theme)
+                                    .render()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                            BUN_INSTALL_DISPLAY_COMMAND.to_owned(),
+                                        ));
+                                        this.external_agent_ui.notice = Some(format!(
+                                            "已复制 Bun 安装命令：{BUN_INSTALL_DISPLAY_COMMAND}"
+                                        ));
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("Bun 官网")
+                                    .icon(Icon::External)
+                                    .kind(ButtonKind::Plain)
+                                    .size(ButtonSize::Mini)
+                                    .theme(theme)
+                                    .render()
+                                    .on_click(cx.listener(|_, _, _, cx| {
+                                        cx.open_url(BUN_DOCS_URL);
+                                    })),
+                            ),
+                    );
+                }
+            }
+            if let Some(log) = &state.install_log {
+                box_div = box_div.child(
+                    div()
+                        .px_2p5()
+                        .py_2()
+                        .rounded(px(6.))
+                        .bg(input_bg)
+                        .border_1()
+                        .border_color(rgb(p.border))
+                        .font_family("monospace")
+                        .text_size(px(10.5))
+                        .text_color(rgb(p.text_muted))
+                        .child(log.clone()),
+                );
+            }
+            box_div
+        });
+
         let form = div()
             .px_5()
             .py_4()
@@ -867,6 +1590,7 @@ impl AgentWorkspace {
                 &state.args,
                 true,
             ))
+            .when_some(install_banner, |form, banner| form.child(banner))
             .child(
                 div()
                     .flex()
@@ -1294,5 +2018,37 @@ mod tests {
         assert!(parse_agent_form("a", "cmd", "[]", "{}", "", "", "0", true).is_err());
         assert!(parse_agent_form("a", "cmd", "[]", "{}", "", "", "3601", true).is_err());
         assert!(parse_agent_form("a/b", "cmd", "[]", "{}", "", "", "300", true).is_err());
+    }
+
+    #[test]
+    fn install_recipes_match_known_cli_and_acp_commands() {
+        let codex = install_recipe_for("codex").unwrap();
+        assert_eq!(codex.package, Some("@openai/codex"));
+        assert_eq!(
+            codex.command_for(Some(PackageManager::Bun)).as_deref(),
+            Some("bun add -g @openai/codex")
+        );
+        assert_eq!(
+            codex.command_for(Some(PackageManager::Npm)).as_deref(),
+            Some("npm install -g @openai/codex")
+        );
+        assert_eq!(
+            install_recipe_for("C:\\Users\\demo\\claude.cmd").and_then(|r| r.package),
+            Some("@anthropic-ai/claude-code")
+        );
+        assert_eq!(
+            install_recipe_for("/usr/local/bin/opencode").and_then(|r| r.package),
+            Some("opencode-ai")
+        );
+        assert!(install_recipe_for("agy").is_some_and(|r| r.package.is_none()));
+        assert_eq!(
+            install_recipe_for("claude-agent-acp").and_then(|r| r.package),
+            Some("@zed-industries/claude-agent-acp")
+        );
+        assert!(install_recipe_for("my-custom-agent").is_none());
+        assert_eq!(
+            tail_install_output("a\nb\nc", "d\ne", 3),
+            "a\nb\nc"
+        );
     }
 }

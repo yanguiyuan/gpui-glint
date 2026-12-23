@@ -23,7 +23,45 @@ pub fn resolve(program: &str, cwd: &Path) -> PathBuf {
         if path.components().count() > 1 {
             return path.to_owned();
         }
-        resolve_in(crate::user_path::effective(), program).unwrap_or_else(|| path.to_owned())
+        let dirs = search_directories();
+        resolve_in(&dirs, program).unwrap_or_else(|| path.to_owned())
+    }
+}
+
+/// Returns `user_path::effective()` plus `~/.bun/bin` (or `$BUN_INSTALL/bin`)
+/// when it exists on disk, so a freshly installed Bun or `bun add -g` CLI is
+/// discoverable immediately without restarting the application.
+pub(crate) fn search_directories() -> Vec<PathBuf> {
+    let mut dirs = crate::user_path::effective().to_vec();
+    if let Some(bun_bin) = bun_bin_dir()
+        && bun_bin.is_dir()
+        && !dirs.iter().any(|existing| same_path(existing, &bun_bin))
+    {
+        dirs.push(bun_bin);
+    }
+    dirs
+}
+
+fn bun_bin_dir() -> Option<PathBuf> {
+    if let Some(install) = std::env::var_os("BUN_INSTALL")
+        && !install.is_empty()
+    {
+        return Some(PathBuf::from(install).join("bin"));
+    }
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(|home| PathBuf::from(home).join(".bun").join("bin"))
+}
+
+fn same_path(left: &Path, right: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        left.to_string_lossy()
+            .eq_ignore_ascii_case(&right.to_string_lossy())
+    }
+    #[cfg(not(windows))]
+    {
+        left == right
     }
 }
 
@@ -53,7 +91,7 @@ fn find(program: &str, cwd: &Path) -> Option<PathBuf> {
         vec![cwd.to_owned()]
     } else {
         // Do not implicitly search the untrusted project directory before PATH.
-        crate::user_path::effective().to_vec()
+        search_directories()
     };
     for directory in directories {
         let candidate = directory.join(program);
@@ -61,9 +99,11 @@ fn find(program: &str, cwd: &Path) -> Option<PathBuf> {
             return Some(candidate);
         }
         if candidate.extension().is_none() {
-            let exe = candidate.with_extension("exe");
-            if exe.is_file() || expand_reparse(&exe).is_ok() {
-                return Some(exe);
+            for ext in ["exe", "cmd", "bat"] {
+                let with_ext = candidate.with_extension(ext);
+                if with_ext.is_file() || expand_reparse(&with_ext).is_ok() {
+                    return Some(with_ext);
+                }
             }
         }
     }

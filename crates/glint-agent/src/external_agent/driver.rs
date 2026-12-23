@@ -604,9 +604,10 @@ pub(super) fn configure_cli_command(
     config: &ExternalAgentConfig,
     cwd: Option<&Path>,
 ) -> tokio::process::Command {
-    let resolved = cwd
-        .map(|dir| crate::executable::resolve(&config.command, dir))
-        .unwrap_or_else(|| PathBuf::from(&config.command));
+    let resolved = crate::executable::resolve(
+        &config.command,
+        cwd.unwrap_or_else(|| Path::new(".")),
+    );
     let mut command = crate::child_process::async_command(&resolved);
     let mut path_dirs = Vec::new();
     if let Some(rg) = crate::executable::bundled_rg()
