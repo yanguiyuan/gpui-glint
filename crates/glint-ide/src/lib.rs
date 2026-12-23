@@ -30,6 +30,7 @@ pub mod lsp_installer;
 pub mod merge_conflicts;
 pub mod notifications;
 pub mod preview_source;
+pub mod project_actions;
 pub mod project_changes;
 pub mod project_search_engine;
 pub mod search_types;

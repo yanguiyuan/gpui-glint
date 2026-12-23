@@ -1,37 +1,23 @@
-//! User-triggered, project-scoped commands. Discovery never evaluates Makefiles.
+//! User-triggered, project-scoped and cross-project quick commands UI.
+//! Domain model, persistence, and Makefile discovery live in `glint_ide::project_actions`.
 use super::*;
+use glint_ide::project_actions::{
+    Action, ActionScope, Config, action_command, discover, load_config, save_config,
+};
+#[cfg(test)]
+use glint_ide::project_actions::make_actions;
 use gpui_glint::components::{Dialog, Form, FormActions, FormField, IconButton, MenuItem, Tooltip};
-use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{HashMap, HashSet},
     path::Path,
 };
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-struct Action {
-    name: String,
-    command: String,
-    #[serde(default)]
-    target: Option<String>,
-}
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ActionScope {
-    Project,
-    Global,
-}
 #[derive(Clone, Debug)]
 pub(super) struct ActionEditor {
     root: PathBuf,
     scope: ActionScope,
     original_scope: ActionScope,
     index: Option<usize>,
-}
-#[derive(Default, Clone, Serialize, Deserialize)]
-struct Config {
-    #[serde(default)]
-    global: Vec<Action>,
-    #[serde(default)]
-    projects: BTreeMap<PathBuf, Vec<Action>>,
 }
 struct Run {
     action: Action,
@@ -58,16 +44,7 @@ pub struct State {
 impl State {
     pub fn new(anchor: &Path, cx: &mut Context<AgentWorkspace>) -> Self {
         let path = anchor.with_file_name("project-actions.json");
-        let loaded = atomic_file::current(&path).and_then(|text| {
-            let config = text
-                .as_deref()
-                .map(serde_json::from_str::<Config>)
-                .transpose()
-                .map_err(|e| format!("项目操作配置无效：{e}"))?
-                .unwrap_or_default();
-            Ok((text, config))
-        });
-        let (before, config, error, readable) = match loaded {
+        let (before, config, error, readable) = match load_config(&path) {
             Ok((text, config)) => (text, config, None, true),
             Err(error) => (None, Config::default(), Some(error), false),
         };
@@ -94,127 +71,11 @@ impl State {
         if !self.readable {
             return Err("配置读取失败，未覆盖原文件".into());
         }
-        let text = serde_json::to_string_pretty(&config).map_err(|e| e.to_string())?;
-        let parent = self.path.parent().ok_or("配置目录无效")?;
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        let path = parent
-            .canonicalize()
-            .map_err(|e| e.to_string())?
-            .join("project-actions.json");
-        atomic_file::replace(&path, self.before.as_deref(), &text)?;
+        let text = save_config(&self.path, self.before.as_deref(), &config)?;
         self.before = Some(text);
         self.config = config;
         Ok(())
     }
-}
-
-fn make_actions(source: &str) -> Vec<Action> {
-    let mut seen = HashSet::new();
-    let mut actions = vec![];
-    let mut define_depth = 0usize;
-    let mut continuation = false;
-    for line in source.lines() {
-        let continued = continuation;
-        continuation = line.trim_end().ends_with('\\');
-        if continued || line.starts_with('\t') {
-            continue;
-        }
-        let line = line.split('#').next().unwrap_or("").trim();
-        if line.starts_with("define ") {
-            define_depth += 1;
-            continue;
-        }
-        if line == "endef" {
-            define_depth = define_depth.saturating_sub(1);
-            continue;
-        }
-        if define_depth > 0 {
-            continue;
-        }
-        let Some((targets, rest)) = line.split_once(':') else {
-            continue;
-        };
-        if targets.contains(['=', '$', '%', '\\']) || rest.starts_with('=') {
-            continue;
-        }
-        for target in targets.split_whitespace() {
-            // Deliberately offer only literal, shell-safe targets. Computed and
-            // pattern rules cannot be discovered without evaluating make code.
-            if target.starts_with(['.', '-'])
-                || !target
-                    .chars()
-                    .all(|c| c.is_alphanumeric() || "_./-".contains(c))
-            {
-                continue;
-            }
-            if seen.insert(target.to_string()) {
-                actions.push(Action {
-                    name: target.into(),
-                    command: format!("make {target}"),
-                    target: Some(target.into()),
-                });
-            }
-        }
-    }
-    actions
-}
-
-async fn discover(root: PathBuf) -> Result<Vec<Action>, String> {
-    const NAMES: [&str; 3] = ["GNUmakefile", "makefile", "Makefile"];
-    if ssh_project::is_remote(&root) {
-        let remote = ssh_project::Remote::from_path(&root)?;
-        // Probe names via read-only file operations; never invoke make, even -n.
-        for name in NAMES {
-            let first = remote.action("read_file", serde_json::json!({"path":name,"line_numbers":false,"include_metadata":true,"lines":500}), false).await;
-            let first = match first {
-                Ok(value) => value,
-                Err(error) if error.contains("No such file") || error.contains("不存在") => {
-                    continue;
-                }
-                Err(error) => return Err(error),
-            };
-            let mut text = first["content"].as_str().unwrap_or_default().to_string();
-            let mut next = first["next_line"].as_u64();
-            while let Some(start) = next {
-                if text.len() > 2 * 1024 * 1024 || start > 20000 {
-                    return Err("Makefile 过大，未完成识别".into());
-                }
-                let page = remote.action("read_file", serde_json::json!({"path":name,"line_numbers":false,"include_metadata":true,"lines":500,"start_line":start}), false).await?;
-                text.push_str(page["content"].as_str().unwrap_or_default());
-                next = page["next_line"].as_u64();
-            }
-            return Ok(make_actions(&text));
-        }
-        return Ok(vec![]);
-    }
-    tokio::task::spawn_blocking(move || {
-        for name in NAMES {
-            let path = root.join(name);
-            match std::fs::metadata(&path) {
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(e) => return Err(e.to_string()),
-                Ok(meta) if meta.len() > 2 * 1024 * 1024 => {
-                    return Err("Makefile 超过 2MB，未识别".into());
-                }
-                Ok(_) => {
-                    return std::fs::read_to_string(path)
-                        .map(|text| make_actions(&text))
-                        .map_err(|e| e.to_string());
-                }
-            }
-        }
-        Ok(vec![])
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
-fn action_command(action: &Action) -> String {
-    action
-        .target
-        .as_ref()
-        .map(|target| format!("make -- {target}"))
-        .unwrap_or_else(|| action.command.clone())
 }
 
 impl AgentWorkspace {

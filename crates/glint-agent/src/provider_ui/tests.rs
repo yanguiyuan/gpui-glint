@@ -1,0 +1,509 @@
+use super::*;
+
+#[cfg(test)]
+mod context_tests {
+    use super::*;
+
+    #[gpui::test]
+    fn provider_response_timeout_setting_validates_persists_and_loads(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(
+            directory.path().join("providers.json"),
+            r#"{"providers":[],"active":null,"active_model":""}"#,
+        )
+        .unwrap();
+        let config = provider::Config {
+            name: "Timeout test".into(),
+            model: "test-model".into(),
+            models: vec!["test-model".into()],
+            ..Default::default()
+        };
+        let id = config.id;
+        let (host, window) = cx.add_window_view(|_, cx| {
+            let mut h = AgentWorkspace::with_path(directory.path().join("sessions.json"), cx);
+            h.page = crate::Page::Settings;
+            h.catalog.providers.push(config.clone());
+            h.provider_settings.load(config, String::new(), false, cx);
+            h.provider_settings.section = Section::Provider;
+            h
+        });
+        window.simulate_resize(size(px(1440.), px(1200.)));
+        window.run_until_parked();
+        assert!(window.debug_bounds("provider-response-timeout").is_none());
+        for selector in [
+            "provider-auth-env",
+            "provider-auth-key",
+            "provider-protocol-anthropic",
+            "provider-protocol-openai",
+            "provider-tab-models",
+            "provider-tab-connection",
+        ] {
+            let bounds = window.debug_bounds(selector).unwrap();
+            window.simulate_click(bounds.center(), gpui::Modifiers::default());
+            window.run_until_parked();
+            host.read_with(window, |h, _| match selector {
+                "provider-auth-env" => assert!(h.provider_settings.use_env),
+                "provider-auth-key" => assert!(!h.provider_settings.use_env),
+                "provider-protocol-anthropic" => {
+                    assert!(h.provider_settings.protocol == provider::Protocol::Anthropic)
+                }
+                "provider-protocol-openai" => {
+                    assert!(h.provider_settings.protocol == provider::Protocol::OpenAi)
+                }
+                "provider-tab-models" => assert!(h.provider_settings.tab == ProviderTab::Models),
+                "provider-tab-connection" => {
+                    assert!(h.provider_settings.tab == ProviderTab::Connection)
+                }
+                _ => unreachable!(),
+            });
+        }
+        let trigger = window.debug_bounds("glass-collapse-panel-trigger").unwrap();
+        window.simulate_click(trigger.center(), gpui::Modifiers::default());
+        window.run_until_parked();
+        assert!(window.debug_bounds("provider-response-timeout").is_some());
+        window.simulate_click(trigger.center(), gpui::Modifiers::default());
+        window.run_until_parked();
+        assert!(window.debug_bounds("provider-response-timeout").is_none());
+        window.simulate_click(trigger.center(), gpui::Modifiers::default());
+        window.run_until_parked();
+        host.update(window, |h, cx| {
+            for invalid in ["", "0", "86401", "1.5", "abc"] {
+                h.provider_settings
+                    .response_timeout
+                    .update(cx, |e, cx| e.set_value(invalid, cx));
+                h.save_provider(false, cx);
+                assert!(
+                    h.provider_settings
+                        .message
+                        .as_deref()
+                        .unwrap()
+                        .contains("1–86400")
+                );
+                assert_eq!(
+                    h.catalog
+                        .providers
+                        .iter()
+                        .find(|p| p.id == id)
+                        .unwrap()
+                        .response_timeout_seconds,
+                    180
+                );
+            }
+            h.provider_settings
+                .response_timeout
+                .update(cx, |e, cx| e.set_value("600", cx));
+            h.save_provider(false, cx);
+            let catalog =
+                crate::provider_catalog::ProviderCatalog::load(&h.catalog_path(), &[]).unwrap();
+            let saved = catalog.providers.into_iter().find(|p| p.id == id).unwrap();
+            assert_eq!(saved.response_timeout_seconds, 600);
+            h.provider_settings
+                .load(provider::Config::default(), String::new(), false, cx);
+            assert_eq!(h.provider_settings.response_timeout.read(cx).value(), "180");
+            h.provider_settings.load(saved, String::new(), false, cx);
+            assert_eq!(h.provider_settings.response_timeout.read(cx).value(), "600");
+            assert!(!h.provider_settings.more_settings.read(cx).is_expanded());
+        });
+    }
+
+    struct ModelRows {
+        added: Vec<String>,
+    }
+    impl Render for ModelRows {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .w(px(600.))
+                .flex()
+                .flex_col()
+                .children(["gpt-a", "gpt-b"].into_iter().map(|model| {
+                    available_model_row(
+                        model,
+                        self.added.iter().any(|added| added == model),
+                        ThemePreset::Moonstone,
+                        cx.listener(move |this, _, _, cx| {
+                            this.added.push(model.into());
+                            cx.notify();
+                        }),
+                    )
+                }))
+        }
+    }
+    #[gpui::test]
+    fn compaction_settings_validate_and_persist_custom_percentage(cx: &mut gpui::TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(
+            directory.path().join("providers.json"),
+            r#"{"providers":[],"active":null,"active_model":""}"#,
+        )
+        .unwrap();
+        let (host, window) = cx.add_window_view(|_, cx| {
+            let mut h = AgentWorkspace::with_path(directory.path().join("sessions.json"), cx);
+            h.page = crate::Page::Settings;
+            h
+        });
+        window.simulate_resize(size(px(1440.), px(1200.)));
+        window.run_until_parked();
+        for (input, expected) in [("90", 90), ("100", 90), ("75%", 75)] {
+            host.update(window, |h, cx| {
+                h.provider_settings
+                    .compaction_threshold
+                    .update(cx, |e, cx| e.set_value(input, cx));
+                cx.notify();
+            });
+            window.run_until_parked();
+            let save = window.debug_bounds("save-compaction-settings").unwrap();
+            window.simulate_click(save.center(), gpui::Modifiers::default());
+            window.run_until_parked();
+            host.read_with(window, |h, _| {
+                assert_eq!(h.history.compaction_settings.threshold_percent, expected)
+            });
+        }
+        host.read_with(window, |h, _| {
+            h.history.save(&h.path).unwrap();
+            assert_eq!(
+                History::load(&h.path)
+                    .unwrap()
+                    .compaction_settings
+                    .threshold_percent,
+                75
+            );
+        });
+    }
+
+    #[test]
+    fn appearance_segments_map_every_preset_to_light_or_dark() {
+        for theme in ThemePreset::ALL {
+            assert_eq!(
+                appearance_segment(theme),
+                usize::from(theme.is_dark()),
+                "{}",
+                theme.name()
+            );
+        }
+        assert_eq!(appearance_segment(ThemePreset::Sage), 0);
+        assert_eq!(appearance_segment(ThemePreset::Moonstone), 0);
+        assert_eq!(appearance_segment(ThemePreset::DarkLinen), 1);
+        assert_eq!(appearance_segment(ThemePreset::DarkObsidian), 1);
+        assert_eq!(appearance_segment(ThemePreset::DarkAmber), 1);
+    }
+
+    #[gpui::test]
+    fn appearance_segments_switch_the_window_theme(cx: &mut gpui::TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(
+            directory.path().join("providers.json"),
+            r#"{"providers":[],"active":null,"active_model":""}"#,
+        )
+        .unwrap();
+        let (host, window) = cx.add_window_view(|_, cx| {
+            let mut h = AgentWorkspace::with_path(directory.path().join("sessions.json"), cx);
+            h.theme = ThemePreset::Moonstone;
+            h.page = crate::Page::Settings;
+            h.provider_settings.section = Section::Appearance;
+            h
+        });
+        window.simulate_resize(size(px(1440.), px(1200.)));
+        window.run_until_parked();
+        let dark = window.debug_bounds("theme-appearance-dark").unwrap();
+        window.simulate_click(dark.center(), gpui::Modifiers::default());
+        window.run_until_parked();
+        host.read_with(window, |h, _| {
+            assert_eq!(h.theme, ThemePreset::DarkMidnight);
+            assert!(h.theme.is_dark());
+        });
+        let light = window.debug_bounds("theme-appearance-light").unwrap();
+        window.simulate_click(light.center(), gpui::Modifiers::default());
+        window.run_until_parked();
+        host.read_with(window, |h, _| {
+            assert!(h.theme == ThemePreset::Moonstone);
+            assert!(!h.theme.is_dark());
+        });
+    }
+
+    #[gpui::test]
+    fn theme_selector_switches_to_any_available_preset(cx: &mut gpui::TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(
+            directory.path().join("providers.json"),
+            r#"{"providers":[],"active":null,"active_model":""}"#,
+        )
+        .unwrap();
+        let (host, window) = cx.add_window_view(|_, cx| {
+            let mut h = AgentWorkspace::with_path(directory.path().join("sessions.json"), cx);
+            h.theme = ThemePreset::Moonstone;
+            h.page = crate::Page::Settings;
+            h.provider_settings.section = Section::Appearance;
+            h
+        });
+        window.run_until_parked();
+        host.read_with(window, |h, cx| {
+            assert_eq!(
+                h.provider_settings.theme_selector.read(cx).available_themes(),
+                &ThemePreset::ALL
+            );
+        });
+        host.update(window, |h, cx| {
+            h.provider_settings.theme_selector.update(cx, |_, cx| {
+                cx.emit(ThemeSelectorEvent::Changed(ThemePreset::DarkIndigo));
+            });
+        });
+        window.run_until_parked();
+        host.read_with(window, |h, cx| {
+            assert_eq!(h.theme, ThemePreset::DarkIndigo);
+            assert_eq!(
+                h.provider_settings.theme_selector.read(cx).selected_theme(),
+                ThemePreset::DarkIndigo
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn separate_light_and_dark_theme_cards_link_with_day_night_toggle_and_persist(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("sessions.json");
+        std::fs::write(
+            directory.path().join("providers.json"),
+            r#"{"providers":[],"active":null,"active_model":""}"#,
+        )
+        .unwrap();
+        let (host, window) = cx.add_window_view(|_, cx| {
+            let mut h = AgentWorkspace::with_path(path.clone(), cx);
+            h.page = crate::Page::Settings;
+            h.provider_settings.section = Section::Appearance;
+            h
+        });
+        window.simulate_resize(size(px(1440.), px(1400.)));
+        window.run_until_parked();
+
+        // Pick JetBrains Light under Light themes
+        let light_card = window.debug_bounds("theme-card-jetbrains-light").unwrap();
+        window.simulate_click(light_card.center(), gpui::Modifiers::default());
+        window.run_until_parked();
+        host.read_with(window, |h, _| {
+            assert_eq!(h.theme, ThemePreset::JetBrainsLight);
+            assert_eq!(h.host_light_theme(), ThemePreset::JetBrainsLight);
+            assert_eq!(h.host_dark_theme(), ThemePreset::DEFAULT_DARK);
+        });
+
+        // Pick JetBrains Dark under Dark themes
+        let dark_card = window.debug_bounds("theme-card-jetbrains-dark").unwrap();
+        window.simulate_click(dark_card.center(), gpui::Modifiers::default());
+        window.run_until_parked();
+        host.read_with(window, |h, _| {
+            assert_eq!(h.theme, ThemePreset::JetBrainsDark);
+            assert_eq!(h.host_light_theme(), ThemePreset::JetBrainsLight);
+            assert_eq!(h.host_dark_theme(), ThemePreset::JetBrainsDark);
+        });
+
+        // Day/night toggle switches between JetBrains Dark <-> JetBrains Light
+        host.update(window, |h, cx| {
+            let next = h.toggle_host_theme(cx);
+            assert_eq!(next, ThemePreset::JetBrainsLight);
+        });
+        window.run_until_parked();
+        host.read_with(window, |h, _| {
+            assert_eq!(h.theme, ThemePreset::JetBrainsLight);
+        });
+
+        host.update(window, |h, cx| {
+            let next = h.toggle_host_theme(cx);
+            assert_eq!(next, ThemePreset::JetBrainsDark);
+        });
+        window.run_until_parked();
+
+        // Appearance segmented control also respects the chosen light/dark pair
+        let light_seg = window.debug_bounds("theme-appearance-light").unwrap();
+        window.simulate_click(light_seg.center(), gpui::Modifiers::default());
+        window.run_until_parked();
+        host.read_with(window, |h, _| {
+            assert_eq!(h.theme, ThemePreset::JetBrainsLight);
+        });
+
+        let dark_seg = window.debug_bounds("theme-appearance-dark").unwrap();
+        window.simulate_click(dark_seg.center(), gpui::Modifiers::default());
+        window.run_until_parked();
+        host.read_with(window, |h, _| {
+            assert_eq!(h.theme, ThemePreset::JetBrainsDark);
+        });
+
+        // Persisted history restores both choices and the active mode across relaunch
+        host.read_with(window, |h, _| {
+            assert_eq!(
+                h.history.theme_preferences.light_theme(),
+                ThemePreset::JetBrainsLight
+            );
+            assert_eq!(
+                h.history.theme_preferences.dark_theme(),
+                ThemePreset::JetBrainsDark
+            );
+            assert_eq!(
+                h.history.theme_preferences.active_theme(),
+                ThemePreset::JetBrainsDark
+            );
+            h.history.save(&path).unwrap();
+        });
+        let saved = crate::model::History::load(&path).unwrap();
+        assert_eq!(
+            saved.theme_preferences.light_theme(),
+            ThemePreset::JetBrainsLight
+        );
+        assert_eq!(
+            saved.theme_preferences.dark_theme(),
+            ThemePreset::JetBrainsDark
+        );
+        assert_eq!(
+            saved.theme_preferences.active_theme(),
+            ThemePreset::JetBrainsDark
+        );
+
+        let (reloaded, reloaded_window) =
+            cx.add_window_view(|_, cx| AgentWorkspace::with_path(path.clone(), cx));
+        reloaded.read_with(reloaded_window, |h, _| {
+            assert_eq!(h.host_theme(), ThemePreset::JetBrainsDark);
+            assert_eq!(h.host_light_theme(), ThemePreset::JetBrainsLight);
+            assert_eq!(h.host_dark_theme(), ThemePreset::JetBrainsDark);
+        });
+    }
+
+    #[gpui::test]
+    fn repeated_add_labels_dispatch_to_the_correct_model_once(cx: &mut gpui::TestAppContext) {
+        let (view, window) = cx.add_window_view(|_, _| ModelRows { added: Vec::new() });
+        view.update(window, |_, cx| cx.notify());
+        for model in ["add-model:gpt-b", "add-model:gpt-a"] {
+            let button = window.debug_bounds(model).unwrap();
+            window.simulate_click(button.center(), gpui::Modifiers::default());
+        }
+        let button = window.debug_bounds("add-model:gpt-b").unwrap();
+        window.simulate_click(button.center(), gpui::Modifiers::default());
+        view.read_with(window, |view, _| assert_eq!(view.added, ["gpt-b", "gpt-a"]));
+    }
+
+    #[test]
+    fn manual_context_windows_validate_and_empty_means_auto() {
+        assert_eq!(parse_context_window(""), Ok(None));
+        assert_eq!(parse_context_window("1,048,576"), Ok(Some(1048576)));
+        assert_eq!(parse_context_window("128_000"), Ok(Some(128000)));
+        assert_eq!(parse_context_window("1M"), Ok(Some(1_000_000)));
+        assert_eq!(parse_context_window("256K"), Ok(Some(256_000)));
+        assert_eq!(parse_context_window("1.5m"), Ok(Some(1_500_000)));
+        assert_eq!(parse_context_window("1.25k"), Ok(Some(1_250)));
+        for invalid in [
+            "0",
+            "-1",
+            "128G",
+            "1.5",
+            "unknown",
+            "18446744073709551615M",
+            "0.0000001M",
+        ] {
+            assert!(parse_context_window(invalid).is_err());
+        }
+    }
+
+    #[gpui::test]
+    fn appearance_diff_style_persists_and_updates_open_cards(cx: &mut gpui::TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let sessions_path = directory.path().join("sessions.json");
+        std::fs::write(
+            directory.path().join("providers.json"),
+            r#"{"providers":[],"active":null,"active_model":""}"#,
+        )
+        .unwrap();
+        let (host, window) = cx.add_window_view(|_, cx| {
+            let mut h = AgentWorkspace::with_path(sessions_path.clone(), cx);
+            h.page = crate::Page::Settings;
+            h.provider_settings.section = Section::Appearance;
+            let card = cx.new(|cx| gpui_glint::components::DiffCard::new(cx, "rust", "a\n", "b\n"));
+            h.git_ui.diff = Some(crate::git_ui::CommitDiff {
+                fallback: None,
+                commit: "abc12345".into(),
+                base: None,
+                path: "src/lib.rs".into(),
+                stash_untracked: None,
+                card: Some(card),
+                error: None,
+            });
+            h
+        });
+        window.simulate_resize(size(px(1440.), px(1200.)));
+        window.run_until_parked();
+
+        for (selector, expected) in [
+            (
+                "diff-style-bridge",
+                gpui_glint::components::DiffStyle::Bridge,
+            ),
+            ("diff-style-split", gpui_glint::components::DiffStyle::Split),
+            (
+                "diff-style-classic",
+                gpui_glint::components::DiffStyle::Classic,
+            ),
+        ] {
+            let option = window.debug_bounds(selector).unwrap();
+            window.simulate_click(option.center(), gpui::Modifiers::default());
+            window.run_until_parked();
+            host.read_with(window, |h, cx| {
+                assert_eq!(h.history.diff_style, expected);
+                let card = h.git_ui.diff.as_ref().unwrap().card.as_ref().unwrap();
+                assert_eq!(card.read(cx).diff_style_mode(), expected);
+                h.history.save(&sessions_path).unwrap();
+            });
+            assert_eq!(
+                crate::model::History::load(&sessions_path)
+                    .unwrap()
+                    .diff_style,
+                expected
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn appearance_toc_style_persists_in_settings(cx: &mut gpui::TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let sessions_path = directory.path().join("sessions.json");
+        std::fs::write(
+            directory.path().join("providers.json"),
+            r#"{"providers":[],"active":null,"active_model":""}"#,
+        )
+        .unwrap();
+        let (host, window) = cx.add_window_view(|_, cx| {
+            let mut h = AgentWorkspace::with_path(sessions_path.clone(), cx);
+            h.page = crate::Page::Settings;
+            h.provider_settings.section = Section::Appearance;
+            h
+        });
+        window.simulate_resize(size(px(1440.), px(1200.)));
+        window.run_until_parked();
+
+        for (selector, expected) in [
+            (
+                "toc-style-floating",
+                gpui_glint::components::DocumentTocStyle::Floating,
+            ),
+            (
+                "toc-style-classic",
+                gpui_glint::components::DocumentTocStyle::Classic,
+            ),
+        ] {
+            let option = window.debug_bounds(selector).unwrap();
+            window.simulate_click(option.center(), gpui::Modifiers::default());
+            window.run_until_parked();
+            host.read_with(window, |h, _| {
+                assert_eq!(h.history.toc_style, expected);
+                assert_eq!(h.host_toc_style(), expected);
+                h.history.save(&sessions_path).unwrap();
+            });
+            assert_eq!(
+                crate::model::History::load(&sessions_path)
+                    .unwrap()
+                    .toc_style,
+                expected
+            );
+        }
+    }
+}
+

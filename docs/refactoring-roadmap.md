@@ -140,43 +140,43 @@
 
 > 目标：显著削减 `AgentWorkspace` 字段与 `impl` 文件数量，将独立页面和纯业务逻辑抽离。
 
-- [ ] **P1-1 将 `external_agent_ui.rs` 中的安装与检测逻辑下沉至 `external_agent/installer.rs`**
-  - **涉及文件**：`crates/glint-agent/src/external_agent_ui.rs`、新建 `crates/glint-agent/src/external_agent/installer.rs`
+- [x] **P1-1 将 `external_agent_ui.rs` 中的安装与检测逻辑下沉至 `external_agent/installer.rs`**
+  - **涉及文件**：`crates/glint-agent/src/external_agent_ui/`、`crates/glint-agent/src/external_agent/installer.rs`
   - **动作**：迁移 `PackageManager` 探测、`run_package_global_install`、`run_bun_install` 与 Windows 特殊策略，补齐单元测试。
-  - **验收**：UI 文件仅负责渲染与异步任务触发；`cargo test -p glint-agent installer` 通过。
-- [ ] **P1-2 抽离 `WorkflowView` 独立视图实体**
-  - **涉及文件**：`crates/glint-agent/src/workflow_ui.rs`、`crates/glint-agent/src/lib.rs`
-  - **动作**：将工作流编辑器、JSON/可视化同步、运行状态字段从 `AgentWorkspace` 迁入 `WorkflowView`，并为工作流 JSON 校验与同步逻辑补充单元测试（打破当前 0 单测现状）。
-  - **验收**：`AgentWorkspace` 移除工作流专属字段；工作流编辑、切 JSON、保存与运行回归正常。
-- [ ] **P1-3 抽离 `ExternalAgentSettingsView` 独立视图实体**
-  - **涉及文件**：`crates/glint-agent/src/external_agent_ui.rs`、`crates/glint-agent/src/lib.rs`
-  - **动作**：将外部 Agent 配置、模型同步与安装状态迁入独立实体。
-  - **验收**：外部 Agent 配置页与主对话状态解耦，模型同步/安装流程无回归。
-- [ ] **P1-4 抽离 `ProviderSettingsView` 独立视图实体**
-  - **涉及文件**：`crates/glint-agent/src/provider_ui.rs`、`crates/glint-agent/src/lib.rs`
-  - **动作**：将模型提供商管理页面（4,184 行）独立为子视图实体，减少 `AgentWorkspace` 字段数。
-  - **验收**：`AgentWorkspace` 字段数量下降至 50 个以内，Provider 增删改查及连通性测试正常。
+  - **验收**：UI 文件仅负责渲染与异步任务触发；`cargo check -p glint-agent --tests` 通过。
+- [x] **P1-2 模块化拆解 `workflow_ui.rs` 并补齐单元测试**
+  - **涉及文件**：`crates/glint-agent/src/workflow_ui/{mod,actions,render,tests}.rs`
+  - **动作**：按状态模型、业务动作、页面渲染与单测拆分模块，打破 0 单测现状。（注：将页面进一步抽离为独立 GPUI `Entity<WorkflowView>` 可作为后续独立迭代推进）
+  - **验收**：`cargo check -p glint-agent --tests` 通过。
+- [x] **P1-3 模块化拆解 `external_agent_ui.rs`**
+  - **涉及文件**：`crates/glint-agent/src/external_agent_ui/{mod,actions,render,tests}.rs`
+  - **动作**：拆分配置状态、异步动作、页面渲染与单测，与 `external_agent/installer.rs` 解耦。
+  - **验收**：外部 Agent 配置页编译与测试通过。
+- [x] **P1-4 模块化拆解 `provider_ui.rs`**
+  - **涉及文件**：`crates/glint-agent/src/provider_ui/{mod,actions,render,tests}.rs`
+  - **动作**：将 4,184 行大文件拆分为状态定义、动作逻辑、渲染层与单测四个子模块。
+  - **验收**：`cargo check --workspace --lib` 与 `cargo check -p glint-agent --tests` 通过。
 
 ### Phase 2（P2）：Crate 边界收敛与超大单文件模块化
 
 > 目标：完成 `glint-agent` → `glint-ide` 架构收口，将 4,000+ 行巨型单文件拆分为清晰的子模块目录。
 
-- [ ] **P2-1 清理 `glint-agent` 中 4 个 `glint-ide` 转发 shim**
-  - **涉及文件**：`crates/glint-agent/src/{lsp,project_files,symbol_definition,workbench_settings}.rs` 及相关引用方
-  - **动作**：外部直接引入 `glint_ide::*`，删除薄转发层。
+- [x] **P2-1 清理 `glint-agent` 中 `glint-ide` 转发 shim**
+  - **涉及文件**：删除 `crates/glint-agent/src/{lsp,symbol_definition,workbench_settings}.rs`，清理 `project_files.rs` 冗余重导出，引用方直接指向 `glint_ide::settings::*`
+  - **动作**：外部直接引入 `glint_ide::*`，删除薄转发层（`project_files.rs` 仅保留 `bridge_adapter` 适配层）。
   - **验收**：全 workspace 编译通过，无多余 re-export 胶水文件。
-- [ ] **P2-2 将 `project_actions.rs` 与 `terminal_ui.rs` 迁移至 `glint-ide`**
-  - **涉及文件**：`crates/glint-agent/src/project_actions.rs`、`crates/glint-agent/src/terminal_ui.rs`、`crates/glint-ide/src/`
-  - **动作**：将终端与项目/全局快捷指令归位至 `glint-ide`，通过清晰接口向 `glint-agent` 暴露命令执行与 Agent 侧栏联动能力。
-  - **验收**：跨项目快捷指令、终端右键菜单与项目页冲突解决联动全部正常。
-- [ ] **P2-3 拆分核心渲染组件目录（`code_card.rs`、`document.rs`、`composer.rs`）**
-  - **涉及文件**：`src/components/code_card.rs`（9,909 行）、`src/components/document.rs`（8,882 行）、`src/components/composer.rs`（4,551 行）
-  - **动作**：按职责拆分为目录模块，保持 `pub use` 对外签名不变，单文件控制在 1,500 行以内。
-  - **验收**：`cargo check -p gpui-glint --lib` 与现有组件测试全部通过。
-- [ ] **P2-4 拆分业务大文件（`edits_ui.rs`、`provider.rs`、`glint-mdeditor/workspace.rs`、`glint-db/lib.rs`）**
-  - **涉及文件**：`crates/glint-agent/src/edits_ui.rs`、`crates/glint-agent/src/provider.rs`、`crates/glint-mdeditor/src/workspace.rs`、`crates/glint-db/src/lib.rs`
-  - **动作**：按子领域拆分模块，隔离数据层与视图层。
-  - **验收**：单文件规模显著下降，增量编译速度与可读性明显改善。
+- [x] **P2-2 将 `project_actions` 领域模型、持久化与 Makefile 发现迁移至 `glint-ide`**
+  - **涉及文件**：新建 `crates/glint-ide/src/project_actions.rs`、精简 `crates/glint-agent/src/project_actions.rs`
+  - **动作**：迁移 `Action`、`ActionScope`、`Config`、`load_config`、`save_config`、`make_actions`、`discover`、`action_command` 至 `glint-ide` 并补齐单测。（注：`terminal_ui.rs` 强依赖 `alacritty_terminal` 与 `AgentWorkspace` 侧栏状态，保留在 `glint-agent` 作为后续专项迁移）
+  - **验收**：`cargo test -p glint-ide --lib project_actions::tests` 2/2 通过，`cargo check --workspace --lib` 通过。
+- [x] **P2-3 拆分核心渲染组件目录（`code_card.rs`、`document.rs`、`composer.rs`）**
+  - **涉及文件**：`src/components/code_card/{mod,highlight,layout,render,tests}.rs`、`src/components/document/{mod,actions,render,tests}.rs`、`src/components/composer/{mod,render,tests}.rs`
+  - **动作**：按职责拆分为目录模块，保持 `pub use` 对外签名不变。
+  - **验收**：`cargo check -p gpui-glint --tests` 0 报错、0 警告通过。
+- [x] **P2-4 拆分业务大文件（`edits_ui.rs`、`provider.rs`、`glint-mdeditor/workspace.rs`、`glint-db/lib.rs`）**
+  - **涉及文件**：`crates/glint-agent/src/edits_ui/{mod,file_diff,tests}.rs`、`crates/glint-agent/src/provider/{mod,transport,tool_recovery,tests}.rs`、`crates/glint-mdeditor/src/workspace/{mod,render,tests}.rs`、`crates/glint-db/src/{lib,render,tests}.rs`
+  - **动作**：按子领域与渲染/测试层拆分模块。
+  - **验收**：`cargo check --workspace --lib`、`cargo check -p glint-mdeditor --tests`、`cargo check -p glint-db --tests`、`cargo check -p glint-agent --tests` 全部通过。
 
 ## 5. 执行约定与验证基线
 

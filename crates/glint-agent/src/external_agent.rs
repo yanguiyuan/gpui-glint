@@ -3,6 +3,7 @@ pub mod acp;
 pub mod claude_cli;
 pub mod codex_cli;
 pub mod driver;
+pub(crate) mod installer;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};

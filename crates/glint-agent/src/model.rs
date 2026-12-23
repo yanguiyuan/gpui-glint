@@ -579,7 +579,7 @@ pub struct History {
     #[serde(default)]
     pub theme_preferences: ThemePreferences,
     #[serde(default)]
-    pub workbench_settings: crate::workbench_settings::WorkbenchSettings,
+    pub workbench_settings: glint_ide::settings::WorkbenchSettings,
     #[serde(default = "crate::shortcuts::default_terminal_shortcut")]
     pub terminal_shortcut: String,
     #[serde(default = "crate::shortcuts::default_diff_shortcut")]

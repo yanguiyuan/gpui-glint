@@ -5,4 +5,4 @@
 
 pub(crate) mod bridge_adapter;
 
-pub use glint_ide::workspace::{ExplorerMode, IdeWorkspace, ProjectExcerpt, ProjectFiles};
+pub use glint_ide::workspace::{ExplorerMode, ProjectExcerpt, ProjectFiles};
