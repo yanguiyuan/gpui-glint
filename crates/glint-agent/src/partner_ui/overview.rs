@@ -197,6 +197,7 @@ impl AgentWorkspace {
                         )
                         .child(
                             IconButton::new(Icon::ChevronRight, "查看目标")
+                                .id(SharedString::from(format!("partner-goal-open-{mid}")))
                                 .theme(self.theme)
                                 .render()
                                 .debug_selector(move || format!("partner-goal-open-{mid}"))
@@ -280,6 +281,7 @@ impl AgentWorkspace {
                         )
                         .child(
                             IconButton::new(Icon::ChevronRight, "查看这段经历")
+                                .id(SharedString::from(format!("partner-experience-open-{mid}")))
                                 .theme(self.theme)
                                 .render()
                                 .debug_selector(move || format!("partner-experience-open-{mid}"))

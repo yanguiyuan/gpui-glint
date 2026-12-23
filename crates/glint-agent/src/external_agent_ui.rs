@@ -1646,92 +1646,57 @@ impl AgentWorkspace {
             ))
             .when_some(install_banner, |form, banner| form.child(banner))
             .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(
-                        div()
-                            .id("external-agent-advanced-toggle")
-                            .debug_selector(|| "external-agent-advanced-toggle".into())
-                            .px_3()
-                            .py_2()
-                            .rounded(px(8.))
-                            .bg(if dark {
-                                rgb(p.surface_subtle).opacity(0.4)
-                            } else {
-                                rgb(p.surface_subtle).opacity(0.45)
-                            })
-                            .cursor_pointer()
-                            .hover(|s| s.bg(rgb(p.surface_subtle)))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .text_size(px(12.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child(Icon::disclosure(11., state.show_advanced))
-                                    .child("高级设置"),
-                            )
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(px(11.))
-                                    .text_color(rgb(p.text_muted))
-                                    .child(advanced_summary),
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.external_agent_ui.show_advanced =
-                                    !this.external_agent_ui.show_advanced;
-                                cx.notify();
-                            })),
-                    )
-                    .when(state.show_advanced, |s| {
-                        s.child(
+                gpui_glint::components::CollapsibleSection::new(
+                    "external-agent-advanced-toggle",
+                    "高级设置",
+                    state.show_advanced,
+                )
+                .debug_selector("external-agent-advanced-toggle")
+                .bordered(true)
+                .summary(advanced_summary)
+                .theme(theme)
+                .on_toggle(cx.listener(|this, _, _, cx| {
+                    this.external_agent_ui.show_advanced = !this.external_agent_ui.show_advanced;
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .debug_selector(|| "external-agent-advanced-fields".into())
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .pt_1()
+                        .child(
                             div()
-                                .debug_selector(|| "external-agent-advanced-fields".into())
                                 .flex()
-                                .flex_col()
+                                .items_start()
                                 .gap_3()
-                                .pt_1()
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_start()
-                                        .gap_3()
-                                        .child(div().flex_1().min_w_0().child(field(
-                                            "认证方式（可选）",
-                                            "如 oauth-personal / gemini-api-key，留空自动协商",
-                                            &state.auth_method,
-                                            true,
-                                        )))
-                                        .child(div().w(px(150.)).flex_shrink_0().child(field(
-                                            "默认超时（秒）",
-                                            "1–3600，审批期间暂停",
-                                            &state.timeout,
-                                            true,
-                                        ))),
-                                )
-                                .child(field(
-                                    "环境变量",
-                                    "JSON 字符串对象；以明文保存在本机，不会注入主模型提示词",
-                                    &state.env,
+                                .child(div().flex_1().min_w_0().child(field(
+                                    "认证方式（可选）",
+                                    "如 oauth-personal / gemini-api-key，留空自动协商",
+                                    &state.auth_method,
                                     true,
-                                ))
-                                .child(field(
-                                    "能力描述",
-                                    "说明该外部代理适合的任务类型（例如：架构审查、大型重构）",
-                                    &state.description,
-                                    false,
-                                )),
+                                )))
+                                .child(div().w(px(150.)).flex_shrink_0().child(field(
+                                    "默认超时（秒）",
+                                    "1–3600，审批期间暂停",
+                                    &state.timeout,
+                                    true,
+                                ))),
                         )
-                    }),
+                        .child(field(
+                            "环境变量",
+                            "JSON 字符串对象；以明文保存在本机，不会注入主模型提示词",
+                            &state.env,
+                            true,
+                        ))
+                        .child(field(
+                            "能力描述",
+                            "说明该外部代理适合的任务类型（例如：架构审查、大型重构）",
+                            &state.description,
+                            false,
+                        )),
+                ),
             );
 
         let mut card = div()
@@ -1815,25 +1780,24 @@ impl AgentWorkspace {
                     .justify_between()
                     .child(div().when(state.selected.is_some(), |s| {
                         s.child(
-                            Button::new(if state.confirm_delete {
-                                "确认删除"
-                            } else {
-                                "删除代理"
-                            })
-                            .kind(ButtonKind::DangerTinted)
-                            .size(ButtonSize::Small)
+                            gpui_glint::components::InlineConfirm::new(
+                                "external-agent-delete",
+                                state.confirm_delete,
+                            )
+                            .idle_label("删除代理")
+                            .confirm_label("确认删除")
                             .theme(theme)
-                            .render()
-                            .on_click(cx.listener(
-                                |this, _, _, cx| {
-                                    if this.external_agent_ui.confirm_delete {
-                                        this.save_external_agent(true, cx);
-                                    } else {
-                                        this.external_agent_ui.confirm_delete = true;
-                                        cx.notify();
-                                    }
-                                },
-                            )),
+                            .on_request(cx.listener(|this, _, _, cx| {
+                                this.external_agent_ui.confirm_delete = true;
+                                cx.notify();
+                            }))
+                            .on_confirm(cx.listener(|this, _, _, cx| {
+                                this.save_external_agent(true, cx);
+                            }))
+                            .on_cancel(cx.listener(|this, _, _, cx| {
+                                this.external_agent_ui.confirm_delete = false;
+                                cx.notify();
+                            })),
                         )
                     }))
                     .child(

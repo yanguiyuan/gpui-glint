@@ -181,6 +181,12 @@ mod toast;
 pub use toast::{
     Toast, ToastDismissReason, ToastEvent, ToastHost, ToastId, ToastKind, ToastPosition,
 };
+mod notice_toast;
+pub use notice_toast::{NoticeToast, NoticeTone};
+mod inline_confirm;
+pub use inline_confirm::InlineConfirm;
+mod collapsible;
+pub use collapsible::CollapsibleSection;
 #[cfg(feature = "temporal")]
 mod date_picker;
 #[cfg(feature = "temporal")]

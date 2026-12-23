@@ -415,23 +415,18 @@ impl AgentWorkspace {
             ));
         if !state.http {
             form = form.child(
-                div()
-                    .id("mcp-advanced")
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .text_size(px(12.))
-                    .text_color(rgb(p.text_muted))
-                    .cursor_pointer()
-                    .child(Icon::disclosure(12., state.advanced))
-                    .child("参数与环境变量")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.mcp_ui.advanced = !this.mcp_ui.advanced;
-                        cx.notify();
-                    })),
-            );
-            if state.advanced {
-                form = form.child(
+                gpui_glint::components::CollapsibleSection::new(
+                    "mcp-advanced",
+                    "参数与环境变量",
+                    state.advanced,
+                )
+                .icon_size(12.)
+                .theme(theme)
+                .on_toggle(cx.listener(|this, _, _, cx| {
+                    this.mcp_ui.advanced = !this.mcp_ui.advanced;
+                    cx.notify();
+                }))
+                .child(
                     div()
                         .flex()
                         .flex_col()
@@ -446,8 +441,8 @@ impl AgentWorkspace {
                             "JSON 对象；内容以明文保存在本机。",
                             &state.env,
                         )),
-                );
-            }
+                ),
+            );
         }
         let mut card = div()
             .flex_1()
@@ -533,25 +528,24 @@ impl AgentWorkspace {
                         div()
                             .when(state.selected.is_some(), |s| {
                                 s.child(
-                                    Button::new(if state.confirm_delete {
-                                        "确认删除"
-                                    } else {
-                                        "删除服务器"
-                                    })
-                                    .kind(ButtonKind::DangerTinted)
-                                    .size(ButtonSize::Small)
+                                    gpui_glint::components::InlineConfirm::new(
+                                        "mcp-server-delete",
+                                        state.confirm_delete,
+                                    )
+                                    .idle_label("删除服务器")
+                                    .confirm_label("确认删除")
                                     .theme(theme)
-                                    .render()
-                                    .on_click(cx.listener(
-                                        |this, _, _, cx| {
-                                            if this.mcp_ui.confirm_delete {
-                                                this.save_mcp(true, cx);
-                                            } else {
-                                                this.mcp_ui.confirm_delete = true;
-                                                cx.notify();
-                                            }
-                                        },
-                                    )),
+                                    .on_request(cx.listener(|this, _, _, cx| {
+                                        this.mcp_ui.confirm_delete = true;
+                                        cx.notify();
+                                    }))
+                                    .on_confirm(cx.listener(|this, _, _, cx| {
+                                        this.save_mcp(true, cx);
+                                    }))
+                                    .on_cancel(cx.listener(|this, _, _, cx| {
+                                        this.mcp_ui.confirm_delete = false;
+                                        cx.notify();
+                                    })),
                                 )
                             })
                             .child(

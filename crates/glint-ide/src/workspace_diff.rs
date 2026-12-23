@@ -1369,7 +1369,7 @@ pub fn load_with_options(source: &Source, manual: bool) -> Result<Change, LoadEr
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-utils"))]
 pub mod tests {
     use super::*;
 

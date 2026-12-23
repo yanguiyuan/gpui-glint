@@ -696,6 +696,8 @@ impl AgentWorkspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::Engine as _;
+    use glint_ide::file_loader::{LIMIT, markdown_target, previewable};
 
     #[gpui::test]
     fn streamed_markdown_keeps_explicit_file_links_and_opens_only_on_activation(

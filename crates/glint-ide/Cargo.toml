@@ -7,6 +7,9 @@ description = "Standalone IDE domain primitives, settings, LSP intelligence, and
 license.workspace = true
 publish = false
 
+[features]
+test-utils = ["dep:tempfile"]
+
 [dependencies]
 async-channel.workspace = true
 base64.workspace = true
@@ -22,6 +25,7 @@ reqwest = { workspace = true, features = ["rustls-tls"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 sha2.workspace = true
+tempfile = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "time", "net", "sync", "macros", "process", "io-util", "fs"] }
 uuid = { workspace = true, features = ["v4", "serde"] }
 

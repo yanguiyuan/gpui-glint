@@ -544,6 +544,7 @@ impl gpui::Element for IconSvg {
 }
 
 pub struct IconButton {
+    id: Option<ElementId>,
     theme: ThemePreset,
     icon: Icon,
     label: SharedString,
@@ -551,6 +552,13 @@ pub struct IconButton {
 }
 
 impl IconButton {
+    /// Override the GPUI element ID to prevent click-target collisions when
+    /// multiple buttons in a list share the same accessible label.
+    pub fn id(mut self, id: impl Into<ElementId>) -> Self {
+        self.id = Some(id.into());
+        self
+    }
+
     /// Render only the icon, without a background or border, including on hover.
     pub fn plain(mut self) -> Self {
         self.plain = true;
@@ -564,6 +572,7 @@ impl IconButton {
 
     pub fn new(icon: Icon, label: impl Into<SharedString>) -> Self {
         Self {
+            id: None,
             theme: ThemePreset::default(),
             icon,
             label: label.into(),
@@ -575,10 +584,13 @@ impl IconButton {
         let theme = self.theme;
         let plain = self.plain;
         let p = theme.palette();
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        self.label.hash(&mut hasher);
+        let element_id = self.id.unwrap_or_else(|| {
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            self.label.hash(&mut hasher);
+            ElementId::from(("glass-icon-button", hasher.finish()))
+        });
         let button = div()
-            .id(("glass-icon-button", hasher.finish()))
+            .id(element_id)
             .size(px(30.))
             .flex()
             .items_center()

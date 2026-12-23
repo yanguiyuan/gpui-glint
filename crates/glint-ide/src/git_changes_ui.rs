@@ -80,7 +80,7 @@ impl GitCommitState {
         entry
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-utils"))]
     pub fn draft(&self, root: &Path) -> Option<Entity<PromptEditor>> {
         self.drafts.get(root).map(|(entry, _)| entry.clone())
     }

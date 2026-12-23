@@ -55,7 +55,7 @@ impl MediaKind {
     }
 }
 
-const LIMIT: u64 = 2 * 1024 * 1024;
+pub const LIMIT: u64 = 2 * 1024 * 1024;
 
 pub fn reference_path(root: Option<&Path>, path: &str) -> String {
     if let Some(root) = root.filter(|root| ssh_project::is_remote(root))
@@ -175,8 +175,8 @@ fn target_with_fallbacks(
     })
 }
 
-#[cfg(test)]
-fn markdown_target(link: &str, root: &Option<PathBuf>) -> Option<Target> {
+#[cfg(any(test, feature = "test-utils"))]
+pub fn markdown_target(link: &str, root: &Option<PathBuf>) -> Option<Target> {
     markdown_target_with_fallbacks(link, root, &[])
 }
 
@@ -204,7 +204,7 @@ pub fn markdown_target_with_fallbacks(
     target_with_fallbacks(link, root, fallback_roots)
 }
 
-fn previewable(path: &Path) -> bool {
+pub fn previewable(path: &Path) -> bool {
     use std::io::Read;
     let Ok(meta) = std::fs::metadata(path) else {
         return false;

@@ -1235,69 +1235,13 @@ impl AgentWorkspace {
             .gap_4();
 
         let notice_toast = state.notice.as_ref().map(|notice| {
-            use gpui::ColorExt as _;
-            let is_error = state.notice_is_error;
-            let accent = if is_error {
-                theme.tokens().danger
-            } else {
-                p.accent
-            };
-            div()
-                .absolute()
-                .bottom_4()
-                .right_6()
-                .max_w(px(460.))
-                .px_3p5()
-                .py_2p5()
-                .rounded(px(10.))
-                .border_1()
-                .border_color(rgb(accent).opacity(0.45))
-                .bg(rgb(p.panel))
-                .shadow_lg()
-                .occlude()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_3()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .w(px(7.))
-                                .h(px(7.))
-                                .rounded_full()
-                                .flex_shrink_0()
-                                .bg(rgb(accent)),
-                        )
-                        .child(
-                            div()
-                                .min_w_0()
-                                .text_size(px(12.))
-                                .text_color(rgb(p.text))
-                                .child(notice.clone()),
-                        ),
-                )
-                .child(
-                    div()
-                        .id("wf-notice-close")
-                        .flex_shrink_0()
-                        .px(px(6.))
-                        .py(px(2.))
-                        .rounded(px(5.))
-                        .cursor_pointer()
-                        .text_size(px(11.))
-                        .text_color(rgb(p.text_muted))
-                        .hover(|s| s.bg(rgb(p.surface_subtle)).text_color(rgb(p.text)))
-                        .child("×")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.clear_workflow_notice();
-                            cx.notify();
-                        })),
-                )
+            gpui_glint::components::NoticeToast::new("wf-notice-close", notice.clone())
+                .error(state.notice_is_error)
+                .theme(theme)
+                .on_dismiss(cx.listener(|this, _, _, cx| {
+                    this.clear_workflow_notice();
+                    cx.notify();
+                }))
         });
 
         match state.view {

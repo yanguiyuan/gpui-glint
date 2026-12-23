@@ -257,10 +257,10 @@ impl AgentWorkspace {
             return None;
         }
         let button = IconButton::new(Icon::Pencil, "编辑并重新发送")
+            .id(("edit-failed-message", index))
             .plain()
             .theme(self.theme)
             .render()
-            .id(("edit-failed-message", index))
             .debug_selector(move || format!("edit-failed-message-{index}"))
             .on_click(
                 cx.listener(move |this, _, window, cx| this.start_message_edit(index, window, cx)),
@@ -299,10 +299,10 @@ impl AgentWorkspace {
             return None;
         }
         let button = IconButton::new(Icon::GitBranch, "从此处 Fork 新会话")
+            .id(("fork-session-message", index))
             .plain()
             .theme(self.theme)
             .render()
-            .id(("fork-session-message", index))
             .debug_selector(move || format!("fork-session-message-{index}"))
             .on_click(cx.listener(move |this, _, _, cx| this.fork_session_at(index, cx)));
         Some(
@@ -344,10 +344,10 @@ impl AgentWorkspace {
             Role::Notice => return None,
         };
         let button = IconButton::new(Icon::Copy, tooltip)
+            .id(("copy-message", index))
             .plain()
             .theme(self.theme)
             .render()
-            .id(("copy-message", index))
             .debug_selector(move || format!("copy-message-{index}"))
             .on_click(cx.listener(move |this, _, _, cx| this.copy_message_markdown(index, cx)));
         Some(

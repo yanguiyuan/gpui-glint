@@ -323,7 +323,7 @@ pub fn agent_request(file: &Conflict) -> (String, Option<(String, String)>) {
     )
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-utils"))]
 pub mod tests {
     use super::*;
 

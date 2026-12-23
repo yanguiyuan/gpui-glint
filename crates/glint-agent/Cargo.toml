@@ -52,6 +52,7 @@ rmcp = { version = "3.8.0", default-features = false, features = ["client", "tra
 tracing.workspace = true
 
 [dev-dependencies]
+glint-ide = { workspace = true, features = ["test-utils"] }
 gpui = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
 
