@@ -309,6 +309,12 @@ pub fn definitions(anthropic: bool) -> Value {
             &["id"],
         ),
         definition(
+            "lsp",
+            "Query local Language Server Protocol (LSP) intelligence for the current project: go to definition, find references, hover type/docs, list document symbols (with fast local fallback when no LSP is configured), go to implementation, or read diagnostics. Uses language-tools.json server config lazily. Read-only.",
+            json!({"action":{"type":"string","enum":["definition","references","hover","symbols","implementation","diagnostics"],"description":"LSP query action."},"path":{"type":"string","description":"Project-relative file path (optional only for workspace-wide diagnostics)."},"line":{"type":"integer","minimum":1,"description":"1-based line number (required for definition/references/hover/implementation)."},"column":{"type":"integer","minimum":1,"description":"1-based column number (defaults to 1)."}}),
+            &["action"],
+        ),
+        definition(
             "skill_list",
             "List enabled local Agent Skills for the current request. Search names/descriptions using query; use next_offset for pagination. Metadata alone does not mean the skill instructions have been loaded.",
             json!({"query":string(),"offset":{"type":"integer","minimum":0}}),
@@ -632,6 +638,7 @@ pub fn execute(
                         | "read_file"
                         | "search"
                         | "search_files"
+                        | "lsp"
                         | "memory_search"
                         | "memory_read"
                         | "memory_save"
@@ -708,7 +715,7 @@ pub fn execute(
                 code_success = outcome.success;
                 Ok(outcome.result)
             } else if matches!(call.name.as_str(), "write_file" | "replace_in_file") {
-                let (result, observed) = if let Some(root) = context
+                let (mut result, observed) = if let Some(root) = context
                     .root
                     .as_deref()
                     .filter(|p| crate::ssh_project::is_remote(p))
@@ -724,6 +731,17 @@ pub fn execute(
                         .await
                         .map_err(|e| e.to_string())??
                 };
+                if let Some(ref c) = observed
+                    && let Some(diag_block) = crate::agent_lsp::post_edit_diagnostics(
+                        &context.memory.anchor,
+                        context.root.as_deref(),
+                        &c.path,
+                        &c.after,
+                    )
+                    .await
+                {
+                    result.push_str(&diag_block);
+                }
                 change = observed;
                 Ok(result)
             } else {
@@ -938,6 +956,9 @@ async fn execute_inner(call: &ToolCall, context: &ToolContext) -> Result<String,
                 args.offset.unwrap_or(0) as usize,
             )
             .to_string());
+    }
+    if call.name == "lsp" {
+        return crate::agent_lsp::execute_tool(context, args).await;
     }
     if call.name == "skill_read" {
         #[derive(Deserialize)]

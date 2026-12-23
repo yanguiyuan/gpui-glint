@@ -76,6 +76,7 @@ mod quick_replies;
 mod schedule_ui;
 mod schedules;
 mod scroll_follow;
+mod agent_lsp;
 mod session_changes;
 mod session_history;
 mod session_trajectory;
@@ -1076,6 +1077,12 @@ impl AgentWorkspace {
         };
         if theme != ThemePreset::Moonstone {
             workspace.apply_theme_to_children(theme, cx);
+        }
+        if workspace.history.content_width != gpui_glint::components::DocumentContentWidth::default() {
+            workspace.apply_content_width(cx);
+        }
+        if workspace.history.toc_style != gpui_glint::components::DocumentTocStyle::default() {
+            workspace.apply_toc_style(cx);
         }
         let weak = cx.entity().downgrade();
         workspace

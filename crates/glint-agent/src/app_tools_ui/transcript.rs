@@ -93,9 +93,13 @@ impl AgentWorkspace {
                         }
                     });
                 if scrollable {
-                    editor.scrollable_preview()
+                    editor
+                        .scrollable_preview()
+                        .content_width(gpui_glint::components::DocumentContentWidth::Full)
                 } else {
-                    editor.embedded_preview()
+                    editor
+                        .embedded_preview()
+                        .content_width(gpui_glint::components::DocumentContentWidth::Full)
                 }
             });
             let origin = root.clone();

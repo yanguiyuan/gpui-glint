@@ -857,6 +857,7 @@ impl DocumentEditor {
     pub fn embedded_preview(mut self) -> Self {
         self.embedded_preview = true;
         self.preview = true;
+        self.content_width = DocumentContentWidth::Full;
         self.status_bar_visible = false;
         self.toc_collapsed = true;
         self.rounded_corners = false;

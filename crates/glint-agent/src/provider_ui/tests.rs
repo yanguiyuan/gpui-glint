@@ -554,5 +554,57 @@ mod context_tests {
             );
         }
     }
+
+    #[gpui::test]
+    fn chat_markdown_expands_when_content_width_changes_to_wide(cx: &mut gpui::TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let sessions_path = directory.path().join("sessions.json");
+        std::fs::write(
+            directory.path().join("providers.json"),
+            r#"{"providers":[],"active":null,"active_model":""}"#,
+        )
+        .unwrap();
+        let (host, window) = cx.add_window_view(|_, cx| {
+            let mut h = AgentWorkspace::with_path(sessions_path.clone(), cx);
+            h.layout.show_sessions = false;
+            h.layout.show_auxiliary_sidebar = false;
+            h.history.active_mut().push(
+                crate::model::Role::Agent,
+                "| 列1 | 列2 | 列3 | 列4 |\n| --- | --- | --- | --- |\n| 内容A | 内容B | 内容C | 内容D |"
+                    .into(),
+            );
+            h
+        });
+        window.simulate_resize(size(px(1600.), px(900.)));
+        window.run_until_parked();
+
+        let standard_width = window.debug_bounds("document-paper").unwrap().size.width;
+        assert!(
+            standard_width <= px(821.),
+            "expected Standard chat markdown <= 820px, got {standard_width:?}"
+        );
+
+        host.update(window, |h, cx| {
+            h.set_host_content_width(gpui_glint::components::DocumentContentWidth::Wide, cx);
+        });
+        window.run_until_parked();
+
+        let wide_width = window.debug_bounds("document-paper").unwrap().size.width;
+        assert!(
+            wide_width > px(950.),
+            "expected Wide chat markdown > 950px, got {wide_width:?}"
+        );
+
+        host.update(window, |h, cx| {
+            h.set_host_content_width(gpui_glint::components::DocumentContentWidth::Full, cx);
+        });
+        window.run_until_parked();
+
+        let full_width = window.debug_bounds("document-paper").unwrap().size.width;
+        assert!(
+            full_width > wide_width + px(100.),
+            "expected Full chat markdown wider than Wide ({wide_width:?}), got {full_width:?}"
+        );
+    }
 }
 
