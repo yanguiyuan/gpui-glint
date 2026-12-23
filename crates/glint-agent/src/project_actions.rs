@@ -14,8 +14,22 @@ struct Action {
     #[serde(default)]
     target: Option<String>,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ActionScope {
+    Project,
+    Global,
+}
+#[derive(Clone, Debug)]
+pub(super) struct ActionEditor {
+    root: PathBuf,
+    scope: ActionScope,
+    original_scope: ActionScope,
+    index: Option<usize>,
+}
 #[derive(Default, Clone, Serialize, Deserialize)]
 struct Config {
+    #[serde(default)]
+    global: Vec<Action>,
     #[serde(default)]
     projects: BTreeMap<PathBuf, Vec<Action>>,
 }
@@ -36,7 +50,7 @@ pub struct State {
     readable: bool,
     runs: HashMap<PathBuf, Run>,
     selected: HashMap<PathBuf, String>,
-    pub(super) editor: Option<(PathBuf, Option<usize>)>,
+    pub(super) editor: Option<ActionEditor>,
     name: Entity<TextEntry>,
     command: Entity<TextEntry>,
 }
@@ -341,17 +355,23 @@ impl AgentWorkspace {
         cx.notify();
     }
     pub(super) fn quick_commands_for_project(&self, root: &Path) -> Vec<(String, String)> {
-        self.project_actions
-            .config
-            .projects
-            .get(root)
-            .map(|actions| {
-                actions
-                    .iter()
-                    .map(|a| (a.name.clone(), action_command(a)))
-                    .collect()
-            })
-            .unwrap_or_default()
+        let mut commands = Vec::new();
+        let mut seen = HashSet::new();
+        if let Some(actions) = self.project_actions.config.projects.get(root) {
+            for action in actions {
+                let pair = (action.name.clone(), action_command(action));
+                if seen.insert(pair.clone()) {
+                    commands.push(pair);
+                }
+            }
+        }
+        for action in &self.project_actions.config.global {
+            let pair = (action.name.clone(), action_command(action));
+            if seen.insert(pair.clone()) {
+                commands.push(pair);
+            }
+        }
+        commands
     }
 
     pub(super) fn edit_project_action_with_command(
@@ -375,7 +395,12 @@ impl AgentWorkspace {
             input.set_theme(self.theme, cx);
             input.set_value(&command, cx);
         });
-        self.project_actions.editor = Some((root, None));
+        self.project_actions.editor = Some(ActionEditor {
+            root,
+            scope: ActionScope::Project,
+            original_scope: ActionScope::Project,
+            index: None,
+        });
         self.project_actions.open = false;
         window.focus(&self.project_actions.name.focus_handle(cx), cx);
         cx.notify();
@@ -384,12 +409,16 @@ impl AgentWorkspace {
     fn edit_project_action(
         &mut self,
         root: PathBuf,
+        scope: ActionScope,
         index: Option<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let action = index
-            .and_then(|i| self.project_actions.config.projects.get(&root)?.get(i))
+            .and_then(|i| match scope {
+                ActionScope::Project => self.project_actions.config.projects.get(&root)?.get(i),
+                ActionScope::Global => self.project_actions.config.global.get(i),
+            })
             .cloned();
         self.project_actions.name.update(cx, |input, cx| {
             input.set_theme(self.theme, cx);
@@ -399,13 +428,18 @@ impl AgentWorkspace {
             input.set_theme(self.theme, cx);
             input.set_value(action.as_ref().map_or("", |a| a.command.as_str()), cx);
         });
-        self.project_actions.editor = Some((root, index));
+        self.project_actions.editor = Some(ActionEditor {
+            root,
+            scope,
+            original_scope: scope,
+            index,
+        });
         self.project_actions.open = false;
         window.focus(&self.project_actions.name.focus_handle(cx), cx);
         cx.notify();
     }
     fn save_project_action(&mut self, cx: &mut Context<Self>) {
-        let Some((root, index)) = self.project_actions.editor.clone() else {
+        let Some(editor) = self.project_actions.editor.clone() else {
             return;
         };
         let name = self
@@ -428,16 +462,53 @@ impl AgentWorkspace {
             return;
         }
         let mut config = self.project_actions.config.clone();
-        let actions = config.projects.entry(root).or_default();
         let action = Action {
             name,
             command,
             target: None,
         };
-        if let Some(index) = index {
-            actions[index] = action;
-        } else {
-            actions.push(action);
+        match (editor.index, editor.scope == editor.original_scope) {
+            (Some(index), true) => match editor.scope {
+                ActionScope::Project => {
+                    let actions = config.projects.entry(editor.root).or_default();
+                    if index < actions.len() {
+                        actions[index] = action;
+                    } else {
+                        actions.push(action);
+                    }
+                }
+                ActionScope::Global => {
+                    if index < config.global.len() {
+                        config.global[index] = action;
+                    } else {
+                        config.global.push(action);
+                    }
+                }
+            },
+            (Some(index), false) => {
+                match editor.original_scope {
+                    ActionScope::Project => {
+                        if let Some(actions) = config.projects.get_mut(&editor.root)
+                            && index < actions.len()
+                        {
+                            actions.remove(index);
+                        }
+                    }
+                    ActionScope::Global => {
+                        if index < config.global.len() {
+                            config.global.remove(index);
+                        }
+                    }
+                }
+                match editor.scope {
+                    ActionScope::Project => config.projects.entry(editor.root).or_default().push(action),
+                    ActionScope::Global => config.global.push(action),
+                }
+            }
+            (None, _) => match editor.scope {
+                ActionScope::Project => config.projects.entry(editor.root).or_default().push(action),
+                ActionScope::Global => config.global.push(action),
+            },
         }
         match self.project_actions.save(config) {
             Ok(()) => {
@@ -448,7 +519,7 @@ impl AgentWorkspace {
         }
         cx.notify();
     }
-    fn actions_for_project(&self, root: &Path) -> (Vec<Action>, usize) {
+    fn actions_for_project(&self, root: &Path) -> (Vec<Action>, usize, usize) {
         let mut actions = self
             .project_actions
             .config
@@ -456,15 +527,17 @@ impl AgentWorkspace {
             .get(root)
             .cloned()
             .unwrap_or_default();
-        let custom_count = actions.len();
+        let project_count = actions.len();
+        actions.extend(self.project_actions.config.global.clone());
+        let global_count = self.project_actions.config.global.len();
         if self.project_actions.root.as_deref() == Some(root) {
             actions.extend(self.project_actions.discovered.clone());
         }
-        (actions, custom_count)
+        (actions, project_count, global_count)
     }
 
     fn selected_project_action(&self, root: &Path) -> Option<Action> {
-        let (actions, _) = self.actions_for_project(root);
+        let (actions, _, _) = self.actions_for_project(root);
         if let Some(selected_name) = self.project_actions.selected.get(root)
             && let Some(found) = actions.iter().find(|action| &action.name == selected_name)
         {
@@ -543,7 +616,8 @@ impl AgentWorkspace {
                 .theme(self.theme)
                 .render(cx),
             );
-            let (actions, custom_count) = self.actions_for_project(&root);
+            let (actions, project_count, global_count) = self.actions_for_project(&root);
+            let custom_count = project_count + global_count;
             let mut list = div()
                 .id("project-actions-list")
                 .max_h(px(320.))
@@ -551,7 +625,7 @@ impl AgentWorkspace {
                 .flex()
                 .flex_col();
             for (index, action) in actions.into_iter().enumerate() {
-                if index == 0 && custom_count > 0 {
+                if index == 0 && project_count > 0 {
                     list = list.child(
                         div()
                             .px_2()
@@ -559,7 +633,18 @@ impl AgentWorkspace {
                             .pb_1()
                             .text_size(px(10.))
                             .text_color(rgb(p.text_muted))
-                            .child(format!("自定义 · {custom_count}")),
+                            .child(format!("当前项目 · {project_count}")),
+                    );
+                }
+                if index == project_count && global_count > 0 {
+                    list = list.child(
+                        div()
+                            .px_2()
+                            .pt_2()
+                            .pb_1()
+                            .text_size(px(10.))
+                            .text_color(rgb(p.text_muted))
+                            .child(format!("全局（跨项目） · {global_count}")),
                     );
                 }
                 if index == custom_count {
@@ -584,6 +669,13 @@ impl AgentWorkspace {
                 let project = root.clone();
                 let edit_root = root.clone();
                 let delete_root = root.clone();
+                let item_scope = if index < project_count {
+                    Some((ActionScope::Project, index))
+                } else if index < custom_count {
+                    Some((ActionScope::Global, index - project_count))
+                } else {
+                    None
+                };
                 let is_selected = selected_action
                     .as_ref()
                     .is_some_and(|sel| sel.name == action.name);
@@ -654,7 +746,7 @@ impl AgentWorkspace {
                                 cx.notify();
                             })),
                     )
-                    .when(index < custom_count, |row| {
+                    .when_some(item_scope, |row, (scope, scoped_index)| {
                         row.child(
                             IconButton::new(Icon::Pencil, "编辑操作")
                                 .plain()
@@ -664,7 +756,8 @@ impl AgentWorkspace {
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.edit_project_action(
                                         edit_root.clone(),
-                                        Some(index),
+                                        scope,
+                                        Some(scoped_index),
                                         window,
                                         cx,
                                     )
@@ -678,9 +771,19 @@ impl AgentWorkspace {
                                 .size(px(24.))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     let mut config = this.project_actions.config.clone();
-                                    if let Some(actions) = config.projects.get_mut(&delete_root) {
-                                        if index < actions.len() {
-                                            actions.remove(index);
+                                    match scope {
+                                        ActionScope::Project => {
+                                            if let Some(actions) =
+                                                config.projects.get_mut(&delete_root)
+                                                && scoped_index < actions.len()
+                                            {
+                                                actions.remove(scoped_index);
+                                            }
+                                        }
+                                        ActionScope::Global => {
+                                            if scoped_index < config.global.len() {
+                                                config.global.remove(scoped_index);
+                                            }
                                         }
                                     }
                                     if let Err(e) = this.project_actions.save(config) {
@@ -730,7 +833,13 @@ impl AgentWorkspace {
                                 .render()
                                 .debug_selector(|| "add-project-action".into())
                                 .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.edit_project_action(add_root.clone(), None, window, cx)
+                                    this.edit_project_action(
+                                        add_root.clone(),
+                                        ActionScope::Project,
+                                        None,
+                                        window,
+                                        cx,
+                                    )
                                 })),
                         ),
                     )
@@ -839,16 +948,62 @@ impl AgentWorkspace {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let p = self.theme.palette();
-        let root = self
-            .project_actions
-            .editor
-            .as_ref()
-            .map(|e| ssh_project::label(&e.0))
+        let editor = self.project_actions.editor.as_ref();
+        let root = editor
+            .map(|e| ssh_project::label(&e.root))
             .unwrap_or_default();
+        let scope = editor.map(|e| e.scope).unwrap_or(ActionScope::Project);
         let name_focus = self.project_actions.name.focus_handle(cx);
         let command_focus = self.project_actions.command.focus_handle(cx);
         let weak_submit = cx.entity().downgrade();
         let weak_cancel = cx.entity().downgrade();
+        let scope_button = |target: ActionScope, label: &'static str| {
+            let active = scope == target;
+            Button::new(label)
+                .size(ButtonSize::Small)
+                .kind(if active {
+                    ButtonKind::Tinted
+                } else {
+                    ButtonKind::Glass
+                })
+                .theme(self.theme)
+                .render()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(editor) = this.project_actions.editor.as_mut() {
+                        editor.scope = target;
+                        cx.notify();
+                    }
+                }))
+        };
+        let scope_row = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(p.text))
+                    .child("作用范围"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(scope_button(ActionScope::Project, "当前项目"))
+                    .child(scope_button(ActionScope::Global, "全局（跨项目）")),
+            )
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(rgb(p.text_muted))
+                    .child(if scope == ActionScope::Global {
+                        "在所有项目的顶部运行配置与终端右键快捷指令中均可见"
+                    } else {
+                        "仅在当前项目中可见"
+                    }),
+            );
         let cancel = div()
             .id("project-action-cancel")
             .h(px(32.))
@@ -872,6 +1027,7 @@ impl AgentWorkspace {
             .id("project-action-form")
             .theme(self.theme)
             .submit_on_enter(true)
+            .child(scope_row)
             .child(
                 FormField::new(
                     "project-action-name",
@@ -891,7 +1047,7 @@ impl AgentWorkspace {
                 )
                 .focused(command_focus.is_focused(window))
                 .required(true)
-                .description("单行 shell 命令，在项目根目录执行")
+                .description("单行 shell 命令，在当前项目根目录执行")
                 .theme(self.theme)
                 .render(),
             )
@@ -908,6 +1064,11 @@ impl AgentWorkspace {
         if let Some(error) = &self.project_actions.error {
             form = form.error(error.clone());
         }
+        let subtitle = if scope == ActionScope::Global {
+            "所有项目通用 · 项目终端默认 shell".to_owned()
+        } else {
+            format!("{root} · 项目终端默认 shell")
+        };
         let body = div()
             .flex()
             .flex_col()
@@ -922,13 +1083,13 @@ impl AgentWorkspace {
                             .text_size(px(16.))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(p.text))
-                            .child("自定义项目操作"),
+                            .child("自定义快捷指令"),
                     )
                     .child(
                         div()
                             .text_size(px(12.))
                             .text_color(rgb(p.text_muted))
-                            .child(format!("{root} · 项目终端默认 shell")),
+                            .child(subtitle),
                     ),
             )
             .child(form.render());

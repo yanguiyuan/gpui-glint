@@ -43,11 +43,16 @@ impl PackageManager {
 pub(crate) struct InstallRecipe {
     pub(crate) label: &'static str,
     pub(crate) package: Option<&'static str>,
+    pub(crate) prefer_npm_on_windows: bool,
     pub(crate) docs_url: &'static str,
     pub(crate) note: &'static str,
 }
 
 impl InstallRecipe {
+    pub(crate) fn prefers_npm(self) -> bool {
+        cfg!(windows) && self.prefer_npm_on_windows
+    }
+
     pub(crate) fn command_for(self, pm: Option<PackageManager>) -> Option<String> {
         let pkg = self.package?;
         Some(pm.unwrap_or(PackageManager::Npm).install_command(pkg))
@@ -73,36 +78,46 @@ pub(crate) fn install_recipe_for(command: &str) -> Option<InstallRecipe> {
         "claude" => Some(InstallRecipe {
             label: "Claude Code CLI",
             package: Some("@anthropic-ai/claude-code"),
+            prefer_npm_on_windows: false,
             docs_url: "https://docs.anthropic.com/en/docs/claude-code/overview",
             note: "优先使用 bun（更快），未安装时自动回退 npm；安装后首次运行 claude 登录账号。",
         }),
         "codex" => Some(InstallRecipe {
             label: "Codex CLI",
             package: Some("@openai/codex"),
+            prefer_npm_on_windows: true,
             docs_url: "https://github.com/openai/codex",
-            note: "优先使用 bun（更快），未安装时自动回退 npm；安装后运行 codex login 登录。",
+            note: if cfg!(windows) {
+                "Windows 下优先使用 npm（避免 Bun 装入点导致 daemon 复制报错）；安装后运行 codex login 登录。"
+            } else {
+                "优先使用 bun（更快），未安装时自动回退 npm；安装后运行 codex login 登录。"
+            },
         }),
         "opencode" => Some(InstallRecipe {
             label: "OpenCode ACP",
             package: Some("opencode-ai"),
+            prefer_npm_on_windows: false,
             docs_url: "https://opencode.ai",
             note: "优先使用 bun（更快），未安装时自动回退 npm。",
         }),
         "agy" => Some(InstallRecipe {
             label: "Antigravity ACP",
             package: None,
+            prefer_npm_on_windows: false,
             docs_url: "https://antigravity.google",
             note: "请从官网安装 Antigravity 客户端，并确保 agy 命令已加入 PATH。",
         }),
         "claude-agent-acp" => Some(InstallRecipe {
             label: "Claude Code ACP",
             package: Some("@zed-industries/claude-agent-acp"),
+            prefer_npm_on_windows: false,
             docs_url: "https://github.com/zed-industries/claude-agent-acp",
             note: "优先使用 bun（更快），未安装时自动回退 npm。",
         }),
         "codex-acp" => Some(InstallRecipe {
             label: "Codex ACP",
             package: Some("@zed-industries/codex-acp"),
+            prefer_npm_on_windows: false,
             docs_url: "https://github.com/zed-industries/codex-acp",
             note: "优先使用 bun（更快），未安装时自动回退 npm。",
         }),
@@ -150,12 +165,16 @@ fn detect_command_installed(command: &str) -> Option<PathBuf> {
     None
 }
 
-fn detect_package_manager() -> Option<(PackageManager, PathBuf)> {
-    if let Some(bun) = detect_command_installed("bun") {
-        return Some((PackageManager::Bun, bun));
-    }
-    if let Some(npm) = detect_command_installed("npm") {
-        return Some((PackageManager::Npm, npm));
+fn detect_package_manager(prefer_npm: bool) -> Option<(PackageManager, PathBuf)> {
+    let order = if prefer_npm {
+        [(PackageManager::Npm, "npm"), (PackageManager::Bun, "bun")]
+    } else {
+        [(PackageManager::Bun, "bun"), (PackageManager::Npm, "npm")]
+    };
+    for (pm, cmd) in order {
+        if let Some(path) = detect_command_installed(cmd) {
+            return Some((pm, path));
+        }
     }
     None
 }
@@ -173,8 +192,11 @@ fn tail_install_output(stdout: &str, stderr: &str, max_lines: usize) -> String {
     lines.join("\n")
 }
 
-async fn run_package_global_install(package: &'static str) -> Result<(PackageManager, String), String> {
-    let (pm, bin_path) = detect_package_manager().ok_or_else(|| {
+async fn run_package_global_install(
+    package: &'static str,
+    prefer_npm: bool,
+) -> Result<(PackageManager, String), String> {
+    let (pm, bin_path) = detect_package_manager(prefer_npm).ok_or_else(|| {
         "未检测到 bun 或 npm，请先点击下方「安装 Bun」，或安装 Node.js（https://nodejs.org）后重试。"
             .to_owned()
     })?;
@@ -317,7 +339,7 @@ pub struct State {
     installing_bun: bool,
     install_log: Option<String>,
     detected_command: std::cell::RefCell<Option<(String, Option<PathBuf>)>>,
-    detected_pm: std::cell::RefCell<Option<Option<PackageManager>>>,
+    detected_pm: std::cell::RefCell<Option<(bool, bool)>>,
     syncing_models: bool,
     generation: u64,
     confirm_delete: bool,
@@ -409,14 +431,36 @@ impl State {
         found
     }
 
-    fn resolved_package_manager(&self) -> Option<PackageManager> {
+    fn detected_pm_flags(&self) -> (bool, bool) {
         let mut cache = self.detected_pm.borrow_mut();
         if let Some(cached) = *cache {
             return cached;
         }
-        let found = detect_package_manager().map(|(pm, _)| pm);
-        *cache = Some(found);
-        found
+        let flags = (
+            detect_command_installed("bun").is_some(),
+            detect_command_installed("npm").is_some(),
+        );
+        *cache = Some(flags);
+        flags
+    }
+
+    fn resolved_package_manager(&self, prefer_npm: bool) -> Option<PackageManager> {
+        let (has_bun, has_npm) = self.detected_pm_flags();
+        if prefer_npm {
+            if has_npm {
+                Some(PackageManager::Npm)
+            } else if has_bun {
+                Some(PackageManager::Bun)
+            } else {
+                None
+            }
+        } else if has_bun {
+            Some(PackageManager::Bun)
+        } else if has_npm {
+            Some(PackageManager::Npm)
+        } else {
+            None
+        }
     }
 
     fn form_entry(&self, cx: &App) -> Result<(String, ExternalAgentConfig), String> {
@@ -729,11 +773,14 @@ impl AgentWorkspace {
             return;
         }
         let label = recipe.label;
-        let pm_hint = self.external_agent_ui.resolved_package_manager();
+        let prefer_npm = recipe.prefers_npm();
+        let pm_hint = self.external_agent_ui.resolved_package_manager(prefer_npm);
         let display_cmd = recipe
             .command_for(pm_hint)
             .unwrap_or_else(|| format!("npm install -g {package}"));
-        match provider::Job::start(async move { run_package_global_install(package).await }) {
+        match provider::Job::start(
+            async move { run_package_global_install(package, prefer_npm).await },
+        ) {
             Err(error) => {
                 self.external_agent_ui.notice = Some(error);
             }
@@ -1280,16 +1327,20 @@ impl AgentWorkspace {
         let detected_path = install_recipe
             .as_ref()
             .and_then(|_| state.resolved_command_path(&current_command));
+        let (has_bun, _) = if install_recipe.is_some_and(|r| r.package.is_some()) {
+            state.detected_pm_flags()
+        } else {
+            (false, false)
+        };
         let detected_pm = install_recipe
             .as_ref()
             .filter(|r| r.package.is_some())
-            .and_then(|_| state.resolved_package_manager());
+            .and_then(|r| state.resolved_package_manager(r.prefers_npm()));
         let installing = state.installing.is_some();
         let installing_bun = installing && state.installing_bun;
         let installing_agent = installing && !state.installing_bun;
         let install_banner = install_recipe.map(|recipe| {
             let install_cmd = recipe.command_for(detected_pm);
-            let has_bun = detected_pm == Some(PackageManager::Bun);
             let mut box_div = div()
                 .debug_selector(|| "external-agent-install-banner".into())
                 .px_3()
@@ -1466,7 +1517,10 @@ impl AgentWorkspace {
                         .text_color(rgb(p.text_muted))
                         .child(recipe.note),
                 );
-                if recipe.package.is_some() && !has_bun {
+                if recipe.package.is_some()
+                    && !has_bun
+                    && (!recipe.prefers_npm() || detected_pm.is_none())
+                {
                     let bun_hint = if detected_pm == Some(PackageManager::Npm) {
                         "当前将使用 npm 安装；安装 Bun 后可大幅提速"
                     } else {
@@ -2024,6 +2078,7 @@ mod tests {
     fn install_recipes_match_known_cli_and_acp_commands() {
         let codex = install_recipe_for("codex").unwrap();
         assert_eq!(codex.package, Some("@openai/codex"));
+        assert!(codex.prefer_npm_on_windows);
         assert_eq!(
             codex.command_for(Some(PackageManager::Bun)).as_deref(),
             Some("bun add -g @openai/codex")
@@ -2032,10 +2087,9 @@ mod tests {
             codex.command_for(Some(PackageManager::Npm)).as_deref(),
             Some("npm install -g @openai/codex")
         );
-        assert_eq!(
-            install_recipe_for("C:\\Users\\demo\\claude.cmd").and_then(|r| r.package),
-            Some("@anthropic-ai/claude-code")
-        );
+        let claude = install_recipe_for("C:\\Users\\demo\\claude.cmd").unwrap();
+        assert_eq!(claude.package, Some("@anthropic-ai/claude-code"));
+        assert!(!claude.prefer_npm_on_windows);
         assert_eq!(
             install_recipe_for("/usr/local/bin/opencode").and_then(|r| r.package),
             Some("opencode-ai")

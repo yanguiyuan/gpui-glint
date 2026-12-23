@@ -9,8 +9,8 @@ use crate::{
 };
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
-    path::Path,
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -53,6 +53,9 @@ pub async fn discover_models(
         capabilities: vec!["native_resume".into(), "jsonl_stream".into()],
         auth_methods: vec!["codex-login".into()],
     });
+    if let Some((models, default_model)) = load_cached_models(config) {
+        return Ok((info, models, default_model));
+    }
     if !config.models.is_empty() {
         return Ok((info, config.models.clone(), config.default_model.clone()));
     }
@@ -71,6 +74,129 @@ pub async fn discover_models(
         },
     ];
     Ok((info, presets, Some("gpt-5.4".into())))
+}
+
+fn codex_home_dir(config: &ExternalAgentConfig) -> Option<PathBuf> {
+    if let Some(dir) = config.env.get("CODEX_HOME").map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        return Some(PathBuf::from(dir));
+    }
+    if let Some(dir) = std::env::var_os("CODEX_HOME").filter(|s| !s.is_empty()) {
+        return Some(PathBuf::from(dir));
+    }
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(|home| PathBuf::from(home).join(".codex"))
+}
+
+fn load_cached_models(
+    config: &ExternalAgentConfig,
+) -> Option<(Vec<ExternalModelOption>, Option<String>)> {
+    let home = codex_home_dir(config)?;
+    let cache_text = std::fs::read_to_string(home.join("models_cache.json")).ok()?;
+    let models = parse_models_cache(&cache_text);
+    if models.is_empty() {
+        return None;
+    }
+    let configured_default = std::fs::read_to_string(home.join("config.toml"))
+        .ok()
+        .and_then(|text| parse_config_default_model(&text));
+    let default_model = configured_default
+        .filter(|id| models.iter().any(|m| m.id == *id))
+        .or_else(|| models.first().map(|m| m.id.clone()));
+    Some((models, default_model))
+}
+
+fn parse_models_cache(text: &str) -> Vec<ExternalModelOption> {
+    let Ok(value) = serde_json::from_str::<Value>(text) else {
+        return Vec::new();
+    };
+    let Some(entries) = value
+        .get("models")
+        .and_then(Value::as_array)
+        .or_else(|| value.as_array())
+    else {
+        return Vec::new();
+    };
+    let mut ranked: Vec<(i64, usize, ExternalModelOption)> = Vec::new();
+    for (index, item) in entries.iter().enumerate() {
+        let Some(obj) = item.as_object() else {
+            continue;
+        };
+        if let Some(vis) = obj.get("visibility").and_then(Value::as_str)
+            && !vis.eq_ignore_ascii_case("list")
+        {
+            continue;
+        }
+        if obj.get("supported_in_api").and_then(Value::as_bool) == Some(false) {
+            continue;
+        }
+        let Some(id) = obj
+            .get("slug")
+            .or_else(|| obj.get("id"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let name = obj
+            .get("display_name")
+            .or_else(|| obj.get("name"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(id);
+        let priority = obj
+            .get("priority")
+            .and_then(Value::as_i64)
+            .unwrap_or(i64::MAX);
+        ranked.push((
+            priority,
+            index,
+            ExternalModelOption {
+                id: id.to_owned(),
+                name: name.to_owned(),
+            },
+        ));
+    }
+    ranked.sort_by_key(|(priority, index, _)| (*priority, *index));
+    let mut seen = HashSet::new();
+    ranked
+        .into_iter()
+        .map(|(_, _, option)| option)
+        .filter(|option| seen.insert(option.id.clone()))
+        .collect()
+}
+
+fn parse_config_default_model(text: &str) -> Option<String> {
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line.starts_with('[') {
+            break;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        if key.trim() != "model" {
+            continue;
+        }
+        let value = value.trim();
+        let unquoted = if let Some(rest) = value.strip_prefix('"') {
+            rest.split('"').next()?
+        } else if let Some(rest) = value.strip_prefix('\'') {
+            rest.split('\'').next()?
+        } else {
+            value.split('#').next()?.trim()
+        };
+        let trimmed = unquoted.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_owned());
+        }
+    }
+    None
 }
 
 pub async fn run_session_turn(params: SessionTurnParams) -> Result<Completion, String> {
@@ -510,5 +636,33 @@ mod tests {
         assert!(completion.tool_records[0].success);
         assert_eq!(completion.stats.input_tokens, Some(500));
         assert_eq!(completion.stats.output_tokens, Some(80));
+    }
+
+    #[test]
+    fn parses_codex_models_cache_and_config_default() {
+        let cache = r#"{
+            "models": [
+                {"slug": "gpt-6-luna", "display_name": "GPT-6-Luna", "visibility": "list", "priority": 9, "supported_in_api": true},
+                {"slug": "hidden-model", "display_name": "Hidden", "visibility": "hide", "priority": 0, "supported_in_api": true},
+                {"slug": "no-api", "display_name": "No API", "visibility": "list", "priority": 1, "supported_in_api": false},
+                {"slug": "gpt-6.3-astra", "display_name": "GPT-6.3-Astra", "visibility": "list", "priority": 1, "supported_in_api": true}
+            ]
+        }"#;
+        let models = parse_models_cache(cache);
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[0].id, "gpt-6.3-astra");
+        assert_eq!(models[0].name, "GPT-6.3-Astra");
+        assert_eq!(models[1].id, "gpt-6-luna");
+
+        let cfg = r#"
+# comment
+model = "gpt-6-luna" # inline comment
+[profiles.fast]
+model = "other"
+"#;
+        assert_eq!(
+            parse_config_default_model(cfg).as_deref(),
+            Some("gpt-6-luna")
+        );
     }
 }

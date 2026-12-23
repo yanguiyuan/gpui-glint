@@ -1391,7 +1391,7 @@ impl TerminalView {
         if let Some(owner) = owner {
             items.push(PopupMenuEntry::Separator);
             items.push(PopupMenuEntry::Heading("快捷指令".into()));
-            for (idx, (name, command)) in saved.into_iter().take(8).enumerate() {
+            for (idx, (name, command)) in saved.into_iter().take(12).enumerate() {
                 let entity = weak.clone();
                 let run_cmd = command.clone();
                 items.push(

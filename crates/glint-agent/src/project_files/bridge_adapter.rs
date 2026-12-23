@@ -122,7 +122,15 @@ impl AgentBridge for WorkspaceAgentBridge {
     ) -> Result<(), String> {
         let project = project.to_path_buf();
         match self.owner.update(cx, |workspace, cx| -> Result<(), String> {
-            if workspace.diff_repository_root().as_ref() != Some(&project) {
+            let in_projects_page = workspace.page == crate::Page::Projects;
+            let matches_active_project = if in_projects_page {
+                workspace.browser_repositories.selected_root().as_ref() == Some(&project)
+                    || workspace.browser_project.as_ref() == Some(&project)
+                    || workspace.diff_repository_root().as_ref() == Some(&project)
+            } else {
+                workspace.diff_repository_root().as_ref() == Some(&project)
+            };
+            if !matches_active_project {
                 return Err("项目已切换，请回到原项目后重试".into());
             }
             if workspace.any_run_busy()
@@ -133,6 +141,9 @@ impl AgentBridge for WorkspaceAgentBridge {
             }
             if !workspace.active_model_enabled() {
                 return Err("请先连接并启用一个 Agent 模型".into());
+            }
+            if in_projects_page {
+                workspace.ensure_project_agent_session(&project, cx);
             }
             workspace.send_to(
                 workspace.history.active,
@@ -147,8 +158,14 @@ impl AgentBridge for WorkspaceAgentBridge {
                     .clone()
                     .unwrap_or_else(|| "Agent 请求未启动，请检查当前模型配置".into()));
             }
-            workspace.page = crate::Page::Chat;
-            workspace.edits_ui.expanded = false;
+            if in_projects_page {
+                workspace.layout.project_agent_open = true;
+                workspace.layout.right_sidebar_width =
+                    workspace.layout.right_sidebar_width.max(400.);
+            } else {
+                workspace.page = crate::Page::Chat;
+                workspace.edits_ui.expanded = false;
+            }
             cx.notify();
             Ok(())
         }) {
