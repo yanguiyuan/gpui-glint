@@ -437,6 +437,7 @@ impl PromptEditor {
         let content = value.into();
         let end = content.len();
         self.content = content;
+        self.lines.clear();
         self.selected_range = end..end;
         self.selection_reversed = false;
         self.marked_range = None;
@@ -1346,7 +1347,8 @@ impl Element for PromptEditorElement {
     ) -> (LayoutId, Self::RequestLayoutState) {
         let input = self.input.read(cx);
         let cached_rows = PromptEditor::total_rows(&input.lines);
-        let rows = cached_rows.max(input.min_rows);
+        let logical_rows = input.content.split('\n').count();
+        let rows = cached_rows.max(logical_rows).max(input.min_rows);
         let mut style = Style::default();
         style.size.width = relative(1.).into();
         style.size.height = (rows as f32 * input.line_height()).into();

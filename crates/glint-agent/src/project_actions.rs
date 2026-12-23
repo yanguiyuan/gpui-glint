@@ -50,6 +50,7 @@ pub struct State {
     readable: bool,
     runs: HashMap<PathBuf, Run>,
     selected: HashMap<PathBuf, String>,
+    confirm_delete: Option<(ActionScope, usize)>,
     pub(super) editor: Option<ActionEditor>,
     name: Entity<TextEntry>,
     command: Entity<TextEntry>,
@@ -83,6 +84,7 @@ impl State {
             readable,
             runs: HashMap::new(),
             selected: HashMap::new(),
+            confirm_delete: None,
             editor: None,
             name: cx.new(|cx| TextEntry::new(cx, "例如：启动开发", "")),
             command: cx.new(|cx| TextEntry::new(cx, "例如：cargo run -p glint-workbench", "")),
@@ -255,6 +257,7 @@ impl AgentWorkspace {
     fn refresh_project_actions(&mut self, cx: &mut Context<Self>) {
         let root = self.active_project_action_root();
         self.project_actions.root = root.clone();
+        self.project_actions.confirm_delete = None;
         self.project_actions.discovered.clear();
         self.project_actions.discovery = None;
         if self.project_actions.readable {
@@ -401,6 +404,7 @@ impl AgentWorkspace {
             original_scope: ActionScope::Project,
             index: None,
         });
+        self.project_actions.confirm_delete = None;
         self.project_actions.open = false;
         window.focus(&self.project_actions.name.focus_handle(cx), cx);
         cx.notify();
@@ -434,6 +438,7 @@ impl AgentWorkspace {
             original_scope: scope,
             index,
         });
+        self.project_actions.confirm_delete = None;
         self.project_actions.open = false;
         window.focus(&self.project_actions.name.focus_handle(cx), cx);
         cx.notify();
@@ -679,12 +684,27 @@ impl AgentWorkspace {
                 let is_selected = selected_action
                     .as_ref()
                     .is_some_and(|sel| sel.name == action.name);
+                let is_confirming_delete = item_scope
+                    .is_some_and(|key| self.project_actions.confirm_delete == Some(key));
+                let row_group = SharedString::from(format!("project-action-row-{index}"));
+                let row_hover_bg = rgb(p.surface_subtle);
+                let icon_hover_bg = if self.theme.is_dark() {
+                    gpui::rgba(0xffffff18)
+                } else {
+                    gpui::rgba(0x00000010)
+                };
+                let danger = self.theme.tokens().danger;
                 let row = div()
+                    .group(row_group.clone())
                     .flex()
                     .flex_shrink_0()
                     .min_w_0()
                     .items_center()
                     .gap_1()
+                    .pr_1()
+                    .rounded(px(6.))
+                    .when(is_confirming_delete, |s| s.bg(row_hover_bg))
+                    .hover(move |s| s.bg(row_hover_bg))
                     .child(
                         div()
                             .id(SharedString::from(format!("project-action-{index}")))
@@ -697,9 +717,7 @@ impl AgentWorkspace {
                             .items_center()
                             .gap_2()
                             .text_size(px(12.))
-                            .rounded(px(6.))
                             .cursor_pointer()
-                            .hover(|s| s.bg(rgb(p.surface_subtle)))
                             .child(
                                 div()
                                     .w(px(14.))
@@ -742,56 +760,144 @@ impl AgentWorkspace {
                                 this.project_actions
                                     .selected
                                     .insert(project.clone(), action.name.clone());
+                                this.project_actions.confirm_delete = None;
                                 this.project_actions.open = false;
                                 cx.notify();
                             })),
                     )
                     .when_some(item_scope, |row, (scope, scoped_index)| {
-                        row.child(
-                            IconButton::new(Icon::Pencil, "编辑操作")
-                                .plain()
-                                .theme(self.theme)
-                                .render()
-                                .size(px(24.))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.edit_project_action(
-                                        edit_root.clone(),
-                                        scope,
-                                        Some(scoped_index),
-                                        window,
-                                        cx,
+                        if is_confirming_delete {
+                            row.child(
+                                div()
+                                    .flex()
+                                    .flex_shrink_0()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .id(("project-action-confirm-delete", index))
+                                            .debug_selector(move || {
+                                                format!("project-action-confirm-delete-{index}")
+                                            })
+                                            .h(px(22.))
+                                            .px(px(7.))
+                                            .rounded(px(5.))
+                                            .bg(rgb(danger))
+                                            .text_color(rgb(0xffffff))
+                                            .text_size(px(11.))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .flex()
+                                            .items_center()
+                                            .cursor_pointer()
+                                            .hover(|s| s.opacity(0.9))
+                                            .child("确认删除")
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let mut config =
+                                                    this.project_actions.config.clone();
+                                                match scope {
+                                                    ActionScope::Project => {
+                                                        if let Some(actions) =
+                                                            config.projects.get_mut(&delete_root)
+                                                            && scoped_index < actions.len()
+                                                        {
+                                                            actions.remove(scoped_index);
+                                                        }
+                                                    }
+                                                    ActionScope::Global => {
+                                                        if scoped_index < config.global.len() {
+                                                            config.global.remove(scoped_index);
+                                                        }
+                                                    }
+                                                }
+                                                this.project_actions.confirm_delete = None;
+                                                if let Err(e) = this.project_actions.save(config) {
+                                                    this.project_actions.error = Some(e);
+                                                }
+                                                cx.notify();
+                                            })),
                                     )
-                                })),
-                        )
-                        .child(
-                            IconButton::new(Icon::Trash, "删除操作")
-                                .plain()
-                                .theme(self.theme)
-                                .render()
-                                .size(px(24.))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let mut config = this.project_actions.config.clone();
-                                    match scope {
-                                        ActionScope::Project => {
-                                            if let Some(actions) =
-                                                config.projects.get_mut(&delete_root)
-                                                && scoped_index < actions.len()
-                                            {
-                                                actions.remove(scoped_index);
-                                            }
-                                        }
-                                        ActionScope::Global => {
-                                            if scoped_index < config.global.len() {
-                                                config.global.remove(scoped_index);
-                                            }
-                                        }
-                                    }
-                                    if let Err(e) = this.project_actions.save(config) {
-                                        this.project_actions.error = Some(e);
-                                    }
-                                    cx.notify();
-                                })),
-                        )
+                                    .child(
+                                        div()
+                                            .id(("project-action-cancel-delete", index))
+                                            .h(px(22.))
+                                            .px(px(6.))
+                                            .rounded(px(5.))
+                                            .text_color(rgb(p.text_muted))
+                                            .text_size(px(11.))
+                                            .flex()
+                                            .items_center()
+                                            .cursor_pointer()
+                                            .hover(move |s| {
+                                                s.bg(icon_hover_bg).text_color(rgb(p.text))
+                                            })
+                                            .child("取消")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.project_actions.confirm_delete = None;
+                                                cx.notify();
+                                            })),
+                                    ),
+                            )
+                        } else {
+                            row.child(
+                                div()
+                                    .flex()
+                                    .flex_shrink_0()
+                                    .items_center()
+                                    .gap(px(2.))
+                                    .opacity(0.)
+                                    .group_hover(row_group.clone(), |s| s.opacity(1.))
+                                    .child(
+                                        div()
+                                            .id(("project-action-edit", index))
+                                            .debug_selector(move || {
+                                                format!("project-action-edit-{index}")
+                                            })
+                                            .size(px(24.))
+                                            .rounded(px(6.))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .text_color(rgb(p.text_muted))
+                                            .cursor_pointer()
+                                            .hover(move |s| {
+                                                s.bg(icon_hover_bg).text_color(rgb(p.text))
+                                            })
+                                            .child(Icon::Pencil.render(14.))
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.edit_project_action(
+                                                    edit_root.clone(),
+                                                    scope,
+                                                    Some(scoped_index),
+                                                    window,
+                                                    cx,
+                                                )
+                                            })),
+                                    )
+                                    .child(
+                                        div()
+                                            .id(("project-action-delete", index))
+                                            .debug_selector(move || {
+                                                format!("project-action-delete-{index}")
+                                            })
+                                            .size(px(24.))
+                                            .rounded(px(6.))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .text_color(rgb(p.text_muted))
+                                            .cursor_pointer()
+                                            .hover(move |s| {
+                                                s.bg(icon_hover_bg).text_color(rgb(danger))
+                                            })
+                                            .child(Icon::Trash.render(14.))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.project_actions.confirm_delete =
+                                                    Some((scope, scoped_index));
+                                                cx.notify();
+                                            })),
+                                    ),
+                            )
+                        }
                     });
                 list = list.child(row);
             }
@@ -899,6 +1005,8 @@ impl AgentWorkspace {
                     this.project_actions.open = open;
                     if open {
                         this.refresh_project_actions(cx);
+                    } else {
+                        this.project_actions.confirm_delete = None;
                     }
                     cx.notify();
                 });

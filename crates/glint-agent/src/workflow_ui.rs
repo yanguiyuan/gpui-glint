@@ -271,6 +271,8 @@ pub struct State {
     pub run_input: Entity<PromptEditor>,
     pub approval_comment: Entity<TextEntry>,
     pub notice: Option<String>,
+    pub notice_is_error: bool,
+    notice_dismiss: Option<Task<()>>,
     pub running_tasks: HashMap<Uuid, Task<()>>,
     scroll: ScrollHandle,
     list_scroll: ScrollHandle,
@@ -339,6 +341,8 @@ impl State {
             run_input,
             approval_comment,
             notice,
+            notice_is_error: false,
+            notice_dismiss: None,
             running_tasks: HashMap::new(),
             scroll: ScrollHandle::new(),
             list_scroll: ScrollHandle::new(),
@@ -386,6 +390,38 @@ impl AgentWorkspace {
         cx.notify();
     }
 
+    fn clear_workflow_notice(&mut self) {
+        self.workflow_ui.notice = None;
+        self.workflow_ui.notice_is_error = false;
+        self.workflow_ui.notice_dismiss = None;
+    }
+
+    fn set_workflow_notice(
+        &mut self,
+        message: impl Into<String>,
+        is_error: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.workflow_ui.notice = Some(message.into());
+        self.workflow_ui.notice_is_error = is_error;
+        self.workflow_ui.notice_dismiss = if is_error {
+            None
+        } else {
+            Some(cx.spawn(async move |weak, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(4))
+                    .await;
+                let _ = weak.update(cx, |this, cx| {
+                    if !this.workflow_ui.notice_is_error {
+                        this.workflow_ui.notice = None;
+                        this.workflow_ui.notice_dismiss = None;
+                        cx.notify();
+                    }
+                });
+            }))
+        };
+    }
+
     pub fn reload_workflows(&mut self, cx: &mut Context<Self>) {
         let repo = Repository::new(self.path.clone());
         match (repo.list_workflows(), repo.list_runs(50)) {
@@ -402,7 +438,7 @@ impl AgentWorkspace {
                 }
             }
             (Err(err), _) | (_, Err(err)) => {
-                self.workflow_ui.notice = Some(format!("加载工作流失败：{err}"));
+                self.set_workflow_notice(format!("加载工作流失败：{err}"), true, cx);
             }
         }
         cx.notify();
@@ -448,9 +484,9 @@ impl AgentWorkspace {
                         .stages_json
                         .update(cx, |e, cx| e.set_value(pretty, cx));
                     self.workflow_ui.editor_mode = EditorMode::Json;
-                    self.workflow_ui.notice = None;
+                    self.clear_workflow_notice();
                 }
-                Err(err) => self.workflow_ui.notice = Some(err),
+                Err(err) => self.set_workflow_notice(err, true, cx),
             },
             EditorMode::Visual => match self.collect_editor_stages(cx) {
                 Ok(stages) => {
@@ -460,11 +496,14 @@ impl AgentWorkspace {
                         .map(|s| StageDraft::from_stage(s, theme, cx))
                         .collect();
                     self.workflow_ui.editor_mode = EditorMode::Visual;
-                    self.workflow_ui.notice = None;
+                    self.clear_workflow_notice();
                 }
                 Err(err) => {
-                    self.workflow_ui.notice =
-                        Some(format!("无法切回可视化模式，请先修正 JSON 语法：{err}"));
+                    self.set_workflow_notice(
+                        format!("无法切回可视化模式，请先修正 JSON 语法：{err}"),
+                        true,
+                        cx,
+                    );
                 }
             },
         }
@@ -524,7 +563,7 @@ impl AgentWorkspace {
         self.workflow_ui.selected_workflow = id;
         self.workflow_ui.view = ViewMode::Workflow;
         self.workflow_ui.sidebar_tab = SidebarTab::Workflows;
-        self.workflow_ui.notice = None;
+        self.clear_workflow_notice();
         let spec = id.and_then(|target| {
             self.workflow_ui
                 .workflows
@@ -550,7 +589,7 @@ impl AgentWorkspace {
         self.workflow_ui.selected_run = Some(id);
         self.workflow_ui.view = ViewMode::Run;
         self.workflow_ui.sidebar_tab = SidebarTab::Runs;
-        self.workflow_ui.notice = None;
+        self.clear_workflow_notice();
         self.workflow_ui
             .approval_comment
             .update(cx, |e, cx| e.set_value("", cx));
@@ -572,8 +611,11 @@ impl AgentWorkspace {
             .description
             .update(cx, |e, cx| e.set_value(spec.description, cx));
         self.load_stages_into_editor(&spec.stages, cx);
-        self.workflow_ui.notice =
-            Some("已填入工作流模板，可直接调整各阶段卡片后点击右上角「保存工作流」。".into());
+        self.set_workflow_notice(
+            "已填入工作流模板，可直接调整各阶段卡片后点击右上角「保存工作流」。",
+            false,
+            cx,
+        );
         cx.notify();
     }
 
@@ -589,7 +631,7 @@ impl AgentWorkspace {
         let stages = match self.collect_editor_stages(cx) {
             Ok(stages) => stages,
             Err(err) => {
-                self.workflow_ui.notice = Some(err);
+                self.set_workflow_notice(err, true, cx);
                 cx.notify();
                 return None;
             }
@@ -624,12 +666,12 @@ impl AgentWorkspace {
                 self.workflow_ui.selected_workflow = Some(saved_id);
                 self.load_stages_into_editor(&spec.stages, cx);
                 self.reload_workflows(cx);
-                self.workflow_ui.notice = Some("工作流已保存。".into());
+                self.set_workflow_notice("工作流已保存。", false, cx);
                 cx.notify();
                 Some(saved_id)
             }
             Err(err) => {
-                self.workflow_ui.notice = Some(err);
+                self.set_workflow_notice(err, true, cx);
                 cx.notify();
                 None
             }
@@ -647,9 +689,9 @@ impl AgentWorkspace {
                 self.reload_workflows(cx);
                 let next = self.workflow_ui.workflows.first().map(|w| w.id);
                 self.select_workflow(next, cx);
-                self.workflow_ui.notice = Some("工作流已删除。".into());
+                self.set_workflow_notice("工作流已删除。", false, cx);
             }
-            Err(err) => self.workflow_ui.notice = Some(err),
+            Err(err) => self.set_workflow_notice(err, true, cx),
         }
         cx.notify();
     }
@@ -678,7 +720,7 @@ impl AgentWorkspace {
             .clone()
             .or_else(|| spec.project.clone())
         else {
-            self.workflow_ui.notice = Some("请先在会话页选择一个本地项目目录。".into());
+            self.set_workflow_notice("请先在会话页选择一个本地项目目录。", true, cx);
             cx.notify();
             return;
         };
@@ -687,7 +729,7 @@ impl AgentWorkspace {
         let run_id = run.id;
         let repo = Repository::new(self.path.clone());
         if let Err(err) = repo.save_run(&run) {
-            self.workflow_ui.notice = Some(err);
+            self.set_workflow_notice(err, true, cx);
             cx.notify();
             return;
         }
@@ -695,7 +737,7 @@ impl AgentWorkspace {
         self.workflow_ui.selected_run = Some(run_id);
         self.workflow_ui.sidebar_tab = SidebarTab::Runs;
         self.workflow_ui.view = ViewMode::Run;
-        self.workflow_ui.notice = None;
+        self.clear_workflow_notice();
         self.spawn_workflow_execution(run_id, Ok((spec, run)), cx);
     }
 
@@ -706,7 +748,7 @@ impl AgentWorkspace {
         comment: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        self.workflow_ui.notice = None;
+        self.clear_workflow_notice();
         self.spawn_workflow_execution(run_id, Err((approved, comment)), cx);
     }
 
@@ -790,7 +832,7 @@ impl AgentWorkspace {
         let job = match job {
             Ok(job) => job,
             Err(err) => {
-                self.workflow_ui.notice = Some(err);
+                self.set_workflow_notice(err, true, cx);
                 cx.notify();
                 return;
             }
@@ -817,7 +859,7 @@ impl AgentWorkspace {
                             this.workflow_ui.running_tasks.remove(&run_id);
                             match result {
                                 Ok(run) => this.upsert_workflow_run_in_ui(run),
-                                Err(err) => this.workflow_ui.notice = Some(err),
+                                Err(err) => this.set_workflow_notice(err, true, cx),
                             }
                             cx.notify();
                         });
@@ -1184,9 +1226,7 @@ impl AgentWorkspace {
         // Right detail panel
         let mut right = div()
             .id("workflow-detail")
-            .flex_1()
-            .min_w_0()
-            .h_full()
+            .size_full()
             .overflow_y_scroll()
             .track_scroll(&state.scroll)
             .p_6()
@@ -1194,46 +1234,71 @@ impl AgentWorkspace {
             .flex_col()
             .gap_4();
 
-        if let Some(notice) = &state.notice {
-            right = right.child(
-                div()
-                    .px_3()
-                    .py_2()
-                    .rounded(px(9.))
-                    .border_1()
-                    .border_color(rgb(p.border))
-                    .bg(rgb(p.accent_tint))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .min_w_0()
-                            .child(Icon::Pulse.render(13.).text_color(rgb(p.accent)))
-                            .child(div().text_size(px(12.)).child(notice.clone())),
-                    )
-                    .child(
-                        div()
-                            .id("wf-notice-close")
-                            .px(px(6.))
-                            .py(px(2.))
-                            .rounded(px(5.))
-                            .cursor_pointer()
-                            .text_size(px(11.))
-                            .text_color(rgb(p.text_muted))
-                            .hover(|s| s.bg(rgb(p.surface_subtle)))
-                            .child("×")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.workflow_ui.notice = None;
-                                cx.notify();
-                            })),
-                    ),
-            );
-        }
+        let notice_toast = state.notice.as_ref().map(|notice| {
+            use gpui::ColorExt as _;
+            let is_error = state.notice_is_error;
+            let accent = if is_error {
+                theme.tokens().danger
+            } else {
+                p.accent
+            };
+            div()
+                .absolute()
+                .bottom_4()
+                .right_6()
+                .max_w(px(460.))
+                .px_3p5()
+                .py_2p5()
+                .rounded(px(10.))
+                .border_1()
+                .border_color(rgb(accent).opacity(0.45))
+                .bg(rgb(p.panel))
+                .shadow_lg()
+                .occlude()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .w(px(7.))
+                                .h(px(7.))
+                                .rounded_full()
+                                .flex_shrink_0()
+                                .bg(rgb(accent)),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .text_size(px(12.))
+                                .text_color(rgb(p.text))
+                                .child(notice.clone()),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("wf-notice-close")
+                        .flex_shrink_0()
+                        .px(px(6.))
+                        .py(px(2.))
+                        .rounded(px(5.))
+                        .cursor_pointer()
+                        .text_size(px(11.))
+                        .text_color(rgb(p.text_muted))
+                        .hover(|s| s.bg(rgb(p.surface_subtle)).text_color(rgb(p.text)))
+                        .child("×")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.clear_workflow_notice();
+                            cx.notify();
+                        })),
+                )
+        });
 
         match state.view {
             ViewMode::Workflow => {
@@ -1936,6 +2001,7 @@ impl AgentWorkspace {
                                         .border_1()
                                         .border_color(rgb(p.border))
                                         .bg(if dark { rgb(p.panel) } else { rgb(p.surface) })
+                                        .overflow_hidden()
                                         .font_family("monospace")
                                         .child(state.stages_json.clone()),
                                 ),
@@ -2295,6 +2361,15 @@ impl AgentWorkspace {
             }
         }
 
-        div().size_full().flex().child(left).child(right)
+        let right_pane = div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .overflow_hidden()
+            .child(right)
+            .when_some(notice_toast, |pane, toast| pane.child(toast));
+
+        div().size_full().flex().child(left).child(right_pane)
     }
 }
