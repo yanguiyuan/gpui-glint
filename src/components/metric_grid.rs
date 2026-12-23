@@ -375,6 +375,7 @@ impl MetricGrid {
             .id(("metric-card", index))
             .flex_1()
             .min_w_0()
+            .overflow_hidden()
             .flex()
             .flex_col()
             .p_3()
@@ -384,15 +385,18 @@ impl MetricGrid {
             .bg(rgb(p.surface))
             .child(
                 div()
+                    .w_full()
+                    .min_w_0()
                     .flex()
-                    .items_center()
+                    .items_start()
                     .justify_between()
                     .gap_2()
                     .child(
                         div()
+                            .flex_1()
                             .min_w_0()
-                            .truncate()
                             .text_size(px(12.))
+                            .line_height(px(17.))
                             .text_color(rgb(t.text_muted))
                             .child(item.label.clone()),
                     )
@@ -400,11 +404,15 @@ impl MetricGrid {
                         el.child(
                             div()
                                 .flex_shrink_0()
+                                .max_w(px(160.))
+                                .min_w_0()
+                                .overflow_hidden()
                                 .px(px(6.))
                                 .py(px(1.))
-                                .rounded(px(999.))
+                                .rounded(px(10.))
                                 .bg(rgb(delta_bg))
                                 .text_size(px(11.))
+                                .line_height(px(16.))
                                 .font_weight(gpui::FontWeight::MEDIUM)
                                 .text_color(rgb(delta_fg))
                                 .child(delta.clone()),
@@ -413,6 +421,8 @@ impl MetricGrid {
             )
             .child(
                 div()
+                    .w_full()
+                    .min_w_0()
                     .mt_1()
                     .text_size(px(22.))
                     .line_height(px(28.))
@@ -430,8 +440,11 @@ impl MetricGrid {
             .when_some(item.note.as_ref(), |el, note| {
                 el.child(
                     div()
+                        .w_full()
+                        .min_w_0()
                         .mt_1p5()
                         .text_size(px(11.))
+                        .line_height(px(16.))
                         .text_color(rgb(t.text_muted))
                         .child(note.clone()),
                 )

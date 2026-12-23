@@ -211,8 +211,24 @@ pub struct KvCard {
     cols: usize,
 }
 
-fn kv_cols_for_width(width: f32) -> usize {
-    (((width + 10.) / 190.).floor() as usize).clamp(1, 6)
+fn kv_min_tile_width(items: &[KvEntry]) -> f32 {
+    let longest = items
+        .iter()
+        .map(|item| {
+            let val_len = if item.secret {
+                8
+            } else {
+                item.value.chars().count()
+            };
+            val_len.max(item.key.chars().count())
+        })
+        .max()
+        .unwrap_or(0);
+    if longest >= 24 { 260. } else { 190. }
+}
+
+fn kv_cols_for_width(width: f32, min_tile_width: f32) -> usize {
+    (((width + 10.) / min_tile_width).floor() as usize).clamp(1, 6)
 }
 
 impl KvCard {
@@ -445,20 +461,29 @@ impl Render for KvCard {
             let value_el = if let Some(tone) = item.tone {
                 let (fg, bg) = tone.colors(theme);
                 div()
+                    .id(("kv-value-badge", idx))
+                    .debug_selector(move || format!("kv-value-badge-{idx}"))
+                    .max_w_full()
+                    .min_w_0()
+                    .overflow_hidden()
                     .px_2()
-                    .py(px(1.))
-                    .rounded(px(999.))
+                    .py(px(2.))
+                    .rounded(px(10.))
                     .bg(rgb(bg))
                     .text_size(px(12.))
+                    .line_height(px(18.))
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(rgb(fg))
                     .child(display_val)
                     .into_any_element()
             } else {
                 div()
+                    .id(("kv-value-text", idx))
+                    .debug_selector(move || format!("kv-value-text-{idx}"))
+                    .w_full()
                     .min_w_0()
-                    .truncate()
                     .text_size(px(13.))
+                    .line_height(px(19.))
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(rgb(t.text))
                     .when(item.mono || !is_revealed, |el| {
@@ -513,8 +538,10 @@ impl Render for KvCard {
             tiles.push(
                 div()
                     .id(("kv-tile", idx))
+                    .debug_selector(move || format!("kv-tile-{idx}"))
                     .flex_1()
                     .min_w_0()
+                    .overflow_hidden()
                     .px_3()
                     .py_2()
                     .rounded(px(8.))
@@ -526,23 +553,27 @@ impl Render for KvCard {
                     .gap_1()
                     .child(
                         div()
+                            .w_full()
+                            .min_w_0()
                             .flex()
-                            .items_center()
+                            .items_start()
                             .justify_between()
                             .gap_2()
                             .child(
                                 div()
+                                    .flex_1()
                                     .min_w_0()
-                                    .truncate()
                                     .text_size(px(11.))
+                                    .line_height(px(16.))
                                     .text_color(rgb(t.text_muted))
                                     .child(item.key.clone()),
                             )
                             .child(actions),
                     )
-                    .child(div().flex().items_center().min_w_0().child(value_el)),
+                    .child(div().w_full().min_w_0().flex().items_start().child(value_el)),
             );
         }
+        let min_tile_width = kv_min_tile_width(&self.spec.items);
         let max_cols = self.cols.max(1);
         let rows = tiles.len().div_ceil(max_cols).max(1);
         let per_row = tiles.len().div_ceil(rows).max(1);
@@ -558,7 +589,7 @@ impl Render for KvCard {
             .on_children_prepainted(move |bounds, _, cx| {
                 if let Some(first) = bounds.first() {
                     let w = f32::from(first.size.width);
-                    let next_cols = kv_cols_for_width(w);
+                    let next_cols = kv_cols_for_width(w, min_tile_width);
                     if w > 0. {
                         let _ = weak.update(cx, |this, cx| {
                             if this.cols != next_cols {
@@ -626,5 +657,43 @@ items:
         let json = r#"{"items":[{"key":"Version","value":"0.1.3","mono":true}]}"#;
         let spec = parse_kv(json);
         assert_eq!(spec.items[0].value, "0.1.3");
+    }
+
+    #[gpui::test]
+    fn long_values_and_tone_badges_wrap_without_overflowing_tile(cx: &mut gpui::TestAppContext) {
+        let source = r#"
+title: 本会话轨迹关键指标
+items:
+  - key: 历史工具调用（msg 1~13）
+    value: 77 次（成功 62 / 失败 15，失败率 19.5%，包含多次超长重试记录）
+  - key: 恢复检查点体积（msg 15 Notice）
+    value: 3,370,560 字符（约 337 万字符，含 42 条工具记录与完整回放）
+    tone: danger
+"#;
+        let (_card, window) = cx.add_window_view(|_, _| KvCard::new(source));
+        window.simulate_resize(gpui::size(px(640.), px(400.)));
+        window.run_until_parked();
+
+        let tile0 = window.debug_bounds("kv-tile-0").unwrap();
+        let text0 = window.debug_bounds("kv-value-text-0").unwrap();
+        assert!(
+            text0.right() <= tile0.right() + px(0.5),
+            "plain text overflowed tile: text={text0:?}, tile={tile0:?}"
+        );
+        assert!(
+            text0.size.height > px(24.),
+            "expected long plain value to wrap onto multiple lines, got {text0:?}"
+        );
+
+        let tile1 = window.debug_bounds("kv-tile-1").unwrap();
+        let badge1 = window.debug_bounds("kv-value-badge-1").unwrap();
+        assert!(
+            badge1.right() <= tile1.right() + px(0.5),
+            "tone badge overflowed tile: badge={badge1:?}, tile={tile1:?}"
+        );
+        assert!(
+            badge1.size.height > px(24.),
+            "expected long tone badge to wrap onto multiple lines, got {badge1:?}"
+        );
     }
 }
