@@ -59,7 +59,23 @@ fn matches_memory(card: &memory::Card, query: &str, scope: usize) -> bool {
                 .any(|text| text.to_lowercase().contains(query)))
 }
 
-pub struct State {
+pub enum MemoryViewEvent {
+    RunArchiveNow,
+    CancelRecall,
+}
+
+pub struct MemoryView {
+    repository: memory::Repository,
+    theme: ThemePreset,
+    active_project: Option<PathBuf>,
+    archiving: bool,
+    preview: std::cell::RefCell<
+        Option<(
+            String,
+            ThemePreset,
+            Entity<gpui_glint::components::DocumentEditor>,
+        )>,
+    >,
     pub settings: memory::Settings,
     pub cards: Vec<memory::Card>,
     pub selected: Option<memory::Record>,
@@ -72,11 +88,14 @@ pub struct State {
     show_settings: bool,
     detail_scroll: ScrollHandle,
 }
-impl State {
+impl gpui::EventEmitter<MemoryViewEvent> for MemoryView {}
+
+impl MemoryView {
     pub fn new(
-        repository: &memory::Repository,
-        project: Option<&std::path::Path>,
-        cx: &mut Context<AgentWorkspace>,
+        repository: memory::Repository,
+        project: Option<PathBuf>,
+        theme: ThemePreset,
+        cx: &mut Context<Self>,
     ) -> Self {
         let result = repository.settings();
         let notice = result.as_ref().err().cloned();
@@ -84,6 +103,11 @@ impl State {
         let search = cx.new(|cx| TextEntry::new(cx, "搜索记忆名称、摘要或分类…", ""));
         cx.observe(&search, |_, _, cx| cx.notify()).detach();
         Self {
+            repository: repository.clone(),
+            theme,
+            active_project: project.clone(),
+            archiving: false,
+            preview: std::cell::RefCell::new(None),
             search,
             scope: 0,
             show_settings: false,
@@ -96,153 +120,131 @@ impl State {
                 )
             }),
             settings,
-            cards: repository.list(project, 100).unwrap_or_default(),
+            cards: repository.list(project.as_deref(), 100).unwrap_or_default(),
             selected: None,
             notice,
             last_archive: repository.last_archive().unwrap_or_default(),
             confirming: None,
         }
     }
+
+    pub fn set_active_project(&mut self, project: Option<PathBuf>) {
+        self.active_project = project;
+    }
+
+    pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
+        self.theme = theme;
+        self.search.update(cx, |entry, cx| entry.set_theme(theme, cx));
+        self.time.update(cx, |entry, cx| entry.set_theme(theme, cx));
+        cx.notify();
+    }
+
+    pub fn set_notice(&mut self, notice: Option<String>, cx: &mut Context<Self>) {
+        self.notice = notice;
+        cx.notify();
+    }
+
+    pub fn set_archiving(&mut self, archiving: bool, cx: &mut Context<Self>) {
+        self.archiving = archiving;
+        cx.notify();
+    }
+
+    fn preview_editor(
+        &self,
+        content: &str,
+        cx: &mut Context<Self>,
+    ) -> Entity<gpui_glint::components::DocumentEditor> {
+        let mut slot = self.preview.borrow_mut();
+        if let Some((cached, cached_theme, editor)) = slot.as_ref()
+            && cached == content
+            && *cached_theme == self.theme
+        {
+            return editor.clone();
+        }
+        let theme = self.theme;
+        let root = self.active_project.clone();
+        let editor = cx.new(|cx| {
+            gpui_glint::components::DocumentEditor::new(cx, content)
+                .theme(theme)
+                .link_root(root)
+                .embedded_preview()
+        });
+        *slot = Some((content.to_owned(), theme, editor.clone()));
+        editor
+    }
 }
-impl AgentWorkspace {
+
+impl MemoryView {
     pub fn reload_memories(&mut self, cx: &mut Context<Self>) {
-        match self.memory_runtime.repository.settings() {
+        match self.repository.settings() {
             Ok(settings) => {
-                self.memory_ui.time.update(cx, |entry, cx| {
+                self.time.update(cx, |entry, cx| {
                     entry.set_value(format!("{:02}:{:02}", settings.hour, settings.minute), cx)
                 });
-                self.memory_ui.settings = settings;
+                self.settings = settings;
             }
-            Err(error) => self.memory_ui.notice = Some(error),
+            Err(error) => self.notice = Some(error),
         }
-        match self
-            .memory_runtime
-            .repository
-            .list(self.history.active().project.as_deref(), 100)
+        match self.repository
+            .list(self.active_project.as_deref(), 100)
         {
             Ok(cards) => {
-                self.memory_ui.cards = cards;
+                self.cards = cards;
                 if let Some(id) = self
-                    .memory_ui
                     .selected
                     .as_ref()
                     .map(|record| record.card.id)
                 {
-                    self.memory_ui.selected = self
-                        .memory_runtime
-                        .repository
-                        .read(id, self.history.active().project.as_deref())
+                    self.selected = self.repository
+                        .read(id, self.active_project.as_deref())
                         .ok();
-                    self.memory_ui.confirming = None;
+                    self.confirming = None;
                 }
             }
-            Err(error) => self.memory_ui.notice = Some(error),
+            Err(error) => self.notice = Some(error),
         }
-        self.memory_ui.last_archive = self
-            .memory_runtime
-            .repository
+        self.last_archive = self.repository
             .last_archive()
             .unwrap_or_default();
-        cx.notify();
-    }
-    pub fn tick_memory(&mut self, manual: bool, cx: &mut Context<Self>) {
-        if self.memory_runtime.task.is_some() || self.any_run_busy() {
-            if manual {
-                self.memory_ui.notice = Some("请等待当前对话或整理任务完成".into());
-                cx.notify();
-            }
-            return;
-        }
-        if !manual
-            && self
-                .memory_runtime
-                .last_probe
-                .is_some_and(|last| last.elapsed() < std::time::Duration::from_secs(60))
-        {
-            return;
-        }
-        self.memory_runtime.last_probe = Some(std::time::Instant::now());
-        if !self.provider.enabled {
-            if manual {
-                self.memory_ui.notice = Some("请先启用供应商，整理使用当前选中的模型".into());
-                cx.notify();
-            }
-            return;
-        }
-        let repository = self.memory_runtime.repository.clone();
-        let config = self.provider.clone();
-        let work = cx.background_executor().spawn(async move {
-            let Some(run) = repository.claim_archive(chrono::Local::now(), manual)? else {
-                return Ok(None);
-            };
-            let count = repository.archive(config, run).await?;
-            Ok::<_, String>(Some(count))
-        });
-        self.memory_runtime.task = Some(cx.spawn(async move |weak, cx| {
-            let result = work.await;
-            let _ = weak.update(cx, |this, cx| {
-                if let Some(task) = this.memory_runtime.task.take() {
-                    task.detach();
-                }
-                match result {
-                    Ok(Some(count)) => {
-                        this.memory_ui.notice =
-                            Some(format!("本轮已整理 {count} 条长期记忆，原始对话已保留。"));
-                        this.reload_memories(cx);
-                    }
-                    Ok(None) => {}
-                    Err(error) => {
-                        this.memory_ui.notice =
-                            Some(format!("记忆整理失败：{error}；进度已保留，稍后重试。"))
-                    }
-                }
-                cx.notify();
-            });
-        }));
-        if manual {
-            self.memory_ui.notice = Some("正在后台整理未归档对话…".into());
-        }
         cx.notify();
     }
     fn save_memory_settings(&mut self, cx: &mut Context<Self>) {
         let result = (|| {
             let time = chrono::NaiveTime::parse_from_str(
-                self.memory_ui.time.read(cx).value().trim(),
+                self.time.read(cx).value().trim(),
                 "%H:%M",
             )
             .map_err(|_| "请输入有效时间，例如 23:00")?;
-            let mut settings = self.memory_runtime.repository.settings()?;
-            settings.automatic_recall = self.memory_ui.settings.automatic_recall;
-            settings.nightly_enabled = self.memory_ui.settings.nightly_enabled;
+            let mut settings = self.repository.settings()?;
+            settings.automatic_recall = self.settings.automatic_recall;
+            settings.nightly_enabled = self.settings.nightly_enabled;
             settings.hour = time.hour();
             settings.minute = time.minute();
-            self.memory_runtime.repository.save_settings(settings)
+            self.repository.save_settings(settings)
         })();
-        self.memory_ui.notice = Some(match result {
+        self.notice = Some(match result {
             Ok(()) => "记忆设置已保存".into(),
             Err(error) => error,
         });
         self.reload_memories(cx);
     }
     fn select_memory(&mut self, id: Uuid, cx: &mut Context<Self>) {
-        match self
-            .memory_runtime
-            .repository
-            .read(id, self.history.active().project.as_deref())
+        match self.repository
+            .read(id, self.active_project.as_deref())
         {
             Ok(record) => {
-                self.memory_ui.selected = Some(record);
-                self.memory_ui.confirming = None;
-                self.memory_ui.detail_scroll = ScrollHandle::new();
+                self.selected = Some(record);
+                self.confirming = None;
+                self.detail_scroll = ScrollHandle::new();
             }
-            Err(error) => self.memory_ui.notice = Some(error),
+            Err(error) => self.notice = Some(error),
         }
         cx.notify();
     }
 
     fn memory_preferences(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let p = self.theme.palette();
-        let state = &self.memory_ui;
+        let state = &*self;
         let recall_weak = cx.entity().downgrade();
         let nightly_weak = cx.entity().downgrade();
         div()
@@ -262,10 +264,10 @@ impl AgentWorkspace {
                     .theme(self.theme)
                     .on_change(move |checked, _, cx| {
                         let _ = recall_weak.update(cx, |this, cx| {
-                            this.memory_ui.settings.automatic_recall = checked;
+                            this.settings.automatic_recall = checked;
                             this.save_memory_settings(cx);
                             if !checked {
-                                this.memory_runtime.recall_runner.update(cx, |runner, _| runner.cancel_all());
+                                cx.emit(MemoryViewEvent::CancelRecall);
                             }
                         });
                     })
@@ -283,7 +285,7 @@ impl AgentWorkspace {
                     .theme(self.theme)
                     .on_change(move |checked, _, cx| {
                         let _ = nightly_weak.update(cx, |this, cx| {
-                            this.memory_ui.settings.nightly_enabled = checked;
+                            this.settings.nightly_enabled = checked;
                             this.save_memory_settings(cx);
                         });
                     })
@@ -297,15 +299,15 @@ impl AgentWorkspace {
                     .theme(self.theme)
                     .render()
                     .on_click(cx.listener(|this, _, _, cx| this.save_memory_settings(cx))),
-                Button::new(if self.memory_runtime.task.is_some() {
+                Button::new(if self.archiving {
                     "正在整理…"
                 } else {
                     "立即整理"
                 })
                 .theme(self.theme)
-                .when(self.memory_runtime.task.is_some(), |button| button.disabled())
+                .when(self.archiving, |button| button.disabled())
                 .render()
-                .on_click(cx.listener(|this, _, _, cx| this.tick_memory(true, cx))),
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(MemoryViewEvent::RunArchiveNow))),
             ))
             .child(
                 div()
@@ -330,9 +332,12 @@ impl AgentWorkspace {
             })
     }
 
-    pub fn memory_page(&self, cx: &mut Context<Self>) -> gpui::Div {
+}
+
+impl gpui::Render for MemoryView {
+    fn render(&mut self, _window: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.theme.palette();
-        let state = &self.memory_ui;
+        let state = &*self;
         // Both entries also follow the active theme when this settings page is opened.
         state
             .time
@@ -388,7 +393,7 @@ impl AgentWorkspace {
                             .theme(self.theme)
                             .render()
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.memory_ui.notice = None;
+                                this.notice = None;
                                 this.reload_memories(cx);
                             })),
                     )
@@ -402,7 +407,7 @@ impl AgentWorkspace {
                         .theme(self.theme)
                         .render()
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.memory_ui.show_settings = !this.memory_ui.show_settings;
+                            this.show_settings = !this.show_settings;
                             cx.notify();
                         })),
                     ),
@@ -541,7 +546,7 @@ impl AgentWorkspace {
                         .theme(self.theme)
                         .on_change(move |index, _, cx| {
                             let _ = weak.update(cx, |this, cx| {
-                                this.memory_ui.scope = index;
+                                this.scope = index;
                                 cx.notify();
                             });
                         })
@@ -571,18 +576,16 @@ impl AgentWorkspace {
                         .theme(self.theme)
                         .render()
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            let result = this
-                                .memory_runtime
-                                .repository
-                                .delete(id, this.history.active().project.as_deref());
-                            this.memory_ui.confirming = None;
+                            let result = this.repository
+                                .delete(id, this.active_project.as_deref());
+                            this.confirming = None;
                             match result {
                                 Ok(()) => {
-                                    this.memory_ui.selected = None;
-                                    this.memory_ui.notice =
+                                    this.selected = None;
+                                    this.notice =
                                         Some("记忆已删除，原始会话已保留。".into());
                                 }
-                                Err(error) => this.memory_ui.notice = Some(error),
+                                Err(error) => this.notice = Some(error),
                             }
                             this.reload_memories(cx);
                         })),
@@ -625,7 +628,7 @@ impl AgentWorkspace {
                                 .on_open_change(
                                     move |open, _, cx| {
                                         let _ = weak.update(cx, |this, cx| {
-                                            this.memory_ui.confirming = open.then_some(id);
+                                            this.confirming = open.then_some(id);
                                             cx.notify();
                                         });
                                     },
@@ -636,8 +639,8 @@ impl AgentWorkspace {
                                     .theme(self.theme)
                                     .render()
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.memory_ui.selected = None;
-                                        this.memory_ui.confirming = None;
+                                        this.selected = None;
+                                        this.confirming = None;
                                         cx.notify();
                                     })),
                             ),
@@ -674,11 +677,7 @@ impl AgentWorkspace {
                             .text_color(rgb(p.text_muted))
                             .child(format!("更新于 {}", record.card.updated_at)),
                     )
-                    .child(self.markdown_text(
-                        "memory-settings-preview".into(),
-                        &record.content,
-                        cx,
-                    ))
+                    .child(self.preview_editor(&record.content, cx))
                     .when(!record.keywords.is_empty(), |body| {
                         body.child(
                             div()
@@ -752,6 +751,74 @@ impl AgentWorkspace {
                     .child(sidebar)
                     .child(detail),
             )
+    }
+}
+
+impl AgentWorkspace {
+    pub fn tick_memory(&mut self, manual: bool, cx: &mut Context<Self>) {
+        if self.memory_runtime.task.is_some() || self.any_run_busy() {
+            if manual {
+                self.memory_ui.update(cx, |view, cx| view.set_notice(Some("请等待当前对话或整理任务完成".into()), cx));
+                cx.notify();
+            }
+            return;
+        }
+        if !manual
+            && self
+                .memory_runtime
+                .last_probe
+                .is_some_and(|last| last.elapsed() < std::time::Duration::from_secs(60))
+        {
+            return;
+        }
+        self.memory_runtime.last_probe = Some(std::time::Instant::now());
+        if !self.provider.enabled {
+            if manual {
+                self.memory_ui.update(cx, |view, cx| view.set_notice(Some("请先启用供应商，整理使用当前选中的模型".into()), cx));
+                cx.notify();
+            }
+            return;
+        }
+        let repository = self.memory_runtime.repository.clone();
+        let config = self.provider.clone();
+        let work = cx.background_executor().spawn(async move {
+            let Some(run) = repository.claim_archive(chrono::Local::now(), manual)? else {
+                return Ok(None);
+            };
+            let count = repository.archive(config, run).await?;
+            Ok::<_, String>(Some(count))
+        });
+        self.memory_ui.update(cx, |view, cx| view.set_archiving(true, cx));
+        self.memory_runtime.task = Some(cx.spawn(async move |weak, cx| {
+            let result = work.await;
+            let _ = weak.update(cx, |this, cx| {
+                if let Some(task) = this.memory_runtime.task.take() {
+                    task.detach();
+                }
+                this.memory_ui.update(cx, |view, cx| view.set_archiving(false, cx));
+                match result {
+                    Ok(Some(count)) => {
+                        this.memory_ui.update(cx, |view, cx| view.set_notice(Some(format!("本轮已整理 {count} 条长期记忆，原始对话已保留。")), cx));
+                        let project = this.history.active().project.clone();
+                        this.memory_ui.update(cx, |view, cx| { view.set_active_project(project); view.reload_memories(cx); });
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        this.memory_ui.update(cx, |view, cx| {
+                            view.set_notice(
+                                Some(format!("记忆整理失败：{error}；进度已保留，稍后重试。")),
+                                cx,
+                            )
+                        });
+                    }
+                }
+                cx.notify();
+            });
+        }));
+        if manual {
+            self.memory_ui.update(cx, |view, cx| view.set_notice(Some("正在后台整理未归档对话…".into()), cx));
+        }
+        cx.notify();
     }
 }
 

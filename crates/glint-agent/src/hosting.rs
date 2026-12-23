@@ -168,8 +168,12 @@ impl AgentWorkspace {
         self.provider_settings.set_theme(theme, cx);
         self.partners_ui.set_theme(theme, cx);
         self.channels.set_theme(theme, cx);
-        self.skills_ui.set_theme(theme, cx);
-        self.mcp_ui.set_theme(theme, cx);
+        self.skills_ui
+            .update(cx, |view, cx| view.set_theme(theme, cx));
+        self.memory_ui
+            .update(cx, |view, cx| view.set_theme(theme, cx));
+        self.mcp_ui
+            .update(cx, |view, cx| view.set_theme(theme, cx));
         self.external_agent_ui
             .update(cx, |view, cx| view.set_theme(theme, cx));
         self.workflow_ui

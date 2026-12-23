@@ -10,7 +10,7 @@ use std::{
 };
 
 type Cache = Arc<Mutex<Option<(PathBuf, Instant, Arc<project_context::Index>)>>>;
-pub use glint_ide::project_search_engine::{Job, SearchOptions, TextMatch, TextSearchOutput, find_match_range, search_text, search_text_remote};
+pub use glint_ide::project_search_engine::{Job, SearchOptions, TextMatch, find_match_range, search_text};
 #[derive(Default)]
 pub(super) struct Search {
     pub job: Option<Job>,

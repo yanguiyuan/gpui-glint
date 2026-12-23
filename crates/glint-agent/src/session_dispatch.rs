@@ -731,7 +731,8 @@ impl AgentWorkspace {
         }
         if self.history.active == id {
             self.provider_error = None;
-            self.memory_ui.notice = None;
+            self.memory_ui
+            .update(cx, |view, cx| view.set_notice(None, cx));
         }
         let run = self.run_mut(id);
         let queued = run.preparing_queue.take();

@@ -1,5 +1,5 @@
 use super::*;
-pub use glint_ide::language_tools::{DEFAULTS, PluginLanguageTool, Tools, format};
+pub use glint_ide::language_tools::{DEFAULTS, PluginLanguageTool, Tools};
 use gpui_glint::components::CodeCard;
 use std::path::Path;
 

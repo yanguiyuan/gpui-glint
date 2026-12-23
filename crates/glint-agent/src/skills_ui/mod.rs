@@ -3,6 +3,10 @@ use gpui_glint::components::{Skeleton, Switch};
 use gpui_glint::paths::display_path as display_skill_path;
 use std::sync::Arc;
 
+mod context;
+#[cfg(test)]
+mod tests;
+
 // Metadata is shown above the instructions. Keep YAML descriptions from
 // becoming accidental Markdown headings in the reading pane.
 fn skill_instructions(source: &str) -> &str {
@@ -21,165 +25,84 @@ fn skill_instructions(source: &str) -> &str {
     source
 }
 
-fn context_sections(catalog: Option<&skills::Catalog>) -> Vec<ComposerContextSection> {
-    let mut entries: Vec<_> = catalog
-        .into_iter()
-        .flat_map(|catalog| catalog.skills.iter())
-        .filter(|skill| skill.enabled)
-        .map(|skill| {
-            ComposerContextEntry::new(format!("skill:{}", skill.name), skill.name.clone())
-                .icon(Icon::Workflow)
-                .description(skill.description.clone())
-                .insert_mention(false)
-        })
-        .collect();
-    entries.push(
-        ComposerContextEntry::new("manage-skills", "管理技能")
-            .icon(Icon::Settings)
-            .description("配置技能目录和启停")
-            .insert_mention(false),
-    );
-    vec![
-        ComposerContextSection::untitled([
-            ComposerContextEntry::new("file", "文件")
-                .icon(Icon::Text)
-                .description("选择文件作为上下文")
-                .insert_mention(false),
-            ComposerContextEntry::new("directory", "目录")
-                .icon(Icon::Folder)
-                .description("选择目录作为上下文")
-                .insert_mention(false),
-        ]),
-        ComposerContextSection::new("技能", entries),
-    ]
+pub enum SkillsViewEvent {
+    CatalogReloaded,
 }
 
-pub struct State {
-    catalog: Option<Arc<skills::Catalog>>,
+pub struct SkillsView {
+    anchor: PathBuf,
+    theme: ThemePreset,
+    active_project: Option<PathBuf>,
+    pub(crate) catalog: Option<Arc<skills::Catalog>>,
     task: Option<Task<()>>,
     search: Entity<TextEntry>,
     notice: Option<String>,
-    selected: Option<(String, Result<String, String>)>,
+    pub(crate) selected: Option<(String, Result<String, String>)>,
+    preview: std::cell::RefCell<Option<(String, ThemePreset, Entity<gpui_glint::components::DocumentEditor>)>>,
 }
-impl State {
-    pub fn set_theme(&self, theme: ThemePreset, cx: &mut Context<AgentWorkspace>) {
-        self.search
-            .update(cx, |entry, cx| entry.set_theme(theme, cx));
-    }
-    pub fn new(theme: ThemePreset, cx: &mut Context<AgentWorkspace>) -> Self {
+
+impl gpui::EventEmitter<SkillsViewEvent> for SkillsView {}
+
+impl SkillsView {
+    pub fn new(anchor: PathBuf, theme: ThemePreset, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| TextEntry::new(cx, "搜索技能名称或描述…", "").theme(theme));
         cx.observe(&search, |_, _, cx| cx.notify()).detach();
-        Self {
-            catalog: None,
-            task: None,
-            search,
-            notice: None,
-            selected: None,
-        }
+        Self { anchor, theme, active_project: None, catalog: None, task: None, search, notice: None, selected: None, preview: std::cell::RefCell::new(None) }
     }
-}
-impl AgentWorkspace {
-    pub fn sync_skill_context(&mut self, cx: &mut Context<Self>) {
-        let mut sections = context_sections(self.skills_ui.catalog.as_deref());
-        if let Some(files) = self.project_context.section() {
-            sections.insert(1, files);
-        }
-        if let Some(sessions) = self.session_context_section() {
-            sections.insert(1, sessions);
-        }
-        let partners = self.cached_partners(cx);
-        sections.insert(
-            1,
-            crate::partner_chat::context_section(&partners, self.history.active().partner_id),
-        );
-        let mut partner_chip =
-            crate::partner_chat::selector_chip(&partners, self.history.active().partner_id);
-        for partner in partners.iter() {
-            partner_chip = partner_chip
-                .option_avatar(partner.id.to_string(), self.partner_avatar_model(partner));
-        }
-        let color = self.theme.palette().accent;
-        let tokens: Vec<_> = self
-            .skills_ui
-            .catalog
-            .as_ref()
-            .into_iter()
-            .flat_map(|catalog| catalog.skills.iter())
-            .filter(|skill| skill.enabled)
-            .map(|skill| (SharedString::from(format!("${}", skill.name)), color))
-            .collect();
-        let has_partner = self.history.active().partner_id.is_some();
-        let available = self
-            .session_model(self.history.active, self.provider.clone())
-            .is_ok_and(|config| config.enabled);
-        self.composer.update(cx, |composer, cx| {
-            composer.set_menu_chip_visible("model", !has_partner, cx);
-            composer.set_menu_chip_visible("thinking", !has_partner, cx);
-            composer.set_disabled(
-                !available
-                    || self.active_run().preparing.is_some()
-                    || self.edits_ui.undo_task.is_some(),
-                cx,
-            );
-            composer.set_context_sections(sections, cx);
-            composer.set_menu_chip(partner_chip, cx);
-            composer.register_context_tokens(tokens, cx);
-        });
-        self.sync_context_usage(cx);
+
+    pub fn set_active_project(&mut self, project: Option<PathBuf>) { self.active_project = project; }
+
+    pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
+        self.theme = theme;
+        self.search.update(cx, |entry, cx| entry.set_theme(theme, cx));
+        cx.notify();
     }
-    pub fn reset_skill_context(&mut self, cx: &mut Context<Self>) {
-        self.skills_ui.catalog = None;
-        self.skills_ui.selected = None;
-        self.sync_skill_context(cx);
-        self.reload_skills(cx);
+
+    pub fn clear_catalog(&mut self) {
+        self.catalog = None;
+        self.selected = None;
+        self.preview.borrow_mut().take();
     }
-    pub fn select_skill_context(&mut self, name: &str, cx: &mut Context<Self>) {
-        if !self.skills_ui.catalog.as_ref().is_some_and(|catalog| {
-            catalog
-                .skills
-                .iter()
-                .any(|skill| skill.name == name && skill.enabled)
-        }) {
-            self.provider_error = Some("此技能已不可用，请刷新技能列表".into());
-            cx.notify();
-            return;
+
+    pub(super) fn preview_editor(&self, content: &str, cx: &mut Context<Self>) -> Entity<gpui_glint::components::DocumentEditor> {
+        let mut slot = self.preview.borrow_mut();
+        if let Some((cached, cached_theme, editor)) = slot.as_ref() && cached == content && *cached_theme == self.theme {
+            return editor.clone();
         }
-        let token = format!("${name}");
-        let color = self.theme.palette().accent;
-        self.composer.update(cx, |composer, cx| {
-            composer.add_context_token(token, color, cx)
-        });
-        self.capture_draft(cx);
-        self.save(cx);
+        let theme = self.theme;
+        let root = self.active_project.clone();
+        let editor = cx.new(|cx| gpui_glint::components::DocumentEditor::new(cx, content).theme(theme).link_root(root).scrollable_preview());
+        *slot = Some((content.to_owned(), theme, editor.clone()));
+        editor
     }
+
     pub fn reload_skills(&mut self, cx: &mut Context<Self>) {
-        if let Some(task) = self.skills_ui.task.take() {
+        if let Some(task) = self.task.take() {
             drop(task);
         }
-        let manager = skills::Manager::new(self.path.clone());
-        let project = self.history.active().project.clone();
+        let manager = skills::Manager::new(self.anchor.clone());
+        let project = self.active_project.clone();
         let work = cx
             .background_executor()
             .spawn(async move { manager.catalog(project.as_deref()) });
-        self.skills_ui.task = Some(cx.spawn(async move |weak, cx| {
+        self.task = Some(cx.spawn(async move |weak, cx| {
             let result = work.await;
             let _ = weak.update(cx, |this, cx| {
-                if let Some(task) = this.skills_ui.task.take() {
+                if let Some(task) = this.task.take() {
                     task.detach();
                 }
                 match result {
                     Ok(catalog) => {
-                        this.skills_ui.selected = this
-                            .skills_ui
+                        this.selected = this
                             .selected
                             .as_ref()
                             .filter(|(id, _)| catalog.skills.iter().any(|skill| skill.id == *id))
                             .map(|(id, _)| (id.clone(), catalog.preview(id)));
-                        this.skills_ui.catalog = Some(Arc::new(catalog));
-                        this.skills_ui.notice = None;
-                        this.sync_skill_context(cx);
+                        this.catalog = Some(Arc::new(catalog));
+                        this.notice = None;
+                        cx.emit(SkillsViewEvent::CatalogReloaded);
                     }
-                    Err(error) => this.skills_ui.notice = Some(error),
+                    Err(error) => this.notice = Some(error),
                 }
                 cx.notify();
             });
@@ -201,10 +124,10 @@ impl AgentWorkspace {
                 return;
             };
             let _ = weak.update(cx, |this, cx| {
-                match skills::Manager::new(this.path.clone()).add_root(&path) {
+                match skills::Manager::new(this.anchor.clone()).add_root(&path) {
                     Ok(()) => this.reload_skills(cx),
                     Err(error) => {
-                        this.skills_ui.notice = Some(error);
+                        this.notice = Some(error);
                         cx.notify();
                     }
                 }
@@ -213,19 +136,19 @@ impl AgentWorkspace {
         .detach();
     }
     fn open_skill_preview(&mut self, id: String, cx: &mut Context<Self>) {
-        if let Some(catalog) = &self.skills_ui.catalog {
+        if let Some(catalog) = &self.catalog {
             let content = catalog.preview(&id);
-            self.skills_ui.selected = Some((id, content));
-            self.markdown_views
-                .borrow_mut()
-                .remove("skill-settings-preview");
+            self.selected = Some((id, content));
+            self.preview.borrow_mut().take();
             cx.notify();
         }
     }
+}
 
-    pub fn skills_page(&self, cx: &mut Context<Self>) -> gpui::Div {
+impl gpui::Render for SkillsView {
+    fn render(&mut self, _window: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.theme.palette();
-        let state = &self.skills_ui;
+        let state = &*self;
         let query = state.search.read(cx).value().trim().to_lowercase();
         let header = div()
             .flex_shrink_0()
@@ -427,12 +350,12 @@ impl AgentWorkspace {
                                     .theme(self.theme)
                                     .render()
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        match skills::Manager::new(this.path.clone())
+                                        match skills::Manager::new(this.anchor.clone())
                                             .remove_root(&remove)
                                         {
                                             Ok(()) => this.reload_skills(cx),
                                             Err(error) => {
-                                                this.skills_ui.notice = Some(error);
+                                                this.notice = Some(error);
                                                 cx.notify();
                                             }
                                         }
@@ -559,13 +482,13 @@ impl AgentWorkspace {
                                     .on_change(move |enabled, _, cx| {
                                         let _ =
                                             weak.update(cx, |this, cx| match skills::Manager::new(
-                                                this.path.clone(),
+                                                this.anchor.clone(),
                                             )
                                             .set_enabled(&toggle_id, enabled)
                                             {
                                                 Ok(()) => this.reload_skills(cx),
                                                 Err(error) => {
-                                                    this.skills_ui.notice = Some(error);
+                                                    this.notice = Some(error);
                                                     cx.notify();
                                                 }
                                             });
@@ -577,7 +500,7 @@ impl AgentWorkspace {
                                     .theme(self.theme)
                                     .render()
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.skills_ui.selected = None;
+                                        this.selected = None;
                                         cx.notify();
                                     })),
                             ),
@@ -627,11 +550,7 @@ impl AgentWorkspace {
             body = body.child(metadata);
             body = match content {
                 Ok(text) => body.child(div().flex_1().min_h_0().child(
-                    self.scrollable_markdown_text(
-                        "skill-settings-preview".into(),
-                        skill_instructions(text),
-                        cx,
-                    ),
+                    self.preview_editor(skill_instructions(text), cx),
                 )),
                 Err(error) => body.child(
                     div()
@@ -671,181 +590,5 @@ impl AgentWorkspace {
                     .child(sidebar)
                     .child(detail),
             )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn preview_separates_metadata_without_changing_markdown_instructions() {
-        assert_eq!(
-            skill_instructions("\u{feff}---\r\nname: review\r\n---\r\n# Review\r\n\r\n---\r\nBody"),
-            "# Review\r\n\r\n---\r\nBody"
-        );
-        assert_eq!(skill_instructions("# Plain"), "# Plain");
-        assert_eq!(
-            skill_instructions("---\nname: incomplete"),
-            "---\nname: incomplete"
-        );
-    }
-    struct SkillPage(Entity<AgentWorkspace>);
-    impl Render for SkillPage {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            div()
-                .w(px(1100.))
-                .h(px(700.))
-                .child(self.0.update(cx, |workspace, cx| workspace.skills_page(cx)))
-        }
-    }
-
-    #[gpui::test]
-    fn long_skill_uses_bounded_preview_and_switching_replaces_its_view(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let directory = tempfile::tempdir().unwrap();
-        let anchor = directory.path().join("sessions.json");
-        std::fs::write(
-            directory.path().join("providers.json"),
-            r#"{"providers":[],"active":null,"active_model":""}"#,
-        )
-        .unwrap();
-        let manager = skills::Manager::new(anchor.clone());
-        let root = manager.user_root().join("long-skill");
-        std::fs::create_dir_all(&root).unwrap();
-        let instructions = (0..120).map(|index| format!("## Section {index}\n\nText **details** {index}.\n\n| Key | Value |\n| --- | --- |\n| Row | {index} |")).collect::<Vec<_>>().join("\n\n");
-        std::fs::write(
-            root.join("SKILL.md"),
-            format!("---\nname: long-skill\ndescription: Long document\n---\n{instructions}"),
-        )
-        .unwrap();
-        let catalog = manager.catalog_with_home(None, None).unwrap();
-        let id = catalog
-            .skills
-            .iter()
-            .find(|skill| skill.name == "long-skill")
-            .unwrap()
-            .id
-            .clone();
-        let workspace = cx.new(|cx| {
-            let mut workspace = AgentWorkspace::with_path(anchor, cx);
-            workspace.skills_ui.catalog = Some(Arc::new(catalog));
-            workspace.open_skill_preview(id.clone(), cx);
-            workspace
-        });
-        let (_, window) = cx.add_window_view(|_, _| SkillPage(workspace.clone()));
-        window.run_until_parked();
-        let viewport = window
-            .debug_bounds("glass-document-scroll-preview")
-            .unwrap();
-        assert!(viewport.size.height > px(100.) && viewport.size.height < px(700.));
-        assert!(window.debug_bounds("glass-document-preview").is_none());
-        let first = workspace.update(window, |workspace, cx| {
-            let editor = workspace.scrollable_markdown_text(
-                "skill-settings-preview".into(),
-                &instructions,
-                cx,
-            );
-            assert!(editor.read(cx).markdown().contains("Section 119"));
-            editor
-        });
-        window.simulate_event(gpui::ScrollWheelEvent {
-            position: viewport.center(),
-            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-1800.))),
-            ..Default::default()
-        });
-        window.run_until_parked();
-        workspace.update(window, |workspace, cx| {
-            let cached = workspace.scrollable_markdown_text(
-                "skill-settings-preview".into(),
-                &instructions,
-                cx,
-            );
-            assert_eq!(cached.entity_id(), first.entity_id());
-            workspace.open_skill_preview(id, cx);
-            let reopened = workspace.scrollable_markdown_text(
-                "skill-settings-preview".into(),
-                &instructions,
-                cx,
-            );
-            assert_ne!(reopened.entity_id(), first.entity_id());
-        });
-    }
-
-    struct Preview {
-        composer: Entity<Composer>,
-        _subscription: Subscription,
-    }
-    impl Render for Preview {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div().w(px(650.)).pt(px(320.)).child(self.composer.clone())
-        }
-    }
-    #[gpui::test]
-    fn context_panel_selects_enabled_skill_replaces_at_and_live_refresh_removes_disabled(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let directory = tempfile::tempdir().unwrap();
-        let anchor = directory.path().join("sessions.json");
-        let manager = skills::Manager::new(anchor);
-        let root = manager.user_root().join("review");
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(
-            root.join("SKILL.md"),
-            "---\nname: review\ndescription: Review code changes\n---\nRead the diff first.\n",
-        )
-        .unwrap();
-        let catalog = manager.catalog_with_home(None, None).unwrap();
-        let id = catalog.skills[0].id.clone();
-        let (preview, window) = cx.add_window_view(|_, cx| {
-            let composer = cx.new(|cx| {
-                Composer::new("Message", cx)
-                    .context_panel("attach", "添加上下文", context_sections(Some(&catalog)))
-                    .context_on_at(true)
-            });
-            let subscription = cx.subscribe(
-                &composer,
-                |this: &mut Preview, _, event: &ComposerEvent, cx| {
-                    if let ComposerEvent::ContextSelected { id, .. } = event
-                        && let Some(name) = id.strip_prefix("skill:")
-                    {
-                        this.composer.update(cx, |composer, cx| {
-                            composer.add_context_token(format!("${name}"), 0x007aff, cx)
-                        });
-                    }
-                },
-            );
-            Preview {
-                composer,
-                _subscription: subscription,
-            }
-        });
-        let composer = preview.read_with(window, |this, _| this.composer.clone());
-        composer.update(window, |composer, cx| composer.set_value("检查 @", cx));
-        let row = window
-            .debug_bounds("composer-context:skill:review")
-            .unwrap();
-        window.simulate_click(row.center(), gpui::Modifiers::default());
-        composer.read_with(window, |composer, cx| {
-            assert_eq!(composer.value(cx).as_ref(), "检查 $review ");
-            assert!(!composer.context_panel_open());
-        });
-        composer.update(window, |composer, cx| composer.open_context_panel(cx));
-        manager.set_enabled(&id, false).unwrap();
-        let disabled = manager.catalog_with_home(None, None).unwrap();
-        composer.update(window, |composer, cx| {
-            composer.set_context_sections(context_sections(Some(&disabled)), cx)
-        });
-        assert!(composer.read_with(window, |composer, _| composer.context_panel_open()));
-        assert!(
-            window
-                .debug_bounds("composer-context:skill:review")
-                .is_none()
-        );
-        assert!(
-            window
-                .debug_bounds("composer-context:manage-skills")
-                .is_some()
-        );
     }
 }

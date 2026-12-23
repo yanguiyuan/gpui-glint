@@ -1,7 +1,10 @@
 use super::*;
 use serde_json::{Value, json};
 
-pub struct State {
+pub struct McpView {
+    anchor: PathBuf,
+    theme: ThemePreset,
+    active_project: Option<PathBuf>,
     config: Value,
     selected: Option<String>,
     name: Entity<TextEntry>,
@@ -18,19 +21,22 @@ pub struct State {
     advanced: bool,
     show_path: bool,
 }
-impl State {
-    pub fn new(theme: ThemePreset, cx: &mut Context<AgentWorkspace>) -> Self {
+impl McpView {
+    pub fn new(anchor: PathBuf, theme: ThemePreset, cx: &mut Context<Self>) -> Self {
         let mut entry = |hint: &str, value: &str| {
             let input =
                 cx.new(|cx| TextEntry::new(cx, hint.to_owned(), value.to_owned()).theme(theme));
             cx.observe(&input, |this, _, cx| {
-                this.mcp_ui.invalidate();
+                this.invalidate();
                 cx.notify();
             })
             .detach();
             input
         };
         Self {
+            anchor,
+            theme,
+            active_project: None,
             config: json!({"mcpServers":{}}),
             selected: None,
             name: entry("服务器名称", ""),
@@ -48,7 +54,12 @@ impl State {
             show_path: false,
         }
     }
-    pub fn set_theme(&self, theme: ThemePreset, cx: &mut Context<AgentWorkspace>) {
+    pub fn set_active_project(&mut self, project: Option<PathBuf>) {
+        self.active_project = project;
+    }
+
+    pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
+        self.theme = theme;
         for input in [&self.name, &self.endpoint, &self.args, &self.env] {
             input.update(cx, |entry, cx| entry.set_theme(theme, cx));
         }
@@ -100,10 +111,10 @@ fn parse_server(
         ))
     }
 }
-impl AgentWorkspace {
+impl McpView {
     pub fn reload_mcp(&mut self, cx: &mut Context<Self>) {
-        self.mcp_ui.invalidate();
-        match mcp::Client::new(self.path.with_file_name("mcp.json"))
+        self.invalidate();
+        match mcp::Client::new(self.anchor.with_file_name("mcp.json"))
             .read_config()
             .and_then(|source| serde_json::from_str::<Value>(&source).map_err(|e| e.to_string()))
         {
@@ -114,22 +125,22 @@ impl AgentWorkspace {
                 if config["mcpServers"].is_null() {
                     config["mcpServers"] = json!({});
                 }
-                self.mcp_ui.config = config;
+                self.config = config;
                 self.select_mcp(None, cx);
             }
-            Ok(_) => self.mcp_ui.notice = Some("配置格式无效：mcpServers 必须是对象。".into()),
-            Err(error) => self.mcp_ui.notice = Some(error),
+            Ok(_) => self.notice = Some("配置格式无效：mcpServers 必须是对象。".into()),
+            Err(error) => self.notice = Some(error),
         }
         cx.notify();
     }
     fn select_mcp(&mut self, name: Option<String>, cx: &mut Context<Self>) {
-        self.mcp_ui.invalidate();
-        self.mcp_ui.notice = None;
+        self.invalidate();
+        self.notice = None;
         let server = name
             .as_ref()
-            .map(|n| self.mcp_ui.config["mcpServers"][n].clone())
+            .map(|n| self.config["mcpServers"][n].clone())
             .unwrap_or(json!({}));
-        let state = &mut self.mcp_ui;
+        let state = self;
         state.http = server["url"].is_string();
         state.enabled = server["enabled"].as_bool().unwrap_or(true);
         state.name.update(cx, |entry, cx| {
@@ -154,7 +165,7 @@ impl AgentWorkspace {
     }
     fn save_mcp(&mut self, remove: bool, cx: &mut Context<Self>) {
         let result = (|| {
-            let client = mcp::Client::new(self.path.with_file_name("mcp.json"));
+            let client = mcp::Client::new(self.anchor.with_file_name("mcp.json"));
             // Read current disk content to preserve changes made by the agent.
             let mut config: Value =
                 serde_json::from_str(&client.read_config()?).map_err(|e| e.to_string())?;
@@ -166,26 +177,26 @@ impl AgentWorkspace {
                 .ok_or("mcpServers 必须是对象")?;
             let mut saved_name = None;
             if remove {
-                servers.remove(self.mcp_ui.selected.as_deref().ok_or("请先选择服务器")?);
+                servers.remove(self.selected.as_deref().ok_or("请先选择服务器")?);
             } else {
-                let (name, server) = self.mcp_ui.server(cx)?;
-                if self.mcp_ui.selected.as_deref() != Some(&name) && servers.contains_key(&name) {
+                let (name, server) = self.server(cx)?;
+                if self.selected.as_deref() != Some(&name) && servers.contains_key(&name) {
                     return Err("同名服务器已存在。".into());
                 }
-                if let Some(old) = &self.mcp_ui.selected {
+                if let Some(old) = &self.selected {
                     servers.remove(old);
                 }
                 servers.insert(name.clone(), server);
                 saved_name = Some(name);
             }
             client.write_config(&config)?;
-            self.mcp_ui.config = config;
-            self.mcp_ui.selected = saved_name;
+            self.config = config;
+            self.selected = saved_name;
             Ok::<_, String>(())
         })();
-        self.mcp_ui.notice = Some(match result {
+        self.notice = Some(match result {
             Ok(()) => {
-                self.mcp_ui.invalidate();
+                self.invalidate();
                 if remove {
                     self.select_mcp(None, cx);
                 }
@@ -196,32 +207,32 @@ impl AgentWorkspace {
         cx.notify();
     }
     fn test_mcp(&mut self, cx: &mut Context<Self>) {
-        let result = self.mcp_ui.server(cx).and_then(|(name, server)| {
-            let root = self.history.active().project.clone();
+        let result = self.server(cx).and_then(|(name, server)| {
+            let root = self.active_project.clone();
             provider::Job::start(mcp::Client::probe(name, server, root))
         });
         match result {
-            Err(error) => self.mcp_ui.notice = Some(error),
+            Err(error) => self.notice = Some(error),
             Ok(task) => {
-                self.mcp_ui.invalidate();
-                let generation = self.mcp_ui.generation;
-                self.mcp_ui.notice = Some("正在连接并读取工具…".into());
-                self.mcp_ui.testing = Some(cx.spawn(async move |weak, cx| {
+                self.invalidate();
+                let generation = self.generation;
+                self.notice = Some("正在连接并读取工具…".into());
+                self.testing = Some(cx.spawn(async move |weak, cx| {
                     let result = task.result().await;
                     let _ = weak.update(cx, |this, cx| {
-                        if this.mcp_ui.generation != generation {
+                        if this.generation != generation {
                             return;
                         }
-                        this.mcp_ui.testing = None;
+                        this.testing = None;
                         match result {
                             Ok(tools) => {
-                                this.mcp_ui.notice = Some(format!(
+                                this.notice = Some(format!(
                                     "连接成功 · {} 个工具（本次检查结果）",
                                     tools.len()
                                 ));
-                                this.mcp_ui.tools = tools;
+                                this.tools = tools;
                             }
-                            Err(e) => this.mcp_ui.notice = Some(e),
+                            Err(e) => this.notice = Some(e),
                         }
                         cx.notify();
                     });
@@ -230,11 +241,14 @@ impl AgentWorkspace {
         }
         cx.notify();
     }
-    pub fn mcp_page(&self, cx: &mut Context<Self>) -> gpui::Div {
+}
+
+impl gpui::Render for McpView {
+    fn render(&mut self, _window: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
         use gpui_glint::components::{SegmentOption, SegmentedControl, Switch};
         let p = self.theme.palette();
         let theme = self.theme;
-        let state = &self.mcp_ui;
+        let state = &*self;
         let servers = state.config["mcpServers"].as_object();
         let count = servers.map_or(0, |s| s.len());
         let quiet = |label: &str| {
@@ -391,8 +405,8 @@ impl AgentWorkspace {
                         .theme(theme)
                         .on_change(move |index, _, cx| {
                             let _ = transport_weak.update(cx, |this, cx| {
-                                this.mcp_ui.http = index == 1;
-                                this.mcp_ui.invalidate();
+                                this.http = index == 1;
+                                this.invalidate();
                                 cx.notify();
                             });
                         })
@@ -423,7 +437,7 @@ impl AgentWorkspace {
                 .icon_size(12.)
                 .theme(theme)
                 .on_toggle(cx.listener(|this, _, _, cx| {
-                    this.mcp_ui.advanced = !this.mcp_ui.advanced;
+                    this.advanced = !this.advanced;
                     cx.notify();
                 }))
                 .child(
@@ -508,7 +522,7 @@ impl AgentWorkspace {
                             .theme(theme)
                             .on_change(move |enabled, _, cx| {
                                 let _ = switch_weak.update(cx, |this, cx| {
-                                    this.mcp_ui.enabled = enabled;
+                                    this.enabled = enabled;
                                     cx.notify();
                                 });
                             })
@@ -536,14 +550,14 @@ impl AgentWorkspace {
                                     .confirm_label("确认删除")
                                     .theme(theme)
                                     .on_request(cx.listener(|this, _, _, cx| {
-                                        this.mcp_ui.confirm_delete = true;
+                                        this.confirm_delete = true;
                                         cx.notify();
                                     }))
                                     .on_confirm(cx.listener(|this, _, _, cx| {
                                         this.save_mcp(true, cx);
                                     }))
                                     .on_cancel(cx.listener(|this, _, _, cx| {
-                                        this.mcp_ui.confirm_delete = false;
+                                        this.confirm_delete = false;
                                         cx.notify();
                                     })),
                                 )
@@ -631,7 +645,7 @@ impl AgentWorkspace {
             }
             detail = detail.child(tools);
         }
-        self.settings_container(
+        crate::provider_ui::settings_page_container(
             div()
                 .flex()
                 .flex_col()
@@ -678,13 +692,13 @@ impl AgentWorkspace {
                                 .child(Icon::disclosure(11., state.show_path))
                                 .child("配置文件位置")
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.mcp_ui.show_path = !this.mcp_ui.show_path;
+                                    this.show_path = !this.show_path;
                                     cx.notify();
                                 })),
                         )
                         .when(state.show_path, |s| {
                             s.child(caption(&gpui_glint::paths::display_path(
-                                self.path.with_file_name("mcp.json"),
+                                self.anchor.with_file_name("mcp.json"),
                             )))
                         }),
                 ),

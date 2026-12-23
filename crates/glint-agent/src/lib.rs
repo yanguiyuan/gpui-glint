@@ -11,7 +11,7 @@ mod agentspace;
 mod app_icon;
 mod app_tools_ui;
 pub(crate) use glint_ide::{
-    atomic_file, changes_watcher, child_process, git_changes_ui, git_project, go_definition,
+    atomic_file, child_process, git_changes_ui, git_project, go_definition,
     merge_conflicts, project_changes, ssh_project, user_path, workspace_diff,
     workspace_tree,
 };
@@ -296,9 +296,9 @@ pub struct AgentWorkspace {
     partners_ui: partner_ui::State,
     partner_worker: Option<Task<()>>,
     memory_runtime: MemoryRuntime,
-    memory_ui: memory_ui::State,
-    skills_ui: skills_ui::State,
-    mcp_ui: mcp_ui::State,
+    memory_ui: Entity<memory_ui::MemoryView>,
+    skills_ui: Entity<skills_ui::SkillsView>,
+    mcp_ui: Entity<mcp_ui::McpView>,
     external_agent_ui: Entity<external_agent_ui::ExternalAgentView>,
     project_context: project_context::State,
     system_metrics: system_metrics::State,
@@ -506,7 +506,10 @@ impl AgentWorkspace {
             .update(cx, |editor, cx| editor.set_value(commit_prompt, cx));
         let theme = history.theme_preferences.active_theme();
         let memory = memory::Repository::new(path.clone());
-        let memory_ui = memory_ui::State::new(&memory, history.active().project.as_deref(), cx);
+        let initial_memory_project = history.active().project.clone();
+        let memory_ui = cx.new(|cx| {
+            memory_ui::MemoryView::new(memory.clone(), initial_memory_project, theme, cx)
+        });
         let group_list =
             cx.new(|_| GroupList::new(project_ui::session_groups(&history, "", None)).theme(theme));
         let schedule = schedule_ui::State::new(&path, theme, cx);
@@ -592,7 +595,8 @@ impl AgentWorkspace {
                     message.memory_recall =
                         (!event.recall.matches.is_empty()).then(|| event.recall.clone());
                     if this.history.active == event.session {
-                        this.memory_ui.notice = event.recall.notice.clone();
+                        this.memory_ui
+                .update(cx, |view, cx| view.set_notice(event.recall.notice.clone(), cx));
                     }
                     this.save(cx);
                     cx.notify();
@@ -1042,8 +1046,8 @@ impl AgentWorkspace {
                 last_probe: None,
             },
             memory_ui,
-            skills_ui: skills_ui::State::new(theme, cx),
-            mcp_ui: mcp_ui::State::new(theme, cx),
+            skills_ui: cx.new(|cx| skills_ui::SkillsView::new(path.clone(), theme, cx)),
+            mcp_ui: cx.new(|cx| mcp_ui::McpView::new(path.clone(), theme, cx)),
             external_agent_ui: cx.new(|cx| {
                 external_agent_ui::ExternalAgentView::new(
                     path.clone(),
@@ -1101,6 +1105,23 @@ impl AgentWorkspace {
             &workspace.project_files,
             |this, _, excerpt: &project_files::ProjectExcerpt, cx| {
                 this.quote_project_excerpt(excerpt, cx);
+            },
+        ));
+        workspace._subscriptions.push(cx.subscribe(
+            &workspace.skills_ui,
+            |this, _, _: &skills_ui::SkillsViewEvent, cx| {
+                this.sync_skill_context(cx);
+            },
+        ));
+        workspace._subscriptions.push(cx.subscribe(
+            &workspace.memory_ui,
+            |this, _, event: &memory_ui::MemoryViewEvent, cx| match event {
+                memory_ui::MemoryViewEvent::RunArchiveNow => this.tick_memory(true, cx),
+                memory_ui::MemoryViewEvent::CancelRecall => {
+                    this.memory_runtime
+                        .recall_runner
+                        .update(cx, |runner, _| runner.cancel_all());
+                }
             },
         ));
         workspace._subscriptions.push(cx.observe(&workspace.external_agent_ui, |_, _, cx| cx.notify()));

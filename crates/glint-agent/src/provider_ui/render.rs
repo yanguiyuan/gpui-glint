@@ -3,7 +3,7 @@ use super::*;
 impl AgentWorkspace {
     pub fn settings_page(&self, cx: &mut Context<Self>) -> gpui::Div {
         if self.provider_settings.section == Section::Mcp {
-            return self.mcp_page(cx);
+            return div().size_full().child(self.mcp_ui.clone());
         }
         if self.provider_settings.section == Section::ExternalAgents {
             return div().size_full().child(self.external_agent_ui.clone());
@@ -12,10 +12,10 @@ impl AgentWorkspace {
             return self.tools_page(cx);
         }
         if self.provider_settings.section == Section::Skills {
-            return self.skills_page(cx);
+            return div().size_full().child(self.skills_ui.clone());
         }
         if self.provider_settings.section == Section::Memory {
-            return self.memory_page(cx);
+            return div().size_full().child(self.memory_ui.clone());
         }
         if self.provider_settings.section != Section::Provider {
             return self.settings_overview(cx);
@@ -700,7 +700,11 @@ impl AgentWorkspace {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.provider_settings.section = section;
                         if section == Section::Mcp {
-                            this.reload_mcp(cx);
+                            let project = this.history.active().project.clone();
+                            this.mcp_ui.update(cx, |view, cx| {
+                                view.set_active_project(project);
+                                view.reload_mcp(cx);
+                            });
                         }
                         if section == Section::ExternalAgents {
                             let project = this.history.active().project.clone();
@@ -713,7 +717,11 @@ impl AgentWorkspace {
                             this.reload_skills(cx);
                         }
                         if section == Section::Memory {
-                            this.reload_memories(cx);
+                            let project = this.history.active().project.clone();
+                            this.memory_ui.update(cx, |view, cx| {
+                                view.set_active_project(project);
+                                view.reload_memories(cx);
+                            });
                         }
                         window.focus(&this.provider_settings.search.focus_handle(cx), cx);
                         cx.notify();

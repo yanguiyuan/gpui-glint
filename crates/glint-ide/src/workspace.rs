@@ -14,10 +14,6 @@ mod split;
 mod status_bar;
 mod tabs;
 
-use crate::async_job as provider;
-use crate::change::Change;
-use crate::changes_watcher;
-use crate::child_process;
 use crate::commit_diff::CommitDiff;
 use crate::conflict_view::{ConflictResolved, ConflictView};
 use crate::file_loader::{self as file_preview, Loaded, Target};
@@ -29,37 +25,28 @@ use crate::git_changes_ui::{
 use crate::git_project;
 use crate::language_tools;
 use crate::lsp::{GoDefinitions, ProcessState, Server};
-use crate::merge_conflicts;
 use crate::project_changes::{ChangeSnapshot, ProjectChanges, StageSelection};
-use crate::project_search_engine as project_search;
 use crate::shortcuts::DefinitionModifier;
 use crate::ssh_project;
 use crate::symbol_definition;
 use crate::workspace_diff;
-use crate::workspace_tree;
 use self::search_panel as project_search_panel;
 
 pub use ProjectFiles as IdeWorkspace;
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::*, px, rgb,
-    rgba,
+    App, AppContext as _, Context, Entity, EventEmitter, Focusable, FontWeight,
+    InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, Task, Window, div, prelude::*, px, rgb,
 };
 use gpui_glint::components::{
     Button, ButtonKind, ButtonSize, ChangeNavigation, ChangeNavigationEvent, CodeSelection,
-    FilePreview, FilePreviewEvent, GitGraph, GitGraphEvent, Icon, IconButton, MenuItem,
-    PopupMenuAction, PopupMenuEntry, Scrollbar, ScrollbarState, SegmentOption, SegmentedControl,
-    Skeleton, TextEntry, Tooltip, island_corners, open_context_popup,
+    FilePreview, FilePreviewEvent, GitGraph, GitGraphEvent, Icon, IconButton, PopupMenuAction,
+    PopupMenuEntry, SegmentOption, SegmentedControl, Skeleton, island_corners, open_context_popup,
 };
 use gpui_glint::theme::ThemePreset;
 use std::{
-    cell::{Cell, RefCell},
-    collections::{BTreeMap, HashMap, HashSet},
     ops::Range,
     path::{Path, PathBuf},
-    rc::Rc,
     time::Duration,
 };
 use git_branch_history::BranchAndHistoryState;

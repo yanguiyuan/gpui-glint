@@ -198,7 +198,23 @@
   - **涉及文件**：`crates/glint-agent/src/lib.rs`、新建 `session_dispatch.rs`（1,034 行）、`workspace_chrome.rs`（1,025 行）、`conversation_view.rs`（1,143 行）、`composer_chips.rs`（196 行）
   - **动作**：按职责分离会话生命周期与请求调度（`session_dispatch.rs`）、窗口顶栏/导航轨/侧栏/状态栏与根 `Render`（`workspace_chrome.rs`）、消息流/大纲/图片预览/欢迎页（`conversation_view.rs`）及输入框芯片纯函数（`composer_chips.rs`）。
   - **验收**：`cargo check --workspace --lib` 与 `cargo check -p glint-agent --tests` 0 报错、0 新增警告通过。
-- [ ] **P3-5 后续可选专项**：按 `WorkflowView` / `ExternalAgentView` 模式继续将 `mcp_ui` / `skills_ui` / `memory_ui` / `provider_ui` 等设置子页独立为 `Entity<View>`，或进一步将 `glint-agent` 中残留的纯领域逻辑下沉至独立 crate。
+- [x] **P3-5 将 `McpView` 抽离为独立 GPUI `Entity<McpView>`**
+  - **涉及文件**：`crates/glint-agent/src/mcp_ui.rs`、`crates/glint-agent/src/provider_ui/render.rs`、`crates/glint-agent/src/lib.rs`、`crates/glint-agent/src/hosting.rs`
+  - **动作**：将 `mcp_ui::State` 升级为实现 `gpui::Render` 的独立 `McpView`，彻底移除 `mcp_ui.rs` 中全部 `impl AgentWorkspace` 耦合，复用 `settings_page_container`。
+  - **验收**：`cargo check --workspace --lib` 与 `cargo check -p glint-agent --tests` 0 报错、0 新增警告通过。
+- [x] **P3-6 将 `MemoryView` 抽离为独立 GPUI `Entity<MemoryView>`**
+  - **涉及文件**：`crates/glint-agent/src/memory_ui.rs`、`crates/glint-agent/src/provider_ui/render.rs`、`crates/glint-agent/src/lib.rs`、`crates/glint-agent/src/hosting.rs`、`crates/glint-agent/src/session_dispatch.rs`
+  - **动作**：将 `memory_ui::State` 升级为实现 `gpui::Render` 与 `gpui::EventEmitter<MemoryViewEvent>` 的独立 `MemoryView`，内聚记忆正文 `DocumentEditor` 预览缓存，通过 `RunArchiveNow` / `CancelRecall` 事件与宿主后台整理调度解耦。
+  - **验收**：`cargo check --workspace --lib` 与 `cargo check -p glint-agent --tests` 0 报错、0 新增警告通过。
+- [x] **P3-7 将 `SkillsView` 抽离为独立 GPUI `Entity<SkillsView>` 并分离 `@` 上下文补全**
+  - **涉及文件**：`crates/glint-agent/src/skills_ui/{mod,context,tests}.rs`（删除原 `skills_ui.rs`）、`crates/glint-agent/src/lib.rs`、`crates/glint-agent/src/hosting.rs`、`crates/glint-agent/src/provider_ui/render.rs`
+  - **动作**：将设置页 `SkillsView` 抽离为实现 `gpui::Render` 与 `gpui::EventEmitter<SkillsViewEvent>` 的独立实体（内聚 `DocumentEditor` 预览缓存），并将输入框 `@` 技能上下文同步（`sync_skill_context` / `reset_skill_context` / `select_skill_context`）隔离在 `skills_ui/context.rs`，通过订阅 `CatalogReloaded` 事件联动刷新。
+  - **验收**：`cargo check --workspace --lib` 与 `cargo check -p glint-agent --tests` 0 报错通过。
+- [x] **P3-8 清零 `glint-ide` 既有编译警告（全 workspace `--lib` 0 警告达标）**
+  - **涉及文件**：`crates/glint-ide/src/workspace.rs`、`crates/glint-ide/src/workspace/search_panel.rs`
+  - **动作**：清理 `workspace.rs` 中 10 处未使用的导入，并修正 `SearchPanelState` 与 `SearchRow` 的 `pub(crate)` 可见性以消除 `private_interfaces` 警告。
+  - **验收**：`cargo check --workspace --lib` 0 报错、0 警告通过。
+- [ ] **P3-9 后续可选专项**：将 `provider_ui` / `schedule_ui` / `channels` 进一步抽离为独立 `Entity<View>`，或推进 `app_tools_ui.rs` / `glint-ide/src/workspace.rs` 模块化拆分。
 
 ## 5. 执行约定与验证基线
 

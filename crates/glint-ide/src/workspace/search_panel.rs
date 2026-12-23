@@ -16,7 +16,7 @@ const SIDEBAR_SEARCH_LIMIT: usize = 500;
 const SEARCH_ROW_HEIGHT: f32 = 26.;
 
 #[derive(Clone)]
-pub(super) enum SearchRow {
+pub(crate) enum SearchRow {
     FileHeader {
         rel_path: SharedString,
         file_name: SharedString,
@@ -40,7 +40,7 @@ enum ReferenceMode {
     Text,
 }
 
-pub(super) struct SearchPanelState {
+pub(crate) struct SearchPanelState {
     pub input: Entity<TextEntry>,
     pub replace_input: Entity<TextEntry>,
     pub replace_open: bool,
