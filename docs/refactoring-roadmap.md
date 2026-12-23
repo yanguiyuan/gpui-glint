@@ -214,7 +214,11 @@
   - **涉及文件**：`crates/glint-ide/src/workspace.rs`、`crates/glint-ide/src/workspace/search_panel.rs`
   - **动作**：清理 `workspace.rs` 中 10 处未使用的导入，并修正 `SearchPanelState` 与 `SearchRow` 的 `pub(crate)` 可见性以消除 `private_interfaces` 警告。
   - **验收**：`cargo check --workspace --lib` 0 报错、0 警告通过。
-- [ ] **P3-9 后续可选专项**：将 `provider_ui` / `schedule_ui` / `channels` 进一步抽离为独立 `Entity<View>`，或推进 `app_tools_ui.rs` / `glint-ide/src/workspace.rs` 模块化拆分。
+- [x] **P3-9 按模块拆解 `app_tools_ui.rs`（6,416 行）与 `glint-ide/src/workspace.rs`（3,673 行 → 730 行）**
+  - **涉及文件**：`crates/glint-agent/src/app_tools_ui/{mod,presentation,tool_panel,transcript,interactions,tests}.rs`（删除原 `app_tools_ui.rs`）、`crates/glint-ide/src/workspace.rs`、`crates/glint-ide/src/workspace/{git_changes,editor_nav,render}.rs`
+  - **动作**：将 `app_tools_ui.rs` 拆分为核心事件订阅/缓存、纯展示与 Todo 分组函数、工具面板渲染、消息流/Markdown 预览、提问与审批交互及测试 6 个子模块（非测试文件均控制在 1,500 行以内）；将 `glint-ide/src/workspace.rs` 中 Git 变更与 Diff/冲突、文件导航与设置、`impl Render` 分别抽离至 `workspace/{git_changes,editor_nav,render}.rs`，主文件缩减 80%。
+  - **验收**：`cargo check --workspace --lib` 0 报错、0 警告通过；`cargo check -p glint-agent --tests` 0 报错通过。
+- [ ] **P3-10 后续可选专项**：按模块拆解剩余 3,000+ 行大文件（`glint-api/src/plugins.rs`、`src/components/file_preview.rs`、`src/components/diff_card.rs`、`external_agent/acp.rs`、`src/components/git_graph.rs`），或将 `schedule_ui` / `channels` / `provider_ui` 抽离为独立 `Entity<View>`。
 
 ## 5. 执行约定与验证基线
 
