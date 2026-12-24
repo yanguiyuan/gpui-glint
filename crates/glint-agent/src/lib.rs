@@ -478,6 +478,7 @@ impl AgentWorkspace {
             .find(|profile| Some(profile.id) == catalog.active)
             .or(catalog.providers.first());
         let mut provider_settings = provider_ui::Settings::new(editing, discovered, cx);
+        provider_settings.sync_terminal_ai_select(&catalog, cx);
         provider_settings.message = provider_error.clone();
         provider_settings
             .compaction_threshold
@@ -1327,6 +1328,8 @@ impl AgentWorkspace {
         );
         self.composer
             .update(cx, |composer, cx| composer.set_menu_chip(chip, cx));
+        self.provider_settings
+            .sync_terminal_ai_select(&self.catalog, cx);
     }
 
     pub(crate) fn maybe_fetch_external_models(&mut self, agent_id: String, cx: &mut Context<Self>) {

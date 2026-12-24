@@ -1,6 +1,6 @@
-use super::{Button, ButtonKind, ButtonSize, DropdownMenu, Icon};
+use super::{DropdownMenu, Icon};
 use crate::theme::ThemePreset;
-use gpui::{App, IntoElement, Window, div, prelude::*, px, rgb};
+use gpui::{App, FontWeight, IntoElement, SharedString, Window, div, prelude::*, px, rgb};
 use std::rc::Rc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -323,19 +323,76 @@ impl BackgroundTasksMenu {
             .iter()
             .filter(|task| task.state == BackgroundTaskState::Running)
             .count();
-        let foreground = if running > 0 { p.accent } else { p.text_muted };
-        DropdownMenu::new(
-            "background-tasks-menu",
-            Button::new(format!("后台任务 · {count}"))
-                .disclosure(self.open)
-                .kind(ButtonKind::Ghost)
-                .size(ButtonSize::Compact)
-                .foreground(foreground)
-                .theme(self.theme)
-                .render()
-                .debug_selector(|| "background-tasks-trigger".into()),
-            rows,
-        )
+        let failed = self
+            .tasks
+            .iter()
+            .filter(|task| task.state == BackgroundTaskState::Failed)
+            .count();
+        let foreground = if running > 0 || self.open {
+            p.accent
+        } else {
+            p.text_muted
+        };
+        let badge_bg = if running > 0 {
+            p.accent
+        } else if failed > 0 {
+            self.theme.tokens().danger
+        } else {
+            p.text_muted
+        };
+        let badge_label = if count > 99 {
+            "99+".to_owned()
+        } else {
+            count.to_string()
+        };
+        let hover_bg = p.surface_subtle;
+        let theme = self.theme;
+        let tooltip_label: SharedString = if count > 0 {
+            format!("后台任务 · {count}").into()
+        } else {
+            "后台任务".into()
+        };
+        let trigger = div()
+            .id("background-tasks-trigger-btn")
+            .debug_selector(|| "background-tasks-trigger".into())
+            .relative()
+            .w(px(32.))
+            .h(px(28.))
+            .rounded(px(7.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .text_color(rgb(foreground))
+            .when(self.open, |d| d.bg(rgb(p.accent_tint)))
+            .hover(move |s| s.bg(rgb(hover_bg)))
+            .tooltip(move |_, cx| super::tooltip::tooltip_view(tooltip_label.clone(), theme, cx))
+            .child(Icon::BackgroundTasks.render(16.))
+            .when(count > 0, |d| {
+                d.child(
+                    div()
+                        .debug_selector(|| "background-tasks-badge".into())
+                        .absolute()
+                        .top(px(1.))
+                        .right(px(1.))
+                        .min_w(px(14.))
+                        .h(px(14.))
+                        .px(px(3.5))
+                        .rounded_full()
+                        .bg(rgb(badge_bg))
+                        .border_1()
+                        .border_color(rgb(p.panel))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(9.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .line_height(px(12.))
+                        .text_color(gpui::white())
+                        .child(badge_label),
+                )
+            });
+        DropdownMenu::new("background-tasks-menu", trigger, rows)
         .width(360.)
         .open(self.open)
         .theme(self.theme)

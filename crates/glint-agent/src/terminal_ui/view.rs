@@ -356,11 +356,11 @@ impl TerminalView {
             cx.notify();
             return;
         }
-        let Some(config) = self
-            .owner
-            .as_ref()
-            .and_then(|owner| owner.read_with(cx, |host, _| host.provider.clone()).ok())
-        else {
+        let Some(config) = self.owner.as_ref().and_then(|owner| {
+            owner
+                .read_with(cx, |host, _| host.catalog.terminal_current())
+                .ok()
+        }) else {
             self.ai_command = Some(AiCommandState::Error {
                 message: "无法读取当前 AI 供应商配置".into(),
             });

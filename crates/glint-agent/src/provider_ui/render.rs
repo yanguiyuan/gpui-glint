@@ -1652,6 +1652,31 @@ impl AgentWorkspace {
                             })
                             .render()
                         }),
+                )
+                .child(
+                    div()
+                        .py_4()
+                        .border_t_1()
+                        .border_color(rgb(p.border))
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child("AI 命令翻译模型")
+                                .child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .text_color(rgb(p.text_muted))
+                                        .child("终端按 Ctrl+K（或右键）将自然语言转为命令时使用的模型。默认跟随当前对话内置模型，也可单独指定轻量快速模型。"),
+                                ),
+                        )
+                        .child(self.provider_settings.terminal_ai_select.clone()),
                 );
                 page = page.child(card);
 

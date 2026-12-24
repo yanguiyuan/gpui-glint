@@ -11,6 +11,10 @@ pub struct ProviderCatalog {
     pub providers: Vec<Config>,
     pub active: Option<Uuid>,
     pub active_model: String,
+    #[serde(default)]
+    pub terminal_provider: Option<Uuid>,
+    #[serde(default)]
+    pub terminal_model: String,
 }
 
 fn discovered_config(found: &DiscoveredProvider) -> Config {
@@ -41,6 +45,8 @@ impl ProviderCatalog {
                 active: provider.enabled.then_some(provider.id),
                 active_model: provider.model.clone(),
                 providers: vec![provider],
+                terminal_provider: None,
+                terminal_model: String::new(),
             }
         } else {
             let providers: Vec<_> = discovered.iter().map(discovered_config).collect();
@@ -53,6 +59,8 @@ impl ProviderCatalog {
                 providers,
                 active,
                 active_model,
+                terminal_provider: None,
+                terminal_model: String::new(),
             }
         };
         for found in discovered {
@@ -84,6 +92,25 @@ impl ProviderCatalog {
                 catalog.active_model = provider.model.clone();
             }
         }
+        if catalog
+            .terminal_provider
+            .is_some_and(|id| !catalog.providers.iter().any(|provider| provider.id == id))
+        {
+            catalog.terminal_provider = None;
+            catalog.terminal_model.clear();
+        }
+        if let Some(terminal_id) = catalog.terminal_provider {
+            let provider = catalog
+                .providers
+                .iter()
+                .find(|provider| provider.id == terminal_id)
+                .unwrap();
+            if !provider.models.contains(&catalog.terminal_model)
+                && !(provider.kind == Kind::ChatGpt && catalog.terminal_model.is_empty())
+            {
+                catalog.terminal_model = provider.model.clone();
+            }
+        }
         if importing {
             catalog.save(path)?;
         }
@@ -108,6 +135,63 @@ impl ProviderCatalog {
         }
     }
 
+    /// Provider/model used by terminal AI command translation.
+    /// Falls back to the active chat built-in provider when not explicitly set.
+    pub fn terminal_current(&self) -> Config {
+        if let Some(id) = self.terminal_provider {
+            if let Some(mut provider) = self
+                .providers
+                .iter()
+                .find(|provider| provider.id == id && provider.enabled)
+                .cloned()
+            {
+                provider.model = self.terminal_model.clone();
+                return provider;
+            }
+        }
+        self.current()
+    }
+
+    pub fn terminal_selection_value(&self) -> String {
+        if let Some(id) = self.terminal_provider {
+            if self
+                .providers
+                .iter()
+                .any(|provider| provider.id == id && provider.enabled)
+            {
+                return format!("{id}:{}", self.terminal_model);
+            }
+        }
+        String::new()
+    }
+
+    pub fn set_terminal_model(&mut self, id: Option<Uuid>, model: String) -> Result<(), String> {
+        let Some(id) = id else {
+            self.terminal_provider = None;
+            self.terminal_model.clear();
+            return Ok(());
+        };
+        let provider = self
+            .providers
+            .iter()
+            .find(|provider| provider.id == id)
+            .ok_or("供应商不存在")?;
+        if !provider.enabled {
+            return Err("请先启用该供应商".into());
+        }
+        if !provider.models.contains(&model)
+            && !(provider.kind == Kind::ChatGpt && model.is_empty())
+        {
+            return Err("请先在供应商中添加该模型".into());
+        }
+        let mut selected = provider.clone();
+        selected.model = model.clone();
+        selected.validate()?;
+        self.terminal_provider = Some(id);
+        self.terminal_model = model;
+        Ok(())
+    }
+
     pub fn upsert(&mut self, mut config: Config) {
         normalize_models(&mut config);
         if let Some(existing) = self
@@ -128,6 +212,10 @@ impl ProviderCatalog {
             .iter()
             .position(|provider| provider.id == id)?;
         let removed = self.providers.remove(index);
+        if self.terminal_provider == Some(id) {
+            self.terminal_provider = None;
+            self.terminal_model.clear();
+        }
         if self.active == Some(id) {
             match self
                 .providers

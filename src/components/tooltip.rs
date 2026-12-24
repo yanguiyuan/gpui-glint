@@ -38,6 +38,15 @@ impl Tooltip {
     }
 }
 
+pub(super) fn tooltip_view(
+    label: impl Into<SharedString>,
+    theme: ThemePreset,
+    cx: &mut gpui::App,
+) -> gpui::AnyView {
+    let label = label.into();
+    cx.new(|_| TooltipLabel(label, theme)).into()
+}
+
 struct TooltipLabel(SharedString, ThemePreset);
 
 impl Render for TooltipLabel {

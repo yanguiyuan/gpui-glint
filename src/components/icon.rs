@@ -107,6 +107,8 @@ pub enum Icon {
     Bell,
     /// Clipboard with a checkmark: requirements, specs, or task tracking.
     ClipboardCheck,
+    /// Layered task queue with a background progress clock: background tasks trigger.
+    BackgroundTasks,
 }
 
 impl Icon {
@@ -200,6 +202,7 @@ impl Icon {
             Self::Pin => "pin",
             Self::Bell => "bell",
             Self::ClipboardCheck => "clipboard-check",
+            Self::BackgroundTasks => "background-tasks",
         }
     }
 
@@ -708,6 +711,10 @@ fn icon_svg(name: &str) -> Option<String> {
         ),
         "clipboard-check" => (
             "<rect x='8.5' y='2.5' width='7' height='3.5' rx='1.2'/><path d='M8.5 4.5H6a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-13a2 2 0 0 0-2-2h-2.5'/><path d='m9 13.2 2.2 2.2 4.3-4.4'/>",
+            "none",
+        ),
+        "background-tasks" => (
+            "<path d='M3.5 6.5h13M3.5 11.5h8.5M3.5 16.5h6.5'/><circle cx='16.8' cy='15.8' r='4.2'/><path d='M16.8 13.8v2.1l1.4 1'/>",
             "none",
         ),
         "calendar" => (

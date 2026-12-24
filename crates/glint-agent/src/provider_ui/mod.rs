@@ -1,7 +1,7 @@
 use super::*;
 use gpui_glint::components::{
-    CollapsePanel, InputField, MenuItem, PromptEditor, Skeleton, Switch, ThemeSelector,
-    ThemeSelectorEvent,
+    CollapsePanel, InputField, MenuItem, PromptEditor, Select, SelectEvent, SelectOption, Skeleton,
+    Switch, ThemeSelector, ThemeSelectorEvent,
 };
 use std::collections::HashMap;
 
@@ -180,6 +180,7 @@ pub struct Settings {
     pub shortcut_recording: Option<crate::shortcuts::ProjectAction>,
     pub shortcut_message: Option<String>,
     pub theme_selector: Entity<ThemeSelector>,
+    pub terminal_ai_select: Entity<Select>,
     pub compaction_threshold: Entity<TextEntry>,
     compaction_message: Option<String>,
     pub max_calls_per_turn: Entity<TextEntry>,
@@ -280,6 +281,37 @@ impl Settings {
             },
         )
         .detach();
+        let terminal_ai_select = cx.new(|cx| {
+            Select::new([SelectOption::new("", "跟随当前对话模型")], cx)
+                .selected("")
+                .placeholder("跟随当前对话模型")
+                .searchable(true)
+                .width(260.)
+                .theme(ThemePreset::DEFAULT_LIGHT)
+        });
+        cx.subscribe(
+            &terminal_ai_select,
+            |this, _, event: &SelectEvent, cx| {
+                let SelectEvent::Changed(value) = event;
+                let result = if value.is_empty() {
+                    this.catalog.set_terminal_model(None, String::new())
+                } else if let Some((id_str, model)) = value.split_once(':') {
+                    match Uuid::parse_str(id_str) {
+                        Ok(id) => this.catalog.set_terminal_model(Some(id), model.to_owned()),
+                        Err(_) => Err("无效的供应商标识".into()),
+                    }
+                } else {
+                    Err("无效的模型配置".into())
+                };
+                if result.is_ok() {
+                    let _ = this.catalog.save(&this.catalog_path());
+                }
+                this.provider_settings
+                    .sync_terminal_ai_select(&this.catalog, cx);
+                cx.notify();
+            },
+        )
+        .detach();
         let mut entry = |hint: &str, value: &str| {
             cx.new(|cx| {
                 TextEntry::new(cx, hint.to_owned(), value.to_owned()).theme(ThemePreset::Moonstone)
@@ -289,6 +321,7 @@ impl Settings {
             shortcut_recording: None,
             shortcut_message: None,
             theme_selector,
+            terminal_ai_select,
             compaction_threshold: entry("1–99，例如 75", "75"),
             compaction_message: None,
             max_calls_per_turn: entry(
@@ -413,10 +446,26 @@ impl Settings {
         self.original = config;
     }
 
+    pub fn sync_terminal_ai_select(
+        &self,
+        catalog: &provider_catalog::ProviderCatalog,
+        cx: &mut Context<AgentWorkspace>,
+    ) {
+        let options = terminal_ai_options(catalog);
+        let selected = catalog.terminal_selection_value();
+        self.terminal_ai_select.update(cx, |select, cx| {
+            select.set_options(options, cx);
+            select.set_selected(Some(selected.into()), cx);
+        });
+    }
+
     pub fn set_theme(&self, theme: ThemePreset, cx: &mut Context<AgentWorkspace>) {
         self.theme_selector.update(cx, |selector, cx| {
             selector.set_selected(theme, cx);
             selector.set_theme(theme, cx);
+        });
+        self.terminal_ai_select.update(cx, |select, cx| {
+            select.set_theme(theme, cx);
         });
         self.more_settings.update(cx, |panel, cx| {
             panel.set_theme(theme, cx);
@@ -447,6 +496,35 @@ impl Settings {
     }
 }
 
+
+fn terminal_ai_options(catalog: &provider_catalog::ProviderCatalog) -> Vec<SelectOption> {
+    let mut options = vec![SelectOption::new("", "跟随当前对话模型")];
+    for profile in catalog
+        .providers
+        .iter()
+        .filter(|profile| profile.enabled && profile.validate().is_ok())
+    {
+        let models = if profile.models.is_empty() && profile.kind == provider::Kind::ChatGpt {
+            vec![String::new()]
+        } else {
+            profile.models.clone()
+        };
+        for model in models {
+            let display_model = if model.is_empty() {
+                "默认模型"
+            } else {
+                &model
+            };
+            let label = format!(
+                "{} · {}",
+                profile.name,
+                crate::composer_chips::short_model_name(display_model)
+            );
+            options.push(SelectOption::new(format!("{}:{model}", profile.id), label));
+        }
+    }
+    options
+}
 
 mod actions;
 mod render;
