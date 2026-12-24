@@ -687,11 +687,7 @@ impl FilePreview {
         );
         if !path.starts_with("ssh://") {
             items.push(PopupMenuEntry::Separator);
-            let reveal_label = if cfg!(target_os = "macos") {
-                "在访达中显示"
-            } else {
-                "在文件管理器中显示"
-            };
+            let reveal_label = crate::desktop::reveal_in_file_manager_label();
             items.push(
                 PopupMenuAction::in_context(
                     "tree-menu-reveal",

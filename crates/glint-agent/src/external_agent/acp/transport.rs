@@ -314,29 +314,6 @@ pub(super) fn append_tail(tail: &Arc<Mutex<String>>, text: &str) {
     }
 }
 
-pub(super) fn strip_windows_verbatim_prefix(raw: &str) -> String {
-    if let Some(rest) = raw.strip_prefix(r"\\?\") {
-        if rest.len() >= 4 && rest[..4].eq_ignore_ascii_case(r"UNC\") {
-            format!(r"\\{}", &rest[4..])
-        } else {
-            rest.to_owned()
-        }
-    } else {
-        raw.to_owned()
-    }
-}
-
-pub(super) fn normalize_cwd(path: &Path) -> PathBuf {
-    #[cfg(windows)]
-    {
-        PathBuf::from(strip_windows_verbatim_prefix(&path.to_string_lossy()))
-    }
-    #[cfg(not(windows))]
-    {
-        path.to_path_buf()
-    }
-}
-
 pub(super) fn spawn_child(
     config: &ExternalAgentConfig,
     cwd: Option<&Path>,
@@ -361,7 +338,7 @@ pub(super) fn spawn_child(
     #[cfg(unix)]
     command.process_group(0);
     if let Some(dir) = cwd
-        .map(normalize_cwd)
+        .map(gpui_glint::paths::normalize_path_buf)
         .filter(|p| !crate::ssh_project::is_remote(p) && p.is_dir())
     {
         command.current_dir(dir);

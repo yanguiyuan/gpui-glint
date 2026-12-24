@@ -273,11 +273,7 @@ impl Render for FileFallback {
                                     })),
                             )
                             .child(
-                                button(if cfg!(target_os = "macos") {
-                                    "在访达中显示"
-                                } else {
-                                    "在文件管理器中显示"
-                                })
+                                button(crate::desktop::reveal_in_file_manager_label())
                                 .min_w(px(109.))
                                 .on_click(cx.listener(
                                     |this, _, _, cx| {

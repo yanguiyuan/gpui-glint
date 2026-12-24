@@ -26,6 +26,7 @@ pub struct ClosableTab {
     pub icon_color: Option<u32>,
     pub status_dot: Option<u32>,
     pub badge: Option<SharedString>,
+    pub tooltip: Option<SharedString>,
     pub modified: bool,
 }
 
@@ -38,6 +39,7 @@ impl ClosableTab {
             icon_color: None,
             status_dot: None,
             badge: None,
+            tooltip: None,
             modified: false,
         }
     }
@@ -65,6 +67,11 @@ impl ClosableTab {
 
     pub fn badge(mut self, badge: impl Into<SharedString>) -> Self {
         self.badge = Some(badge.into());
+        self
+    }
+
+    pub fn tooltip(mut self, tooltip: impl Into<SharedString>) -> Self {
+        self.tooltip = Some(tooltip.into());
         self
     }
 }
@@ -320,6 +327,12 @@ impl ClosableTabs {
                 .id(("glass-closable-tab", tab.id))
                 .debug_selector(move || format!("glass-closable-tab:{}", tab.id))
                 .group(group_name.clone())
+                .when_some(tab.tooltip, |item, tip| {
+                    let theme = self.theme;
+                    item.tooltip(move |_, cx| {
+                        super::tooltip::tooltip_view(tip.clone(), theme, cx)
+                    })
+                })
                 .h(px(if is_pill {
                     26.
                 } else if is_doc_pill {

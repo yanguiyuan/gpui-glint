@@ -189,15 +189,6 @@ pub fn metadata(repo: &git_project::Repository) -> Metadata {
         .first()
         .map(|tree| tree.path.as_path())
         .unwrap_or(&repo.worktree);
-    let normalize = |path: &std::path::Path| {
-        let value = path.to_string_lossy().replace('\\', "/");
-        let value = value.strip_prefix("//?/").unwrap_or(&value).to_owned();
-        if cfg!(windows) {
-            value.to_lowercase()
-        } else {
-            value
-        }
-    };
     Metadata {
         repository_name: ssh_project::label(main),
         branch: repo
@@ -205,7 +196,8 @@ pub fn metadata(repo: &git_project::Repository) -> Metadata {
             .strip_prefix("refs/heads/")
             .unwrap_or(&repo.current)
             .to_owned(),
-        linked_worktree: normalize(main) != normalize(&repo.worktree),
+        linked_worktree: gpui_glint::paths::comparable_path_key(main)
+            != gpui_glint::paths::comparable_path_key(&repo.worktree),
     }
 }
 

@@ -19,6 +19,7 @@ pub mod components;
 pub mod desktop;
 pub mod locale;
 pub mod paths;
+pub mod process;
 pub mod syntax;
 pub mod text_transform;
 pub mod theme;

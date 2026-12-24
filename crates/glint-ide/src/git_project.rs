@@ -34,17 +34,7 @@ fn git_path(root: &Path, path: &str) -> Result<PathBuf, String> {
     } else {
         let path = PathBuf::from(path);
         let path = std::fs::canonicalize(&path).unwrap_or(path);
-        #[cfg(windows)]
-        {
-            let text = path.to_string_lossy();
-            if let Some(unc) = text.strip_prefix(r"\\?\UNC\") {
-                return Ok(PathBuf::from(format!(r"\\{unc}")));
-            }
-            if let Some(dos) = text.strip_prefix(r"\\?\") {
-                return Ok(PathBuf::from(dos));
-            }
-        }
-        Ok(path)
+        Ok(gpui_glint::paths::normalize_path_buf(path))
     }
 }
 

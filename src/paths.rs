@@ -3,26 +3,50 @@ use std::borrow::Cow;
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 
-/// Normalizes a Windows verbatim path (`\\?\...`, `\\?\UNC\...`) or its
-/// CommonMark-unescaped single-backslash form (`\?\...`, `\?\UNC\...`) into a
-/// standard drive/UNC path so `Path::is_absolute()` and `file://` parsing work.
-pub fn normalize_windows_verbatim_path(path: &str) -> Cow<'_, str> {
-    if let Some(share) = path
-        .strip_prefix(r"\\?\UNC\")
-        .or_else(|| path.strip_prefix(r"\?\UNC\"))
-    {
-        return Cow::Owned(format!(r"\\{share}"));
-    }
-    if let Some(drive) = path
-        .strip_prefix(r"\\?\")
-        .or_else(|| path.strip_prefix(r"\?\"))
-    {
-        let bytes = drive.as_bytes();
-        if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1..3] == *b":\\" {
-            return Cow::Borrowed(drive);
+/// Normalizes a filesystem path string into its standard platform form
+/// (stripping Windows verbatim prefixes like `\\?\`, `\?\`, `//?/`, `/?/`,
+/// and `UNC` variants without altering device paths, relative paths, POSIX
+/// paths, or remote URIs).
+pub fn normalize_path_str(path: &str) -> Cow<'_, str> {
+    if let Some((rest, slash)) = strip_verbatim_prefix(path) {
+        if rest.len() >= 4
+            && rest[..3].eq_ignore_ascii_case("UNC")
+            && matches!(rest.as_bytes()[3], b'\\' | b'/')
+        {
+            let prefix = if slash == '/' { "//" } else { r"\\" };
+            return Cow::Owned(format!("{prefix}{}", &rest[4..]));
+        }
+        let bytes = rest.as_bytes();
+        if bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && matches!(bytes[2], b'\\' | b'/')
+        {
+            return Cow::Borrowed(rest);
         }
     }
     Cow::Borrowed(path)
+}
+
+/// Alias for [`normalize_path_str`].
+pub fn normalize_windows_verbatim_path(path: &str) -> Cow<'_, str> {
+    normalize_path_str(path)
+}
+
+fn strip_verbatim_prefix(path: &str) -> Option<(&str, char)> {
+    if let Some(rest) = path
+        .strip_prefix(r"\\?\")
+        .or_else(|| path.strip_prefix(r"\?\"))
+    {
+        return Some((rest, '\\'));
+    }
+    if let Some(rest) = path
+        .strip_prefix("//?/")
+        .or_else(|| path.strip_prefix("/?/"))
+    {
+        return Some((rest, '/'));
+    }
+    None
 }
 
 /// Extracts a local filesystem path from a `file://` URI, handling Windows
@@ -46,6 +70,86 @@ pub fn strip_file_uri(value: &str) -> Option<Cow<'_, str>> {
 pub fn display_path(path: impl AsRef<Path>) -> String {
     let path = path.as_ref().to_string_lossy();
     normalize_windows_verbatim_path(&path).into_owned()
+}
+
+/// Returns a `PathBuf` with any Windows verbatim prefix (`\\?\`, `\\?\UNC\`)
+/// stripped on Windows, and the original `PathBuf` untouched on other platforms.
+pub fn normalize_path_buf(path: impl AsRef<Path>) -> PathBuf {
+    #[cfg(windows)]
+    {
+        PathBuf::from(display_path(path))
+    }
+    #[cfg(not(windows))]
+    {
+        path.as_ref().to_path_buf()
+    }
+}
+
+/// Formats a full path for UI display (such as tab tooltips), joining relative
+/// paths against `root`, stripping Windows verbatim prefixes (`\\?\`, `//?/`),
+/// and unifying local path separators on Windows without altering remote URIs.
+pub fn display_full_path(path: impl AsRef<Path>, root: Option<&Path>) -> String {
+    let raw = path.as_ref();
+    let combined = if raw.is_absolute() {
+        raw.to_path_buf()
+    } else if let Some(root) = root {
+        root.join(raw)
+    } else {
+        raw.to_path_buf()
+    };
+    let clean = display_path(&combined);
+    #[cfg(windows)]
+    if !clean.contains("://") {
+        return clean.replace('/', "\\");
+    }
+    clean
+}
+
+/// Converts a local path to forward-slash (`/`) form for platform-agnostic
+/// indexing and display.
+pub fn to_slash_path(path: impl AsRef<Path>) -> String {
+    let clean = display_path(path);
+    if cfg!(windows) && !clean.contains("://") {
+        clean.replace('\\', "/")
+    } else {
+        clean
+    }
+}
+
+/// Resolves the current user's home directory across platforms.
+pub fn home_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        std::env::var_os("USERPROFILE")
+            .or_else(|| std::env::var_os("HOME"))
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::var_os("HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    }
+}
+
+/// Normalizes a path into a canonical key for equality / grouping comparisons
+/// (strips Windows verbatim prefixes, unifies slashes to `/`, trims trailing `/`,
+/// and folds ASCII case on Windows).
+pub fn comparable_path_key(path: impl AsRef<Path>) -> String {
+    let raw = path.as_ref().to_string_lossy();
+    let normalized = normalize_windows_verbatim_path(raw.trim());
+    let unified = normalized.replace('\\', "/");
+    let trimmed = if unified.len() > 1 {
+        unified.trim_end_matches('/')
+    } else {
+        unified.as_str()
+    };
+    if cfg!(windows) {
+        trimmed.to_ascii_lowercase()
+    } else {
+        trimmed.to_owned()
+    }
 }
 
 /// Formats a path for UI display, stripping any Windows verbatim prefix (`\\?\`)
@@ -135,7 +239,10 @@ mod tests {
         for (path, expected) in [
             (r"\\?\D:\项目\a.md", r"D:\项目\a.md"),
             (r"\\?\D:\", r"D:\"),
+            ("//?/D:/项目/a.md", "D:/项目/a.md"),
+            ("/?/D:/项目/a.md", "D:/项目/a.md"),
             (r"\\?\UNC\server\share\a.md", r"\\server\share\a.md"),
+            ("//?/UNC/server/share/a.md", "//server/share/a.md"),
             (r"\\server\share\a.md", r"\\server\share\a.md"),
             (r"\\?\Volume{1234}\a.md", r"\\?\Volume{1234}\a.md"),
             (r"\\.\pipe\service", r"\\.\pipe\service"),

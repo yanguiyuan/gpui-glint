@@ -470,11 +470,7 @@ pub(super) fn output_path(value: &str, root: &Path) -> Option<(PathBuf, Option<u
         .strip_prefix("~/")
         .or_else(|| value.strip_prefix("~\\"))
     {
-        return Some((
-            PathBuf::from(std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?)
-                .join(relative),
-            line,
-        ));
+        return Some((gpui_glint::paths::home_dir()?.join(relative), line));
     }
     // Git Bash emits /c/... alongside native C:\... paths.
     #[cfg(windows)]

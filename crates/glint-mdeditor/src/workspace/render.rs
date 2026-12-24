@@ -96,23 +96,14 @@ impl Render for MarkdownWorkspace {
         } else {
             self.root.clone()
         };
+        let reveal_label = gpui_glint::desktop::reveal_in_file_manager_label();
         let reveal_tooltip = if external_active {
             let path_text = active_doc
                 .map(|doc| display_path(&doc.path))
                 .unwrap_or_default();
-            if cfg!(target_os = "macos") {
-                format!("在访达中显示：{path_text}")
-            } else if cfg!(target_os = "windows") {
-                format!("在文件资源管理器中显示：{path_text}")
-            } else {
-                format!("在文件管理器中显示：{path_text}")
-            }
-        } else if cfg!(target_os = "macos") {
-            "在访达中显示本机工作区".to_owned()
-        } else if cfg!(target_os = "windows") {
-            "在文件资源管理器中显示本机工作区".to_owned()
+            format!("{reveal_label}：{path_text}")
         } else {
-            "在文件管理器中显示本机工作区".to_owned()
+            format!("{reveal_label}本机工作区")
         };
         let search_open = self.doc_search_open;
         let disk_conflict = active_doc.is_some_and(|d| d.disk_conflict);

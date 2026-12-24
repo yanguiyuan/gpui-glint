@@ -143,7 +143,7 @@ pub async fn discover_models(
     cwd: Option<&Path>,
 ) -> Result<(ProbeInfo, Vec<ExternalModelOption>, Option<String>), String> {
     let fallback_cwd = std::env::temp_dir();
-    let effective_cwd = normalize_cwd(
+    let effective_cwd = gpui_glint::paths::normalize_path_buf(
         cwd.filter(|p| !crate::ssh_project::is_remote(p) && p.is_dir())
             .unwrap_or(fallback_cwd.as_path()),
     );
@@ -704,7 +704,7 @@ pub async fn run_session_turn_with_handoff(
     events: async_channel::Sender<ToolEvent>,
     timeout_duration: Duration,
 ) -> Result<crate::generation::Completion, String> {
-    let cwd = normalize_cwd(&cwd);
+    let cwd = gpui_glint::paths::normalize_path_buf(&cwd);
     if let Some(mut live) = take_pooled_session(glint_session_id, agent_id, &cwd, &config) {
         if let Err(err) = apply_session_preferences(&mut live, model.as_deref(), thinking).await {
             drop_off_ui_thread(vec![live]);
@@ -781,7 +781,7 @@ pub async fn run_task(
     events: async_channel::Sender<ToolEvent>,
     timeout: Duration,
 ) -> Result<crate::generation::Completion, String> {
-    let cwd = normalize_cwd(cwd);
+    let cwd = gpui_glint::paths::normalize_path_buf(cwd);
     let (mut child, _guard, stdout, stdin, stderr_tail) = spawn_child(config, Some(&cwd))?;
     let result = run_task_over_streams(
         agent_id,
@@ -856,7 +856,7 @@ async fn establish_session(
     configured_auth: Option<&str>,
     prev_session_id: Option<&str>,
 ) -> Result<(String, bool, SessionConfigState), String> {
-    let cwd_str = strip_windows_verbatim_prefix(&cwd.to_string_lossy());
+    let cwd_str = gpui_glint::paths::display_path(cwd);
 
     if let Some(prev_id) = prev_session_id.map(str::trim).filter(|s| !s.is_empty()) {
         if capability_enabled(init, &["sessionCapabilities", "resume"]) {

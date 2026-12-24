@@ -1243,19 +1243,19 @@
     #[test]
     fn windows_verbatim_prefix_is_stripped_from_cwd() {
         assert_eq!(
-            strip_windows_verbatim_prefix(r"\\?\D:\Workspace\agentspace"),
+            gpui_glint::paths::normalize_windows_verbatim_path(r"\\?\D:\Workspace\agentspace"),
             r"D:\Workspace\agentspace"
         );
         assert_eq!(
-            strip_windows_verbatim_prefix(r"\\?\UNC\server\share\repo"),
+            gpui_glint::paths::normalize_windows_verbatim_path(r"\\?\UNC\server\share\repo"),
             r"\\server\share\repo"
         );
         assert_eq!(
-            strip_windows_verbatim_prefix(r"\\?\unc\server\share\repo"),
+            gpui_glint::paths::normalize_windows_verbatim_path(r"\\?\unc\server\share\repo"),
             r"\\server\share\repo"
         );
         assert_eq!(
-            strip_windows_verbatim_prefix(r"D:\Workspace\agentspace"),
+            gpui_glint::paths::normalize_windows_verbatim_path(r"D:\Workspace\agentspace"),
             r"D:\Workspace\agentspace"
         );
     }

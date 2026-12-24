@@ -1,14 +1,6 @@
 //! Agent-owned background processes must not allocate Windows console windows.
 use std::{ffi::OsStr, process::Command};
 
-fn hide_console(_command: &mut Command) {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        _command.creation_flags(0x08000000); // CREATE_NO_WINDOW; keep redirected stdio.
-    }
-}
-
 /// Children inherit the effective PATH so that tools installed for the user's
 /// shell (cargo, npx, mise shims) are found even when the application was
 /// launched from Finder or a desktop session. Setting it here also makes the
@@ -18,15 +10,14 @@ fn apply_path(command: &mut Command) {
 }
 
 pub fn command(program: impl AsRef<OsStr>) -> Command {
-    let mut command = Command::new(program);
-    hide_console(&mut command);
+    let mut command = gpui_glint::process::background_command(program);
     apply_path(&mut command);
     command
 }
 
 pub fn async_command(program: impl AsRef<OsStr>) -> tokio::process::Command {
     let mut command = tokio::process::Command::new(program);
-    hide_console(command.as_std_mut());
+    gpui_glint::process::hide_console_window(command.as_std_mut());
     apply_path(command.as_std_mut());
     command
 }

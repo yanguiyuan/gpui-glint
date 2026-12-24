@@ -186,8 +186,7 @@ impl Manager {
         self.change(|settings| settings.roots.retain(|root| root != path))
     }
     pub fn catalog(&self, project: Option<&Path>) -> Result<Catalog, String> {
-        let home =
-            std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from);
+        let home = gpui_glint::paths::home_dir();
         self.catalog_with_home(project, home.as_deref())
     }
     pub(crate) fn catalog_with_home(

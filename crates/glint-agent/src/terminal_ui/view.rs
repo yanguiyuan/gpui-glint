@@ -587,13 +587,7 @@ impl TerminalView {
             );
         } else if let Some(OutputLink::File { path, line }) = resolved {
             let reveal_path = path.clone();
-            let reveal_label = if cfg!(target_os = "macos") {
-                "在访达中显示"
-            } else if cfg!(target_os = "windows") {
-                "在文件资源管理器中显示"
-            } else {
-                "在文件管理器中显示"
-            };
+            let reveal_label = gpui_glint::desktop::reveal_in_file_manager_label();
             let entity = weak.clone();
             items.push(
                 PopupMenuAction::new("terminal-ctx-reveal", reveal_label, move |_, cx| {

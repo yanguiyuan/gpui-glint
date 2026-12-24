@@ -351,10 +351,7 @@ impl Workbench {
             "{}.glint-workspace.json",
             safe_name.trim().trim_end_matches('.')
         );
-        let directory = std::env::var_os("USERPROFILE")
-            .or_else(|| std::env::var_os("HOME"))
-            .map(PathBuf::from)
-            .unwrap_or_default();
+        let directory = gpui_glint::paths::home_dir().unwrap_or_default();
         let picker = cx.prompt_for_new_path(&directory, Some(&filename));
         if let Some(dialog) = &mut self.workspaces.transfer {
             dialog.error = None;

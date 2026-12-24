@@ -612,9 +612,8 @@ pub fn launch_installer(update: &Update, installer: &Path) -> Result<(), String>
 
 #[cfg(windows)]
 fn close_installed_auxiliaries(executable: &Path) -> Result<(), String> {
-    use std::os::windows::process::CommandExt;
     let script = include_str!("../packaging/windows/close-update-processes.ps1");
-    let output = std::process::Command::new("powershell.exe")
+    let output = gpui_glint::process::background_command("powershell.exe")
         .args([
             "-NoLogo",
             "-NoProfile",
@@ -623,7 +622,6 @@ fn close_installed_auxiliaries(executable: &Path) -> Result<(), String> {
             script,
         ])
         .env("GLINT_API_UPDATE_EXECUTABLE", executable)
-        .creation_flags(0x08000000) // CREATE_NO_WINDOW
         .output()
         .map_err(|error| format!("无法检查更新占用进程：{error}"))?;
     if !output.status.success() {

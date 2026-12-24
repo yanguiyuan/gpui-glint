@@ -92,11 +92,7 @@ impl Index {
                 continue;
             };
             let name = entry.file_name().to_string_lossy().into_owned();
-            let path = if cfg!(windows) {
-                path.replace('\\', "/")
-            } else {
-                path.to_owned()
-            };
+            let path = gpui_glint::paths::to_slash_path(path);
             index.entries.push(Entry {
                 path: path.clone(),
                 key: path.to_lowercase(),

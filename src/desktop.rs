@@ -38,6 +38,17 @@ pub fn set_locale(cx: &mut App, locale_value: GlintLocale) {
     }
 }
 
+/// Platform-appropriate label for revealing a file or folder in the OS file manager.
+pub fn reveal_in_file_manager_label() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "在访达中显示"
+    } else if cfg!(target_os = "windows") {
+        "在文件资源管理器中显示"
+    } else {
+        "在文件管理器中显示"
+    }
+}
+
 pub fn install_appearance_preferences(cx: &mut App) {
     #[cfg(target_os = "macos")]
     crate::apple::preferences::observe(cx);

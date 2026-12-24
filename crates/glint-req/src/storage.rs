@@ -26,8 +26,8 @@ pub fn default_db_path() -> PathBuf {
 }
 
 fn base_dir() -> PathBuf {
-    if let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
-        return PathBuf::from(home).join(".glint");
+    if let Some(home) = gpui_glint::paths::home_dir() {
+        return home.join(".glint");
     }
     PathBuf::from(".glint")
 }

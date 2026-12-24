@@ -48,9 +48,7 @@ fn bun_bin_dir() -> Option<PathBuf> {
     {
         return Some(PathBuf::from(install).join("bin"));
     }
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(|home| PathBuf::from(home).join(".bun").join("bin"))
+    gpui_glint::paths::home_dir().map(|home| home.join(".bun").join("bin"))
 }
 
 fn same_path(left: &Path, right: &Path) -> bool {

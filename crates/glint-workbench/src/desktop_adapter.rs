@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
     io::{self, Read, Write},
-    os::windows::{io::AsRawHandle, process::CommandExt},
+    os::windows::io::AsRawHandle,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
@@ -33,7 +33,6 @@ use windows_sys::Win32::{
 };
 
 const MAX_ARCHIVE: u64 = 250 * 1024 * 1024;
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const POLL: Duration = Duration::from_millis(250);
 
 #[derive(Deserialize)]
@@ -509,13 +508,12 @@ fn install(
         return Err("桌面插件下载包 SHA-256 校验失败".into());
     }
     progress("校验通过，正在解压并安装桌面插件…".into(), None);
-    let result = Command::new(
+    let result = gpui_glint::process::background_command(
         std::env::var_os("SystemRoot")
             .map(PathBuf::from)
             .ok_or("无法定位 Windows 解压工具")?
             .join("System32/tar.exe"),
     )
-    .creation_flags(CREATE_NO_WINDOW)
     .arg("-xf")
     .arg(&archive)
     .arg("-C")

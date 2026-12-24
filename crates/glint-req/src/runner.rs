@@ -214,10 +214,8 @@ fn execute_windows_curl_fallback(
     skip_tls: bool,
 ) -> Result<Value, String> {
     use std::io::Write;
-    use std::os::windows::process::CommandExt;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
 
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let sys_curl = Path::new(r"C:\Windows\System32\curl.exe");
     let bin = if sys_curl.is_file() {
         sys_curl.as_os_str()
@@ -226,9 +224,8 @@ fn execute_windows_curl_fallback(
     };
 
     let timeout_secs = (timeout_ms / 1000).max(1).to_string();
-    let mut cmd = Command::new(bin);
-    cmd.creation_flags(CREATE_NO_WINDOW)
-        .arg("-sS")
+    let mut cmd = gpui_glint::process::background_command(bin);
+    cmd.arg("-sS")
         .arg("--compressed")
         .arg("-X")
         .arg(method)

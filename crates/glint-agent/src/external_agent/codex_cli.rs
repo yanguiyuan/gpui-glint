@@ -83,9 +83,7 @@ fn codex_home_dir(config: &ExternalAgentConfig) -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("CODEX_HOME").filter(|s| !s.is_empty()) {
         return Some(PathBuf::from(dir));
     }
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(|home| PathBuf::from(home).join(".codex"))
+    gpui_glint::paths::home_dir().map(|home| home.join(".codex"))
 }
 
 fn load_cached_models(

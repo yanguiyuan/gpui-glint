@@ -168,10 +168,7 @@ pub fn default_devspace_db_path() -> String {
 }
 
 fn home_dir() -> Option<PathBuf> {
-    std::env::var_os("USERPROFILE")
-        .filter(|v| !v.is_empty())
-        .or_else(|| std::env::var_os("HOME").filter(|v| !v.is_empty()))
-        .map(PathBuf::from)
+    gpui_glint::paths::home_dir()
 }
 
 fn configured_devspace_state_dir(home: &Option<PathBuf>) -> Option<PathBuf> {
@@ -278,7 +275,7 @@ pub fn expand_tilde(raw: &str) -> PathBuf {
         trimmed = trimmed[1..trimmed.len() - 1].trim();
     }
     let stripped_uri = gpui_glint::paths::strip_file_uri(trimmed);
-    let normalized_verbatim = gpui_glint::paths::normalize_windows_verbatim_path(
+    let normalized_verbatim = gpui_glint::paths::normalize_path_str(
         stripped_uri.as_deref().unwrap_or(trimmed),
     );
     let text = normalized_verbatim.as_ref();

@@ -6,13 +6,17 @@ impl Render for ProjectFiles {
         let weak_select = cx.entity().downgrade();
         let weak_close = cx.entity().downgrade();
         let weak_context = cx.entity().downgrade();
+        let root = self.root.clone();
         let tabs =
             gpui_glint::components::ClosableTabs::new(self.documents.iter().map(|document| {
-                let name = std::path::Path::new(&document.path)
+                let raw_path = std::path::Path::new(&document.path);
+                let name = raw_path
                     .file_name()
                     .unwrap_or_default()
                     .to_string_lossy()
                     .into_owned();
+                let full_path =
+                    gpui_glint::paths::display_full_path(raw_path, root.as_deref());
                 let file_icon = Icon::for_file_name(&name);
                 let file_color = Icon::color_for_file_name(&name);
                 match &document.view {
@@ -20,6 +24,7 @@ impl Render for ProjectFiles {
                         let dirty = view.read(cx).is_dirty(cx);
                         let mut tab = gpui_glint::components::ClosableTab::new(document.id, name)
                             .icon(file_icon)
+                            .tooltip(full_path)
                             .modified(dirty);
                         if let Some(color) = file_color {
                             tab = tab.icon_color(color);
@@ -31,6 +36,7 @@ impl Render for ProjectFiles {
                             .icon(Icon::GitConflict)
                             .icon_color(self.theme.color(0xd9342b))
                             .badge("冲突")
+                            .tooltip(full_path)
                     }
                     DocumentView::Diff(diff) => {
                         let badge: String = if diff.stash_untracked.is_some() {
@@ -46,7 +52,8 @@ impl Render for ProjectFiles {
                         };
                         let mut tab = gpui_glint::components::ClosableTab::new(document.id, name)
                             .icon(file_icon)
-                            .badge(badge);
+                            .badge(badge)
+                            .tooltip(full_path);
                         if let Some(color) = file_color {
                             tab = tab.icon_color(color);
                         }

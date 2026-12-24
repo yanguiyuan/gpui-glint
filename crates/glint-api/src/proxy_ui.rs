@@ -1,5 +1,3 @@
-use std::path::PathBuf;
-
 use super::*;
 
 pub(super) struct State {
@@ -148,10 +146,7 @@ impl Workbench {
                 return;
             }
         };
-        let directory = std::env::var_os("USERPROFILE")
-            .or_else(|| std::env::var_os("HOME"))
-            .map(PathBuf::from)
-            .unwrap_or_default();
+        let directory = gpui_glint::paths::home_dir().unwrap_or_default();
         let picker = cx.prompt_for_new_path(&directory, Some("hosts"));
         cx.spawn(async move |this, cx| {
             let result = async {

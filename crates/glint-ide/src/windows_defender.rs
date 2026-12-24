@@ -26,23 +26,13 @@ pub enum DefenderStatus {
 }
 
 fn hidden_command(program: &str) -> Command {
-    let mut cmd = Command::new(program);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
-    }
-    cmd
+    gpui_glint::process::background_command(program)
 }
 
 /// Normalize a Windows filesystem path for case-insensitive prefix comparison.
 pub fn normalize_windows_path(raw: &str) -> String {
     let trimmed = raw.trim().trim_matches('"');
-    let without_verbatim = trimmed
-        .strip_prefix(r"\\?\UNC\")
-        .map(|rest| format!(r"\\{rest}"))
-        .or_else(|| trimmed.strip_prefix(r"\\?\").map(str::to_owned))
-        .unwrap_or_else(|| trimmed.to_owned());
+    let without_verbatim = gpui_glint::paths::normalize_windows_verbatim_path(trimmed);
     let mut normalized = without_verbatim.replace('/', "\\").to_ascii_lowercase();
     while normalized.len() > 3 && normalized.ends_with('\\') {
         normalized.pop();
@@ -82,11 +72,7 @@ pub fn build_add_exclusion_script(paths: &[PathBuf]) -> String {
     let mut lines = Vec::with_capacity(paths.len() + 1);
     lines.push("$ErrorActionPreference = 'Stop'".to_owned());
     for path in paths {
-        let display = path.to_string_lossy();
-        let cleaned = display
-            .strip_prefix(r"\\?\")
-            .unwrap_or(&display)
-            .replace('\'', "''");
+        let cleaned = gpui_glint::paths::display_path(path).replace('\'', "''");
         lines.push(format!("Add-MpPreference -ExclusionPath '{cleaned}'"));
     }
     lines.join("; ")

@@ -63,10 +63,10 @@ pub fn normalize_cli_path(raw: &str, cwd: &Path) -> Option<PathBuf> {
     if trimmed.is_empty() {
         return None;
     }
-    let decoded = if let Some(rest) = trimmed.strip_prefix("file://") {
-        decode_file_url_path(rest)?
+    let decoded = if gpui_glint::paths::strip_file_uri(trimmed).is_some() {
+        decode_file_url_path(trimmed)?
     } else {
-        trimmed.to_owned()
+        gpui_glint::paths::normalize_path_str(trimmed).into_owned()
     };
     let path = PathBuf::from(&decoded);
     if path.is_absolute() {
@@ -87,20 +87,14 @@ pub fn is_markdown_path(path: &Path) -> bool {
         })
 }
 
-fn decode_file_url_path(rest: &str) -> Option<String> {
-    // Handle file:///C:/foo or file://localhost/Users/foo or file:///Users/foo
-    let without_host = rest.strip_prefix("localhost").unwrap_or(rest);
-    let bytes = percent_decode(without_host);
-    let mut text = String::from_utf8(bytes).ok()?;
-    // On Windows file:///C:/path has a leading slash before drive letter.
-    if text.len() >= 3
-        && text.as_bytes()[0] == b'/'
-        && text.as_bytes()[1].is_ascii_alphabetic()
-        && text.as_bytes()[2] == b':'
-    {
-        text.remove(0);
-    }
-    Some(text)
+fn decode_file_url_path(uri: &str) -> Option<String> {
+    // Handle file:///C:/foo, file://localhost/Users/foo, file:///Users/foo, and verbatim prefixes.
+    let without_host = uri
+        .strip_prefix("file://localhost")
+        .map(|rest| format!("file://{rest}"));
+    let stripped = gpui_glint::paths::strip_file_uri(without_host.as_deref().unwrap_or(uri))?;
+    let bytes = percent_decode(&stripped);
+    String::from_utf8(bytes).ok()
 }
 
 fn percent_decode(input: &str) -> Vec<u8> {

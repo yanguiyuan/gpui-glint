@@ -207,13 +207,13 @@ impl PathBreadcrumb {
         let Some(root) = &self.root_prefix else {
             return segments;
         };
-        let norm_root = normalize_cmp_path(root);
+        let norm_root = crate::paths::comparable_path_key(root);
         if norm_root.is_empty() {
             return segments;
         }
         if let Some(idx) = segments
             .iter()
-            .position(|seg| normalize_cmp_path(&seg.path) == norm_root)
+            .position(|seg| crate::paths::comparable_path_key(&seg.path) == norm_root)
         {
             return segments[idx..].to_vec();
         }
@@ -414,7 +414,7 @@ impl PathBreadcrumb {
                 let mut rows = Vec::new();
                 self.tree_rows(&entries, 0, &mut rows);
 
-                let current_norm = normalize_cmp_path(&self.path);
+                let current_norm = crate::paths::comparable_path_key(&self.path);
                 let mut list = div()
                     .id(SharedString::from(format!("breadcrumb-entries-list-{idx}")))
                     .flex()
@@ -425,8 +425,8 @@ impl PathBreadcrumb {
 
                 for (entry, depth) in rows {
                     let entry_path = entry.path.clone();
-                    let is_active =
-                        !entry.path.is_empty() && normalize_cmp_path(&entry.path) == current_norm;
+                    let is_active = !entry.path.is_empty()
+                        && crate::paths::comparable_path_key(&entry.path) == current_norm;
                     let is_placeholder = entry.path.is_empty();
 
                     let is_folder_expanded = if entry.directory {
@@ -628,19 +628,6 @@ impl PathBreadcrumb {
         }
 
         list.into_any_element()
-    }
-}
-
-fn normalize_cmp_path(path: &str) -> String {
-    let trimmed = path.trim().replace('\\', "/");
-    let stripped = trimmed
-        .strip_prefix("//?/")
-        .unwrap_or(&trimmed)
-        .trim_end_matches('/');
-    if cfg!(windows) {
-        stripped.to_ascii_lowercase()
-    } else {
-        stripped.to_owned()
     }
 }
 

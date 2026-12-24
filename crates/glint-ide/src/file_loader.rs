@@ -159,7 +159,7 @@ fn target_with_fallbacks(
     let path = if let Some(suffix) = value.strip_prefix("~/") {
         PathBuf::from(std::env::var_os("HOME")?).join(suffix)
     } else {
-        let normalized = gpui_glint::paths::normalize_windows_verbatim_path(&value);
+        let normalized = gpui_glint::paths::normalize_path_str(&value);
         let path = PathBuf::from(normalized.as_ref());
         if path.is_absolute() {
             path

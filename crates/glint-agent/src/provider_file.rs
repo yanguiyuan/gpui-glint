@@ -59,9 +59,7 @@ pub fn config_path() -> PathBuf {
 }
 
 fn home() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
+    gpui_glint::paths::home_dir()
 }
 
 #[derive(Default, Deserialize)]

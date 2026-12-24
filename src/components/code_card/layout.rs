@@ -432,7 +432,7 @@ pub(crate) fn link_tooltip_label(
     };
     let path = match crate::paths::strip_file_uri(path) {
         Some(stripped) => stripped,
-        None => crate::paths::normalize_windows_verbatim_path(path),
+        None => crate::paths::normalize_path_str(path),
     };
     let format_target = |target: &std::path::Path| {
         let display = crate::paths::display_path(target);

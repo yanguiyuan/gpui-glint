@@ -1309,13 +1309,7 @@ impl MarkdownWorkspace {
         let state = self.sidebar_menu.as_ref()?;
         let path = state.path.clone();
         let is_workspace = path.starts_with(&self.root);
-        let reveal_label = if cfg!(target_os = "macos") {
-            "在访达中显示"
-        } else if cfg!(target_os = "windows") {
-            "在文件资源管理器中显示"
-        } else {
-            "在文件管理器中显示"
-        };
+        let reveal_label = gpui_glint::desktop::reveal_in_file_manager_label();
         let open_path = path.clone();
         let pin_path = path.clone();
         let rename_path = path.clone();

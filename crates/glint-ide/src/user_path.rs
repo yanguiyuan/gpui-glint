@@ -116,7 +116,7 @@ fn login_shell() -> Vec<PathBuf> {
 /// Directories that exist regardless of what the shell configuration does.
 fn known_directories() -> Vec<PathBuf> {
     let mut directories = Vec::new();
-    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
+    if let Some(home) = gpui_glint::paths::home_dir() {
         let home = PathBuf::from(home);
         directories.extend([
             home.join(".cargo/bin"),

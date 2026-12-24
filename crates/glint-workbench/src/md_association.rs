@@ -166,11 +166,7 @@ pub fn unregister_current_exe() -> Result<(), String> {
 
 #[cfg(target_os = "windows")]
 fn reg_command() -> std::process::Command {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let mut cmd = std::process::Command::new("reg.exe");
-    cmd.creation_flags(CREATE_NO_WINDOW);
-    cmd
+    gpui_glint::process::background_command("reg.exe")
 }
 
 #[cfg(target_os = "windows")]
@@ -287,10 +283,7 @@ fn notify_shell_assoc_changed() {
 
 #[cfg(target_os = "windows")]
 fn open_windows_default_apps() {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let _ = std::process::Command::new("cmd.exe")
-        .creation_flags(CREATE_NO_WINDOW)
+    let _ = gpui_glint::process::background_command("cmd.exe")
         .args([
             "/C",
             "start",

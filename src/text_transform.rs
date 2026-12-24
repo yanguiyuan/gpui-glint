@@ -1,7 +1,7 @@
 //! Registry and execution engine for declarative and script-based text transform (map) plugins.
 
 use std::io::Write;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::{OnceLock, RwLock};
 
 use regex::Regex;
@@ -132,17 +132,11 @@ impl CompiledTransform {
 }
 
 fn run_command_transform(program: &str, args: &[String], input: &str) -> Result<String, String> {
-    let mut cmd = Command::new(program);
+    let mut cmd = crate::process::background_command(program);
     cmd.args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("Failed to launch text transform command `{program}`: {e}"))?;
