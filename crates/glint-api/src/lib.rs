@@ -65,7 +65,7 @@ mod workspace_transfer;
 mod workspace_transfer_ui;
 mod workspace_ui;
 
-pub use hosting::Page;
+pub use hosting::{Page, PreloadedWorkbench, preload_workbench};
 use ui_helpers::{method_color, record_time, status_label, tab_button};
 pub use workbench::Workbench;
 use workbench::{GroupEdit, PairInput, TabCloseMode, TraceEntry};

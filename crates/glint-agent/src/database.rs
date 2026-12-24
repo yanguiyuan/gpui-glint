@@ -292,6 +292,208 @@ fn strings(connection: &Connection, sql: &str) -> Result<Vec<String>, String> {
         .collect::<Result<_, _>>()
         .map_err(|e| e.to_string())
 }
+#[derive(serde::Deserialize)]
+struct StoredMessagePayload {
+    #[serde(default)]
+    checkpoint: bool,
+    #[serde(default)]
+    steered: bool,
+    #[serde(default)]
+    compacted_at: Option<chrono::DateTime<chrono::Local>>,
+    #[serde(default)]
+    display: Option<crate::model::MessageDisplay>,
+    #[serde(default)]
+    quick_replies: Vec<String>,
+    #[serde(default)]
+    thinking_ms: std::collections::BTreeMap<usize, u64>,
+    #[serde(default)]
+    blocks: Vec<crate::generation::ContentBlock>,
+    #[serde(default)]
+    tools: Vec<crate::tools::ToolRecord>,
+    #[serde(default)]
+    stats: Option<crate::generation::GenerationStats>,
+    #[serde(default)]
+    images: Vec<crate::model::MessageImage>,
+    #[serde(default)]
+    memory_recall: Option<crate::memory::Recall>,
+}
+
+fn decode_message_row(
+    role: String,
+    text: String,
+    time: String,
+    payload: String,
+) -> Result<crate::model::Message, String> {
+    let role = match role.as_str() {
+        "User" => crate::model::Role::User,
+        "Agent" => crate::model::Role::Agent,
+        "Notice" => crate::model::Role::Notice,
+        other => serde_json::from_str(&format!("\"{other}\"")).map_err(|e| e.to_string())?,
+    };
+    let time = chrono::DateTime::parse_from_rfc3339(&time)
+        .map(|dt| dt.with_timezone(&chrono::Local))
+        .map_err(|e| e.to_string())?;
+    let extra: StoredMessagePayload = serde_json::from_str(&payload).map_err(|e| e.to_string())?;
+    Ok(crate::model::Message {
+        checkpoint: extra.checkpoint,
+        steered: extra.steered,
+        compacted_at: extra.compacted_at,
+        display: extra.display,
+        quick_replies: extra.quick_replies,
+        thinking_ms: extra.thinking_ms,
+        blocks: extra.blocks,
+        tools: extra.tools,
+        stats: extra.stats,
+        images: extra.images,
+        memory_recall: extra.memory_recall,
+        role,
+        text,
+        time,
+    })
+}
+
+fn query_session_messages(
+    connection: &Connection,
+    session_id: &str,
+) -> Result<Vec<crate::model::Message>, String> {
+    let mut message_stmt = connection
+        .prepare_cached(
+            "SELECT role,text,time,payload FROM messages WHERE session_id=?1 ORDER BY ordinal",
+        )
+        .map_err(|e| e.to_string())?;
+    message_stmt
+        .query_map([session_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        })
+        .map_err(|e| e.to_string())?
+        .map(|row| {
+            let (role, text, time, payload) = row.map_err(|e| e.to_string())?;
+            decode_message_row(role, text, time, payload)
+        })
+        .collect()
+}
+
+/// Loads messages for a single session directly into typed `Message` structs without intermediate `Value` trees.
+pub fn load_session_messages(
+    anchor: &Path,
+    session_id: uuid::Uuid,
+) -> Result<Vec<crate::model::Message>, String> {
+    let database = open(anchor)?;
+    query_session_messages(&database, &session_id.to_string())
+}
+
+/// Fast startup peek of the saved theme preference without loading sessions or messages.
+pub fn peek_active_theme(anchor: &Path) -> gpui_glint::theme::ThemePreset {
+    let db_path = path(anchor);
+    if !db_path.exists() {
+        return gpui_glint::theme::ThemePreset::Moonstone;
+    }
+    let Ok((_, connection)) = open_raw(anchor) else {
+        return gpui_glint::theme::ThemePreset::Moonstone;
+    };
+    let raw: Option<String> = connection
+        .query_row("SELECT value FROM app_meta WHERE key='history'", [], |row| {
+            row.get(0)
+        })
+        .optional()
+        .ok()
+        .flatten();
+    let Some(raw) = raw else {
+        return gpui_glint::theme::ThemePreset::Moonstone;
+    };
+    #[derive(serde::Deserialize)]
+    struct ThemeOnly {
+        #[serde(default)]
+        theme_preferences: crate::model::ThemePreferences,
+    }
+    serde_json::from_str::<ThemeOnly>(&raw)
+        .map(|parsed| parsed.theme_preferences.active_theme())
+        .unwrap_or(gpui_glint::theme::ThemePreset::Moonstone)
+}
+
+/// Loads all session metadata and ONLY the active session's messages, leaving inactive sessions unloaded until opened.
+pub fn load_history_lazy(anchor: &Path) -> Result<Option<crate::model::History>, String> {
+    let mut database = open(anchor)?;
+    let connection = database.transaction().map_err(|e| e.to_string())?;
+    let Some(mut history_val) = meta(&connection, "history")? else {
+        return Ok(None);
+    };
+    history_val["projects"] = json!(strings(
+        &connection,
+        "SELECT path FROM projects ORDER BY ordinal"
+    )?);
+    let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    {
+        let mut count_stmt = connection
+            .prepare("SELECT session_id, COUNT(*) FROM messages GROUP BY session_id")
+            .map_err(|e| e.to_string())?;
+        let count_rows = count_stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })
+            .map_err(|e| e.to_string())?;
+        for row in count_rows {
+            let (id, count) = row.map_err(|e| e.to_string())?;
+            counts.insert(id, count.max(0) as usize);
+        }
+    }
+    let mut sessions = Vec::new();
+    {
+        let mut stmt = connection
+            .prepare("SELECT id,project,title,updated,draft,payload FROM sessions ORDER BY ordinal")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                ))
+            })
+            .map_err(|e| e.to_string())?;
+        for row in rows {
+            let (id, project, title, updated, draft, payload) = row.map_err(|e| e.to_string())?;
+            let mut session: Value = serde_json::from_str(&payload).map_err(|e| e.to_string())?;
+            session["id"] = json!(id);
+            session["project"] = json!(project);
+            session["title"] = json!(title);
+            session["updated"] = json!(updated);
+            session["draft"] = json!(draft);
+            session["messages"] = json!([]);
+            sessions.push(session);
+        }
+    }
+    history_val["sessions"] = json!(sessions);
+    let mut history: crate::model::History =
+        serde_json::from_value(history_val).map_err(|e| e.to_string())?;
+    let active_id = if history.sessions.iter().any(|s| s.id == history.active) {
+        Some(history.active)
+    } else {
+        history.sessions.first().map(|s| s.id)
+    };
+    for session in &mut history.sessions {
+        let id_str = session.id.to_string();
+        let hint = counts.get(&id_str).copied().unwrap_or(0);
+        session.message_count_hint = hint;
+        if Some(session.id) == active_id {
+            session.messages = query_session_messages(&connection, &id_str)?;
+            session.message_count_hint = session.messages.len();
+            session.messages_unloaded = false;
+        } else {
+            session.messages_unloaded = true;
+        }
+    }
+    Ok(Some(history))
+}
+
 pub fn load_history(anchor: &Path) -> Result<Option<Value>, String> {
     let mut database = open(anchor)?;
     let connection = database.transaction().map_err(|e| e.to_string())?;
@@ -374,6 +576,7 @@ struct PreparedSession {
     partner_id: Option<String>,
     payload: Value,
     payload_json: String,
+    messages_unloaded: bool,
     messages: Vec<PreparedMessage>,
     partner_events: Vec<crate::partners::CapturedEvent>,
 }
@@ -385,21 +588,26 @@ fn prepare_session(
     let id = session.id.to_string();
     let payload = session.metadata_payload_value()?;
     let payload_json = payload.to_string();
-    let mut messages = Vec::with_capacity(session.messages.len());
-    for message in &session.messages {
-        let mut msg_payload = serde_json::to_value(message).map_err(|e| e.to_string())?;
-        let role = msg_payload["role"].as_str().unwrap_or("Notice").to_owned();
-        let map = msg_payload.as_object_mut().unwrap();
-        for key in ["role", "text", "time"] {
-            map.remove(key);
+    let (messages, partner_events) = if session.messages_unloaded {
+        (Vec::new(), Vec::new())
+    } else {
+        let mut messages = Vec::with_capacity(session.messages.len());
+        for message in &session.messages {
+            let mut msg_payload = serde_json::to_value(message).map_err(|e| e.to_string())?;
+            let role = msg_payload["role"].as_str().unwrap_or("Notice").to_owned();
+            let map = msg_payload.as_object_mut().unwrap();
+            for key in ["role", "text", "time"] {
+                map.remove(key);
+            }
+            messages.push(PreparedMessage {
+                role,
+                text: message.text.clone(),
+                time: message.time.to_rfc3339(),
+                payload: msg_payload.to_string(),
+            });
         }
-        messages.push(PreparedMessage {
-            role,
-            text: message.text.clone(),
-            time: message.time.to_rfc3339(),
-            payload: msg_payload.to_string(),
-        });
-    }
+        (messages, crate::partners::prepare_capture(session))
+    };
     Ok(PreparedSession {
         id,
         ordinal: ordinal as i64,
@@ -413,8 +621,9 @@ fn prepare_session(
         partner_id: session.partner_id.map(|id| id.to_string()),
         payload,
         payload_json,
+        messages_unloaded: session.messages_unloaded,
         messages,
-        partner_events: crate::partners::prepare_capture(session),
+        partner_events,
     })
 }
 
@@ -452,31 +661,33 @@ fn save_prepared_session(
         ])
         .map_err(|e| e.to_string())?;
     }
-    {
-        let mut msg_stmt = transaction
-            .prepare_cached("INSERT INTO messages VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(session_id,ordinal) DO UPDATE SET role=excluded.role,text=excluded.text,time=excluded.time,payload=excluded.payload WHERE role!=excluded.role OR text!=excluded.text OR time!=excluded.time OR payload!=excluded.payload")
-            .map_err(|e| e.to_string())?;
-        for (index, message) in prepared.messages.iter().enumerate() {
-            msg_stmt
-                .execute(params![
-                    prepared.id,
-                    index as i64,
-                    message.role,
-                    message.text,
-                    message.time,
-                    message.payload
-                ])
+    if !prepared.messages_unloaded {
+        {
+            let mut msg_stmt = transaction
+                .prepare_cached("INSERT INTO messages VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(session_id,ordinal) DO UPDATE SET role=excluded.role,text=excluded.text,time=excluded.time,payload=excluded.payload WHERE role!=excluded.role OR text!=excluded.text OR time!=excluded.time OR payload!=excluded.payload")
+                .map_err(|e| e.to_string())?;
+            for (index, message) in prepared.messages.iter().enumerate() {
+                msg_stmt
+                    .execute(params![
+                        prepared.id,
+                        index as i64,
+                        message.role,
+                        message.text,
+                        message.time,
+                        message.payload
+                    ])
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        crate::partners::write_captured(transaction, &prepared.partner_events, partner_ids)?;
+        {
+            let mut del_stmt = transaction
+                .prepare_cached("DELETE FROM messages WHERE session_id=?1 AND ordinal>=?2")
+                .map_err(|e| e.to_string())?;
+            del_stmt
+                .execute(params![prepared.id, prepared.messages.len() as i64])
                 .map_err(|e| e.to_string())?;
         }
-    }
-    crate::partners::write_captured(transaction, &prepared.partner_events, partner_ids)?;
-    {
-        let mut del_stmt = transaction
-            .prepare_cached("DELETE FROM messages WHERE session_id=?1 AND ordinal>=?2")
-            .map_err(|e| e.to_string())?;
-        del_stmt
-            .execute(params![prepared.id, prepared.messages.len() as i64])
-            .map_err(|e| e.to_string())?;
     }
     Ok(())
 }

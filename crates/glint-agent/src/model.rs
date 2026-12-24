@@ -253,6 +253,10 @@ pub struct Session {
     pub context: Option<crate::context_usage::ContextSnapshot>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     draft_image_files: Vec<DraftImageFile>,
+    #[serde(skip)]
+    pub messages_unloaded: bool,
+    #[serde(skip)]
+    pub message_count_hint: usize,
 }
 
 pub(crate) const CHECKPOINT_NOTICE: &str =
@@ -336,6 +340,16 @@ impl Session {
             queued: Vec::new(),
             context: None,
             draft_image_files: Vec::new(),
+            messages_unloaded: false,
+            message_count_hint: 0,
+        }
+    }
+
+    pub fn message_count(&self) -> usize {
+        if self.messages_unloaded {
+            self.message_count_hint
+        } else {
+            self.messages.len()
         }
     }
 
@@ -680,6 +694,129 @@ impl Default for History {
 }
 
 impl History {
+    fn hydrate_session_images(directory: &Path, session: &mut Session) -> io::Result<()> {
+        for image in session
+            .messages
+            .iter_mut()
+            .flat_map(|message| &mut message.images)
+        {
+            if image.data.is_empty() {
+                if let Some(file) = &image.file {
+                    let bytes = read_image_file(directory, file)?;
+                    image.data = String::from_utf8(bytes)
+                        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?
+                        .into();
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn hydrate_session_pending_images(directory: &Path, session: &mut Session) -> io::Result<()> {
+        for item in &mut session.queued {
+            if item.images.is_empty() && !item.image_files.is_empty() {
+                // One missing queued attachment must not hide the entire history.
+                // Retain its descriptor and block dispatch until the user reviews it.
+                item.images = item
+                    .image_files
+                    .iter()
+                    .filter_map(|image| {
+                        let format = gpui::ImageFormat::from_mime_type(&image.media_type)?;
+                        let bytes = read_image_file(directory, &image.file).ok()?;
+                        Some(PastedImage::new(format, bytes))
+                    })
+                    .collect();
+            }
+        }
+        if session.draft_images.is_empty() && !session.draft_image_files.is_empty() {
+            for image in &session.draft_image_files {
+                let format = gpui::ImageFormat::from_mime_type(&image.media_type)
+                    .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "未知图片格式"))?;
+                session.draft_images.push(PastedImage::new(
+                    format,
+                    read_image_file(directory, &image.file)?,
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Loads session metadata + ONLY the active session's messages and images for fast startup.
+    pub fn load_lazy(path: &Path) -> io::Result<Self> {
+        let stored = crate::database::load_history_lazy(path).map_err(io::Error::other)?;
+        let Some(mut history) = stored else {
+            return Self::load(path);
+        };
+        crate::shortcuts::repair_project_shortcut_conflicts(&mut history);
+        if history.sessions.is_empty() {
+            let session = Session::new();
+            history.active = session.id;
+            history.sessions.push(session);
+        }
+        if !history.sessions.iter().any(|s| s.id == history.active) {
+            history.active = history.sessions[0].id;
+        }
+        history
+            .projects
+            .retain(|path| !history.removed_projects.contains(path));
+        history
+            .open_project_workspaces
+            .retain(|path| !history.removed_projects.contains(path));
+        for session in &history.sessions {
+            if let Some(project) = &session.project {
+                if !history.projects.contains(project)
+                    && !history.removed_projects.contains(project)
+                {
+                    history.projects.push(project.clone());
+                }
+            }
+        }
+        if let Some(project) = history.projects.first().cloned() {
+            for session in &mut history.sessions {
+                if session.project.is_none()
+                    && (session.message_count() > 0
+                        || !session.draft.is_empty()
+                        || !session.queued.is_empty()
+                        || !session.draft_image_files.is_empty())
+                {
+                    session.project = Some(project.clone());
+                }
+            }
+        }
+        let directory = path.with_extension("images");
+        let active_id = history.active;
+        for session in &mut history.sessions {
+            Self::hydrate_session_pending_images(&directory, session)?;
+            if session.id == active_id {
+                if session.messages_unloaded {
+                    session.messages = crate::database::load_session_messages(path, active_id)
+                        .map_err(io::Error::other)?;
+                    session.message_count_hint = session.messages.len();
+                    session.messages_unloaded = false;
+                }
+                Self::hydrate_session_images(&directory, session)?;
+            }
+        }
+        Ok(history)
+    }
+
+    /// Ensures a lazily-loaded session's messages and images are hydrated from SQLite/disk.
+    pub fn ensure_session_loaded(&mut self, path: &Path, id: Uuid) -> io::Result<bool> {
+        let Some(session) = self.sessions.iter_mut().find(|s| s.id == id) else {
+            return Ok(false);
+        };
+        if !session.messages_unloaded {
+            return Ok(false);
+        }
+        session.messages =
+            crate::database::load_session_messages(path, id).map_err(io::Error::other)?;
+        session.message_count_hint = session.messages.len();
+        session.messages_unloaded = false;
+        let directory = path.with_extension("images");
+        Self::hydrate_session_images(&directory, session)?;
+        Ok(true)
+    }
+
     pub fn load(path: &Path) -> io::Result<Self> {
         let stored = crate::database::load_history(path).map_err(io::Error::other)?;
         let importing = stored.is_none();
@@ -902,14 +1039,16 @@ impl History {
 
 pub(super) fn prepare_session_for_save(session: &mut Session, path: &Path) -> io::Result<()> {
     let directory = path.with_extension("images");
-    for image in session
-        .messages
-        .iter_mut()
-        .flat_map(|message| &mut message.images)
-    {
-        if image.file.is_none() || !image.data.is_empty() {
-            image.file = Some(write_image_file(&directory, image.data.as_bytes(), "b64")?);
-            image.data = Arc::from("");
+    if !session.messages_unloaded {
+        for image in session
+            .messages
+            .iter_mut()
+            .flat_map(|message| &mut message.images)
+        {
+            if image.file.is_none() || !image.data.is_empty() {
+                image.file = Some(write_image_file(&directory, image.data.as_bytes(), "b64")?);
+                image.data = Arc::from("");
+            }
         }
     }
     session.draft_image_files = persist_draft_images(path, &session.draft_images)?;
@@ -1236,5 +1375,53 @@ mod tests {
         assert_eq!(images.len(), 1);
         assert_eq!(images[0].media_type, "image/png");
         assert_eq!(&*images[0].data, "aGVsbG8=");
+    }
+
+    #[test]
+    fn lazy_load_preserves_unloaded_sessions_across_saves_and_hydrates_on_demand() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("sessions.json");
+        let mut history = History::default();
+        let first_id = history.active;
+        history.active_mut().push_message(
+            Role::User,
+            "第一会话消息".into(),
+            vec![MessageImage {
+                media_type: "image/png".into(),
+                data: "aGVsbG8=".into(),
+                file: None,
+            }],
+        );
+        history.new_default_session();
+        let second_id = history.active;
+        history
+            .active_mut()
+            .push_message(Role::User, "第二会话消息".into(), vec![]);
+        history.save(&path).unwrap();
+
+        let mut lazy = History::load_lazy(&path).unwrap();
+        assert_eq!(lazy.active, second_id);
+        let active_session = lazy.sessions.iter().find(|s| s.id == second_id).unwrap();
+        assert!(!active_session.messages_unloaded);
+        assert_eq!(active_session.messages.len(), 1);
+        assert_eq!(active_session.messages[0].text, "第二会话消息");
+
+        let inactive_session = lazy.sessions.iter().find(|s| s.id == first_id).unwrap();
+        assert!(inactive_session.messages_unloaded);
+        assert!(inactive_session.messages.is_empty());
+        assert_eq!(inactive_session.message_count(), 1);
+
+        // Saving full history while an inactive session is still unloaded must NOT drop its messages.
+        lazy.active_mut().draft = "已修改草稿".into();
+        lazy.save(&path).unwrap();
+
+        // Hydrate on demand and verify both text and image survived the save intact.
+        assert!(lazy.ensure_session_loaded(&path, first_id).unwrap());
+        let hydrated = lazy.sessions.iter().find(|s| s.id == first_id).unwrap();
+        assert!(!hydrated.messages_unloaded);
+        assert_eq!(hydrated.messages.len(), 1);
+        assert_eq!(hydrated.messages[0].text, "第一会话消息");
+        assert_eq!(hydrated.messages[0].images.len(), 1);
+        assert_eq!(&*hydrated.messages[0].images[0].data, "aGVsbG8=");
     }
 }

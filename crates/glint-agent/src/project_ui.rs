@@ -1052,7 +1052,7 @@ impl AgentWorkspace {
             "会话：{}\nsession_id：{}\n消息数：{}",
             session.title,
             session.id,
-            session.messages.len()
+            session.message_count()
         ));
         self.composer
             .update(cx, |composer, cx| composer.add_reference(reference, cx));

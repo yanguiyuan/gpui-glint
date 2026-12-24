@@ -4,7 +4,7 @@ mod history_rows;
 pub mod host_tools;
 mod hosting;
 mod shortcuts;
-pub use hosting::{Page, WpsCredentialSource};
+pub use hosting::{Page, PreloadedAgent, WpsCredentialSource, peek_active_theme, preload_workspace};
 pub use language_tools::PluginLanguageTool;
 
 mod agentspace;
@@ -452,41 +452,25 @@ impl AgentWorkspace {
         vault: Option<Entity<glint_vault::VaultPage>>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (history, storage_error, storage_readable) = match History::load(&path) {
-            Ok(history) => (history, None, true),
-            Err(error) => (
-                History::default(),
-                Some(format!(
-                    "无法读取会话记录：{error}。当前修改仅保留在内存中。"
-                )),
-                false,
-            ),
-        };
-        let discovered = discovery::DiscoveryRegistry::default().discover();
-        let (mut catalog, provider_error) = match provider_catalog::ProviderCatalog::load(
-            &path.with_file_name("providers.json"),
-            &discovered,
-        ) {
-            Ok(catalog) => (catalog, None),
-            Err(error) => (
-                provider_catalog::ProviderCatalog {
-                    providers: vec![],
-                    active: None,
-                    active_model: String::new(),
-                },
-                Some(error),
-            ),
-        };
-        let mut provider_file_state = provider_file::State::default();
-        provider_file::ensure_config();
-        provider_file::apply(&path, &mut catalog, &mut provider_file_state);
-        let provider_error = match provider_file_state.error.clone() {
-            Some(error) => Some(match provider_error {
-                Some(previous) => format!("{previous}；{error}"),
-                None => error,
-            }),
-            None => provider_error,
-        };
+        Self::with_preloaded_vault(hosting::PreloadedAgent::load(path), vault, cx)
+    }
+
+    fn with_preloaded_vault(
+        preloaded: hosting::PreloadedAgent,
+        vault: Option<Entity<glint_vault::VaultPage>>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let hosting::PreloadedAgent {
+            path,
+            history,
+            storage_error,
+            storage_readable,
+            discovered,
+            catalog,
+            provider_file_state,
+            provider_error,
+            external_agents,
+        } = preloaded;
         let provider = catalog.current();
         let editing = catalog
             .providers
@@ -528,9 +512,6 @@ impl AgentWorkspace {
         let schedule = schedule_ui::State::new(&path, theme, cx);
         let workflow_ui = cx.new(|cx| workflow_ui::WorkflowView::new(&path, theme, cx));
         let draft = history.active().draft.clone();
-        let external_agents =
-            external_agent::ExternalAgentCatalog::load(&external_agent::config_path(&path))
-                .unwrap_or_default();
         let initial_external = history
             .active()
             .partner_id
@@ -1729,7 +1710,12 @@ mod tests {
 
 /// Registers Agent editor shortcuts in the hosting application.
 pub fn initialize(cx: &mut App) {
-    let _ = gpui_glint::syntax::global();
+    // Warm up syntax language packs off the UI thread so the first window paints immediately.
+    let _ = std::thread::Builder::new()
+        .name("glint-syntax-warmup".into())
+        .spawn(|| {
+            let _ = gpui_glint::syntax::global();
+        });
     // Resolve the login shell PATH off the UI thread so the first command can
     // use toolchains a Finder-launched application cannot see.
     user_path::warm_up();

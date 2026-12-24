@@ -14,10 +14,10 @@ mod navigation;
 
 use gpui::{
     App, AppContext, Bounds, Context, Entity, Subscription, TitlebarOptions, Window, WindowBounds,
-    WindowOptions, div, point, prelude::*, px, size,
+    WindowOptions, div, point, prelude::*, px, rgb, size,
 };
 use gpui_glint::{
-    components::{AppLayout, GlintAssets, ShellRenderer},
+    components::{AppLayout, GlintAssets, ShellRenderer, Skeleton},
     theme::ThemePreset,
 };
 use navigation::{Action, Navigation, Route};
@@ -66,7 +66,12 @@ struct Workbench {
 }
 
 impl Workbench {
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn from_preloaded(
+        preloaded_api: glint_api::PreloadedWorkbench,
+        preloaded_agent: glint_agent::PreloadedAgent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let navigation = cx.new(|_| Navigation::default());
         let rail = navigation.clone();
         let task_menu = ShellTasksSlot::default();
@@ -77,12 +82,25 @@ impl Workbench {
                 .flex()
                 .items_center()
                 .gap_3()
-                .pl(px(if cfg!(target_os = "macos") { 80. } else { 16. }))
                 .text_size(px(12.))
                 .child(
                     div()
+                        .h_full()
+                        .flex()
+                        .items_center()
                         .flex_shrink_0()
+                        .pl(px(if cfg!(target_os = "macos") { 80. } else { 16. }))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .window_control_area(gpui::WindowControlArea::Drag)
+                        .when(!cfg!(target_os = "windows"), |region| {
+                            region.on_mouse_down(gpui::MouseButton::Left, |event, window, _| {
+                                if event.click_count == 2 {
+                                    window.zoom_window();
+                                } else {
+                                    window.start_window_move();
+                                }
+                            })
+                        })
                         .child("Glint Workbench"),
                 )
                 .child(div().flex_1().min_w_0().h_full().child(slots.topbar))
@@ -100,13 +118,19 @@ impl Workbench {
             glint_vault::VaultPage::new(glint_vault::default_path(), ThemePreset::Moonstone, cx)
         });
         let api = cx.new(|cx| {
-            glint_api::Workbench::hosted_with_vault(shell.clone(), Some(vault.clone()), cx)
+            glint_api::Workbench::hosted_with_preloaded(
+                shell.clone(),
+                preloaded_api,
+                Some(vault.clone()),
+                cx,
+            )
         });
         let (tools, api_tools_task, plugin_catalog_subscription) =
             api_tools::ApiTools::connect(&api, cx);
         let agent = cx.new(|cx| {
-            let mut agent = glint_agent::AgentWorkspace::hosted_with_vault(
+            let mut agent = glint_agent::AgentWorkspace::hosted_with_preloaded(
                 shell.clone(),
+                preloaded_agent,
                 Some(vault.clone()),
                 cx,
             );
@@ -657,6 +681,371 @@ impl Render for Workbench {
     }
 }
 
+enum WorkbenchState {
+    Loading {
+        theme: ThemePreset,
+        pending_md_files: Vec<std::path::PathBuf>,
+    },
+    Failed {
+        theme: ThemePreset,
+        message: String,
+    },
+    Ready(Entity<Workbench>),
+}
+
+struct WorkbenchHost {
+    state: WorkbenchState,
+    _boot_task: Option<gpui::Task<()>>,
+}
+
+impl WorkbenchHost {
+    fn new(
+        theme: ThemePreset,
+        initial_md_files: Vec<std::path::PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let api_task = cx
+            .background_executor()
+            .spawn(async { glint_api::preload_workbench() });
+        let agent_task = cx
+            .background_executor()
+            .spawn(async { glint_agent::preload_workspace() });
+        let weak = cx.entity().downgrade();
+        let boot_task = window.spawn(cx, async move |cx| {
+            let preloaded_api = api_task.await;
+            let preloaded_agent = agent_task.await;
+            let _ = weak.update_in(cx, |host, window, cx| {
+                host.finish_boot(preloaded_api, preloaded_agent, window, cx);
+            });
+        });
+        Self {
+            state: WorkbenchState::Loading {
+                theme,
+                pending_md_files: initial_md_files,
+            },
+            _boot_task: Some(boot_task),
+        }
+    }
+
+    fn finish_boot(
+        &mut self,
+        preloaded_api: Result<glint_api::PreloadedWorkbench, String>,
+        preloaded_agent: glint_agent::PreloadedAgent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (theme, pending_md_files) = match &mut self.state {
+            WorkbenchState::Loading {
+                theme,
+                pending_md_files,
+            } => (*theme, std::mem::take(pending_md_files)),
+            _ => return,
+        };
+        let preloaded_api = match preloaded_api {
+            Ok(api) => api,
+            Err(message) => {
+                self.state = WorkbenchState::Failed { theme, message };
+                cx.notify();
+                return;
+            }
+        };
+        let app = cx.new(|cx| Workbench::from_preloaded(preloaded_api, preloaded_agent, window, cx));
+        app.update(cx, |app, cx| {
+            if !pending_md_files.is_empty() {
+                app.open_markdown_files(pending_md_files, window, cx);
+            } else {
+                app.dispatch(
+                    Action::Navigate(Route::Agent(glint_agent::Page::Chat)),
+                    window,
+                    cx,
+                );
+            }
+        });
+        self.state = WorkbenchState::Ready(app);
+        self._boot_task = None;
+        cx.notify();
+    }
+
+    fn open_markdown_files(
+        &mut self,
+        paths: Vec<std::path::PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match &mut self.state {
+            WorkbenchState::Ready(app) => {
+                app.update(cx, |workbench, cx| {
+                    workbench.open_markdown_files(paths, window, cx);
+                });
+            }
+            WorkbenchState::Loading {
+                pending_md_files, ..
+            } => {
+                pending_md_files.extend(paths);
+                window.activate_window();
+                cx.activate(true);
+            }
+            WorkbenchState::Failed { .. } => {}
+        }
+    }
+
+    fn flush_before_close(&self, cx: &mut App) -> bool {
+        let WorkbenchState::Ready(app) = &self.state else {
+            return true;
+        };
+        let api = app.read(cx).api.clone();
+        api.update(cx, |api, cx| api.flush(cx));
+        let markdown = app.read(cx).markdown.clone();
+        markdown
+            .as_ref()
+            .is_none_or(|md| md.update(cx, |md, cx| md.flush(cx)))
+    }
+
+    #[cfg(target_os = "macos")]
+    fn ensure_ready_agent(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<glint_agent::AgentWorkspace> {
+        if !matches!(self.state, WorkbenchState::Ready(_)) {
+            let api = glint_api::preload_workbench();
+            let agent = glint_agent::preload_workspace();
+            self.finish_boot(api, agent, window, cx);
+        }
+        let WorkbenchState::Ready(app) = &self.state else {
+            panic!("Glint Workbench 初始化失败");
+        };
+        app.update(cx, |workbench, cx| {
+            workbench.dispatch(
+                Action::Navigate(Route::Agent(glint_agent::Page::Chat)),
+                window,
+                cx,
+            );
+            workbench.agent.clone()
+        })
+    }
+}
+
+fn render_boot_skeleton(theme: ThemePreset) -> gpui::AnyElement {
+    let p = theme.palette();
+    let rail = div()
+        .w(px(46.))
+        .h_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .pt(px(12.))
+        .gap_3()
+        .children((0usize..5).map(|i| {
+            Skeleton::new(("boot-rail", i))
+                .theme(theme)
+                .width(26.)
+                .height(26.)
+                .rounded(7.)
+        }));
+    let sidebar = div()
+        .w(px(252.))
+        .h_full()
+        .rounded(px(12.))
+        .bg(rgb(p.panel))
+        .border_1()
+        .border_color(rgb(p.border))
+        .p(px(14.))
+        .flex()
+        .flex_col()
+        .gap_4()
+        .child(
+            Skeleton::new("boot-sidebar-search")
+                .theme(theme)
+                .height(30.)
+                .rounded(8.),
+        )
+        .child(
+            Skeleton::new("boot-sidebar-items")
+                .theme(theme)
+                .lines(6)
+                .height(14.)
+                .gap(16.)
+                .rounded(6.),
+        );
+    let main_area = div()
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .rounded(px(12.))
+        .bg(rgb(p.surface))
+        .border_1()
+        .border_color(rgb(p.border))
+        .p(px(28.))
+        .flex()
+        .flex_col()
+        .justify_between()
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_4()
+                .max_w(px(720.))
+                .w_full()
+                .mx_auto()
+                .pt(px(24.))
+                .child(
+                    Skeleton::new("boot-chat-title")
+                        .theme(theme)
+                        .width(220.)
+                        .height(18.)
+                        .rounded(6.),
+                )
+                .child(
+                    Skeleton::new("boot-chat-body")
+                        .theme(theme)
+                        .lines(4)
+                        .height(12.)
+                        .gap(12.)
+                        .rounded(6.),
+                ),
+        )
+        .child(
+            div()
+                .max_w(px(720.))
+                .w_full()
+                .mx_auto()
+                .h(px(92.))
+                .rounded(px(12.))
+                .bg(rgb(p.panel))
+                .border_1()
+                .border_color(rgb(p.border))
+                .p(px(14.))
+                .flex()
+                .flex_col()
+                .justify_between()
+                .child(
+                    Skeleton::new("boot-composer-hint")
+                        .theme(theme)
+                        .width(180.)
+                        .height(11.)
+                        .rounded(5.),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .flex()
+                                .gap_2()
+                                .child(
+                                    Skeleton::new("boot-composer-chip-1")
+                                        .theme(theme)
+                                        .width(64.)
+                                        .height(22.)
+                                        .rounded(6.),
+                                )
+                                .child(
+                                    Skeleton::new("boot-composer-chip-2")
+                                        .theme(theme)
+                                        .width(86.)
+                                        .height(22.)
+                                        .rounded(6.),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(rgb(p.text_muted))
+                                .child("正在加载工作区…"),
+                        ),
+                ),
+        );
+    div()
+        .size_full()
+        .bg(rgb(p.canvas))
+        .text_color(rgb(p.text))
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .h(px(40.))
+                .w_full()
+                .flex()
+                .items_center()
+                .pl(px(if cfg!(target_os = "macos") { 80. } else { 16. }))
+                .text_size(px(12.))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .window_control_area(gpui::WindowControlArea::Drag)
+                .when(!cfg!(target_os = "windows"), |region| {
+                    region.on_mouse_down(gpui::MouseButton::Left, |event, window, _| {
+                        if event.click_count == 2 {
+                            window.zoom_window();
+                        } else {
+                            window.start_window_move();
+                        }
+                    })
+                })
+                .child("Glint Workbench"),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .flex()
+                .gap(px(8.))
+                .px(px(8.))
+                .pb(px(8.))
+                .child(rail)
+                .child(sidebar)
+                .child(main_area),
+        )
+        .into_any_element()
+}
+
+impl Render for WorkbenchHost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        match &self.state {
+            WorkbenchState::Loading { theme, .. } => render_boot_skeleton(*theme),
+            WorkbenchState::Failed { theme, message } => {
+                let p = theme.palette();
+                div()
+                    .size_full()
+                    .bg(rgb(p.canvas))
+                    .text_color(rgb(p.text))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .p(px(24.))
+                    .child(
+                        div()
+                            .max_w(px(480.))
+                            .rounded(px(12.))
+                            .bg(rgb(p.surface))
+                            .border_1()
+                            .border_color(rgb(p.border))
+                            .p(px(20.))
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .child("工作区加载失败"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(rgb(p.text_muted))
+                                    .child(message.clone()),
+                            ),
+                    )
+                    .into_any_element()
+            }
+            WorkbenchState::Ready(app) => app.clone().into_any_element(),
+        }
+    }
+}
+
 fn main() {
     if std::env::args().nth(1).as_deref() == Some("--glint-code-mode-worker") {
         glint_agent::run_code_mode_worker();
@@ -766,20 +1155,8 @@ fn main() {
             cx,
             "Glint Workbench",
             open_workbench_window,
-            |app, window, cx| {
-                app.dispatch(
-                    Action::Navigate(Route::Agent(glint_agent::Page::Chat)),
-                    window,
-                    cx,
-                );
-                app.agent.clone()
-            },
-            |app, cx| {
-                app.api.update(cx, |api, cx| api.flush(cx));
-                app.markdown
-                    .as_ref()
-                    .is_none_or(|markdown| markdown.update(cx, |markdown, cx| markdown.flush(cx)))
-            },
+            |host, window, cx| host.ensure_ready_agent(window, cx),
+            |host, cx| host.flush_before_close(cx),
         );
         #[cfg(not(target_os = "macos"))]
         open_workbench_window(cx);
@@ -787,7 +1164,9 @@ fn main() {
     });
 }
 
-fn open_workbench_window(cx: &mut App) -> gpui::WindowHandle<Workbench> {
+fn open_workbench_window(cx: &mut App) -> gpui::WindowHandle<WorkbenchHost> {
+    let initial_theme = glint_agent::peek_active_theme();
+    gpui_glint::desktop::set_active_theme(cx, initial_theme);
     let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
     cx.open_window(
         WindowOptions {
@@ -807,45 +1186,28 @@ fn open_workbench_window(cx: &mut App) -> gpui::WindowHandle<Workbench> {
             } else {
                 (Vec::new(), None)
             };
-            let app = cx.new(|cx| Workbench::new(window, cx));
-            let api = app.read(cx).api.downgrade();
-            let workbench = app.downgrade();
+            let host = cx.new(|cx| WorkbenchHost::new(initial_theme, initial_md_files, window, cx));
+            let weak_close = host.downgrade();
             window.on_window_should_close(cx, move |_, cx| {
-                let _ = api.update(cx, |api, cx| api.flush(cx));
-                workbench
-                    .update(cx, |app, cx| {
-                        app.markdown
-                            .as_ref()
-                            .is_none_or(|md| md.update(cx, |md, cx| md.flush(cx)))
-                    })
+                weak_close
+                    .update(cx, |host, cx| host.flush_before_close(cx))
                     .unwrap_or(true)
             });
-            app.update(cx, |app, cx| {
-                if !initial_md_files.is_empty() {
-                    app.open_markdown_files(initial_md_files, window, cx);
-                } else {
-                    app.dispatch(
-                        Action::Navigate(Route::Agent(glint_agent::Page::Chat)),
-                        window,
-                        cx,
-                    );
-                }
-            });
             if let Some(rx) = ipc_rx {
-                let weak_app = app.downgrade();
+                let weak_host = host.downgrade();
                 window
                     .spawn(cx, async move |cx| {
                         while let Ok(paths) = rx.recv().await {
                             let _ = cx.update(|window, cx| {
-                                let _ = weak_app.update(cx, |workbench, cx| {
-                                    workbench.open_markdown_files(paths, window, cx);
+                                let _ = weak_host.update(cx, |host, cx| {
+                                    host.open_markdown_files(paths, window, cx);
                                 });
                             });
                         }
                     })
                     .detach();
             }
-            app
+            host
         },
     )
     .expect("无法打开 Glint Workbench 窗口")

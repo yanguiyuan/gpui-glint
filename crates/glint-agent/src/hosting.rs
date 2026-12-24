@@ -1,6 +1,83 @@
 //! Public embedding surface; conversation state stays alive between page switches.
 use super::*;
 
+/// Background-preloaded Agent state (SQLite history, providers, external agents), safe to build off the UI thread.
+pub struct PreloadedAgent {
+    pub(crate) path: PathBuf,
+    pub(crate) history: History,
+    pub(crate) storage_error: Option<String>,
+    pub(crate) storage_readable: bool,
+    pub(crate) discovered: Vec<discovery::DiscoveredProvider>,
+    pub(crate) catalog: provider_catalog::ProviderCatalog,
+    pub(crate) provider_file_state: provider_file::State,
+    pub(crate) provider_error: Option<String>,
+    pub(crate) external_agents: external_agent::ExternalAgentCatalog,
+}
+
+impl PreloadedAgent {
+    pub(crate) fn load(path: PathBuf) -> Self {
+        let (history, storage_error, storage_readable) = match History::load_lazy(&path) {
+            Ok(history) => (history, None, true),
+            Err(error) => (
+                History::default(),
+                Some(format!(
+                    "无法读取会话记录：{error}。当前修改仅保留在内存中。"
+                )),
+                false,
+            ),
+        };
+        let discovered = discovery::DiscoveryRegistry::default().discover();
+        let (mut catalog, provider_error) = match provider_catalog::ProviderCatalog::load(
+            &path.with_file_name("providers.json"),
+            &discovered,
+        ) {
+            Ok(catalog) => (catalog, None),
+            Err(error) => (
+                provider_catalog::ProviderCatalog {
+                    providers: vec![],
+                    active: None,
+                    active_model: String::new(),
+                },
+                Some(error),
+            ),
+        };
+        let mut provider_file_state = provider_file::State::default();
+        provider_file::ensure_config();
+        provider_file::apply(&path, &mut catalog, &mut provider_file_state);
+        let provider_error = match provider_file_state.error.clone() {
+            Some(error) => Some(match provider_error {
+                Some(previous) => format!("{previous}；{error}"),
+                None => error,
+            }),
+            None => provider_error,
+        };
+        let external_agents =
+            external_agent::ExternalAgentCatalog::load(&external_agent::config_path(&path))
+                .unwrap_or_default();
+        Self {
+            path,
+            history,
+            storage_error,
+            storage_readable,
+            discovered,
+            catalog,
+            provider_file_state,
+            provider_error,
+            external_agents,
+        }
+    }
+}
+
+/// Loads Agent SQLite metadata, active session, providers, and external agents off the UI thread.
+pub fn preload_workspace() -> PreloadedAgent {
+    PreloadedAgent::load(history_path())
+}
+
+/// Fast startup peek of the saved theme preset without loading sessions or messages.
+pub fn peek_active_theme() -> gpui_glint::theme::ThemePreset {
+    database::peek_active_theme(&history_path())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
     Chat,
@@ -61,6 +138,17 @@ impl AgentWorkspace {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut this = Self::with_path_vault(history_path(), vault, cx);
+        this.host_shell = Some(shell);
+        this
+    }
+
+    pub fn hosted_with_preloaded(
+        shell: gpui_glint::components::ShellRenderer,
+        preloaded: PreloadedAgent,
+        vault: Option<Entity<glint_vault::VaultPage>>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut this = Self::with_preloaded_vault(preloaded, vault, cx);
         this.host_shell = Some(shell);
         this
     }

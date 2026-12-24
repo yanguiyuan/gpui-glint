@@ -1,6 +1,29 @@
 //! Public embedding surface for the unified desktop application.
 use super::*;
 
+/// Background-preloaded SQLite workspace and plugin metadata, safe to build off the UI thread.
+pub struct PreloadedWorkbench {
+    pub(crate) storage: storage::Store,
+    pub(crate) data: storage::Workspace,
+    pub(crate) workspace_list: Vec<storage::WorkspaceInfo>,
+    pub(crate) plugins: plugin_ui::PreloadedPlugins,
+}
+
+/// Opens the API SQLite database and loads workspace/plugin state off the UI thread.
+pub fn preload_workbench() -> Result<PreloadedWorkbench, String> {
+    let path = storage::Store::default_path()?;
+    let mut storage = storage::Store::open(&path)?;
+    let data = storage.load()?;
+    let workspace_list = storage.workspaces()?;
+    let plugins = plugin_ui::PreloadedPlugins::load(&storage)?;
+    Ok(PreloadedWorkbench {
+        storage,
+        data,
+        workspace_list,
+        plugins,
+    })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
     Requests,
@@ -186,10 +209,25 @@ impl Workbench {
         vault: Option<Entity<glint_vault::VaultPage>>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let path = storage::Store::default_path().expect("无法确定 SQLite 数据目录");
-        let mut storage = storage::Store::open(&path).expect("无法打开 SQLite 数据库");
-        let data = storage.load().expect("无法加载 SQLite 工作区");
-        let mut this = Self::with_workspace_vault(storage, data, vault, cx);
+        let preloaded = preload_workbench().expect("无法加载 SQLite 工作区");
+        Self::hosted_with_preloaded(shell, preloaded, vault, cx)
+    }
+
+    pub fn hosted_with_preloaded(
+        shell: gpui_glint::components::ShellRenderer,
+        preloaded: PreloadedWorkbench,
+        vault: Option<Entity<glint_vault::VaultPage>>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let plugins = plugin_ui::State::from_preloaded(preloaded.plugins);
+        let mut this = Self::with_workspace_vault_preloaded(
+            preloaded.storage,
+            preloaded.data,
+            preloaded.workspace_list,
+            plugins,
+            vault,
+            cx,
+        );
         this.host_shell = Some(shell);
         this.start_mcp(cx);
         this

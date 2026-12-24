@@ -216,12 +216,24 @@ impl Workbench {
 
     pub(super) fn with_workspace_vault(
         storage: storage::Store,
+        data: storage::Workspace,
+        vault: Option<Entity<glint_vault::VaultPage>>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let workspace_list = storage.workspaces().expect("无法读取工作区列表");
+        let plugins = plugin_ui::State::load(&storage);
+        Self::with_workspace_vault_preloaded(storage, data, workspace_list, plugins, vault, cx)
+    }
+
+    pub(super) fn with_workspace_vault_preloaded(
+        storage: storage::Store,
         mut data: storage::Workspace,
+        workspace_list: Vec<storage::WorkspaceInfo>,
+        plugins: plugin_ui::State,
         vault: Option<Entity<glint_vault::VaultPage>>,
         cx: &mut Context<Self>,
     ) -> Self {
         let migrated_proxies = data.migrate_proxies();
-        let workspace_list = storage.workspaces().expect("无法读取工作区列表");
         let update = update_ui::State::new(data.update_source.as_ref(), cx);
         let selected_environment = data.selected_environment;
         let environment_count = data.environments.len();
@@ -535,7 +547,6 @@ impl Workbench {
             .collect();
         let workspace =
             crate::workspace_service::ApiWorkspace::from_stored(storage, data, None, true);
-        let plugins = plugin_ui::State::load(&workspace.storage);
         let available_plugins = plugins
             .catalog
             .iter()

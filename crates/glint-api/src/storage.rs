@@ -643,85 +643,106 @@ impl Store {
             Some(data) => serde_json::from_str(data).map_err(|e| format!("无法读取工作区：{e}"))?,
             None => Workspace::default(),
         };
+        let mut needs_ids = false;
         if let Some(data) = &data {
-            let legacy: serde_json::Value =
+            #[derive(serde::Deserialize)]
+            struct RawDraftEnv {
+                environment: Option<u64>,
+            }
+            #[derive(serde::Deserialize)]
+            struct RawRecordMeta {
+                id: Option<serde::de::IgnoredAny>,
+                draft: Option<RawDraftEnv>,
+            }
+            #[derive(serde::Deserialize)]
+            struct RawVersionMeta {
+                id: Option<serde::de::IgnoredAny>,
+            }
+            #[derive(serde::Deserialize)]
+            struct RawRequestMeta {
+                id: Option<serde::de::IgnoredAny>,
+                draft: Option<RawDraftEnv>,
+                #[serde(default)]
+                versions: Vec<RawVersionMeta>,
+                #[serde(default)]
+                history: Vec<RawRecordMeta>,
+            }
+            #[derive(serde::Deserialize)]
+            struct RawCollectionMeta {
+                names: Option<serde::de::IgnoredAny>,
+            }
+            #[derive(serde::Deserialize)]
+            struct RawWorkspaceMeta {
+                selected_environment: Option<serde::de::IgnoredAny>,
+                #[serde(default)]
+                requests: Vec<RawRequestMeta>,
+                #[serde(default)]
+                collections: Vec<RawCollectionMeta>,
+            }
+
+            let legacy: RawWorkspaceMeta =
                 serde_json::from_str(data).map_err(|e| e.to_string())?;
-            if let Some(requests) = legacy.get("requests").and_then(|value| value.as_array()) {
-                // Carry the initial selection forward once; future request restores never select an environment.
-                if legacy.get("selected_environment").is_none() {
-                    workspace.selected_environment = requests
-                        .first()
-                        .and_then(|r| r["draft"]["environment"].as_u64())
-                        .map(|index| index as usize)
-                        .filter(|index| *index < workspace.environments.len())
-                        .unwrap_or(0);
-                }
-                for (request, saved) in workspace.requests.iter_mut().zip(requests) {
-                    if let Some(history) = saved.get("history").and_then(|value| value.as_array()) {
-                        for (record, saved) in request.history.iter_mut().zip(history) {
-                            if record.environment_name.is_none() {
-                                record.environment_name = saved["draft"]["environment"]
-                                    .as_u64()
-                                    .and_then(|index| workspace.environments.get(index as usize))
-                                    .cloned();
-                            }
-                        }
+            if legacy.selected_environment.is_none() {
+                workspace.selected_environment = legacy
+                    .requests
+                    .first()
+                    .and_then(|r| r.draft.as_ref()?.environment)
+                    .map(|index| index as usize)
+                    .filter(|index| *index < workspace.environments.len())
+                    .unwrap_or(0);
+            }
+            for (request, saved) in workspace.requests.iter_mut().zip(&legacy.requests) {
+                for (record, saved_record) in request.history.iter_mut().zip(&saved.history) {
+                    if record.environment_name.is_none() {
+                        record.environment_name = saved_record
+                            .draft
+                            .as_ref()
+                            .and_then(|draft| draft.environment)
+                            .and_then(|index| workspace.environments.get(index as usize))
+                            .cloned();
                     }
                 }
             }
-            if let Some(collections) = legacy.get("collections").and_then(|value| value.as_array())
-            {
-                for (index, value) in collections.iter().enumerate() {
-                    if value.get("names").is_none() {
-                        continue;
+            for (index, value) in legacy.collections.iter().enumerate() {
+                if value.names.is_none() {
+                    continue;
+                }
+                let collection = &mut workspace.collections[index];
+                let defaults: Vec<_> = collection
+                    .names
+                    .iter()
+                    .filter(|name| matches!(name.as_str(), "未分组" | "自定义"))
+                    .cloned()
+                    .collect();
+                for request in workspace
+                    .requests
+                    .iter_mut()
+                    .filter(|r| r.collection == collection.collection)
+                {
+                    if defaults.contains(&request.group) {
+                        request.group.clear();
                     }
-                    let collection = &mut workspace.collections[index];
-                    let defaults: Vec<_> = collection
-                        .names
-                        .iter()
-                        .filter(|name| matches!(name.as_str(), "未分组" | "自定义"))
-                        .cloned()
-                        .collect();
-                    for request in workspace
-                        .requests
-                        .iter_mut()
-                        .filter(|r| r.collection == collection.collection)
-                    {
-                        if defaults.contains(&request.group) {
-                            request.group.clear();
+                }
+                collection.names.retain(|name| !defaults.contains(name));
+                // Old group names containing slashes become nested paths; retain their requests.
+                for folder in collection.names.clone() {
+                    let mut parent = RequestGroups::parent(&folder);
+                    while !parent.is_empty() {
+                        if !collection.names.iter().any(|folder| folder == parent) {
+                            collection.names.push(parent.to_owned());
                         }
-                    }
-                    collection.names.retain(|name| !defaults.contains(name));
-                    // Old group names containing slashes become nested paths; retain their requests.
-                    for folder in collection.names.clone() {
-                        let mut parent = RequestGroups::parent(&folder);
-                        while !parent.is_empty() {
-                            if !collection.names.iter().any(|folder| folder == parent) {
-                                collection.names.push(parent.to_owned());
-                            }
-                            parent = RequestGroups::parent(parent);
-                        }
+                        parent = RequestGroups::parent(parent);
                     }
                 }
             }
+            needs_ids = legacy.requests.iter().any(|r| {
+                r.id.is_none()
+                    || r.versions.iter().any(|v| v.id.is_none())
+                    || r.history.iter().any(|h| h.id.is_none())
+            });
         }
         workspace.curls.resize(workspace.requests.len(), None);
         workspace.validate()?;
-        let needs_ids = data.as_ref().is_some_and(|data| {
-            serde_json::from_str::<serde_json::Value>(data)
-                .ok()
-                .and_then(|v| v["requests"].as_array().cloned())
-                .is_some_and(|requests| {
-                    requests.iter().any(|r| {
-                        r.get("id").is_none()
-                            || ["versions", "history"].iter().any(|key| {
-                                r[key].as_array().is_some_and(|records| {
-                                    records.iter().any(|record| record.get("id").is_none())
-                                })
-                            })
-                    })
-                })
-        });
         self.last_saved = data;
         if needs_ids {
             self.save(&workspace)?;

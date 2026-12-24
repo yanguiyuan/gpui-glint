@@ -19,28 +19,54 @@ pub(super) struct State {
     pub(super) host_detail: bool,
 }
 
-impl State {
-    pub(super) fn load(storage: &storage::Store) -> Self {
+pub(super) struct PreloadedPlugins {
+    catalog: Vec<gpui_glint::plugins::Plugin>,
+    action_settings: plugins::HeaderActionSettings,
+    sessions: std::collections::BTreeMap<String, std::collections::BTreeMap<String, serde_json::Value>>,
+    disabled: HashSet<String>,
+    approved_agent: HashSet<String>,
+    errors: Vec<String>,
+}
+
+impl PreloadedPlugins {
+    pub(super) fn load(storage: &storage::Store) -> Result<Self, String> {
         let (catalog, errors) = plugins::catalog();
-        let action_settings = storage.plugin_settings().expect("无法读取插件动作配置");
-        let sessions = storage.plugin_sessions().expect("无法读取插件会话缓存");
-        let disabled = storage.disabled_plugins().expect("无法读取插件启用状态");
-        let approved_agent = storage
-            .approved_agent_plugins()
-            .expect("无法读取 Agent 插件授权");
-        Self {
+        let action_settings = storage.plugin_settings()?;
+        let sessions = storage.plugin_sessions()?;
+        let disabled = storage.disabled_plugins()?;
+        let approved_agent = storage.approved_agent_plugins()?;
+        Ok(Self {
             catalog,
-            environment_settings: Default::default(),
             action_settings,
             sessions,
-            setting_entries: Default::default(),
             disabled,
             approved_agent,
             errors,
+        })
+    }
+}
+
+impl State {
+    pub(super) fn from_preloaded(preloaded: PreloadedPlugins) -> Self {
+        Self {
+            catalog: preloaded.catalog,
+            environment_settings: Default::default(),
+            action_settings: preloaded.action_settings,
+            sessions: preloaded.sessions,
+            setting_entries: Default::default(),
+            disabled: preloaded.disabled,
+            approved_agent: preloaded.approved_agent,
+            errors: preloaded.errors,
             manager_tab: 0,
             selected_detail: None,
             host_detail: false,
         }
+    }
+
+    pub(super) fn load(storage: &storage::Store) -> Self {
+        Self::from_preloaded(
+            PreloadedPlugins::load(storage).expect("无法读取插件配置与授权状态"),
+        )
     }
 }
 

@@ -70,6 +70,9 @@ impl AgentWorkspace {
         self.save
             .drafts_pending
             .insert(self.history.active, self.history.active().draft.clone());
+        if let Err(error) = self.history.ensure_session_loaded(&self.path, id) {
+            self.provider_error = Some(format!("加载历史会话消息失败：{error}"));
+        }
         self.history.active = id;
         self.history.preferred_partner = self.history.active().partner_id;
         if self.history.active().partner_id.is_none() {
@@ -165,6 +168,10 @@ impl AgentWorkspace {
             composer.discard_scoped_queue(&id.to_string(), cx);
         });
         if self.history.active != previous_active {
+            let next_active = self.history.active;
+            if let Err(error) = self.history.ensure_session_loaded(&self.path, next_active) {
+                self.provider_error = Some(format!("加载历史会话消息失败：{error}"));
+            }
             self.restore_draft(cx);
             self.page = crate::Page::Chat;
             self.open_conversation_at_latest();
