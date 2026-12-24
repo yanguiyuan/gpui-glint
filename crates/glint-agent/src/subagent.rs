@@ -342,7 +342,8 @@ impl Runner {
                     let selection = crate::git_project::create_worktree(root, &branch).await?;
                     let path = match selection {
                         crate::git_project::BranchSelection::Worktree(path) => path,
-                        crate::git_project::BranchSelection::Switched => {
+                        crate::git_project::BranchSelection::Switched
+                        | crate::git_project::BranchSelection::NeedsStash { .. } => {
                             return Err("创建隔离 worktree 失败".into());
                         }
                     };

@@ -24,6 +24,14 @@ pub struct Worktree {
 pub enum BranchSelection {
     Switched,
     Worktree(PathBuf),
+    NeedsStash { branch: String, detail: String },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum StashSwitchOutcome {
+    SwitchedAndApplied,
+    SwitchedNoStash,
+    SwitchedWithConflict(String),
 }
 
 fn git_path(root: &Path, path: &str) -> Result<PathBuf, String> {
@@ -353,6 +361,29 @@ pub async fn remove_worktree(root: &Path, expected: &Worktree) -> Result<(), Str
     Ok(())
 }
 
+fn is_dirty_switch_error(stderr: &str) -> bool {
+    let lower = stderr.to_ascii_lowercase();
+    lower.contains("would be overwritten by checkout")
+        || lower.contains("would be overwritten by switch")
+        || lower.contains("commit your changes or stash them")
+        || lower.contains("move or remove them before you switch")
+        || stderr.contains("将被检出操作覆盖")
+        || stderr.contains("将会因为检出操作而被覆盖")
+        || stderr.contains("提交或贮藏")
+        || stderr.contains("提交或储藏")
+}
+
+async fn stash_top_oid(root: &Path) -> Option<String> {
+    let out = run(root, &["rev-parse", "--verify", "-q", "refs/stash"])
+        .await
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let oid = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    (!oid.is_empty()).then_some(oid)
+}
+
 pub async fn select_branch(
     root: &Path,
     branch: &str,
@@ -383,8 +414,88 @@ pub async fn select_branch(
         }
         return Ok(BranchSelection::Worktree(tree.path.clone()));
     }
-    text(run(root, &["switch", "--no-guess", "--", branch]).await?)?;
+    let out = run(root, &["switch", "--no-guess", "--", branch]).await?;
+    if let Err(error) = text(out) {
+        if is_dirty_switch_error(&error) {
+            return Ok(BranchSelection::NeedsStash {
+                branch: branch.to_owned(),
+                detail: error,
+            });
+        }
+        return Err(error);
+    }
     Ok(BranchSelection::Switched)
+}
+
+pub async fn stash_and_switch_branch(
+    root: &Path,
+    branch: &str,
+) -> Result<StashSwitchOutcome, String> {
+    let repo = repository(root).await?.ok_or("当前项目不是 Git 工作区")?;
+    if !repo.branches.iter().any(|name| name == branch) {
+        return Err("该本地分支已不存在".into());
+    }
+    let reference = format!("refs/heads/{branch}");
+    if repo
+        .worktrees
+        .iter()
+        .any(|tree| tree.branch.as_deref() == Some(&reference) && tree.path != repo.worktree)
+    {
+        return Err("该分支已在其他 worktree 中检出，请先刷新分支列表".into());
+    }
+    if repo.current == branch {
+        return Ok(StashSwitchOutcome::SwitchedNoStash);
+    }
+
+    let work_root = &repo.worktree;
+    let prev_stash = stash_top_oid(work_root).await;
+    let message = format!("glint: switch to {branch}");
+    text(run(work_root, &["stash", "push", "-u", "-m", &message]).await?)?;
+    let next_stash = stash_top_oid(work_root).await;
+    let created_stash = next_stash.is_some() && next_stash != prev_stash;
+
+    let switch_out = run(work_root, &["switch", "--no-guess", "--", branch]).await?;
+    if let Err(switch_err) = text(switch_out) {
+        if created_stash {
+            let restore_note = match run(work_root, &["stash", "pop"]).await {
+                Ok(pop_out) if pop_out.status.success() => {
+                    "已自动恢复原分支的暂存改动。".to_owned()
+                }
+                Ok(pop_out) => {
+                    let pop_err = String::from_utf8_lossy(&pop_out.stderr).trim().to_owned();
+                    if pop_err.is_empty() {
+                        "暂存改动仍保留在 stash@{0} 中，请手动恢复。".to_owned()
+                    } else {
+                        format!("自动恢复暂存失败（改动仍保留在 stash@{{0}}）：{pop_err}")
+                    }
+                }
+                Err(pop_err) => {
+                    format!("自动恢复暂存失败（改动仍保留在 stash@{{0}}）：{pop_err}")
+                }
+            };
+            return Err(format!("{switch_err}\n{restore_note}"));
+        }
+        return Err(switch_err);
+    }
+
+    if !created_stash {
+        return Ok(StashSwitchOutcome::SwitchedNoStash);
+    }
+
+    let pop_out = run(work_root, &["stash", "pop"]).await?;
+    if pop_out.status.success() {
+        Ok(StashSwitchOutcome::SwitchedAndApplied)
+    } else {
+        let stdout = String::from_utf8_lossy(&pop_out.stdout).trim().to_owned();
+        let stderr = String::from_utf8_lossy(&pop_out.stderr).trim().to_owned();
+        let detail = match (stderr.is_empty(), stdout.is_empty()) {
+            (false, false) => format!("{stderr}\n{stdout}"),
+            (false, true) => stderr,
+            (true, false) => stdout,
+            (true, true) => format!("git stash pop 退出状态：{}", pop_out.status),
+        };
+        Ok(StashSwitchOutcome::SwitchedWithConflict(detail))
+    }
 }
 
 #[cfg(test)]
@@ -1934,5 +2045,66 @@ mod tests {
             line.kind == gpui_glint::components::DiffLineKind::Added
                 && line.text.as_ref() == "brand new"
         }));
+    }
+
+    #[tokio::test]
+    async fn select_branch_reports_needs_stash_and_stash_and_switch_reapplies_changes() {
+        let dir = init();
+        let root = dir.path();
+        std::fs::write(root.join("shared.txt"), "line1\nline2\nline3\n").unwrap();
+        git(root, &["add", "shared.txt"]);
+        git(root, &["commit", "-m", "base"]);
+
+        git(root, &["checkout", "-b", "feature"]);
+        std::fs::write(root.join("shared.txt"), "line1\nline2\nline3-feature\n").unwrap();
+        git(root, &["add", "shared.txt"]);
+        git(root, &["commit", "-m", "feature change"]);
+
+        git(root, &["checkout", "master"]);
+        // Modify a non-overlapping line on master plus add an untracked file.
+        std::fs::write(root.join("shared.txt"), "line1-local\nline2\nline3\n").unwrap();
+        std::fs::write(root.join("notes.txt"), "untracked note").unwrap();
+
+        let selection = select_branch(root, "feature", None).await.unwrap();
+        assert!(matches!(
+            selection,
+            BranchSelection::NeedsStash { ref branch, .. } if branch == "feature"
+        ));
+        assert_eq!(git(root, &["symbolic-ref", "--short", "HEAD"]), "master");
+
+        let outcome = stash_and_switch_branch(root, "feature").await.unwrap();
+        assert_eq!(outcome, StashSwitchOutcome::SwitchedAndApplied);
+        assert_eq!(git(root, &["symbolic-ref", "--short", "HEAD"]), "feature");
+        assert_eq!(
+            std::fs::read_to_string(root.join("shared.txt")).unwrap(),
+            "line1-local\nline2\nline3-feature\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("notes.txt")).unwrap(),
+            "untracked note"
+        );
+        assert!(list_stashes(root).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn stash_and_switch_preserves_stash_when_reapply_conflicts() {
+        let dir = init();
+        let root = dir.path();
+        commit(root, "base");
+
+        git(root, &["checkout", "-b", "feature"]);
+        commit(root, "feature-version");
+
+        git(root, &["checkout", "master"]);
+        std::fs::write(root.join("file.txt"), "local-edit").unwrap();
+
+        let outcome = stash_and_switch_branch(root, "feature").await.unwrap();
+        assert!(matches!(
+            outcome,
+            StashSwitchOutcome::SwitchedWithConflict(_)
+        ));
+        assert_eq!(git(root, &["symbolic-ref", "--short", "HEAD"]), "feature");
+        // git stash pop keeps the stash entry on conflict so user work is never lost.
+        assert_eq!(list_stashes(root).await.unwrap().len(), 1);
     }
 }

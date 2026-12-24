@@ -41,6 +41,12 @@ pub enum WorktreeDialog {
         root: PathBuf,
         tree: git_project::Worktree,
     },
+    StashAndSwitch {
+        root: PathBuf,
+        from_branch: String,
+        target_branch: String,
+        detail: String,
+    },
 }
 pub(super) use glint_ide::commit_diff::CommitDiff;
 
@@ -124,17 +130,27 @@ fn compact_worktree_path(path: &str) -> String {
 }
 
 impl AgentWorkspace {
-    fn git_error(&mut self, title: &str, error: String, cx: &mut Context<Self>) {
+    fn git_toast(
+        &mut self,
+        title: &str,
+        description: String,
+        kind: ToastKind,
+        duration: Duration,
+        cx: &mut Context<Self>,
+    ) {
         self.git_ui.toasts.update(cx, |toasts, cx| {
             toasts.push(
                 Toast::new(title.to_owned())
-                    .description(error)
-                    .kind(ToastKind::Error)
-                    .duration(Some(Duration::from_secs(10))),
+                    .description(description)
+                    .kind(kind)
+                    .duration(Some(duration)),
                 cx,
             );
         });
         cx.notify();
+    }
+    fn git_error(&mut self, title: &str, error: String, cx: &mut Context<Self>) {
+        self.git_toast(title, error, ToastKind::Error, Duration::from_secs(10), cx);
     }
     pub(crate) fn current_git_project(&self) -> Option<PathBuf> {
         if self.page == crate::Page::Projects {
@@ -717,9 +733,9 @@ impl AgentWorkspace {
         let Some(dialog) = &self.git_ui.dialog else {
             return div().into_any_element();
         };
+        let p = self.theme.palette();
         let mut body = div().flex().flex_col().gap_3();
-        let removing = matches!(dialog, WorktreeDialog::Remove { .. });
-        match dialog {
+        let (confirm_label, confirm_kind, has_text_input) = match dialog {
             WorktreeDialog::Create { repo, .. } => {
                 let branch = self.git_ui.branch_name.read(cx).value();
                 let preview = git_project::worktree_path(
@@ -744,13 +760,52 @@ impl AgentWorkspace {
                     .child(format!(
                         "基于当前 HEAD 创建，完成后打开新工作目录。\n{preview}"
                     ));
+                ("创建并打开", ButtonKind::Primary, true)
             }
             WorktreeDialog::Remove { tree, .. } => {
                 body = body.child(div().text_size(px(18.)).child("确认删除 worktree？"))
                     .child(tree.path.to_string_lossy().into_owned())
                     .child("将删除此工作目录并移除 worktree 登记，保留分支和历史会话。有未提交改动、未跟踪文件或已锁定时无法删除。");
+                ("确认删除", ButtonKind::Danger, false)
             }
-        }
+            WorktreeDialog::StashAndSwitch {
+                from_branch,
+                target_branch,
+                detail,
+                ..
+            } => {
+                let prompt = if from_branch.is_empty() {
+                    format!(
+                        "当前工作区有未提交的改动，直接切换到「{target_branch}」会被覆盖。是否先将改动暂存（stash），切换到「{target_branch}」后再自动重新应用？"
+                    )
+                } else {
+                    format!(
+                        "当前分支「{from_branch}」有未提交的改动，直接切换到「{target_branch}」会被覆盖。是否先将改动暂存（stash），切换到「{target_branch}」后再自动重新应用？"
+                    )
+                };
+                body = body
+                    .child(div().text_size(px(18.)).child("暂存改动并切换分支？"))
+                    .child(div().text_size(px(13.)).child(prompt));
+                let trimmed_detail = detail.trim();
+                if !trimmed_detail.is_empty() {
+                    body = body.child(
+                        div()
+                            .id("stash-switch-detail")
+                            .p_2()
+                            .rounded(px(6.))
+                            .bg(rgb(p.surface_subtle))
+                            .border_1()
+                            .border_color(rgb(p.border))
+                            .max_h(px(140.))
+                            .overflow_y_scroll()
+                            .text_size(px(11.))
+                            .text_color(rgb(p.text_muted))
+                            .child(trimmed_detail.to_owned()),
+                    );
+                }
+                ("暂存并切换", ButtonKind::Primary, false)
+            }
+        };
         body = body.child(
             div()
                 .flex()
@@ -778,22 +833,25 @@ impl AgentWorkspace {
                         })),
                 )
                 .child(
-                    Button::new(if removing {
-                        "确认删除"
-                    } else {
-                        "创建并打开"
-                    })
-                    .kind(if removing {
-                        ButtonKind::Danger
-                    } else {
-                        ButtonKind::Primary
-                    })
-                    .theme(self.theme)
-                    .render()
-                    .debug_selector(|| "confirm-worktree-dialog".into())
-                    .track_focus(&self.git_ui.dialog_focus[1])
-                    .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-                        if event.keystroke.key == "enter" {
+                    Button::new(confirm_label)
+                        .kind(confirm_kind)
+                        .theme(self.theme)
+                        .render()
+                        .debug_selector(|| "confirm-worktree-dialog".into())
+                        .track_focus(&self.git_ui.dialog_focus[1])
+                        .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                            if event.keystroke.key == "enter" {
+                                let focus = if this.page == crate::Page::Chat {
+                                    this.composer.focus_handle(cx)
+                                } else {
+                                    this.focus.clone()
+                                };
+                                window.focus(&focus, cx);
+                                this.confirm_worktree_dialog(cx);
+                                cx.stop_propagation();
+                            }
+                        }))
+                        .on_click(cx.listener(|this, _, window, cx| {
                             let focus = if this.page == crate::Page::Chat {
                                 this.composer.focus_handle(cx)
                             } else {
@@ -801,32 +859,21 @@ impl AgentWorkspace {
                             };
                             window.focus(&focus, cx);
                             this.confirm_worktree_dialog(cx);
-                            cx.stop_propagation();
-                        }
-                    }))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        let focus = if this.page == crate::Page::Chat {
-                            this.composer.focus_handle(cx)
-                        } else {
-                            this.focus.clone()
-                        };
-                        window.focus(&focus, cx);
-                        this.confirm_worktree_dialog(cx);
-                    })),
+                        })),
                 ),
         );
         let weak = cx.entity().downgrade();
         Dialog::new("git-worktree-dialog", body)
             .width(560.)
             .theme(self.theme)
-            .focus_handles(if removing {
-                self.git_ui.dialog_focus.to_vec()
-            } else {
+            .focus_handles(if has_text_input {
                 vec![
                     self.git_ui.branch_name.focus_handle(cx),
                     self.git_ui.dialog_focus[0].clone(),
                     self.git_ui.dialog_focus[1].clone(),
                 ]
+            } else {
+                self.git_ui.dialog_focus.to_vec()
             })
             .on_close(move |_, window, cx| {
                 let _ = weak.update(cx, |this, cx| {
@@ -851,9 +898,9 @@ impl AgentWorkspace {
             return;
         };
         let root = match &dialog {
-            WorktreeDialog::Create { root, .. } | WorktreeDialog::Remove { root, .. } => {
-                root.clone()
-            }
+            WorktreeDialog::Create { root, .. }
+            | WorktreeDialog::Remove { root, .. }
+            | WorktreeDialog::StashAndSwitch { root, .. } => root.clone(),
         };
         if self.current_git_project().as_ref() != Some(&root) {
             cx.notify();
@@ -914,6 +961,87 @@ impl AgentWorkspace {
                 })
                 .detach();
             }
+            WorktreeDialog::StashAndSwitch { target_branch, .. } => {
+                let origin = self.history.active().id;
+                let origin_page = self.page;
+                let origin_root = root.clone();
+                let branch_for_job = target_branch.clone();
+                let job = match provider::Job::start(async move {
+                    git_project::stash_and_switch_branch(&root, &branch_for_job).await
+                }) {
+                    Ok(job) => job,
+                    Err(error) => {
+                        self.git_error("暂存并切换分支失败", error, cx);
+                        return;
+                    }
+                };
+                self.git_ui.picker_open = false;
+                self.git_ui.switching = true;
+                self.git_ui.revision += 1;
+                self.git_ui.loading = false;
+                self.git_ui.graph_revision += 1;
+                cx.spawn(async move |weak, cx| {
+                    let result = job.result().await;
+                    let _ = weak.update(cx, |this, cx| {
+                        this.git_ui.switching = false;
+                        let stale = this.page != origin_page
+                            || this.current_git_project().as_ref() != Some(&origin_root)
+                            || (origin_page == crate::Page::Chat
+                                && this.history.active().id != origin);
+                        if stale {
+                            this.refresh_git_repository(true, cx);
+                            cx.notify();
+                            return;
+                        }
+                        match result {
+                            Ok(git_project::StashSwitchOutcome::SwitchedAndApplied) => {
+                                this.git_toast(
+                                    "已切换分支",
+                                    format!("已暂存改动并切换到「{target_branch}」，并已重新应用改动"),
+                                    ToastKind::Success,
+                                    Duration::from_secs(5),
+                                    cx,
+                                );
+                            }
+                            Ok(git_project::StashSwitchOutcome::SwitchedNoStash) => {
+                                this.git_toast(
+                                    "已切换分支",
+                                    format!("已切换到「{target_branch}」"),
+                                    ToastKind::Success,
+                                    Duration::from_secs(4),
+                                    cx,
+                                );
+                            }
+                            Ok(git_project::StashSwitchOutcome::SwitchedWithConflict(detail)) => {
+                                this.git_toast(
+                                    "已切换分支，重新应用改动存在冲突",
+                                    format!(
+                                        "已切换到「{target_branch}」，原改动仍保留在 stash@{{0}} 中，请解决冲突后检查。\n{detail}"
+                                    ),
+                                    ToastKind::Warning,
+                                    Duration::from_secs(12),
+                                    cx,
+                                );
+                            }
+                            Err(error) => this.git_error("暂存并切换分支失败", error, cx),
+                        }
+                        this.refresh_git_repository(true, cx);
+                        if origin_page == crate::Page::Projects {
+                            this.project_files.update(cx, |files, cx| {
+                                files.refresh(cx);
+                                files.refresh_graph(cx);
+                            });
+                        } else {
+                            if this.git_ui.open {
+                                this.refresh_git_graph(cx);
+                            }
+                            this.reset_project_context(cx);
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
         }
         cx.notify();
     }
@@ -956,6 +1084,22 @@ impl AgentWorkspace {
                         return;
                     }
                     Ok(git_project::BranchSelection::Switched) => {}
+                    Ok(git_project::BranchSelection::NeedsStash { branch, detail }) => {
+                        let from_branch = this
+                            .git_ui
+                            .repository
+                            .as_ref()
+                            .map(|repo| repo.current.clone())
+                            .unwrap_or_default();
+                        this.git_ui.dialog = Some(WorktreeDialog::StashAndSwitch {
+                            root: origin_root,
+                            from_branch,
+                            target_branch: branch,
+                            detail,
+                        });
+                        cx.notify();
+                        return;
+                    }
                     Err(error) => this.git_error(error_title, error, cx),
                 }
                 this.refresh_git_repository(true, cx);
