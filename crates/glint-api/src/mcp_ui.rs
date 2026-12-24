@@ -66,6 +66,36 @@ impl Workbench {
             .position(|c| c.collection == collection)
             .ok_or_else(|| "集合不存在".into())
     }
+    fn mcp_plugin_bindings(&self, bindings: &[Value]) -> Result<Vec<model::BeforeAction>, String> {
+        bindings
+            .iter()
+            .map(|binding| {
+                let identity = text(binding, "identity")?;
+                let plugin = self
+                    .plugins
+                    .catalog
+                    .iter()
+                    .find(|p| p.identity() == identity)
+                    .ok_or("已安装插件不存在")?;
+                let action = optional_text(binding, "action_id");
+                if !plugin.manifest.contributions.is_empty()
+                    && !plugin
+                        .manifest
+                        .contributions
+                        .iter()
+                        .any(|c| c.id == action && c.kind == plugins::HOOK)
+                {
+                    return Err("插件动作不存在".into());
+                }
+                Ok(model::BeforeAction {
+                    environment_bindings: Default::default(),
+                    approval: gpui_glint::plugins::Approval::for_plugin(plugin),
+                    action_id: action.into(),
+                    enabled: binding["enabled"] != false,
+                })
+            })
+            .collect()
+    }
     fn mcp_environment(&self, args: &Value) -> Result<usize, String> {
         let environment = text(args, "environment")?;
         self.workspace
@@ -408,34 +438,7 @@ impl Workbench {
                         .map_err(|e| e.to_string())?;
                     let mut draft = patch_draft(&Draft::default(), &args["draft"])?;
                     if let Some(bindings) = args["plugin_bindings"].as_array() {
-                        draft.plugins = bindings
-                            .iter()
-                            .map(|binding| {
-                                let identity = text(binding, "identity")?;
-                                let plugin = self
-                                    .plugins
-                                    .catalog
-                                    .iter()
-                                    .find(|p| p.identity() == identity)
-                                    .ok_or("已安装插件不存在")?;
-                                let action = optional_text(binding, "action_id");
-                                if !plugin.manifest.contributions.is_empty()
-                                    && !plugin
-                                        .manifest
-                                        .contributions
-                                        .iter()
-                                        .any(|c| c.id == action && c.kind == plugins::HOOK)
-                                {
-                                    return Err("插件动作不存在".into());
-                                }
-                                Ok(model::BeforeAction {
-                                    environment_bindings: Default::default(),
-                                    approval: gpui_glint::plugins::Approval::for_plugin(plugin),
-                                    action_id: action.into(),
-                                    enabled: binding["enabled"] != false,
-                                })
-                            })
-                            .collect::<Result<Vec<_>, String>>()?;
+                        draft.plugins = self.mcp_plugin_bindings(bindings)?;
                     }
                     let auth_profiles = self.workspace.collections[c]
                         .defaults
@@ -453,6 +456,27 @@ impl Workbench {
                     self.directory_settings = None;
                 }
                 json!({"explicit":self.workspace.collections[c].defaults.get(path),"resolved":self.workspace.collections[c].request_defaults(path)})
+            }
+            "directory_reorder" => {
+                let c = self.mcp_collection(&args)?;
+                let path = optional_text(&args, "path");
+                if !self.workspace.collections[c].contains(path) {
+                    return Err("目录不存在".into());
+                }
+                let nodes = args["order"]
+                    .as_array()
+                    .ok_or("order 必须是数组")?
+                    .iter()
+                    .map(|item| self.mcp_node(item))
+                    .collect::<Result<Vec<_>, String>>()?;
+                let count = model::reorder_directory(
+                    &mut self.workspace.collections,
+                    &mut self.workspace.entries,
+                    c,
+                    path,
+                    &nodes,
+                )?;
+                json!({"reordered":true,"count":count})
             }
             "tree_move" => {
                 let source = self.mcp_node(&args["source"])?;
@@ -483,7 +507,7 @@ impl Workbench {
                 if !self.workspace.collections[c].contains(path) {
                     return Err("目录不存在".into());
                 }
-                let draft = if operation == "curl_import" {
+                let mut draft = if operation == "curl_import" {
                     curl::parse(text(&args, "curl")?)?
                 } else {
                     patch_draft(
@@ -491,6 +515,21 @@ impl Workbench {
                         args.get("draft").unwrap_or(&json!({})),
                     )?
                 };
+                if operation == "request_create" {
+                    if let Some(bindings) = args["plugin_bindings"].as_array() {
+                        for binding in self.mcp_plugin_bindings(bindings)? {
+                            if let Some(existing) = draft
+                                .plugins
+                                .iter_mut()
+                                .find(|p| p.id == binding.id && p.action_id == binding.action_id)
+                            {
+                                *existing = binding;
+                            } else {
+                                draft.plugins.push(binding);
+                            }
+                        }
+                    }
+                }
                 self.current_collection = c;
                 let index = self.workspace.create_request(
                     c,
@@ -506,7 +545,8 @@ impl Workbench {
                 self.choose(index, cx);
                 self.workspace.entries[index].request.versions[0].detail =
                     "MCP 创建的初始版本".into();
-                json!({"request_id":self.workspace.entries[self.active].request.id,"saved":true,"version_created":true,"version":record_summary(&self.workspace.entries[self.active].request.versions[0])})
+                let id = self.workspace.entries[self.active].request.id.clone();
+                json!({"id":id,"request_id":id,"saved":true,"version_created":true,"version":record_summary(&self.workspace.entries[self.active].request.versions[0])})
             }
             "request_get" => {
                 let i = self.mcp_request_index(&args)?;
@@ -531,12 +571,14 @@ impl Workbench {
                         self.load(&draft, cx);
                     }
                 }
-                json!({"request_id":self.workspace.entries[i].request.id})
+                let id = self.workspace.entries[i].request.id.clone();
+                json!({"id":id,"request_id":id})
             }
             "request_select" => {
                 let i = self.mcp_request_index(&args)?;
                 self.mcp_select(i, cx)?;
-                json!({"request_id":self.workspace.entries[i].request.id})
+                let id = self.workspace.entries[i].request.id.clone();
+                json!({"id":id,"request_id":id})
             }
             "request_delete" => {
                 self.mcp_idle()?;
@@ -1725,6 +1767,89 @@ mod tests {
                 e.set_text("https://example.test/manual-edit", cx)
             });
             assert!(h.version_modified(0, &h.snapshot(cx)));
+        });
+    }
+
+    #[gpui::test]
+    fn mcp_triggers_id_alias_and_directory_reorder(cx: &mut gpui::TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let (host, window) = cx.add_window_view(|_, cx| {
+            Workbench::with_store(
+                storage::Store::open(&directory.path().join("reorder.sqlite3")).unwrap(),
+                cx,
+            )
+        });
+        host.update(window, |h, cx| {
+            call(h, "collection_create", json!({"name":"API"}), cx);
+            call(
+                h,
+                "directory_create",
+                json!({"collection":"API","name":"Group"}),
+                cx,
+            );
+            let auth_req = call(
+                h,
+                "request_create",
+                json!({"collection":"API","path":"Group","name":"Token"}),
+                cx,
+            );
+            assert_eq!(auth_req["id"], auth_req["request_id"]);
+            let auth_id = auth_req["id"].as_str().unwrap().to_owned();
+
+            let r1 = call(
+                h,
+                "request_create",
+                json!({
+                    "collection":"API",
+                    "path":"Group",
+                    "name":"First",
+                    "draft":{
+                        "method":"POST",
+                        "url":"https://example.test/first",
+                        "triggers":[{
+                            "enabled":true,
+                            "condition":{"kind":"variable_expired","variable":"access_token"},
+                            "action":{"kind":"run_request","request_id":auth_id}
+                        }]
+                    }
+                }),
+                cx,
+            );
+            assert_eq!(r1["id"], r1["request_id"]);
+            let r1_id = r1["id"].as_str().unwrap().to_owned();
+            let got = call(h, "request_get", json!({"request_id":r1_id}), cx);
+            assert_eq!(got["draft"]["triggers"].as_array().unwrap().len(), 1);
+            assert_eq!(
+                got["draft"]["triggers"][0]["condition"]["variable"],
+                "access_token"
+            );
+
+            let r2 = call(
+                h,
+                "request_create",
+                json!({"collection":"API","path":"Group","name":"Second"}),
+                cx,
+            );
+            let r2_id = r2["id"].as_str().unwrap().to_owned();
+
+            let reordered = call(
+                h,
+                "directory_reorder",
+                json!({
+                    "collection":"API",
+                    "path":"Group",
+                    "order":[{"request_id":r2_id},{"request_id":r1_id}]
+                }),
+                cx,
+            );
+            assert_eq!(reordered["reordered"], true);
+            assert_eq!(reordered["count"], 3);
+
+            let i_r2 = h.workspace.index_of_id(&r2_id).unwrap();
+            let i_r1 = h.workspace.index_of_id(&r1_id).unwrap();
+            let i_auth = h.workspace.index_of_id(&auth_id).unwrap();
+            assert!(h.workspace.entries[i_r2].request.tree_order < h.workspace.entries[i_r1].request.tree_order);
+            assert!(h.workspace.entries[i_r1].request.tree_order < h.workspace.entries[i_auth].request.tree_order);
         });
     }
 }

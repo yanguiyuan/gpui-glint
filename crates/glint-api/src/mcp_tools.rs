@@ -22,6 +22,28 @@ fn pair() -> Value {
 fn array(items: Value) -> Value {
     json!({"type":"array","items":items})
 }
+fn trigger() -> Value {
+    object(
+        json!({
+            "enabled": boolean(),
+            "condition": object(
+                json!({"kind": enumeration(&["variable_expired"]), "variable": string()}),
+                &["kind", "variable"],
+            ),
+            "action": object(
+                json!({"kind": enumeration(&["run_request"]), "request_id": string()}),
+                &["kind", "request_id"],
+            ),
+        }),
+        &["condition", "action"],
+    )
+}
+fn plugin_binding() -> Value {
+    object(
+        json!({"identity": string(), "action_id": string(), "enabled": boolean()}),
+        &["identity"],
+    )
+}
 pub fn draft_schema() -> Value {
     object(
         json!({
@@ -34,7 +56,7 @@ pub fn draft_schema() -> Value {
                 "id":string(),"authorization_url":string(),"token_url":string(),"client_id":string(),
                 "redirect_uri":string(),"scope":string(),"pkce":boolean(),"basic_auth":boolean(),"manual_callback":boolean(),"rolling_refresh_expiry":boolean()
             }), &[]), {"type":"null"}]},
-            "extractors":array(pair()),"auth":boolean(),"token":string(),"skip_tls_verification":boolean()
+            "extractors":array(pair()),"triggers":array(trigger()),"auth":boolean(),"token":string(),"skip_tls_verification":boolean()
         }),
         &[],
     )
@@ -161,8 +183,16 @@ pub fn catalog_for(include_vault: bool) -> Vec<Value> {
     add(
         "directory_defaults_set",
         "Replace the selected inherited sections. Empty sections restores inheritance. Draft is merged over a blank draft; use plugin_bind for per-request plugin grants.",
-        json!({"collection":string(),"path":string(),"sections":array(enumeration(&["endpoint","auth","params","headers","cookies","body","extractors","settings","plugins"])),"draft":draft_schema(),"plugin_bindings":array(object(json!({"identity":string(),"action_id":string(),"enabled":boolean()}), &["identity"]))}),
+        json!({"collection":string(),"path":string(),"sections":array(enumeration(&["endpoint","auth","params","headers","cookies","body","extractors","settings","plugins"])),"draft":draft_schema(),"plugin_bindings":array(plugin_binding())}),
         &["collection", "sections", "draft"],
+        false,
+        false,
+    );
+    add(
+        "directory_reorder",
+        "Reorder direct requests and/or subdirectories inside a collection directory. Listed nodes are placed first in order; unlisted siblings keep their relative order after them.",
+        json!({"collection":string(),"path":string(),"order":array(node())}),
+        &["collection", "order"],
         false,
         false,
     );
@@ -176,8 +206,8 @@ pub fn catalog_for(include_vault: bool) -> Vec<Value> {
     );
     add(
         "request_create",
-        "Create and select a request in a collection/directory, inheriting defaults, then apply an optional draft patch. Saves the initial version with source=mcp and returns its version summary.",
-        json!({"collection":string(),"path":string(),"name":string(),"draft":draft_schema()}),
+        "Create and select a request in a collection/directory, inheriting defaults, then apply an optional draft patch and optional plugin_bindings. Saves a single initial version with source=mcp and returns both id and request_id plus its version summary.",
+        json!({"collection":string(),"path":string(),"name":string(),"draft":draft_schema(),"plugin_bindings":array(plugin_binding())}),
         &["collection", "name"],
         false,
         false,
@@ -653,15 +683,22 @@ mod tests {
             .iter()
             .find(|t| t["name"] == "glint_request_create")
             .unwrap()["inputSchema"];
-        assert!(validate(schema,&json!({"collection":"API","name":"Echo","draft":{"method":"WS","headers":[{"key":"Origin","value":"http://localhost"}]}})).is_ok());
+        assert!(validate(schema,&json!({"collection":"API","name":"Echo","draft":{"method":"WS","headers":[{"key":"Origin","value":"http://localhost"}],"triggers":[{"enabled":true,"condition":{"kind":"variable_expired","variable":"token"},"action":{"kind":"run_request","request_id":"req-1"}}]},"plugin_bindings":[{"identity":"com.wps.kso1","action_id":"sign-request","enabled":true}]})).is_ok());
         for arguments in [
             json!({}),
             json!({"collection":"API","name":3}),
             json!({"collection":"API","name":"x","typo":true}),
             json!({"collection":"API","name":"x","draft":{"method":"TYPO"}}),
+            json!({"collection":"API","name":"x","draft":{"triggers":[{"condition":{"kind":"bad","variable":"t"},"action":{"kind":"run_request","request_id":"r"}}]}}),
         ] {
             assert!(validate(schema, &arguments).is_err());
         }
+        let reorder_schema = &tools
+            .iter()
+            .find(|t| t["name"] == "glint_directory_reorder")
+            .unwrap()["inputSchema"];
+        assert!(validate(reorder_schema, &json!({"collection":"API","path":"A","order":[{"request_id":"r1"},{"collection":"API","path":"A/B"}]})).is_ok());
+        assert!(validate(reorder_schema, &json!({"collection":"API"})).is_err());
         let schema = &tools
             .iter()
             .find(|t| t["name"] == "glint_response_read")

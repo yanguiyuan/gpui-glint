@@ -1019,6 +1019,50 @@ pub fn move_node<R: RequestSlice + ?Sized>(
     Ok(moved)
 }
 
+pub fn reorder_directory<R: RequestSlice + ?Sized>(
+    collections: &mut [RequestGroups],
+    requests: &mut R,
+    collection: usize,
+    path: &str,
+    order: &[TreeNode],
+) -> Result<usize, String> {
+    if !collections.get(collection).is_some_and(|c| c.contains(path)) {
+        return Err("目录不存在".into());
+    }
+    let current = siblings(collections, requests, collection, path);
+    let mut reordered = Vec::with_capacity(current.len());
+    for node in order {
+        if !current.contains(node) {
+            return Err("排序节点不属于目标目录的直接子节点".into());
+        }
+        if reordered.contains(node) {
+            return Err("排序列表包含重复节点".into());
+        }
+        reordered.push(node.clone());
+    }
+    for node in current {
+        if !reordered.contains(&node) {
+            reordered.push(node);
+        }
+    }
+    for (i, node) in reordered.iter().enumerate() {
+        let rank = (i as u64 + 1) * 1024;
+        match node {
+            TreeNode::Request(index) => {
+                if let Some(request) = requests.request_at_mut(*index) {
+                    request.tree_order = rank;
+                }
+            }
+            TreeNode::Directory { path, .. } => {
+                collections[collection]
+                    .folder_order
+                    .insert(path.clone(), rank);
+            }
+        }
+    }
+    Ok(reordered.len())
+}
+
 pub fn tree_list<R: RequestSlice + ?Sized>(
     collections: &[RequestGroups],
     requests: &R,
