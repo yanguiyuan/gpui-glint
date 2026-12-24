@@ -420,3 +420,171 @@ impl AgentTool {
         format!("plugin_{label}_{}", &hash[..24])
     }
 }
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct WebTweakMatchSpec {
+    #[serde(default)]
+    pub app_ids: Vec<String>,
+    #[serde(default)]
+    pub url_patterns: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct WebTweakToolbarActionSpec {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub icon: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct WebTweakContribution {
+    #[serde(rename = "match")]
+    pub target: WebTweakMatchSpec,
+    #[serde(default)]
+    pub hide_selectors: Vec<String>,
+    #[serde(default)]
+    pub css: String,
+    #[serde(default)]
+    pub css_file: Option<String>,
+    #[serde(default)]
+    pub js: Option<String>,
+    #[serde(default)]
+    pub js_file: Option<String>,
+    #[serde(default)]
+    pub toolbar_actions: Vec<WebTweakToolbarActionSpec>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedWebTweakToolbarAction {
+    pub id: String,
+    pub title: String,
+    pub icon: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedWebTweak {
+    pub plugin_id: String,
+    pub contribution_id: String,
+    pub title: String,
+    pub app_ids: Vec<String>,
+    pub url_patterns: Vec<String>,
+    pub hide_selectors: Vec<String>,
+    pub css: String,
+    pub js: Option<String>,
+    pub allowed_script_hosts: Vec<String>,
+    pub settings: BTreeMap<String, String>,
+    pub toolbar_actions: Vec<ResolvedWebTweakToolbarAction>,
+}
+
+impl WebTweakContribution {
+    pub fn has_script(&self) -> bool {
+        self.js.as_ref().is_some_and(|s| !s.trim().is_empty())
+            || self.js_file.as_ref().is_some_and(|s| !s.trim().is_empty())
+    }
+
+    pub fn parse(contribution: &gpui_glint::plugins::Contribution) -> Result<Self, PluginError> {
+        let invalid = || PluginError("Invalid web.tweak configuration".into());
+        if !contribution.hook.is_empty()
+            || contribution.id.trim().is_empty()
+            || contribution.title.trim().is_empty()
+        {
+            return Err(invalid());
+        }
+        let spec: Self = serde_json::from_value(contribution.data.clone().ok_or_else(invalid)?)
+            .map_err(|_| invalid())?;
+        if spec.target.app_ids.is_empty() && spec.target.url_patterns.is_empty() {
+            return Err(invalid());
+        }
+        if spec.hide_selectors.is_empty()
+            && spec.css.trim().is_empty()
+            && spec.css_file.is_none()
+            && !spec.has_script()
+            && spec.toolbar_actions.is_empty()
+        {
+            return Err(invalid());
+        }
+        for rel in [spec.css_file.as_deref(), spec.js_file.as_deref()]
+            .into_iter()
+            .flatten()
+        {
+            if rel.is_empty()
+                || rel.contains('\\')
+                || !std::path::Path::new(rel)
+                    .components()
+                    .all(|c| matches!(c, std::path::Component::Normal(_)))
+            {
+                return Err(invalid());
+            }
+        }
+        for action in &spec.toolbar_actions {
+            if action.id.trim().is_empty() || action.title.trim().is_empty() {
+                return Err(invalid());
+            }
+        }
+        Ok(spec)
+    }
+
+    pub fn resolve(
+        self,
+        plugin_id: &str,
+        contribution: &gpui_glint::plugins::Contribution,
+        plugin_dir: Option<&std::path::Path>,
+        settings: BTreeMap<String, String>,
+        allowed_script_hosts: Vec<String>,
+    ) -> Option<ResolvedWebTweak> {
+        let mut css = self.css;
+        if let Some(css_file) = self.css_file.as_deref() {
+            let file_css = read_plugin_asset(plugin_dir?, css_file, 256 * 1024)?;
+            if !css.is_empty() {
+                css.push('\n');
+            }
+            css.push_str(&file_css);
+        }
+        let js = if let Some(js_file) = self.js_file.as_deref() {
+            Some(read_plugin_asset(plugin_dir?, js_file, 256 * 1024)?)
+        } else {
+            self.js.filter(|s| !s.trim().is_empty())
+        };
+        Some(ResolvedWebTweak {
+            plugin_id: plugin_id.to_owned(),
+            contribution_id: contribution.id.clone(),
+            title: contribution.title.clone(),
+            app_ids: self.target.app_ids,
+            url_patterns: self.target.url_patterns,
+            hide_selectors: self.hide_selectors,
+            css,
+            js,
+            allowed_script_hosts,
+            settings,
+            toolbar_actions: self
+                .toolbar_actions
+                .into_iter()
+                .map(|a| ResolvedWebTweakToolbarAction {
+                    id: a.id,
+                    title: a.title,
+                    icon: a.icon,
+                })
+                .collect(),
+        })
+    }
+}
+
+fn read_plugin_asset(plugin_dir: &std::path::Path, rel: &str, max_bytes: u64) -> Option<String> {
+    use std::io::Read;
+    let root = plugin_dir.canonicalize().ok()?;
+    let target = root.join(rel).canonicalize().ok()?;
+    if !target.starts_with(&root) {
+        return None;
+    }
+    let file = std::fs::File::open(&target).ok()?;
+    let mut out = String::new();
+    file.take(max_bytes + 1).read_to_string(&mut out).ok()?;
+    if out.len() as u64 > max_bytes {
+        return None;
+    }
+    Some(out)
+}

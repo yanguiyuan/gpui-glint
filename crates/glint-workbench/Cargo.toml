@@ -9,7 +9,7 @@ publish = false
 
 [features]
 default = ["webview"]
-webview = ["glint-api/webview"]
+webview = ["glint-api/webview", "glint-web/webview", "gpui-glint/webview"]
 
 [dependencies]
 glint-runtime.workspace = true
@@ -20,6 +20,7 @@ glint-agent.workspace = true
 glint-db.workspace = true
 glint-mdeditor.workspace = true
 glint-req.workspace = true
+glint-web = { workspace = true, default-features = false }
 gpui-glint.workspace = true
 async-channel.workspace = true
 serde_json.workspace = true

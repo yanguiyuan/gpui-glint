@@ -13,6 +13,7 @@ pub struct WebView {
     native: Rc<wry::WebView>,
     focus: FocusHandle,
     visible: bool,
+    corner_radius: Rc<RefCell<f32>>,
     bounds: Rc<RefCell<Option<gpui::Bounds<gpui::Pixels>>>>,
     error: Rc<RefCell<Option<String>>>,
 }
@@ -37,8 +38,21 @@ impl WebView {
             native: Rc::new(native),
             focus: cx.focus_handle(),
             visible: true,
+            corner_radius: Rc::new(RefCell::new(0.0)),
             bounds: Rc::new(RefCell::new(None)),
             error: Rc::new(RefCell::new(None)),
+        }
+    }
+    pub fn with_corner_radius(self, radius: f32) -> Self {
+        *self.corner_radius.borrow_mut() = radius.max(0.0);
+        self
+    }
+    pub fn set_corner_radius(&mut self, radius: f32, cx: &mut Context<Self>) {
+        let clamped = radius.max(0.0);
+        if (*self.corner_radius.borrow() - clamped).abs() > f32::EPSILON {
+            *self.corner_radius.borrow_mut() = clamped;
+            *self.bounds.borrow_mut() = None;
+            cx.notify();
         }
     }
     /// Passive HTML document: scripts, navigations, new windows and downloads disabled.
@@ -106,6 +120,21 @@ impl WebView {
         cx.notify();
         Ok(())
     }
+    pub fn reload(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+        self.native.reload().map_err(|e| e.to_string())?;
+        *self.error.borrow_mut() = None;
+        cx.notify();
+        Ok(())
+    }
+    pub fn evaluate_script(&self, js: &str) -> Result<(), String> {
+        self.native.evaluate_script(js).map_err(|e| e.to_string())
+    }
+    pub fn zoom(&self, scale_factor: f64) -> Result<(), String> {
+        self.native.zoom(scale_factor).map_err(|e| e.to_string())
+    }
+    pub fn url(&self) -> Result<String, String> {
+        self.native.url().map_err(|e| e.to_string())
+    }
     pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) -> Result<(), String> {
         if self.visible == visible {
             return Ok(());
@@ -139,6 +168,7 @@ impl Render for WebView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let native = self.native.clone();
         let bounds = self.bounds.clone();
+        let corner_radius = self.corner_radius.clone();
         let error = self.error.clone();
         let visible = self.visible;
         let owner: Entity<Self> = cx.entity();
@@ -153,7 +183,7 @@ impl Render for WebView {
                 } else {
                     let changed = bounds.borrow().as_ref() != Some(&clipped);
                     let result = if changed {
-                        native.set_bounds(wry::Rect {
+                        let res = native.set_bounds(wry::Rect {
                             position: wry::dpi::LogicalPosition::new(
                                 f64::from(f32::from(clipped.origin.x)),
                                 f64::from(f32::from(clipped.origin.y)),
@@ -164,7 +194,19 @@ impl Render for WebView {
                                 f64::from(f32::from(clipped.size.height)),
                             )
                             .into(),
-                        })
+                        });
+                        #[cfg(target_os = "windows")]
+                        if res.is_ok() {
+                            let radius = *corner_radius.borrow();
+                            let scale = window.scale_factor();
+                            let phys_w = (f32::from(clipped.size.width) * scale).round() as i32;
+                            let phys_h = (f32::from(clipped.size.height) * scale).round() as i32;
+                            let phys_r = (radius * scale).round() as i32;
+                            apply_windows_rounded_region(&native, phys_w, phys_h, phys_r);
+                        }
+                        #[cfg(not(target_os = "windows"))]
+                        let _ = &corner_radius;
+                        res
                     } else {
                         Ok(())
                     };
@@ -198,5 +240,32 @@ impl Render for WebView {
                 )
             })
             .when(problem.is_none(), |el| el.child(layout))
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn apply_windows_rounded_region(native: &wry::WebView, width: i32, height: i32, radius: i32) {
+    use windows_sys::Win32::Graphics::Gdi::{CreateRoundRectRgn, SetWindowRgn};
+    use wry::WebViewExtWindows;
+
+    if width <= 0 || height <= 0 {
+        return;
+    }
+    let controller = native.controller();
+    let mut hwnd = Default::default();
+    if unsafe { controller.ParentWindow(&mut hwnd) }.is_err() || hwnd.0.is_null() {
+        return;
+    }
+    unsafe {
+        if radius > 0 {
+            let diameter = radius.saturating_mul(2);
+            let rgn = CreateRoundRectRgn(0, 0, width + 1, height + 1, diameter, diameter);
+            if !rgn.is_null() {
+                // `SetWindowRgn` takes ownership of `rgn` on success.
+                SetWindowRgn(hwnd.0, rgn, 1);
+            }
+        } else {
+            SetWindowRgn(hwnd.0, std::ptr::null_mut(), 1);
+        }
     }
 }

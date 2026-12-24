@@ -92,6 +92,7 @@ impl Render for Tasks {
                 }),
         );
         let owner = self.owner.clone();
+        let owner_for_open = self.owner.clone();
         let weak = cx.entity().downgrade();
         BackgroundTasksMenu::new(tasks)
             .theme(api.read(cx).host_theme())
@@ -100,6 +101,9 @@ impl Render for Tasks {
                 let _ = weak.update(cx, |this, cx| {
                     this.open = open;
                     cx.notify();
+                });
+                let _ = owner_for_open.update(cx, |this, cx| {
+                    this.set_web_occluded(open, cx);
                 });
             })
             .on_select(move |id, window, cx| {

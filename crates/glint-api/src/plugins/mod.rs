@@ -32,6 +32,8 @@ pub const SYNTAX_LANGUAGE: &str = "syntax.language";
 pub const LANGUAGE_SERVER: &str = "language.server";
 /// Declarative or command-backed text transform (map) action for selected text.
 pub const TEXT_TRANSFORM: &str = "text.transform";
+/// Declarative CSS/JS UI tweak contribution for mounted WebApps in glint-web.
+pub const WEB_TWEAK: &str = "web.tweak";
 /// Declarative plugin-level setting: manifest supplies defaults, plugin detail page edits overrides.
 pub const PLUGIN_SETTING: &str = "plugin.setting";
 const SETTING_IPC_PREFIX: &str = "\0glint-setting::";
@@ -170,6 +172,7 @@ pub fn validate_manifest(manifest: &gpui_glint::plugins::Manifest) -> Result<(),
         .contributions
         .iter()
         .any(|c| c.kind == REQUIREMENTS_ENRICHER);
+    let web_tweaks = manifest.contributions.iter().any(|c| c.kind == WEB_TWEAK);
     if (events && !manifest.capabilities.contains("event.read"))
         || (actions && !manifest.capabilities.contains("request.read"))
         || (header_actions && !manifest.capabilities.contains(HEADER_READ))
@@ -181,6 +184,7 @@ pub fn validate_manifest(manifest: &gpui_glint::plugins::Manifest) -> Result<(),
             && !collection_imports
             && !req_providers
             && !req_enrichers
+            && !web_tweaks
             && ((!agent_tools && !manifest.hooks.is_empty()) || !manifest.capabilities.is_empty()))
     {
         return Err(PluginError("Unsupported API plugin extension".into()));
@@ -225,6 +229,19 @@ pub fn validate_manifest(manifest: &gpui_glint::plugins::Manifest) -> Result<(),
             TEXT_TRANSFORM => {
                 TextTransformContribution::parse(contribution)?;
             }
+            WEB_TWEAK => {
+                let spec = WebTweakContribution::parse(contribution)?;
+                if spec.has_script()
+                    && !manifest
+                        .capabilities
+                        .iter()
+                        .any(|c| c == "web.tweak.script" || c.starts_with("web.tweak.script:"))
+                {
+                    return Err(PluginError(
+                        "Web tweak script requires web.tweak.script capability".into(),
+                    ));
+                }
+            }
             REQUIREMENTS_PROVIDER | REQUIREMENTS_ENRICHER if !contribution.hook.is_empty() => {}
             _ => return Err(PluginError("Unsupported API plugin contribution".into())),
         }
@@ -237,8 +254,18 @@ pub fn validate_manifest(manifest: &gpui_glint::plugins::Manifest) -> Result<(),
             || c == COLLECTION_IMPORT
             || c == "http.request"
             || c == "session.cache"
+            || c == "web.tweak.style"
+            || c == "web.tweak.script"
         {
             continue;
+        }
+        if let Some(host) = c
+            .strip_prefix("web.tweak.style:")
+            .or_else(|| c.strip_prefix("web.tweak.script:"))
+        {
+            if !host.is_empty() && host.len() <= 200 && !host.contains(char::is_whitespace) {
+                continue;
+            }
         }
         if let Some(name) = c.strip_prefix("environment.read.") {
             if !name.is_empty() && name.len() <= 128 {

@@ -8,6 +8,7 @@ pub enum Route {
     Db,
     Markdown,
     Requirements,
+    Web,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -139,6 +140,7 @@ impl Render for Navigation {
                 "需求管理",
                 Route::Requirements,
             ),
+            ("nav-web", Icon::Compass, "AI 网页", Route::Web),
             ("nav-vault", Icon::Key, "密码箱", Route::Api(Api::Vault)),
             (
                 "nav-plugins",
@@ -160,7 +162,7 @@ impl Render for Navigation {
         agent.insert(1, NavigationItem::new("nav-projects", "项目", Icon::Box));
         agent.push(item(&routes[3]));
         agent.push(item(&routes[4]));
-        let tools: Vec<_> = routes[9..14].iter().map(item).collect();
+        let tools: Vec<_> = routes[9..15].iter().map(item).collect();
         let git_log_item = NavigationItem::new("nav-git-log", "底部 Git 日志", Icon::Workflow)
             .active(self.git_log_open);
         let terminal_item = NavigationItem::new("nav-terminal", "项目终端", Icon::Shell)
@@ -169,8 +171,8 @@ impl Render for Navigation {
         let footer = vec![
             git_log_item,
             terminal_item,
-            item(&routes[14]),
             item(&routes[15]),
+            item(&routes[16]),
             NavigationItem::new("nav-theme", "切换明暗主题", Icon::HalfCircle),
         ];
         let selected = if self.route == Route::Agent(Agent::Projects) {
@@ -291,6 +293,7 @@ mod tests {
             ("nav-db", Action::Navigate(Route::Db)),
             ("nav-markdown", Action::Navigate(Route::Markdown)),
             ("nav-req", Action::Navigate(Route::Requirements)),
+            ("nav-web", Action::Navigate(Route::Web)),
             (
                 "nav-agent",
                 Action::Navigate(Route::Agent(glint_agent::Page::Chat)),

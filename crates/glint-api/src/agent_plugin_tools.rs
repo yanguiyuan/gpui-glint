@@ -191,6 +191,55 @@ impl Workbench {
         transforms
     }
 
+    /// Returns resolved `web.tweak` entries from all enabled plugins.
+    pub fn web_tweak_plugins(&self) -> Vec<plugins::ResolvedWebTweak> {
+        let mut tweaks = Vec::new();
+        for plugin in &self.plugins.catalog {
+            if !self.plugin_enabled(plugin) {
+                continue;
+            }
+            let has_tweak = plugin
+                .manifest
+                .contributions
+                .iter()
+                .any(|c| c.kind == plugins::WEB_TWEAK);
+            if !has_tweak {
+                continue;
+            }
+            let plugin_dir = plugins::local_plugin_directory(plugin);
+            let settings = plugins::resolved_plugin_settings(plugin, &self.plugins.action_settings);
+            let allowed_script_hosts: Vec<String> = plugin
+                .manifest
+                .capabilities
+                .iter()
+                .filter_map(|cap| {
+                    if cap == "web.tweak.script" {
+                        Some("*".to_owned())
+                    } else {
+                        cap.strip_prefix("web.tweak.script:").map(str::to_owned)
+                    }
+                })
+                .collect();
+            for contribution in &plugin.manifest.contributions {
+                if contribution.kind != plugins::WEB_TWEAK {
+                    continue;
+                }
+                if let Ok(parsed) = plugins::WebTweakContribution::parse(contribution)
+                    && let Some(resolved) = parsed.resolve(
+                        &plugin.manifest.id,
+                        contribution,
+                        plugin_dir.as_deref(),
+                        settings.clone(),
+                        allowed_script_hosts.clone(),
+                    )
+                {
+                    tweaks.push(resolved);
+                }
+            }
+        }
+        tweaks
+    }
+
     /// Resolve against current permissions on the UI thread, then run the owned job off-thread.
     pub fn prepare_agent_plugin_tool(
         &self,

@@ -1516,6 +1516,9 @@ impl Workbench {
                     if has_kind(plugins::TEXT_TRANSFORM) {
                         badges.push("文本格式化".into());
                     }
+                    if has_kind(plugins::WEB_TWEAK) {
+                        badges.push("网页微调".into());
+                    }
                     let toggle = Switch::new("")
                         .checked(enabled)
                         .theme(self.theme)
@@ -1557,6 +1560,8 @@ impl Workbench {
                         "为项目文件提供语言服务符号跳转与引用查找"
                     } else if has_kind(plugins::TEXT_TRANSFORM) {
                         "在输入框与编辑器选中文本右键菜单中提供文本格式化转换"
+                    } else if has_kind(plugins::WEB_TWEAK) {
+                        "对挂载的 Web 应用注入自定义样式、DOM 增强脚本与工具栏动作"
                     } else {
                         "在请求发送前执行动作"
                     };

@@ -1,0 +1,23 @@
+[package]
+name = "glint-web"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "Universal WebApp container with plugin UI tweak support for Glint Workbench."
+license.workspace = true
+publish = false
+
+[features]
+default = []
+webview = ["gpui-glint/webview"]
+
+[dependencies]
+async-channel.workspace = true
+gpui.workspace = true
+gpui-glint.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+uuid = { workspace = true, features = ["v4", "serde"] }
+
+[dev-dependencies]
+tempfile.workspace = true

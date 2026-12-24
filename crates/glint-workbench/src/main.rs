@@ -51,6 +51,7 @@ struct Workbench {
     db: Option<Entity<glint_db::DbWorkspace>>,
     markdown: Option<Entity<glint_mdeditor::MarkdownWorkspace>>,
     req: Option<Entity<glint_req::ReqWorkspace>>,
+    web: Option<Entity<glint_web::WebWorkspace>>,
     navigation: Entity<Navigation>,
     route: Route,
     theme: ThemePreset,
@@ -212,6 +213,7 @@ impl Workbench {
                         req.sync_managed_enrichers(enrichers, cx);
                     });
                 }
+                this.sync_web_tweaks(cx);
                 let route = if matches!(this.route, Route::Api(_)) {
                     Route::Api(this.api.read(cx).page())
                 } else {
@@ -296,6 +298,7 @@ impl Workbench {
             db: None,
             markdown: None,
             req: None,
+            web: None,
             navigation,
             route: Route::Agent(glint_agent::Page::Chat),
             theme: initial_theme,
@@ -499,6 +502,88 @@ impl Workbench {
         req
     }
 
+    fn resolve_web_tweaks(&self, cx: &App) -> Vec<glint_web::model::WebTweakSpec> {
+        self.api
+            .read(cx)
+            .web_tweak_plugins()
+            .into_iter()
+            .map(|t| glint_web::model::WebTweakSpec {
+                plugin_id: t.plugin_id,
+                contribution_id: t.contribution_id,
+                title: t.title,
+                app_ids: t.app_ids,
+                url_patterns: t.url_patterns,
+                hide_selectors: t.hide_selectors,
+                css: t.css,
+                js: t.js,
+                allowed_script_hosts: t.allowed_script_hosts,
+                settings: t.settings,
+                toolbar_actions: t
+                    .toolbar_actions
+                    .into_iter()
+                    .map(|a| glint_web::model::WebTweakToolbarAction {
+                        id: a.id,
+                        title: a.title,
+                        icon: a.icon,
+                    })
+                    .collect(),
+            })
+            .collect()
+    }
+
+    fn sync_web_tweaks(&self, cx: &mut Context<Self>) {
+        if let Some(web) = &self.web {
+            let tweaks = self.resolve_web_tweaks(cx);
+            web.update(cx, |web, cx| web.sync_managed_tweaks(tweaks, cx));
+        }
+    }
+
+    pub(crate) fn set_web_occluded(&self, occluded: bool, cx: &mut Context<Self>) {
+        if let Some(web) = &self.web {
+            web.update(cx, |web, cx| web.set_host_occluded(occluded, cx));
+        }
+    }
+
+    fn ensure_web(&mut self, cx: &mut Context<Self>) -> Entity<glint_web::WebWorkspace> {
+        if let Some(web) = &self.web {
+            return web.clone();
+        }
+        let workbench = cx.entity().downgrade();
+        let workbench_for_plugins = workbench.clone();
+        let agent_handle = self.agent.clone();
+        let theme = self.theme;
+        let tweaks = self.resolve_web_tweaks(cx);
+        let web = cx.new(|cx| {
+            let mut web = glint_web::WebWorkspace::hosted(self.shell.clone(), cx);
+            web.set_host_theme(theme, cx);
+            web.set_send_to_agent(std::rc::Rc::new(move |title, content, window, cx| {
+                let _ = workbench.update(cx, |this, cx| {
+                    this.dispatch(
+                        Action::Navigate(Route::Agent(glint_agent::Page::Chat)),
+                        window,
+                        cx,
+                    );
+                });
+                agent_handle.update(cx, |agent, cx| {
+                    agent.attach_document_context(&title, &content, window, cx);
+                });
+            }));
+            web.set_open_plugins(std::rc::Rc::new(move |window, cx| {
+                let _ = workbench_for_plugins.update(cx, |this, cx| {
+                    this.dispatch(
+                        Action::Navigate(Route::Api(glint_api::Page::Plugins)),
+                        window,
+                        cx,
+                    );
+                });
+            }));
+            web.sync_managed_tweaks(tweaks, cx);
+            web
+        });
+        self.web = Some(web.clone());
+        web
+    }
+
     fn open_markdown_files(
         &mut self,
         paths: Vec<std::path::PathBuf>,
@@ -521,6 +606,11 @@ impl Workbench {
     }
 
     fn dispatch(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+        let leaving_web = matches!(self.route, Route::Web)
+            && !matches!(action, Action::Navigate(Route::Web) | Action::ToggleTheme);
+        if leaving_web && let Some(web) = &self.web {
+            web.update(cx, |web, cx| web.deactivate(window, cx));
+        }
         match action {
             Action::Navigate(Route::Api(page)) => {
                 self.route = Route::Api(page);
@@ -556,6 +646,14 @@ impl Workbench {
                 }
                 self.ensure_req(cx);
                 self.route = Route::Requirements;
+            }
+            Action::Navigate(Route::Web) => {
+                if matches!(self.route, Route::Api(_)) {
+                    self.api.update(cx, |api, cx| api.deactivate(window, cx));
+                }
+                let web = self.ensure_web(cx);
+                web.update(cx, |web, cx| web.activate(window, cx));
+                self.route = Route::Web;
             }
             Action::ToggleGitLog => {
                 if matches!(self.route, Route::Api(_)) {
@@ -650,18 +748,32 @@ impl Workbench {
                 }
             });
         }
+        if let Some(web) = &self.web {
+            web.update(cx, |web, cx| {
+                if web.host_theme() != theme {
+                    web.set_host_theme(theme, cx);
+                }
+            });
+        }
     }
 }
 
 impl Render for Workbench {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         use gpui::AnimationExt as _;
+        if matches!(self.route, Route::Web) {
+            return div()
+                .size_full()
+                .child(self.ensure_web(cx).into_any_element())
+                .into_any_element();
+        }
         let route_key = match self.route {
             Route::Agent(_) => 0usize,
             Route::Api(_) => 1,
             Route::Db => 2,
             Route::Markdown => 3,
             Route::Requirements => 4,
+            Route::Web => 5,
         };
         div()
             .size_full()
@@ -671,6 +783,7 @@ impl Render for Workbench {
                 Route::Db => self.ensure_db(cx).into_any_element(),
                 Route::Markdown => self.ensure_markdown(cx).into_any_element(),
                 Route::Requirements => self.ensure_req(cx).into_any_element(),
+                Route::Web => self.ensure_web(cx).into_any_element(),
             })
             .with_animation(
                 ("workbench-route-enter", route_key),
@@ -678,6 +791,7 @@ impl Render for Workbench {
                     .with_easing(gpui::ease_out_quint()),
                 |view, t| view.opacity(0.88 + 0.12 * t),
             )
+            .into_any_element()
     }
 }
 
@@ -1091,6 +1205,17 @@ fn main() {
         }
         cli_open::CliAction::Launch { markdown_files } => markdown_files,
     };
+
+    #[cfg(all(target_os = "windows", feature = "webview"))]
+    if std::env::var_os("GPUI_DISABLE_DIRECT_COMPOSITION").is_none() {
+        // SAFETY: runs at startup on the main thread before spawning worker threads
+        // or initializing GPUI's Windows platform. GPUI's DirectComposition target uses
+        // `CreateTargetForHwnd(hwnd, true)` (`topmost = true`), which composites GPUI's
+        // swap chain above WS_CHILD WebView2 windows and hides embedded webviews.
+        unsafe {
+            std::env::set_var("GPUI_DISABLE_DIRECT_COMPOSITION", "1");
+        }
+    }
 
     glint_runtime::logging::init("glint-workbench");
     let ipc_endpoint = cli_open::ipc_endpoint_path();

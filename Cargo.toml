@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "crates/glint-runtime", "crates/glint-ide", "crates/glint-api", "crates/glint-agent", "crates/glint-db", "crates/glint-mdeditor", "crates/glint-req", "crates/glint-workbench", "crates/glint-vault", "crates/glint-plugin", "crates/glint-plugin-registry", "crates/glint-plugin-server", "crates/glint-plugin-cli"]
+members = [".", "crates/glint-runtime", "crates/glint-ide", "crates/glint-api", "crates/glint-agent", "crates/glint-db", "crates/glint-mdeditor", "crates/glint-req", "crates/glint-web", "crates/glint-workbench", "crates/glint-vault", "crates/glint-plugin", "crates/glint-plugin-registry", "crates/glint-plugin-server", "crates/glint-plugin-cli"]
 default-members = ["."]
 resolver = "3"
 
@@ -20,6 +20,7 @@ glint-agent = { path = "crates/glint-agent" }
 glint-db = { path = "crates/glint-db" }
 glint-mdeditor = { path = "crates/glint-mdeditor" }
 glint-req = { path = "crates/glint-req" }
+glint-web = { path = "crates/glint-web" }
 
 gpui = { package = "gpui-ce", version = "=0.2.2" }
 gpui_platform = { package = "gpui_ce_platform", version = "=0.1.0" }
@@ -100,6 +101,9 @@ plugin-registry = ["dep:glint-plugin-registry"]
 
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 wry = { version = "0.55", optional = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Graphics_Gdi"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
