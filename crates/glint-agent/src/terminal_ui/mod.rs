@@ -135,7 +135,10 @@ impl TerminalColors {
     }
 }
 
-gpui::actions!(project_terminal, [Paste, Copy, CopyOrInterrupt]);
+gpui::actions!(
+    project_terminal,
+    [Paste, Copy, CopyOrInterrupt, AiTranslate]
+);
 pub(crate) struct StatusChanged;
 impl gpui::EventEmitter<StatusChanged> for TerminalView {}
 pub(crate) struct WorkspaceActivity;
@@ -178,6 +181,8 @@ pub fn bind_keys(cx: &mut App) {
         gpui::KeyBinding::new("cmd-v", Paste, Some("ProjectTerminal")),
         gpui::KeyBinding::new("ctrl-shift-c", Copy, Some("ProjectTerminal")),
         gpui::KeyBinding::new("cmd-c", Copy, Some("ProjectTerminal")),
+        gpui::KeyBinding::new("ctrl-k", AiTranslate, Some("ProjectTerminal")),
+        gpui::KeyBinding::new("cmd-k", AiTranslate, Some("ProjectTerminal")),
     ]);
 }
 
@@ -229,6 +234,7 @@ impl State {
     }
 }
 
+mod ai_command;
 mod render;
 mod session;
 mod view;
@@ -237,6 +243,7 @@ mod workspace;
 #[cfg(test)]
 mod tests;
 
+use ai_command::*;
 pub(crate) use session::output_color;
 use session::*;
 pub(crate) use view::TerminalView;

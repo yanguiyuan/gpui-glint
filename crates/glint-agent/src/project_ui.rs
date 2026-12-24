@@ -209,7 +209,7 @@ impl AgentWorkspace {
         // first project chosen after the project-only workflow is enabled.
         for session in &mut self.history.sessions {
             if session.project.is_none()
-                && (!session.messages.is_empty()
+                && (session.message_count() > 0
                     || !session.draft.is_empty()
                     || !session.draft_images.is_empty())
             {

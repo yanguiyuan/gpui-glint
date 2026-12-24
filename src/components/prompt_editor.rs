@@ -825,16 +825,83 @@ impl PromptEditor {
         self.move_to(end, cx);
     }
 
+    fn reference_token_ranges(&self) -> Vec<Range<usize>> {
+        let mut ranges: Vec<Range<usize>> = self
+            .reference_styles
+            .iter()
+            .flat_map(|(token, _, _)| {
+                let token = token.as_ref();
+                self.content
+                    .match_indices(token)
+                    .filter(move |(start, _)| {
+                        (*start == 0
+                            || self.content[..*start]
+                                .chars()
+                                .next_back()
+                                .is_some_and(char::is_whitespace))
+                            && self.content[*start + token.len()..]
+                                .chars()
+                                .next()
+                                .is_none_or(|c| c.is_whitespace() || ",，。;；)]}".contains(c))
+                    })
+                    .map(move |(start, _)| start..start + token.len())
+            })
+            .collect();
+        ranges.sort_by_key(|r| (r.start, r.end));
+        ranges
+    }
+
+    fn backspace_reference_range(&self, cursor: usize) -> Option<Range<usize>> {
+        self.reference_token_ranges().into_iter().find_map(|range| {
+            if range.start < cursor && cursor <= range.end {
+                Some(range)
+            } else if range.end + 1 == cursor
+                && self.content.as_bytes().get(range.end) == Some(&b' ')
+            {
+                Some(range.start..cursor)
+            } else {
+                None
+            }
+        })
+    }
+
+    fn delete_reference_range(&self, cursor: usize) -> Option<Range<usize>> {
+        self.reference_token_ranges().into_iter().find_map(|range| {
+            if range.start <= cursor && cursor < range.end {
+                let end = if self.content.as_bytes().get(range.end) == Some(&b' ') {
+                    range.end + 1
+                } else {
+                    range.end
+                };
+                Some(range.start..end)
+            } else {
+                None
+            }
+        })
+    }
+
     fn backspace(&mut self, _: &Backspace, _: &mut Window, cx: &mut Context<Self>) {
         if self.selected_range.is_empty() {
-            self.select_to(self.previous_boundary(self.cursor_offset()), cx);
+            let cursor = self.cursor_offset();
+            if let Some(range) = self.backspace_reference_range(cursor) {
+                self.selected_range = range;
+                self.selection_reversed = false;
+            } else {
+                self.select_to(self.previous_boundary(cursor), cx);
+            }
         }
         self.replace_selection("", cx);
     }
 
     fn delete(&mut self, _: &Delete, _: &mut Window, cx: &mut Context<Self>) {
         if self.selected_range.is_empty() {
-            self.select_to(self.next_boundary(self.cursor_offset()), cx);
+            let cursor = self.cursor_offset();
+            if let Some(range) = self.delete_reference_range(cursor) {
+                self.selected_range = range;
+                self.selection_reversed = false;
+            } else {
+                self.select_to(self.next_boundary(cursor), cx);
+            }
         }
         self.replace_selection("", cx);
     }

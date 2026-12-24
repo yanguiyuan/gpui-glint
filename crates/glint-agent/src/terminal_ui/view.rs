@@ -30,6 +30,9 @@ pub(crate) struct TerminalView {
     pub(super) hover_task: Option<Task<()>>,
     pub(super) owner: Option<gpui::WeakEntity<AgentWorkspace>>,
     pub(super) context_menu: Option<TerminalContextMenu>,
+    pub(super) ai_command: Option<AiCommandState>,
+    pub(super) ai_command_revision: u64,
+    pub(super) ai_command_task: Option<Task<()>>,
 }
 impl TerminalView {
     pub(super) fn new(root: PathBuf, theme: ThemePreset, cx: &mut Context<Self>) -> Self {
@@ -131,6 +134,9 @@ impl TerminalView {
             hover_task: None,
             owner: None,
             context_menu: None,
+            ai_command: None,
+            ai_command_revision: 0,
+            ai_command_task: None,
         }
     }
     pub(crate) fn set_owner(&mut self, owner: gpui::WeakEntity<AgentWorkspace>) {
@@ -293,6 +299,128 @@ impl TerminalView {
             }
         }
     }
+    pub(super) fn dismiss_ai_command(&mut self, cx: &mut Context<Self>) {
+        if self.ai_command.is_none() && self.ai_command_task.is_none() {
+            return;
+        }
+        self.ai_command_revision = self.ai_command_revision.wrapping_add(1);
+        self.ai_command_task = None;
+        self.ai_command = None;
+        cx.notify();
+    }
+
+    pub(super) fn accept_ai_command(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let command = match &self.ai_command {
+            Some(AiCommandState::Ready { command, .. }) => command.clone(),
+            _ => return,
+        };
+        self.dismiss_ai_command(cx);
+        self.preedit.clear();
+        if let Some(session) = &self.session {
+            self.command_output = false;
+            let bytes = replacement_input_bytes(&session.label, &command);
+            session.input(bytes);
+        }
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    pub(super) fn ai_translate(
+        &mut self,
+        _: &AiTranslate,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.trigger_ai_translate(window, cx);
+    }
+
+    pub(super) fn trigger_ai_translate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        let Some(session) = &self.session else {
+            self.ai_command = Some(AiCommandState::Error {
+                message: "终端尚未就绪，请稍后再试".into(),
+            });
+            cx.notify();
+            return;
+        };
+        let snapshot = {
+            let term = session.term.lock();
+            capture_terminal_prompt(&term, &self.preedit)
+        };
+        if snapshot.input.is_empty() {
+            self.ai_command_revision = self.ai_command_revision.wrapping_add(1);
+            self.ai_command_task = None;
+            self.ai_command = Some(AiCommandState::Error {
+                message: "请先在终端输入自然语言需求，再按 Ctrl+K 转换".into(),
+            });
+            cx.notify();
+            return;
+        }
+        let Some(config) = self
+            .owner
+            .as_ref()
+            .and_then(|owner| owner.read_with(cx, |host, _| host.provider.clone()).ok())
+        else {
+            self.ai_command = Some(AiCommandState::Error {
+                message: "无法读取当前 AI 供应商配置".into(),
+            });
+            cx.notify();
+            return;
+        };
+        if !config.enabled {
+            self.ai_command = Some(AiCommandState::Error {
+                message: "请先在设置中启用 AI 供应商".into(),
+            });
+            cx.notify();
+            return;
+        }
+        let key = match config.key() {
+            Ok(key) => key,
+            Err(err) => {
+                self.ai_command = Some(AiCommandState::Error {
+                    message: format!("AI 供应商未配置密钥：{err}"),
+                });
+                cx.notify();
+                return;
+            }
+        };
+
+        self.ai_command_revision = self.ai_command_revision.wrapping_add(1);
+        let revision = self.ai_command_revision;
+        let query = snapshot.input.clone();
+        self.ai_command = Some(AiCommandState::Loading {
+            query: query.clone(),
+        });
+
+        let shell = session.label.clone();
+        let root = self.root.clone();
+        let messages = build_translation_messages(&shell, &root, &snapshot);
+        let work = cx.background_executor().spawn(async move {
+            let request =
+                provider::Request::start(config, key, messages, provider::Thinking::Default)?;
+            let completion = request.response().await?;
+            sanitize_command_response(&completion.text)
+                .ok_or_else(|| "AI 未返回可用命令，请换种描述重试".to_owned())
+        });
+        self.ai_command_task = Some(cx.spawn(async move |weak, cx| {
+            let result = work.await;
+            let _ = weak.update(cx, |this, cx| {
+                if this.ai_command_revision != revision {
+                    return;
+                }
+                if let Some(task) = this.ai_command_task.take() {
+                    task.detach();
+                }
+                this.ai_command = Some(match result {
+                    Ok(command) => AiCommandState::Ready { query, command },
+                    Err(message) => AiCommandState::Error { message },
+                });
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
     pub(super) fn key(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.context_menu.is_some() && event.keystroke.key == "escape" {
             self.context_menu = None;
@@ -300,11 +428,41 @@ impl TerminalView {
             cx.notify();
             return;
         }
+        let key = &event.keystroke;
+        if (key.modifiers.control || key.modifiers.platform)
+            && !key.modifiers.shift
+            && !key.modifiers.alt
+            && key.key == "k"
+        {
+            self.trigger_ai_translate(window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if let Some(state) = &self.ai_command {
+            if key.key == "escape" {
+                self.dismiss_ai_command(cx);
+                cx.stop_propagation();
+                return;
+            }
+            if matches!(state, AiCommandState::Ready { .. })
+                && key.key == "tab"
+                && !key.modifiers.control
+                && !key.modifiers.alt
+                && !key.modifiers.platform
+                && !key.modifiers.shift
+            {
+                self.accept_ai_command(window, cx);
+                cx.stop_propagation();
+                return;
+            }
+            if !matches!(state, AiCommandState::Loading { .. }) {
+                self.dismiss_ai_command(cx);
+            }
+        }
         if !self.preedit.is_empty() {
             cx.propagate();
             return;
         }
-        let key = &event.keystroke;
         self.command_output = key.key == "enter";
         if self.command_output {
             cx.emit(WorkspaceActivity);
@@ -507,6 +665,24 @@ impl TerminalView {
         if !items.is_empty() {
             items.push(PopupMenuEntry::Separator);
         }
+        let entity = weak.clone();
+        let ai_label = if cfg!(target_os = "macos") {
+            "AI 转换为命令"
+        } else {
+            "AI 转换为命令 (Ctrl+K)"
+        };
+        let mut ai_action =
+            PopupMenuAction::new("terminal-ctx-ai-translate", ai_label, move |window, cx| {
+                let _ = entity.update(cx, |this, cx| {
+                    this.context_menu = None;
+                    this.trigger_ai_translate(window, cx);
+                    cx.notify();
+                });
+            });
+        if cfg!(target_os = "macos") {
+            ai_action = ai_action.command_key('k');
+        }
+        items.push(ai_action.into());
         let entity = weak.clone();
         items.push(
             PopupMenuAction::new("terminal-ctx-paste", "粘贴", move |window, cx| {

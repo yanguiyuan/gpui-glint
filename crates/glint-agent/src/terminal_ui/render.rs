@@ -4,12 +4,14 @@ impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = TerminalColors::for_theme(self.theme);
         let context_menu = self.context_menu_view(window, cx);
+        let ai_overlay = self.ai_command_overlay(cx);
         let input = cx.entity();
         let paint = input.clone();
         let focus = self.focus.clone();
         div()
             .id("project-terminal-input")
             .debug_selector(|| "project-terminal-input".into())
+            .relative()
             .size_full()
             .min_h_0()
             .p(px(8.))
@@ -25,6 +27,7 @@ impl Render for TerminalView {
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::copy_or_interrupt))
+            .on_action(cx.listener(Self::ai_translate))
             .on_key_down(cx.listener(Self::key))
             .on_mouse_down(
                 gpui::MouseButton::Left,
@@ -127,7 +130,169 @@ impl Render for TerminalView {
                 .flex_1()
                 .min_h_0(),
             )
+            .children(ai_overlay)
             .children(context_menu)
+    }
+}
+
+impl TerminalView {
+    fn ai_command_overlay(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let state = self.ai_command.as_ref()?;
+        let p = self.theme.palette();
+        let t = self.theme.tokens();
+        let card = div()
+            .id("terminal-ai-command-bar")
+            .debug_selector(|| "terminal-ai-command-bar".into())
+            .absolute()
+            .left(px(10.))
+            .right(px(10.))
+            .bottom(px(10.))
+            .px(px(12.))
+            .py(px(8.))
+            .rounded(px(8.))
+            .bg(rgb(p.surface))
+            .border_1()
+            .border_color(rgb(p.accent))
+            .shadow_md()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation());
+
+        let badge = div()
+            .px(px(6.))
+            .py(px(2.))
+            .rounded(px(4.))
+            .bg(rgb(p.accent_tint))
+            .text_size(px(11.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(rgb(p.accent))
+            .child("AI");
+
+        let body: gpui::AnyElement = match state {
+            AiCommandState::Loading { query } => div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(rgb(p.text))
+                        .child("正在生成终端命令…"),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(12.))
+                        .text_color(rgb(p.text_muted))
+                        .child(query.clone()),
+                )
+                .child(
+                    div()
+                        .id("terminal-ai-cancel")
+                        .px(px(8.))
+                        .py(px(3.))
+                        .rounded(px(5.))
+                        .border_1()
+                        .border_color(rgb(p.border))
+                        .text_size(px(11.))
+                        .text_color(rgb(p.text_muted))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.dismiss_ai_command(cx);
+                        }))
+                        .child("Esc 取消"),
+                )
+                .into_any_element(),
+            AiCommandState::Ready { command, .. } => div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(self.font.family.clone())
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(p.text))
+                        .child(command.clone()),
+                )
+                .child(
+                    div()
+                        .id("terminal-ai-accept")
+                        .px(px(9.))
+                        .py(px(3.))
+                        .rounded(px(5.))
+                        .bg(rgb(p.accent))
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(gpui::white())
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.accept_ai_command(window, cx);
+                        }))
+                        .child("Tab 采纳"),
+                )
+                .child(
+                    div()
+                        .id("terminal-ai-dismiss")
+                        .px(px(8.))
+                        .py(px(3.))
+                        .rounded(px(5.))
+                        .border_1()
+                        .border_color(rgb(p.border))
+                        .text_size(px(11.))
+                        .text_color(rgb(p.text_muted))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.dismiss_ai_command(cx);
+                        }))
+                        .child("Esc 取消"),
+                )
+                .into_any_element(),
+            AiCommandState::Error { message } => div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(12.))
+                        .text_color(rgb(t.danger))
+                        .child(message.clone()),
+                )
+                .child(
+                    div()
+                        .id("terminal-ai-error-close")
+                        .px(px(8.))
+                        .py(px(3.))
+                        .rounded(px(5.))
+                        .border_1()
+                        .border_color(rgb(p.border))
+                        .text_size(px(11.))
+                        .text_color(rgb(p.text_muted))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.dismiss_ai_command(cx);
+                        }))
+                        .child("Esc 关闭"),
+                )
+                .into_any_element(),
+        };
+
+        Some(card.child(badge).child(body).into_any_element())
     }
 }
 
@@ -176,6 +341,9 @@ impl EntityInputHandler for TerminalView {
         cx: &mut Context<Self>,
     ) {
         self.preedit.clear();
+        if self.ai_command.is_some() {
+            self.dismiss_ai_command(cx);
+        }
         if let Some(session) = &self.session {
             self.command_output = text.contains(['\r', '\n']);
             if self.command_output {

@@ -995,8 +995,8 @@ impl History {
             .as_ref()
             .and_then(|_| self.active_external_model.clone());
         // Reuse an empty conversation rather than accumulate blank records.
-        if let Some(session) = self.sessions.iter().find(|s| {
-            s.messages.is_empty()
+        if let Some(session) = self.sessions.iter_mut().find(|s| {
+            s.message_count() == 0
                 && s.draft.is_empty()
                 && s.draft_images.is_empty()
                 && s.queued.is_empty()
@@ -1005,6 +1005,7 @@ impl History {
                 && s.external_agent == target_external
                 && s.external_model == target_external_model
         }) {
+            session.messages_unloaded = false;
             self.active = session.id;
         } else {
             let mut session = Session::new();
@@ -1410,6 +1411,15 @@ mod tests {
         assert!(inactive_session.messages_unloaded);
         assert!(inactive_session.messages.is_empty());
         assert_eq!(inactive_session.message_count(), 1);
+
+        // Creating a new session must NOT mistakenly reuse an unloaded non-empty session.
+        lazy.new_session_for(None);
+        assert_ne!(lazy.active, first_id);
+        assert_ne!(lazy.active, second_id);
+        assert!(lazy.active().messages.is_empty());
+        assert!(!lazy.active().messages_unloaded);
+        // Switch back to second_id before testing save.
+        lazy.active = second_id;
 
         // Saving full history while an inactive session is still unloaded must NOT drop its messages.
         lazy.active_mut().draft = "已修改草稿".into();
