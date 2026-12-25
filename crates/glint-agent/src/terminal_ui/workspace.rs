@@ -193,8 +193,14 @@ impl AgentWorkspace {
                 this.open_terminal_output(&project, event, cx)
             })
             .detach();
-            cx.subscribe(&terminal, |this, _, event: &SendToChat, cx| {
-                this.send_context_to_chat(event.label.clone(), event.content.clone(), cx);
+            let project = root.clone();
+            cx.subscribe(&terminal, move |this, _, event: &SendToChat, cx| {
+                this.send_context_to_chat_for(
+                    Some(&project),
+                    event.label.clone(),
+                    event.content.clone(),
+                    cx,
+                );
             })
             .detach();
             self.terminal_ui.terminals.insert(root.clone(), terminal);
@@ -299,8 +305,14 @@ impl AgentWorkspace {
             this.open_terminal_output(&project, event, cx)
         })
         .detach();
-        cx.subscribe(&terminal, |this, _, event: &SendToChat, cx| {
-            this.send_context_to_chat(event.label.clone(), event.content.clone(), cx);
+        let project = root.clone();
+        cx.subscribe(&terminal, move |this, _, event: &SendToChat, cx| {
+            this.send_context_to_chat_for(
+                Some(&project),
+                event.label.clone(),
+                event.content.clone(),
+                cx,
+            );
         })
         .detach();
         if self.terminal_ui.terminals.contains_key(&root) {

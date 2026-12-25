@@ -193,10 +193,16 @@ impl AgentWorkspace {
             },
         )
         .detach();
+        let project = root.clone();
         cx.subscribe(
             &terminal,
-            |this, _, event: &terminal_ui::SendToChat, cx| {
-                this.send_context_to_chat(event.label.clone(), event.content.clone(), cx);
+            move |this, _, event: &terminal_ui::SendToChat, cx| {
+                this.send_context_to_chat_for(
+                    Some(&project),
+                    event.label.clone(),
+                    event.content.clone(),
+                    cx,
+                );
             },
         )
         .detach();

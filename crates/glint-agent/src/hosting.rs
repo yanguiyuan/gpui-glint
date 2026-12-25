@@ -335,12 +335,38 @@ impl AgentWorkspace {
         content: String,
         cx: &mut Context<Self>,
     ) {
+        self.send_context_to_chat_for(None, label, content, cx);
+    }
+
+    pub(super) fn send_context_to_chat_for(
+        &mut self,
+        project: Option<&std::path::Path>,
+        label: String,
+        content: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.page == Page::Projects {
+            if let Some(root) = project
+                .map(std::path::Path::to_path_buf)
+                .or_else(|| self.browser_repositories.selected_root())
+                .or_else(|| self.browser_project.clone())
+            {
+                self.ensure_project_agent_session(&root, cx);
+            }
+            self.layout.project_agent_open = true;
+            self.layout.right_sidebar_width = self.layout.right_sidebar_width.max(400.);
+        } else {
+            self.page = Page::Chat;
+        }
         let reference = gpui_glint::components::ComposerReference::pasted_text(label, &content);
         self.composer
             .update(cx, |composer, cx| composer.add_reference(reference, cx));
         self.capture_draft(cx);
         self.save_draft(cx);
-        self.page = Page::Chat;
+        let focus = self.composer.focus_handle(cx);
+        if let Some(window) = cx.active_window() {
+            let _ = window.update(cx, |_, window, cx| window.focus(&focus, cx));
+        }
         cx.notify();
     }
 
