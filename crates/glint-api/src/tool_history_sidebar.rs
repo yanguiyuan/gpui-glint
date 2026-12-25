@@ -1,10 +1,10 @@
 //! Native GPUI right-sidebar view for `web.sidebar` plugins with `panel = "tool_history"`.
 //!
-//! Displays MCP / external tool-call history filtered by the plugin's declared source,
-//! grouped by session (`workspace_id`), workspace path, date, or flat list, and reuses
-//! `mcp_result_view::PreviewState` for rich result inspection.
+//! Top bar provides a project/session `Select` switcher, search bar, and status filters.
+//! Below it, each tool call renders as an inline collapsible accordion item that expands
+//! in-place to show the native `mcp_result_view::PreviewState` / arguments / metadata.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use gpui::{
@@ -12,7 +12,9 @@ use gpui::{
     IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
     Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, px, rgb,
 };
-use gpui_glint::components::{CodeCard, Icon, IconButton, TextEntry};
+use gpui_glint::components::{
+    CodeCard, Icon, IconButton, RoundedCard, Select, SelectEvent, SelectOption, TextEntry,
+};
 use gpui_glint::theme::ThemePreset;
 
 use crate::{
@@ -22,28 +24,47 @@ use crate::{
     tool_sources,
 };
 
+const ALL_GROUPS_KEY: &str = "__all__";
+
 struct HistoryGroup {
     key: String,
     title: String,
     subtitle: String,
     badge: String,
     latest_ms: i64,
-    latest_time: String,
     failed_count: usize,
     rows: Vec<mcp_history::Summary>,
+}
+
+impl HistoryGroup {
+    fn option_label(&self) -> String {
+        let count = self.rows.len();
+        let base = if !self.badge.is_empty() && self.title != self.badge {
+            format!("{} · {}", self.title, self.badge)
+        } else {
+            self.title.clone()
+        };
+        if self.failed_count > 0 {
+            format!("{base} ({count}, {} 失败)", self.failed_count)
+        } else {
+            format!("{base} ({count})")
+        }
+    }
 }
 
 pub struct ToolHistorySidebar {
     config: ResolvedWebSidebar,
     theme: ThemePreset,
     active: bool,
+    group_select: Entity<Select>,
+    selected_group: Option<String>,
+    user_selected_group: bool,
     search: Entity<TextEntry>,
     last_query: String,
     status_filter: usize,
     rows: Vec<mcp_history::Summary>,
     total: usize,
-    expanded_groups: HashSet<String>,
-    user_toggled_groups: HashSet<String>,
+    expanded_call_id: Option<i64>,
     selected: Option<mcp_history::Record>,
     detail_tab: usize,
     preview: Option<mcp_result_view::PreviewState>,
@@ -58,6 +79,13 @@ pub struct ToolHistorySidebar {
 
 impl ToolHistorySidebar {
     pub fn new(config: ResolvedWebSidebar, theme: ThemePreset, cx: &mut Context<Self>) -> Self {
+        let group_select = cx.new(|cx| {
+            Select::new([SelectOption::new(ALL_GROUPS_KEY, "全部会话")], cx)
+                .placeholder("选择项目 / 会话")
+                .searchable(true)
+                .theme(theme)
+                .selected(ALL_GROUPS_KEY)
+        });
         let search = cx.new(|cx| TextEntry::new(cx, "搜索工具、会话、目录或错误…", "").theme(theme));
         let detail_raw = cx.new(|cx| {
             CodeCard::new(cx, "json", "")
@@ -66,6 +94,16 @@ impl ToolHistorySidebar {
                 .show_header(false)
                 .soft_wrap(true)
                 .viewport()
+        });
+        let group_sub = cx.subscribe(&group_select, |this, select, event: &SelectEvent, cx| {
+            let SelectEvent::Changed(value) = event;
+            select.update(cx, |s, cx| s.set_selected(Some(value.clone()), cx));
+            this.selected_group = Some(value.to_string());
+            this.user_selected_group = true;
+            this.expanded_call_id = None;
+            this.selected = None;
+            this.preview = None;
+            cx.notify();
         });
         let search_sub = cx.observe(&search, |this, entry, cx| {
             let next = entry.read(cx).value().to_string();
@@ -78,13 +116,15 @@ impl ToolHistorySidebar {
             config,
             theme,
             active: false,
+            group_select,
+            selected_group: None,
+            user_selected_group: false,
             search,
             last_query: String::new(),
             status_filter: 0,
             rows: Vec::new(),
             total: 0,
-            expanded_groups: HashSet::new(),
-            user_toggled_groups: HashSet::new(),
+            expanded_call_id: None,
             selected: None,
             detail_tab: 0,
             preview: None,
@@ -94,7 +134,7 @@ impl ToolHistorySidebar {
             refresh_task: None,
             record_task: None,
             poll_task: None,
-            _subscriptions: vec![search_sub],
+            _subscriptions: vec![group_sub, search_sub],
         }
     }
 
@@ -103,6 +143,7 @@ impl ToolHistorySidebar {
             return;
         }
         self.theme = theme;
+        self.group_select.update(cx, |s, cx| s.set_theme(theme, cx));
         self.search.update(cx, |s, cx| s.set_theme(theme, cx));
         self.detail_raw.update(cx, |c, cx| c.set_theme(theme, cx));
         if let Some(preview) = &mut self.preview {
@@ -159,9 +200,7 @@ impl ToolHistorySidebar {
     }
 
     pub fn refresh(&mut self, sync_external: bool, cx: &mut Context<Self>) {
-        if self.loading && !sync_external {
-            // Allow user-triggered filter changes to supersede in-flight load.
-        } else if self.loading {
+        if self.loading && sync_external {
             return;
         }
         self.loading = true;
@@ -205,7 +244,7 @@ impl ToolHistorySidebar {
                         this.error = None;
                         this.rows = page.rows;
                         this.total = page.total;
-                        this.ensure_default_expanded();
+                        this.sync_group_select(cx);
                     }
                     Err(err) => {
                         this.error = Some(err);
@@ -216,23 +255,54 @@ impl ToolHistorySidebar {
         }));
     }
 
-    fn ensure_default_expanded(&mut self) {
-        let groups = self.build_groups();
-        if let Some(first) = groups.first()
-            && !self.user_toggled_groups.contains(&first.key)
-        {
-            self.expanded_groups.insert(first.key.clone());
-        }
-    }
-
-    fn select_call(&mut self, id: i64, cx: &mut Context<Self>) {
-        if self
-            .selected
-            .as_ref()
-            .is_some_and(|rec| rec.summary.id == id)
-        {
+    fn sync_group_select(&mut self, cx: &mut Context<Self>) {
+        if self.config.group_by == WebSidebarGroupBy::None {
             return;
         }
+        let groups = self.build_groups();
+        let mut options = Vec::with_capacity(groups.len() + 1);
+        for group in &groups {
+            options.push(SelectOption::new(group.key.clone(), group.option_label()));
+        }
+        options.push(SelectOption::new(
+            ALL_GROUPS_KEY,
+            format!("全部 ({})", self.rows.len()),
+        ));
+
+        let still_exists = self.selected_group.as_deref().is_some_and(|key| {
+            key == ALL_GROUPS_KEY || groups.iter().any(|g| g.key == key)
+        });
+
+        let next_selected = if self.user_selected_group && still_exists {
+            self.selected_group.clone()
+        } else {
+            groups
+                .first()
+                .map(|g| g.key.clone())
+                .or_else(|| Some(ALL_GROUPS_KEY.to_owned()))
+        };
+        self.selected_group = next_selected.clone();
+
+        self.group_select.update(cx, |select, cx| {
+            select.set_options(options, cx);
+            select.set_selected(next_selected.map(SharedString::from), cx);
+        });
+    }
+
+    fn toggle_call(&mut self, id: i64, cx: &mut Context<Self>) {
+        if self.expanded_call_id == Some(id) {
+            self.expanded_call_id = None;
+            self.selected = None;
+            self.preview = None;
+            self.record_task = None;
+            cx.notify();
+            return;
+        }
+        self.expanded_call_id = Some(id);
+        self.selected = None;
+        self.preview = None;
+        cx.notify();
+
         let work = cx.background_executor().spawn(async move {
             let path = Store::default_path()?;
             let store = Store::open(&path)?;
@@ -242,6 +312,9 @@ impl ToolHistorySidebar {
             let result = work.await;
             let _ = weak.update(cx, |this, cx| {
                 this.record_task = None;
+                if this.expanded_call_id != Some(id) {
+                    return;
+                }
                 match result {
                     Ok(record) => {
                         this.preview =
@@ -291,22 +364,7 @@ impl ToolHistorySidebar {
 
     fn build_groups(&self) -> Vec<HistoryGroup> {
         if self.config.group_by == WebSidebarGroupBy::None {
-            if self.rows.is_empty() {
-                return Vec::new();
-            }
-            let latest_ms = self.rows[0].started_at_ms;
-            let latest_time = self.rows[0].time();
-            let failed_count = self.rows.iter().filter(|r| !r.success).count();
-            return vec![HistoryGroup {
-                key: "__all__".into(),
-                title: "全部调用".into(),
-                subtitle: String::new(),
-                badge: String::new(),
-                latest_ms,
-                latest_time,
-                failed_count,
-                rows: self.rows.clone(),
-            }];
+            return Vec::new();
         }
 
         let mut map: BTreeMap<String, HistoryGroup> = BTreeMap::new();
@@ -363,13 +421,11 @@ impl ToolHistorySidebar {
                 subtitle: subtitle.clone(),
                 badge: badge.clone(),
                 latest_ms: row.started_at_ms,
-                latest_time: row.time(),
                 failed_count: 0,
                 rows: Vec::new(),
             });
             if row.started_at_ms > entry.latest_ms {
                 entry.latest_ms = row.started_at_ms;
-                entry.latest_time = row.time();
             }
             if entry.subtitle.is_empty() && !subtitle.is_empty() {
                 entry.subtitle = subtitle;
@@ -388,9 +444,28 @@ impl ToolHistorySidebar {
         groups
     }
 
+    fn visible_rows(&self) -> Vec<mcp_history::Summary> {
+        if self.config.group_by == WebSidebarGroupBy::None {
+            return self.rows.clone();
+        }
+        let Some(selected_key) = self.selected_group.as_deref() else {
+            return self.rows.clone();
+        };
+        if selected_key == ALL_GROUPS_KEY {
+            return self.rows.clone();
+        }
+        self.build_groups()
+            .into_iter()
+            .find(|g| g.key == selected_key)
+            .map(|g| g.rows)
+            .unwrap_or_else(|| self.rows.clone())
+    }
+
     fn render_header(&self, cx: &mut Context<Self>) -> gpui::Div {
         let tokens = self.theme.tokens();
         let filters = [(0, "全部"), (1, "成功"), (2, "失败")];
+        let show_group_select = self.config.group_by != WebSidebarGroupBy::None;
+
         div()
             .flex_shrink_0()
             .flex()
@@ -413,11 +488,7 @@ impl ToolHistorySidebar {
                             .items_center()
                             .gap_1p5()
                             .min_w_0()
-                            .child(
-                                Icon::Clock
-                                    .render(14.)
-                                    .text_color(rgb(tokens.accent)),
-                            )
+                            .child(Icon::Clock.render(14.).text_color(rgb(tokens.accent)))
                             .child(
                                 div()
                                     .truncate()
@@ -447,6 +518,9 @@ impl ToolHistorySidebar {
                             })),
                     ),
             )
+            .when(show_group_select, |col| {
+                col.child(div().w_full().min_w_0().child(self.group_select.clone()))
+            })
             .child(self.search.clone())
             .child(
                 div()
@@ -485,276 +559,20 @@ impl ToolHistorySidebar {
             )
     }
 
-    fn render_list(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn render_inline_detail(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let tokens = self.theme.tokens();
-        if let Some(err) = &self.error {
+        let Some(record) = self.selected.as_ref() else {
             return div()
-                .flex_1()
-                .min_h_0()
-                .p_3()
-                .text_size(px(12.))
-                .text_color(rgb(tokens.danger))
-                .child(SharedString::from(format!("加载失败：{err}")))
-                .into_any_element();
-        }
-
-        let groups = self.build_groups();
-        if groups.is_empty() {
-            return div()
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .p_4()
-                .text_size(px(12.))
-                .text_color(rgb(tokens.text_muted))
-                .child(if self.loading {
-                    "正在加载调用记录…"
-                } else {
-                    "暂无匹配的调用记录"
-                })
-                .into_any_element();
-        }
-
-        let selected_id = self.selected.as_ref().map(|r| r.summary.id);
-        let flat = self.config.group_by == WebSidebarGroupBy::None;
-
-        let mut list = div()
-            .id("web-tool-history-list")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .p_2();
-
-        for (group_idx, group) in groups.into_iter().enumerate() {
-            let expanded = flat || self.expanded_groups.contains(&group.key);
-            let group_key = group.key.clone();
-            let count = group.rows.len();
-
-            let mut card = div()
-                .flex()
-                .flex_col()
-                .rounded(px(8.))
-                .border_1()
+                .px_3()
+                .py_3()
+                .border_t_1()
                 .border_color(rgb(tokens.border_subtle))
-                .bg(rgb(tokens.surface))
-                .overflow_hidden();
+                .text_size(px(11.5))
+                .text_color(rgb(tokens.text_muted))
+                .child("正在加载详情…")
+                .into_any_element();
+        };
 
-            if !flat {
-                let mut header = div()
-                    .id(("web-sidebar-group", group_idx))
-                    .px_2p5()
-                    .py_2()
-                    .cursor_pointer()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .bg(rgb(tokens.surface_subtle))
-                    .hover(|s| s.bg(rgb(tokens.surface_hover)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.user_toggled_groups.insert(group_key.clone());
-                        if !this.expanded_groups.remove(&group_key) {
-                            this.expanded_groups.insert(group_key.clone());
-                        }
-                        cx.notify();
-                    }))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1p5()
-                            .min_w_0()
-                            .child(
-                                (if expanded {
-                                    Icon::ChevronDown
-                                } else {
-                                    Icon::ChevronRight
-                                })
-                                .render(12.)
-                                .text_color(rgb(tokens.text_muted)),
-                            )
-                            .child(
-                                Icon::Folder
-                                    .render(12.)
-                                    .text_color(rgb(tokens.accent)),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(px(12.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(tokens.text))
-                                    .child(SharedString::from(group.title.clone())),
-                            )
-                            .when(group.failed_count > 0, |row| {
-                                row.child(
-                                    div()
-                                        .px_1p5()
-                                        .py(px(1.))
-                                        .rounded(px(999.))
-                                        .bg(rgb(tokens.surface))
-                                        .text_size(px(10.))
-                                        .text_color(rgb(tokens.danger))
-                                        .child(format!("{} 失败", group.failed_count)),
-                                )
-                            })
-                            .child(
-                                div()
-                                    .px_1p5()
-                                    .py(px(1.))
-                                    .rounded(px(999.))
-                                    .bg(rgb(tokens.surface))
-                                    .text_size(px(10.))
-                                    .text_color(rgb(tokens.text_muted))
-                                    .child(format!("{count}")),
-                            ),
-                    );
-
-                if !group.badge.is_empty() || !group.subtitle.is_empty() {
-                    header = header.child(
-                        div()
-                            .pl(px(18.))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .font_family("Menlo")
-                                    .text_size(px(10.5))
-                                    .text_color(rgb(tokens.text_muted))
-                                    .child(SharedString::from(if !group.badge.is_empty() {
-                                        group.badge.clone()
-                                    } else {
-                                        group.subtitle.clone()
-                                    })),
-                            )
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .text_size(px(10.))
-                                    .text_color(rgb(tokens.text_muted))
-                                    .child(SharedString::from(group.latest_time.clone())),
-                            ),
-                    );
-                }
-
-                card = card.child(header);
-            }
-
-            if expanded {
-                let mut rows_col = div().flex().flex_col();
-                for row in group.rows {
-                    let row_id = row.id;
-                    let is_selected = selected_id == Some(row_id);
-                    let dot_color = if row.success {
-                        tokens.success
-                    } else {
-                        tokens.danger
-                    };
-                    let preview_line = if row.arg_preview.is_empty() {
-                        row.client.clone()
-                    } else {
-                        row.arg_preview.clone()
-                    };
-                    rows_col = rows_col.child(
-                        div()
-                            .id(("web-sidebar-call", row_id as usize))
-                            .px_2p5()
-                            .py_1p5()
-                            .border_t_1()
-                            .border_color(rgb(tokens.border_subtle))
-                            .cursor_pointer()
-                            .bg(rgb(if is_selected {
-                                tokens.accent_tint
-                            } else {
-                                tokens.surface
-                            }))
-                            .hover(|s| {
-                                s.bg(rgb(if is_selected {
-                                    tokens.accent_tint
-                                } else {
-                                    tokens.surface_hover
-                                }))
-                            })
-                            .flex()
-                            .flex_col()
-                            .gap_0p5()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.select_call(row_id, cx);
-                            }))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap_1p5()
-                                            .min_w_0()
-                                            .child(
-                                                div()
-                                                    .w(px(6.))
-                                                    .h(px(6.))
-                                                    .rounded(px(999.))
-                                                    .flex_shrink_0()
-                                                    .bg(rgb(dot_color)),
-                                            )
-                                            .child(
-                                                div()
-                                                    .truncate()
-                                                    .text_size(px(12.))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(rgb(tokens.text))
-                                                    .child(SharedString::from(row.tool.clone())),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .text_size(px(10.5))
-                                            .text_color(rgb(tokens.text_muted))
-                                            .child(format!("{} · {} ms", row.time(), row.duration_ms)),
-                                    ),
-                            )
-                            .when(!preview_line.is_empty(), |item| {
-                                item.child(
-                                    div()
-                                        .pl(px(12.))
-                                        .truncate()
-                                        .font_family("Menlo")
-                                        .text_size(px(10.5))
-                                        .text_color(rgb(tokens.text_muted))
-                                        .child(SharedString::from(preview_line)),
-                                )
-                            }),
-                    );
-                }
-                card = card.child(rows_col);
-            }
-
-            list = list.child(card);
-        }
-
-        list.into_any_element()
-    }
-
-    fn render_detail(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        let record = self.selected.as_ref()?;
-        let tokens = self.theme.tokens();
         let tabs = [(0, "结果"), (1, "参数"), (2, "元信息")];
         let copy_payload = if self.detail_tab == 0 {
             self.preview
@@ -780,23 +598,162 @@ impl ToolHistorySidebar {
                 .into_any_element()
         };
 
-        Some(
-            div()
-                .h(px(280.))
-                .flex_shrink_0()
-                .border_t_1()
-                .border_color(rgb(tokens.border))
-                .bg(rgb(tokens.surface))
+        div()
+            .flex_shrink_0()
+            .rounded_b(px(7.))
+            .border_t_1()
+            .border_color(rgb(tokens.border_subtle))
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .px_2p5()
+                    .py_1p5()
+                    .border_b_1()
+                    .border_color(rgb(tokens.border_subtle))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .children(tabs.into_iter().map(|(idx, label)| {
+                                let active = self.detail_tab == idx;
+                                div()
+                                    .id(("web-sidebar-detail-tab", idx))
+                                    .px_2()
+                                    .py(px(2.))
+                                    .rounded(px(5.))
+                                    .cursor_pointer()
+                                    .text_size(px(11.5))
+                                    .bg(rgb(if active {
+                                        tokens.accent_tint
+                                    } else {
+                                        tokens.surface
+                                    }))
+                                    .text_color(rgb(if active {
+                                        tokens.accent
+                                    } else {
+                                        tokens.text_muted
+                                    }))
+                                    .hover(|s| s.bg(rgb(tokens.surface_hover)))
+                                    .child(label)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if this.detail_tab != idx {
+                                            this.detail_tab = idx;
+                                            this.sync_detail_raw(cx);
+                                            cx.notify();
+                                        }
+                                    }))
+                            })),
+                    )
+                    .child(
+                        IconButton::new(Icon::Copy, "复制当前内容")
+                            .plain()
+                            .theme(self.theme)
+                            .render()
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                    copy_payload.clone(),
+                                ));
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .h(px(260.))
+                    .min_h_0()
+                    .p_2()
+                    .overflow_hidden()
+                    .child(body),
+            )
+            .into_any_element()
+    }
+
+    fn render_list(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let tokens = self.theme.tokens();
+        if let Some(err) = &self.error {
+            return div()
+                .flex_1()
+                .min_h_0()
+                .p_3()
+                .text_size(px(12.))
+                .text_color(rgb(tokens.danger))
+                .child(SharedString::from(format!("加载失败：{err}")))
+                .into_any_element();
+        }
+
+        let rows = self.visible_rows();
+        if rows.is_empty() {
+            return div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .p_4()
+                .text_size(px(12.))
+                .text_color(rgb(tokens.text_muted))
+                .child(if self.loading {
+                    "正在加载调用记录…"
+                } else {
+                    "暂无匹配的调用记录"
+                })
+                .into_any_element();
+        }
+
+        let mut list = div()
+            .id("web-tool-history-list")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap_1p5()
+            .p_2();
+
+        for row in rows {
+            let row_id = row.id;
+            let is_expanded = self.expanded_call_id == Some(row_id);
+            let dot_color = if row.success {
+                tokens.success
+            } else {
+                tokens.danger
+            };
+            let preview_line = if row.arg_preview.is_empty() {
+                row.client.clone()
+            } else {
+                row.arg_preview.clone()
+            };
+
+            let header = div()
+                .id(("web-sidebar-call", row_id as usize))
+                .px_2p5()
+                .py_2()
+                .cursor_pointer()
+                .when(is_expanded, |el| {
+                    el.rounded_t(px(7.)).bg(rgb(tokens.accent_tint))
+                })
+                .when(!is_expanded, |el| el.rounded(px(7.)))
+                .hover(|s| {
+                    s.bg(rgb(if is_expanded {
+                        tokens.accent_tint
+                    } else {
+                        tokens.surface_hover
+                    }))
+                })
                 .flex()
                 .flex_col()
-                .min_h_0()
+                .gap_0p5()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.toggle_call(row_id, cx);
+                }))
                 .child(
                     div()
-                        .flex_shrink_0()
-                        .px_2p5()
-                        .py_1p5()
-                        .border_b_1()
-                        .border_color(rgb(tokens.border_subtle))
                         .flex()
                         .items_center()
                         .justify_between()
@@ -805,76 +762,80 @@ impl ToolHistorySidebar {
                             div()
                                 .flex()
                                 .items_center()
-                                .gap_1()
-                                .children(tabs.into_iter().map(|(idx, label)| {
-                                    let active = self.detail_tab == idx;
+                                .gap_1p5()
+                                .min_w_0()
+                                .child(
+                                    (if is_expanded {
+                                        Icon::ChevronDown
+                                    } else {
+                                        Icon::ChevronRight
+                                    })
+                                    .render(11.)
+                                    .text_color(rgb(tokens.text_muted)),
+                                )
+                                .child(
                                     div()
-                                        .id(("web-sidebar-detail-tab", idx))
-                                        .px_2()
-                                        .py(px(2.))
-                                        .rounded(px(5.))
-                                        .cursor_pointer()
-                                        .text_size(px(11.5))
-                                        .bg(rgb(if active {
-                                            tokens.accent_tint
-                                        } else {
-                                            tokens.surface
-                                        }))
-                                        .text_color(rgb(if active {
-                                            tokens.accent
-                                        } else {
-                                            tokens.text_muted
-                                        }))
-                                        .hover(|s| s.bg(rgb(tokens.surface_hover)))
-                                        .child(label)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            if this.detail_tab != idx {
-                                                this.detail_tab = idx;
-                                                this.sync_detail_raw(cx);
-                                                cx.notify();
-                                            }
-                                        }))
-                                })),
+                                        .w(px(6.))
+                                        .h(px(6.))
+                                        .rounded(px(999.))
+                                        .flex_shrink_0()
+                                        .bg(rgb(dot_color)),
+                                )
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(px(12.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(tokens.text))
+                                        .child(SharedString::from(row.tool.clone())),
+                                ),
                         )
                         .child(
                             div()
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .child(
-                                    IconButton::new(Icon::Copy, "复制当前内容")
-                                        .plain()
-                                        .theme(self.theme)
-                                        .render()
-                                        .on_click(cx.listener(move |_, _, _, cx| {
-                                            cx.write_to_clipboard(ClipboardItem::new_string(
-                                                copy_payload.clone(),
-                                            ));
-                                        })),
-                                )
-                                .child(
-                                    IconButton::new(Icon::Close, "关闭详情")
-                                        .plain()
-                                        .theme(self.theme)
-                                        .render()
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.selected = None;
-                                            this.preview = None;
-                                            cx.notify();
-                                        })),
-                                ),
+                                .flex_shrink_0()
+                                .text_size(px(10.5))
+                                .text_color(rgb(tokens.text_muted))
+                                .child(format!("{} · {} ms", row.time(), row.duration_ms)),
                         ),
                 )
-                .child(div().flex_1().min_h_0().p_2().child(body))
-                .into_any_element(),
-        )
+                .when(!preview_line.is_empty(), |item| {
+                    item.child(
+                        div()
+                            .pl(px(22.))
+                            .truncate()
+                            .font_family("Menlo")
+                            .text_size(px(10.5))
+                            .text_color(rgb(tokens.text_muted))
+                            .child(SharedString::from(preview_line)),
+                    )
+                });
+
+            let mut card = RoundedCard::new()
+                .theme(self.theme)
+                .radius(8.)
+                .bg(tokens.surface)
+                .outer_bg(tokens.canvas)
+                .border_color(if is_expanded {
+                    tokens.accent
+                } else {
+                    tokens.border_subtle
+                })
+                .child(header);
+
+            if is_expanded {
+                card = card.child(self.render_inline_detail(cx));
+            }
+
+            list = list.child(card);
+        }
+
+        list.into_any_element()
     }
 }
 
 impl Render for ToolHistorySidebar {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = self.theme.tokens();
-        let detail = self.render_detail(cx);
         div()
             .size_full()
             .min_h_0()
@@ -885,7 +846,6 @@ impl Render for ToolHistorySidebar {
             .bg(rgb(tokens.canvas))
             .child(self.render_header(cx))
             .child(self.render_list(cx))
-            .when_some(detail, |col, detail| col.child(detail))
     }
 }
 

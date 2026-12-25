@@ -526,7 +526,7 @@ impl AgentWorkspace {
                                     "Makefile · {}",
                                     self.project_actions.discovered.len()
                                 )),
-                            "识别根目录 Makefile 中的静态目标；不展开 include、变量和模式规则",
+                            "识别根目录 Makefile 及其静态 include 中的目标；不展开变量和模式规则",
                         )
                         .theme(self.theme)
                         .render(cx),

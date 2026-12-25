@@ -237,6 +237,8 @@ pub use group_list::{GroupList, GroupListEvent, GroupListGroup, GroupListHeader,
 
 mod operation_panel;
 pub use operation_panel::{OperationPanel, StatusTone};
+mod rounded_card;
+pub use rounded_card::{RoundedCard, rounded_corners_mask};
 mod collapse_panel;
 pub use collapse_panel::{CollapsePanel, CollapsePanelContent, CollapsePanelEvent};
 

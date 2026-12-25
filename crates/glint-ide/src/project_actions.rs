@@ -52,18 +52,105 @@ pub fn save_config(path: &Path, before: Option<&str>, config: &Config) -> Result
     Ok(text)
 }
 
-pub fn make_actions(source: &str) -> Vec<Action> {
-    let mut seen = HashSet::new();
-    let mut actions = vec![];
+const MAX_MAKEFILE_BYTES: usize = 2 * 1024 * 1024;
+const MAX_INCLUDE_DEPTH: usize = 8;
+const MAX_INCLUDED_FILES: usize = 32;
+
+#[derive(Debug, PartialEq, Eq)]
+enum MakeItem {
+    Target(String),
+    Include(String),
+}
+
+fn strip_include_directive(line: &str, continued: bool) -> Option<&str> {
+    let rest = line
+        .strip_prefix("include")
+        .or_else(|| line.strip_prefix("-include"))
+        .or_else(|| line.strip_prefix("sinclude"))?;
+    if rest.is_empty() {
+        return continued.then_some("");
+    }
+    if !rest.starts_with(|c: char| c.is_ascii_whitespace()) {
+        return None;
+    }
+    let rest = rest.trim_start();
+    if rest.starts_with('=')
+        || rest.starts_with(":=")
+        || rest.starts_with("::=")
+        || rest.starts_with("+=")
+        || rest.starts_with("?=")
+        || rest.starts_with("!=")
+    {
+        return None;
+    }
+    Some(rest)
+}
+
+fn push_include_paths(items: &mut Vec<MakeItem>, rest: &str) {
+    for token in rest.split_whitespace() {
+        if let Some(path) = normalize_include_path(token) {
+            items.push(MakeItem::Include(path));
+        }
+    }
+}
+
+fn normalize_include_path(raw: &str) -> Option<String> {
+    if raw.is_empty()
+        || raw.contains(['$', '*', '?', '[', ']', '%', '\0'])
+        || raw.starts_with(['/', '\\'])
+    {
+        return None;
+    }
+    let bytes = raw.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return None;
+    }
+    let mut parts = Vec::new();
+    for part in raw.split(['/', '\\']) {
+        match part {
+            "" | "." => continue,
+            ".." => {
+                parts.pop()?;
+            }
+            _ => parts.push(part),
+        }
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join("/"))
+    }
+}
+
+fn parse_make_items(source: &str) -> Vec<MakeItem> {
+    let mut items = vec![];
     let mut define_depth = 0usize;
     let mut continuation = false;
-    for line in source.lines() {
+    let mut include_continuation = false;
+    for raw_line in source.lines() {
         let continued = continuation;
-        continuation = line.trim_end().ends_with('\\');
-        if continued || line.starts_with('\t') {
+        let trimmed_end = raw_line.trim_end();
+        continuation = trimmed_end.ends_with('\\');
+        let line_without_slash = if continuation {
+            &trimmed_end[..trimmed_end.len() - 1]
+        } else {
+            trimmed_end
+        };
+        if continued {
+            if include_continuation {
+                let line = line_without_slash.split('#').next().unwrap_or("").trim();
+                push_include_paths(&mut items, line);
+                if !continuation {
+                    include_continuation = false;
+                }
+            }
             continue;
         }
-        let line = line.split('#').next().unwrap_or("").trim();
+        include_continuation = false;
+        if raw_line.starts_with('\t') {
+            continue;
+        }
+        let line = line_without_slash.split('#').next().unwrap_or("").trim();
         if line.starts_with("define ") {
             define_depth += 1;
             continue;
@@ -73,6 +160,11 @@ pub fn make_actions(source: &str) -> Vec<Action> {
             continue;
         }
         if define_depth > 0 {
+            continue;
+        }
+        if let Some(rest) = strip_include_directive(line, continuation) {
+            push_include_paths(&mut items, rest);
+            include_continuation = continuation;
             continue;
         }
         let Some((targets, rest)) = line.split_once(':') else {
@@ -91,16 +183,96 @@ pub fn make_actions(source: &str) -> Vec<Action> {
             {
                 continue;
             }
-            if seen.insert(target.to_string()) {
-                actions.push(Action {
-                    name: target.into(),
-                    command: format!("make {target}"),
-                    target: Some(target.into()),
-                });
-            }
+            items.push(MakeItem::Target(target.into()));
+        }
+    }
+    items
+}
+
+pub fn make_actions(source: &str) -> Vec<Action> {
+    let mut seen = HashSet::new();
+    let mut actions = vec![];
+    for item in parse_make_items(source) {
+        if let MakeItem::Target(target) = item
+            && seen.insert(target.clone())
+        {
+            actions.push(Action {
+                name: target.clone(),
+                command: format!("make {target}"),
+                target: Some(target),
+            });
         }
     }
     actions
+}
+
+fn push_target_action(seen: &mut HashSet<String>, actions: &mut Vec<Action>, target: String) {
+    if seen.insert(target.clone()) {
+        actions.push(Action {
+            name: target.clone(),
+            command: format!("make {target}"),
+            target: Some(target),
+        });
+    }
+}
+
+async fn read_remote_makefile(
+    remote: &ssh_project::Remote,
+    path: &str,
+    max_bytes: usize,
+) -> Result<Option<String>, String> {
+    let first = remote
+        .action(
+            "read_file",
+            serde_json::json!({"path":path,"line_numbers":false,"include_metadata":true,"lines":500}),
+            false,
+        )
+        .await;
+    let first = match first {
+        Ok(value) => value,
+        Err(error) if error.contains("No such file") || error.contains("不存在") => {
+            return Ok(None);
+        }
+        Err(error) => return Err(error),
+    };
+    let mut text = first["content"].as_str().unwrap_or_default().to_string();
+    if text.len() > max_bytes {
+        return Err("Makefile 过大，未完成识别".into());
+    }
+    let mut next = first["next_line"].as_u64();
+    while let Some(start) = next {
+        if text.len() > max_bytes || start > 20000 {
+            return Err("Makefile 过大，未完成识别".into());
+        }
+        let page = remote
+            .action(
+                "read_file",
+                serde_json::json!({"path":path,"line_numbers":false,"include_metadata":true,"lines":500,"start_line":start}),
+                false,
+            )
+            .await?;
+        text.push_str(page["content"].as_str().unwrap_or_default());
+        next = page["next_line"].as_u64();
+    }
+    Ok(Some(text))
+}
+
+fn read_local_included(
+    root: &Path,
+    rel_path: &str,
+    remaining_bytes: usize,
+    visited: &mut HashSet<PathBuf>,
+) -> Option<String> {
+    let path = root.join(rel_path);
+    let meta = std::fs::metadata(&path).ok()?;
+    if !meta.is_file() || meta.len() as usize > remaining_bytes {
+        return None;
+    }
+    let key = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+    if !visited.insert(key) {
+        return None;
+    }
+    std::fs::read_to_string(path).ok()
 }
 
 pub async fn discover(root: PathBuf) -> Result<Vec<Action>, String> {
@@ -109,37 +281,46 @@ pub async fn discover(root: PathBuf) -> Result<Vec<Action>, String> {
         let remote = ssh_project::Remote::from_path(&root)?;
         // Probe names via read-only file operations; never invoke make, even -n.
         for name in NAMES {
-            let first = remote
-                .action(
-                    "read_file",
-                    serde_json::json!({"path":name,"line_numbers":false,"include_metadata":true,"lines":500}),
-                    false,
-                )
-                .await;
-            let first = match first {
-                Ok(value) => value,
-                Err(error) if error.contains("No such file") || error.contains("不存在") => {
-                    continue;
-                }
-                Err(error) => return Err(error),
+            let Some(root_text) = read_remote_makefile(&remote, name, MAX_MAKEFILE_BYTES).await?
+            else {
+                continue;
             };
-            let mut text = first["content"].as_str().unwrap_or_default().to_string();
-            let mut next = first["next_line"].as_u64();
-            while let Some(start) = next {
-                if text.len() > 2 * 1024 * 1024 || start > 20000 {
-                    return Err("Makefile 过大，未完成识别".into());
+            let mut seen = HashSet::new();
+            let mut actions = Vec::new();
+            let mut visited = HashSet::from([name.to_string()]);
+            let mut total_bytes = root_text.len();
+            let mut files_read = 1usize;
+            let mut stack = vec![(0usize, parse_make_items(&root_text).into_iter())];
+            while let Some((depth, iter)) = stack.last_mut() {
+                let Some(item) = iter.next() else {
+                    stack.pop();
+                    continue;
+                };
+                let depth = *depth;
+                match item {
+                    MakeItem::Target(target) => push_target_action(&mut seen, &mut actions, target),
+                    MakeItem::Include(rel_path) => {
+                        if depth >= MAX_INCLUDE_DEPTH || files_read >= MAX_INCLUDED_FILES {
+                            continue;
+                        }
+                        if !visited.insert(rel_path.clone()) {
+                            continue;
+                        }
+                        let remaining = MAX_MAKEFILE_BYTES.saturating_sub(total_bytes);
+                        if remaining == 0 {
+                            continue;
+                        }
+                        if let Ok(Some(text)) =
+                            read_remote_makefile(&remote, &rel_path, remaining).await
+                        {
+                            total_bytes = total_bytes.saturating_add(text.len());
+                            files_read += 1;
+                            stack.push((depth + 1, parse_make_items(&text).into_iter()));
+                        }
+                    }
                 }
-                let page = remote
-                    .action(
-                        "read_file",
-                        serde_json::json!({"path":name,"line_numbers":false,"include_metadata":true,"lines":500,"start_line":start}),
-                        false,
-                    )
-                    .await?;
-                text.push_str(page["content"].as_str().unwrap_or_default());
-                next = page["next_line"].as_u64();
             }
-            return Ok(make_actions(&text));
+            return Ok(actions);
         }
         return Ok(vec![]);
     }
@@ -149,13 +330,47 @@ pub async fn discover(root: PathBuf) -> Result<Vec<Action>, String> {
             match std::fs::metadata(&path) {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(e) => return Err(e.to_string()),
-                Ok(meta) if meta.len() > 2 * 1024 * 1024 => {
+                Ok(meta) if meta.len() as usize > MAX_MAKEFILE_BYTES => {
                     return Err("Makefile 超过 2MB，未识别".into());
                 }
                 Ok(_) => {
-                    return std::fs::read_to_string(path)
-                        .map(|text| make_actions(&text))
-                        .map_err(|e| e.to_string());
+                    let root_key = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+                    let root_text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+                    let mut seen = HashSet::new();
+                    let mut actions = Vec::new();
+                    let mut visited = HashSet::from([root_key]);
+                    let mut total_bytes = root_text.len();
+                    let mut files_read = 1usize;
+                    let mut stack = vec![(0usize, parse_make_items(&root_text).into_iter())];
+                    while let Some((depth, iter)) = stack.last_mut() {
+                        let Some(item) = iter.next() else {
+                            stack.pop();
+                            continue;
+                        };
+                        let depth = *depth;
+                        match item {
+                            MakeItem::Target(target) => {
+                                push_target_action(&mut seen, &mut actions, target);
+                            }
+                            MakeItem::Include(rel_path) => {
+                                if depth >= MAX_INCLUDE_DEPTH || files_read >= MAX_INCLUDED_FILES {
+                                    continue;
+                                }
+                                let remaining = MAX_MAKEFILE_BYTES.saturating_sub(total_bytes);
+                                if remaining == 0 {
+                                    continue;
+                                }
+                                if let Some(text) =
+                                    read_local_included(&root, &rel_path, remaining, &mut visited)
+                                {
+                                    total_bytes = total_bytes.saturating_add(text.len());
+                                    files_read += 1;
+                                    stack.push((depth + 1, parse_make_items(&text).into_iter()));
+                                }
+                            }
+                        }
+                    }
+                    return Ok(actions);
                 }
             }
         }
@@ -182,6 +397,7 @@ mod tests {
         let src = r#"
 .PHONY: build test
 CC := gcc
+include := not-an-include
 %.o: %.c
 	$(CC) -c $<
 define HELPER
@@ -189,11 +405,71 @@ ignored:
 endef
 build test:
 	echo ok
+include:
+	echo literal-target
 "#;
         let actions = make_actions(src);
         let names: Vec<_> = actions.iter().map(|a| a.name.as_str()).collect();
-        assert_eq!(names, vec!["build", "test"]);
+        assert_eq!(names, vec!["build", "test", "include"]);
         assert_eq!(action_command(&actions[0]), "make -- build");
+    }
+
+    #[tokio::test]
+    async fn discover_follows_static_includes_and_guards_cycles_and_missing_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let script_dir = dir.path().join("script");
+        std::fs::create_dir_all(&script_dir).unwrap();
+        std::fs::write(
+            dir.path().join("Makefile"),
+            r#"
+before:
+	echo before
+-include script/template.mk
+include \
+    script/extra.mk \
+    script/missing.mk
+sinclude $(DYNAMIC)/ignored.mk ../outside.mk /etc/passwd
+after:
+	echo after
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            script_dir.join("template.mk"),
+            r#"
+-include script/nested.mk
+template_build:
+	echo template
+after:
+	echo duplicate-in-template
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            script_dir.join("nested.mk"),
+            r#"
+# Circular reference back to Makefile and template.mk
+-include Makefile script/template.mk
+nested_task:
+	echo nested
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            script_dir.join("extra.mk"),
+            r#"
+extra_task:
+	echo extra
+"#,
+        )
+        .unwrap();
+
+        let actions = discover(dir.path().to_path_buf()).await.unwrap();
+        let names: Vec<_> = actions.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec!["before", "nested_task", "template_build", "after", "extra_task"]
+        );
     }
 
     #[test]

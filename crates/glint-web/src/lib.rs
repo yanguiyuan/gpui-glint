@@ -269,6 +269,22 @@ impl WebWorkspace {
         cx.notify();
     }
 
+    fn has_active_right_sidebar(&self) -> bool {
+        if self.has_overlay() {
+            return false;
+        }
+        let Some(active_app_id) = self.active_app_id.as_deref() else {
+            return false;
+        };
+        let Some(panel_id) = self.active_right_sidebar_id.as_deref() else {
+            return false;
+        };
+        let current_url = self.current_url_for_active();
+        self.right_sidebars
+            .iter()
+            .any(|s| s.id == panel_id && s.matches(active_app_id, &current_url))
+    }
+
     fn sync_right_sidebar_active(&self, cx: &mut Context<Self>) {
         let app_id = self.active_app_id.as_deref().unwrap_or("");
         let url = self.current_url_for_active();
@@ -1732,8 +1748,12 @@ impl WebWorkspace {
                         .iter()
                         .find(|s| s.id == id && s.matches(active_id, &current_url))
                 }) {
+                    let is_islands = self.theme.is_jetbrains_islands();
+                    let palette = self.theme.palette();
                     let right_resize = ResizableDivider::horizontal("web-right-sidebar-resize")
                         .theme(self.theme)
+                        .overlay(is_islands)
+                        .thickness(if is_islands { 6. } else { 5. })
                         .dragging(self.right_sidebar_resize.is_some())
                         .on_drag_start(cx.listener(
                             |this, event: &gpui::MouseDownEvent, _, cx| {
@@ -1742,23 +1762,49 @@ impl WebWorkspace {
                                 cx.stop_propagation();
                             },
                         ));
+                    let left_pane = div()
+                        .relative()
+                        .flex_1()
+                        .h_full()
+                        .min_w_0()
+                        .min_h_0()
+                        .overflow_hidden()
+                        .when(is_islands, |el| {
+                            el.rounded(px(10.))
+                                .bg(rgb(palette.workspace))
+                                .border_1()
+                                .border_color(gpui::rgba(self.theme.glass_line()))
+                        })
+                        .child(webview_box)
+                        .when(is_islands, |el| {
+                            el.child(gpui_glint::components::island_corners(self.theme))
+                        });
+                    let right_pane = div()
+                        .relative()
+                        .w(px(self.right_sidebar_width))
+                        .h_full()
+                        .min_h_0()
+                        .flex_shrink_0()
+                        .overflow_hidden()
+                        .when(is_islands, |el| {
+                            el.rounded(px(10.))
+                                .bg(rgb(palette.workspace))
+                                .border_1()
+                                .border_color(gpui::rgba(self.theme.glass_line()))
+                        })
+                        .child(panel.view.clone())
+                        .when(is_islands, |el| {
+                            el.child(gpui_glint::components::island_corners(self.theme))
+                        });
                     return div()
                         .size_full()
                         .min_w_0()
                         .min_h_0()
                         .overflow_hidden()
                         .flex()
-                        .child(div().flex_1().h_full().min_w_0().min_h_0().child(webview_box))
+                        .child(left_pane)
                         .child(right_resize)
-                        .child(
-                            div()
-                                .w(px(self.right_sidebar_width))
-                                .h_full()
-                                .min_h_0()
-                                .flex_shrink_0()
-                                .overflow_hidden()
-                                .child(panel.view.clone()),
-                        )
+                        .child(right_pane)
                         .into_any_element();
                 }
                 return webview_box.into_any_element();
@@ -1878,7 +1924,8 @@ impl Render for WebWorkspace {
                 sidebar_width: self.sidebar_width,
                 sidebar_visible: self.sidebar_visible,
                 sidebar_resize_handle: Some(resize_handle),
-                content_manages_islands: false,
+                content_manages_islands: self.theme.is_jetbrains_islands()
+                    && self.has_active_right_sidebar(),
                 theme: self.theme,
             })
         } else {
