@@ -293,8 +293,8 @@ impl Workbench {
             DataTable::new(
                 cx,
                 [
-                    TableColumn::new("域名", 140.).flexible(),
-                    TableColumn::new("IP 地址", 140.).flexible(),
+                    TableColumn::new("域名", 220.).flexible(),
+                    TableColumn::new("IP 地址", 200.),
                     TableColumn::new("", 38.),
                 ],
                 [],
@@ -715,6 +715,7 @@ impl Workbench {
         .width(280.)
         .padding(12.)
         .trigger_height(28.)
+        .above_trigger()
         .open(self.proxy.profile_inputs[index].delete_profile)
         .on_open_change(move |open, _, cx| {
             let _ = owner.update(cx, |this, cx| {
@@ -752,10 +753,20 @@ impl Workbench {
             let input = self.proxy.profile_inputs.get(index);
             let enabled = input.map_or(profile.settings.enabled, |i| i.enabled);
             let built_in = input.map_or(profile.settings.built_in, |i| i.built_in);
+            let running = self.proxy.services.get(&profile.id);
+            let item_dirty = self
+                .proxy
+                .profile_names
+                .get(index)
+                .is_some_and(|e| e.read(cx).value().trim() != profile.name)
+                || (input.is_some()
+                    && self.profile_draft(index, cx).as_ref().ok() != Some(&profile.settings));
             let port_text = input
                 .map(|i| i.listener_port.read(cx).value().trim().to_owned())
                 .unwrap_or_else(|| profile.settings.listener.port.to_string());
-            let endpoint = if built_in {
+            let endpoint = if let Some(service) = running {
+                format!("监听中 · {}", service.address)
+            } else if built_in {
                 if port_text.is_empty() || port_text == "0" {
                     "内置代理 · 自动端口".to_owned()
                 } else {
@@ -814,6 +825,15 @@ impl Workbench {
                                     .font_weight(FontWeight::MEDIUM)
                                     .child(profile.name.clone()),
                             )
+                            .when(item_dirty, |row| {
+                                row.child(
+                                    div()
+                                        .size(px(6.))
+                                        .rounded_full()
+                                        .flex_shrink_0()
+                                        .bg(rgb(p.accent)),
+                                )
+                            })
                             .child(
                                 div()
                                     .flex_shrink_0()
@@ -849,7 +869,11 @@ impl Workbench {
                             .mt_1p5()
                             .font_family("Menlo")
                             .text_size(px(10.))
-                            .text_color(rgb(p.text_muted))
+                            .text_color(rgb(if running.is_some() {
+                                self.theme.color(0x16833a)
+                            } else {
+                                p.text_muted
+                            }))
                             .truncate()
                             .child(endpoint),
                     )
@@ -1079,94 +1103,115 @@ impl Workbench {
                             .child(name)
                     })),
             );
-        div().flex_1().min_w_0().min_h_0().flex().flex_col().child(
-            div()
-                .id("proxy-workspace")
-                .debug_selector(|| "proxy-settings-scroll".into())
-                .w_full()
-                .flex_1()
-                .min_h_0()
-                .track_scroll(&self.proxy.settings_scroll)
-                .overflow_y_scroll()
-                .px_6()
-                .py_5()
-                .child(
-                    div()
-                        .id("proxy-settings-content")
-                        .debug_selector(|| "proxy-settings-content".into())
-                        .w_full()
-                        .max_w(px(820.))
-                        .mx_auto()
-                        .flex_shrink_0()
-                        .flex()
-                        .flex_col()
-                        .gap_4()
-                        .text_size(px(12.))
-                        .child(basic_card)
-                        .child(self.proxy_profile_settings(cx))
-                        .child(self.proxy_listener_settings(cx))
-                        .when_some(self.variables.error.clone(), |body, error| {
-                            body.child(
-                                div()
-                                    .text_size(px(11.))
-                                    .text_color(rgb(0xd9342b))
-                                    .child(error),
-                            )
-                        })
-                        .child(
+        let footer = div()
+            .id("proxy-settings-footer")
+            .debug_selector(|| "proxy-settings-footer".into())
+            .flex_shrink_0()
+            .border_t_1()
+            .border_color(rgb(p.border))
+            .bg(rgb(p.surface))
+            .px_6()
+            .py_3()
+            .child(
+                div()
+                    .w_full()
+                    .max_w(px(980.))
+                    .mx_auto()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .when_some(self.variables.error.clone(), |body, error| {
+                        body.child(
                             div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .pt_3()
-                                .border_t_1()
-                                .border_color(rgb(p.border))
-                                .child(
-                                    Button::new("保存代理")
-                                        .size(ButtonSize::Small)
-                                        .when(!dirty, |button| button.disabled())
-                                        .theme(self.theme)
-                                        .render()
-                                        .debug_selector(|| "proxy-save".into())
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.save_proxy_profile(cx)
-                                        })),
-                                )
-                                .child(
-                                    Button::new("丢弃修改")
-                                        .kind(ButtonKind::Ghost)
-                                        .size(ButtonSize::Small)
-                                        .when(!dirty, |button| button.disabled())
-                                        .theme(self.theme)
-                                        .render()
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            let profile = this.workspace.proxies[index].clone();
-                                            this.proxy.profile_inputs[index] =
-                                                this.new_proxy_input(&profile.settings, cx);
-                                            this.proxy.profile_names[index]
-                                                .update(cx, |entry, cx| {
-                                                    entry.set_value(profile.name, cx)
-                                                });
-                                            this.variables.error = None;
-                                            cx.notify();
-                                        })),
-                                )
-                                .child(
-                                    div()
-                                        .pl_1()
-                                        .text_size(px(11.))
-                                        .text_color(rgb(p.text_muted))
-                                        .child(if dirty {
-                                            "有未保存修改"
-                                        } else {
-                                            "已保存"
-                                        }),
-                                )
-                                .child(div().flex_1())
-                                .child(self.proxy_delete_popover(cx)),
-                        ),
-                ),
-        )
+                                .text_size(px(11.))
+                                .text_color(rgb(0xd9342b))
+                                .child(error),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                Button::new("保存代理")
+                                    .size(ButtonSize::Small)
+                                    .when(!dirty, |button| button.disabled())
+                                    .theme(self.theme)
+                                    .render()
+                                    .debug_selector(|| "proxy-save".into())
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.save_proxy_profile(cx)
+                                    })),
+                            )
+                            .child(
+                                Button::new("丢弃修改")
+                                    .kind(ButtonKind::Ghost)
+                                    .size(ButtonSize::Small)
+                                    .when(!dirty, |button| button.disabled())
+                                    .theme(self.theme)
+                                    .render()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let profile = this.workspace.proxies[index].clone();
+                                        this.proxy.profile_inputs[index] =
+                                            this.new_proxy_input(&profile.settings, cx);
+                                        this.proxy.profile_names[index].update(cx, |entry, cx| {
+                                            entry.set_value(profile.name, cx)
+                                        });
+                                        this.variables.error = None;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .pl_1()
+                                    .text_size(px(11.))
+                                    .text_color(rgb(if dirty { p.accent } else { p.text_muted }))
+                                    .child(if dirty {
+                                        "有未保存修改"
+                                    } else {
+                                        "已保存"
+                                    }),
+                            )
+                            .child(div().flex_1())
+                            .child(self.proxy_delete_popover(cx)),
+                    ),
+            );
+        div()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .id("proxy-workspace")
+                    .debug_selector(|| "proxy-settings-scroll".into())
+                    .w_full()
+                    .flex_1()
+                    .min_h_0()
+                    .track_scroll(&self.proxy.settings_scroll)
+                    .overflow_y_scroll()
+                    .px_6()
+                    .py_5()
+                    .child(
+                        div()
+                            .id("proxy-settings-content")
+                            .debug_selector(|| "proxy-settings-content".into())
+                            .w_full()
+                            .max_w(px(980.))
+                            .mx_auto()
+                            .flex_shrink_0()
+                            .flex()
+                            .flex_col()
+                            .gap_4()
+                            .text_size(px(12.))
+                            .child(basic_card)
+                            .child(self.proxy_profile_settings(cx))
+                            .child(self.proxy_listener_settings(cx)),
+                    ),
+            )
+            .child(footer)
     }
     pub(super) fn proxy_binding_options(&self) -> Vec<SelectOption> {
         std::iter::once(SelectOption::new("", "不使用代理"))
@@ -1397,8 +1442,12 @@ mod tests {
         window.simulate_resize(gpui::size(px(1000.), px(650.)));
         let tabs = window.debug_bounds("proxy-workspace-tabs").unwrap();
         let apps = window.debug_bounds("proxy-open-application").unwrap();
+        let save = window.debug_bounds("proxy-save").unwrap();
+        let delete = window.debug_bounds("proxy-delete").unwrap();
         let viewport = window.debug_bounds("proxy-settings-scroll").unwrap();
         assert!(viewport.bottom() <= px(650.));
+        assert!(save.top() >= viewport.bottom() && save.bottom() <= px(650.));
+        assert!(delete.top() >= viewport.bottom() && delete.bottom() <= px(650.));
         assert!(window.debug_bounds("proxy-ca-install").unwrap().bottom() > viewport.bottom());
         window.simulate_event(gpui::ScrollWheelEvent {
             position: gpui::point(viewport.right() - px(4.), viewport.center().y),
@@ -1408,13 +1457,13 @@ mod tests {
         host.read_with(window, |host, _| {
             assert!(host.proxy.settings_scroll.offset().y < px(-100.))
         });
-        for selector in ["proxy-ca-install", "proxy-save", "proxy-delete"] {
-            let bounds = window.debug_bounds(selector).unwrap();
-            assert!(
-                bounds.top() >= viewport.top() && bounds.bottom() <= viewport.bottom(),
-                "{selector}: {bounds:?}, {viewport:?}"
-            );
-        }
+        let ca_install = window.debug_bounds("proxy-ca-install").unwrap();
+        assert!(
+            ca_install.top() >= viewport.top() && ca_install.bottom() <= viewport.bottom(),
+            "proxy-ca-install: {ca_install:?}, {viewport:?}"
+        );
+        assert_eq!(window.debug_bounds("proxy-save").unwrap(), save);
+        assert_eq!(window.debug_bounds("proxy-delete").unwrap(), delete);
         assert_eq!(window.debug_bounds("proxy-workspace-tabs").unwrap(), tabs);
         assert_eq!(window.debug_bounds("proxy-open-application").unwrap(), apps);
     }
@@ -1793,7 +1842,7 @@ mod tests {
             .unwrap();
         assert!(domain.left() < ip.left());
         assert_eq!(domain.top(), ip.top());
-        assert_eq!(domain.size.width, ip.size.width);
+        assert!(domain.size.width > ip.size.width);
         let domain_header = window.debug_bounds("table-header-cell-0").unwrap();
         let ip_header = window.debug_bounds("table-header-cell-1").unwrap();
         assert_eq!(domain.left(), domain_header.left() + px(8.));
@@ -1801,7 +1850,7 @@ mod tests {
         assert_eq!(domain.size.width, domain_header.size.width - px(16.));
         assert_eq!(ip.size.width, ip_header.size.width - px(16.));
         let content = window.debug_bounds("proxy-settings-content").unwrap();
-        assert!(content.size.width <= px(840.));
+        assert!(content.size.width <= px(1000.));
         let table = window.debug_bounds("proxy-mapping-table").unwrap();
         assert!(window.debug_bounds("table-add-row").unwrap().size.width <= table.size.width);
         assert!(

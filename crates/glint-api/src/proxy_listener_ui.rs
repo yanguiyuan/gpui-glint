@@ -214,11 +214,21 @@ impl Workbench {
         })
         .render()
     }
+    fn toggle_proxy_service(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.proxy.services.remove(id).is_some() {
+            self.notice = "代理服务已停止，现有连接已关闭".into();
+            self.variables.error = None;
+        } else if let Err(error) = self.start_proxy_service(cx) {
+            self.variables.error = Some(error);
+        }
+        cx.notify();
+    }
     pub(super) fn proxy_workspace(&self, cx: &mut Context<Self>) -> gpui::Div {
         if self.workspace.proxies.is_empty() {
             return self.proxy_settings_workspace(cx);
         }
         let profile = &self.workspace.proxies[self.proxy.editing];
+        let profile_id = profile.id.clone();
         self.proxy.capture_panel.update(cx, |panel, cx| {
             panel.bind_profile(
                 &profile.id,
@@ -230,6 +240,7 @@ impl Workbench {
         let owner = cx.entity().downgrade();
         let p = self.theme.palette();
         let active_service = self.proxy.services.get(&profile.id);
+        let running = active_service.is_some();
         div()
             .flex_1()
             .min_w_0()
@@ -272,20 +283,40 @@ impl Workbench {
                             .items_center()
                             .gap_1p5()
                             .text_size(px(11.5))
-                            .text_color(rgb(p.text_muted))
+                            .text_color(rgb(if running {
+                                self.theme.color(0x16833a)
+                            } else {
+                                p.text_muted
+                            }))
                             .child(
                                 div()
                                     .size(px(6.))
                                     .rounded_full()
-                                    .bg(rgb(if active_service.is_some() {
+                                    .bg(rgb(if running {
                                         0x22c55e
                                     } else {
                                         p.text_muted
                                     }))
-                                    .when(active_service.is_none(), |dot| dot.opacity(0.4)),
+                                    .when(!running, |dot| dot.opacity(0.4)),
                             )
-                            .child(active_service.map_or("代理服务未启动".into(), |s| {
+                            .child(active_service.map_or("本地监听未启动".into(), |s| {
                                 format!("监听 {}", s.address)
+                            })),
+                    )
+                    .child(
+                        Button::new(if running { "停止服务" } else { "启动服务" })
+                            .kind(if running {
+                                ButtonKind::DangerTinted
+                            } else {
+                                ButtonKind::Tinted
+                            })
+                            .icon(if running { Icon::Close } else { Icon::Play })
+                            .size(ButtonSize::Mini)
+                            .theme(self.theme)
+                            .render()
+                            .debug_selector(|| "proxy-topbar-listener-toggle".into())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.toggle_proxy_service(&profile_id, cx);
                             })),
                     )
                     .child(self.proxy_browser_menu(cx)),
@@ -326,11 +357,23 @@ impl Workbench {
             .items_center()
             .gap_2()
             .child(
-                gpui_glint::components::InputField::new("监听端口")
-                    .control(input.listener_port.clone())
-                    .width(120.)
-                    .theme(self.theme)
-                    .render(),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_color(rgb(p.text_muted))
+                            .child("端口"),
+                    )
+                    .child(
+                        gpui_glint::components::InputField::new("自动分配")
+                            .control(input.listener_port.clone())
+                            .width(120.)
+                            .theme(self.theme)
+                            .render(),
+                    ),
             )
             .child(
                 Button::new(if running.is_some() {
@@ -353,13 +396,7 @@ impl Workbench {
                 .render()
                 .debug_selector(|| "proxy-listener-toggle".into())
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    if this.proxy.services.remove(&id).is_some() {
-                        this.notice = "代理服务已停止，现有连接已关闭".into();
-                        this.variables.error = None;
-                    } else if let Err(error) = this.start_proxy_service(cx) {
-                        this.variables.error = Some(error);
-                    }
-                    cx.notify();
+                    this.toggle_proxy_service(&id, cx);
                 })),
             );
         if let Some(service) = running {
@@ -405,6 +442,8 @@ impl Workbench {
                 );
         }
         let listener_card = div()
+            .flex_1()
+            .min_w(px(360.))
             .rounded(px(10.))
             .border_1()
             .border_color(rgb(p.border))
@@ -484,6 +523,8 @@ impl Workbench {
                     ),
             );
         let cert_card = div()
+            .flex_1()
+            .min_w(px(360.))
             .rounded(px(10.))
             .border_1()
             .border_color(rgb(p.border))
@@ -494,8 +535,25 @@ impl Workbench {
             .gap_3()
             .child(
                 div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("HTTPS 抓包证书"),
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("HTTPS 抓包证书"),
+                    )
+                    .child(
+                        div()
+                            .px_2()
+                            .py(px(1.))
+                            .rounded(px(4.))
+                            .bg(rgb(p.surface_subtle))
+                            .text_size(px(10.))
+                            .text_color(rgb(p.text_muted))
+                            .child("全局共用"),
+                    ),
             )
             .child(certificate_actions)
             .child(
@@ -515,7 +573,8 @@ impl Workbench {
         div()
             .debug_selector(|| "proxy-listener-settings".into())
             .flex()
-            .flex_col()
+            .flex_wrap()
+            .items_stretch()
             .gap_4()
             .child(listener_card)
             .child(cert_card)
