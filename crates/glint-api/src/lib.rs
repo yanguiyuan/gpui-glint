@@ -28,7 +28,10 @@ mod oauth_ui;
 mod pair_ui;
 mod plugin_ui;
 mod plugins;
-pub use plugins::{ResolvedLanguageServer, ResolvedWebTweak, ResolvedWebTweakToolbarAction};
+pub use plugins::{
+    EditorActionTarget, ResolvedEditorAction, ResolvedLanguageServer, ResolvedWebTweak,
+    ResolvedWebTweakToolbarAction,
+};
 mod post_actions;
 mod presigned_upload;
 mod proxy_capture_ui;

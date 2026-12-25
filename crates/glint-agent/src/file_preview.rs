@@ -41,6 +41,28 @@ impl State {
                     .update(cx, |view, cx| view.cancel_directory_requests(cx));
                 cx.notify();
             }
+            FilePreviewEvent::CustomActionRequested {
+                action_id,
+                path,
+                selection,
+            } => {
+                let project = this
+                    .file_preview
+                    .target
+                    .as_ref()
+                    .and_then(|target| target.root.as_deref())
+                    .map(PathBuf::from)
+                    .unwrap_or_default();
+                this.dispatch_editor_action(
+                    crate::project_files::ProjectEditorAction {
+                        action_id: action_id.to_string(),
+                        project,
+                        path: path.clone(),
+                        selection: selection.clone(),
+                    },
+                    cx,
+                );
+            }
             FilePreviewEvent::QuoteRequested { path, selection } => {
                 if this.file_preview.target.is_none() {
                     // A pasted attachment is virtual; selected text must travel inline too.

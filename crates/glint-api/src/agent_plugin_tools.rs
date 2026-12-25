@@ -240,6 +240,25 @@ impl Workbench {
         tweaks
     }
 
+    /// Returns resolved `editor.action` entries from all enabled plugins.
+    pub fn editor_action_plugins(&self) -> Vec<plugins::ResolvedEditorAction> {
+        let mut actions = Vec::new();
+        for plugin in &self.plugins.catalog {
+            if !self.plugin_enabled(plugin) {
+                continue;
+            }
+            for contribution in &plugin.manifest.contributions {
+                if contribution.kind != plugins::EDITOR_ACTION {
+                    continue;
+                }
+                if let Ok(parsed) = plugins::EditorActionContribution::parse(contribution) {
+                    actions.push(parsed.resolve(&plugin.manifest.id, contribution));
+                }
+            }
+        }
+        actions
+    }
+
     /// Resolve against current permissions on the UI thread, then run the owned job off-thread.
     pub fn prepare_agent_plugin_tool(
         &self,

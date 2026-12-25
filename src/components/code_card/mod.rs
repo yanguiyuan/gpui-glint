@@ -145,10 +145,19 @@ pub struct CodeDiagnostic {
 
 pub(super) type SymbolHandler = Rc<dyn Fn(SymbolAction, SharedString, usize, &mut gpui::App)>;
 
+/// Custom context-menu action contributed by the host or plugins to a `CodeCard` / `FilePreview`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EditorContextAction {
+    pub id: SharedString,
+    pub label: SharedString,
+    pub requires_selection: bool,
+}
+
 /// Notifications for integrating source edits into the owning document.
 #[derive(Clone, Debug)]
 pub enum CodeCardEvent {
     QuoteRequested,
+    CustomActionRequested(SharedString),
     HistoryRequested,
     SyncScrollToggled(bool),
     LinkActivated(SharedString),
@@ -427,6 +436,7 @@ pub struct CodeCard {
     preview_links: bool,
     quote_context: bool,
     quote_label: SharedString,
+    extra_context_actions: Vec<EditorContextAction>,
     context_menu: Option<(gpui::WindowId, gpui::Point<Pixels>)>,
     hovered_preview_link: bool,
     completions: CompletionState,
@@ -900,6 +910,7 @@ impl CodeCard {
             preview_links: false,
             quote_context: false,
             quote_label: "引用选中内容".into(),
+            extra_context_actions: Vec::new(),
             context_menu: None,
             hovered_preview_link: false,
             completions: CompletionState::default(),
@@ -1135,6 +1146,24 @@ impl CodeCard {
         self
     }
 
+    /// Attach plugin/host-contributed context menu actions shown below the quote action.
+    pub fn extra_context_actions(mut self, actions: Vec<EditorContextAction>) -> Self {
+        self.extra_context_actions = actions;
+        self
+    }
+
+    /// Update extra context menu actions dynamically on a mounted `CodeCard`.
+    pub fn set_extra_context_actions(
+        &mut self,
+        actions: Vec<EditorContextAction>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.extra_context_actions != actions {
+            self.extra_context_actions = actions;
+            cx.notify();
+        }
+    }
+
     fn on_context_menu(
         &mut self,
         event: &MouseDownEvent,
@@ -1218,6 +1247,20 @@ impl CodeCard {
                 .enabled(selected || !self.read_only)
                 .into(),
             );
+            for action in &self.extra_context_actions {
+                let action_id = action.id.clone();
+                let menu_id = SharedString::from(format!("code-card-extra-{action_id}"));
+                let enabled = !action.requires_selection || selected;
+                items.push(
+                    PopupMenuAction::in_context(menu_id, action.label.clone(), cx, move |this, _, cx| {
+                        this.context_menu = None;
+                        cx.emit(CodeCardEvent::CustomActionRequested(action_id.clone()));
+                        cx.notify();
+                    })
+                    .enabled(enabled)
+                    .into(),
+                );
+            }
         }
         if let (Some(handler), Some(offset)) = (&self.symbol_handler, self.menu_symbol) {
             items.push(PopupMenuEntry::Separator);

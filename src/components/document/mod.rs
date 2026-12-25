@@ -1697,6 +1697,7 @@ impl DocumentEditor {
     fn source_event(&mut self, id: u64, event: &CodeCardEvent, cx: &mut Context<Self>) {
         match event {
             CodeCardEvent::QuoteRequested
+            | CodeCardEvent::CustomActionRequested(_)
             | CodeCardEvent::HistoryRequested
             | CodeCardEvent::FormatRequested
             | CodeCardEvent::SyncScrollToggled(_) => {}

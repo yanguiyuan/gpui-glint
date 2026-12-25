@@ -588,3 +588,87 @@ fn read_plugin_asset(plugin_dir: &std::path::Path, rel: &str, max_bytes: u64) ->
     }
     Some(out)
 }
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_web_target() -> EditorActionTarget {
+    EditorActionTarget::Web
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum EditorActionTarget {
+    Web,
+    Agent,
+    Clipboard,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct EditorActionContribution {
+    #[serde(default = "default_true")]
+    pub requires_selection: bool,
+    #[serde(default = "default_web_target")]
+    pub target: EditorActionTarget,
+    #[serde(default)]
+    pub app_id: Option<String>,
+    pub prompt_template: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedEditorAction {
+    pub plugin_id: String,
+    pub contribution_id: String,
+    pub title: String,
+    pub requires_selection: bool,
+    pub target: EditorActionTarget,
+    pub app_id: Option<String>,
+    pub prompt_template: String,
+}
+
+impl ResolvedEditorAction {
+    pub fn action_key(&self) -> String {
+        format!("{}::{}", self.plugin_id, self.contribution_id)
+    }
+}
+
+impl EditorActionContribution {
+    pub fn parse(contribution: &gpui_glint::plugins::Contribution) -> Result<Self, PluginError> {
+        let invalid = || PluginError("Invalid editor.action configuration".into());
+        if !contribution.hook.is_empty()
+            || contribution.id.trim().is_empty()
+            || contribution.title.trim().is_empty()
+        {
+            return Err(invalid());
+        }
+        let spec: Self = serde_json::from_value(contribution.data.clone().ok_or_else(invalid)?)
+            .map_err(|_| invalid())?;
+        if spec.prompt_template.trim().is_empty() || spec.prompt_template.len() > 32 * 1024 {
+            return Err(invalid());
+        }
+        if let Some(app_id) = &spec.app_id
+            && (app_id.trim().is_empty() || app_id.len() > 128)
+        {
+            return Err(invalid());
+        }
+        Ok(spec)
+    }
+
+    pub fn resolve(
+        self,
+        plugin_id: &str,
+        contribution: &gpui_glint::plugins::Contribution,
+    ) -> ResolvedEditorAction {
+        ResolvedEditorAction {
+            plugin_id: plugin_id.to_owned(),
+            contribution_id: contribution.id.clone(),
+            title: contribution.title.clone(),
+            requires_selection: self.requires_selection,
+            target: self.target,
+            app_id: self.app_id.map(|s| s.trim().to_owned()),
+            prompt_template: self.prompt_template,
+        }
+    }
+}

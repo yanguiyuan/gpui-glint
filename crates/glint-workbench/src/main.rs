@@ -214,6 +214,7 @@ impl Workbench {
                     });
                 }
                 this.sync_web_tweaks(cx);
+                this.sync_editor_actions(cx);
                 let route = if matches!(this.route, Route::Api(_)) {
                     Route::Api(this.api.read(cx).page())
                 } else {
@@ -314,6 +315,8 @@ impl Workbench {
         };
         workbench.sync_navigation(cx);
         workbench.sync_language_plugins(cx);
+        workbench.sync_editor_actions(cx);
+        workbench.install_editor_action_handler(cx);
         workbench
     }
 
@@ -535,6 +538,114 @@ impl Workbench {
         if let Some(web) = &self.web {
             let tweaks = self.resolve_web_tweaks(cx);
             web.update(cx, |web, cx| web.sync_managed_tweaks(tweaks, cx));
+        }
+    }
+
+    fn sync_editor_actions(&self, cx: &mut Context<Self>) {
+        let actions: Vec<gpui_glint::components::EditorContextAction> = self
+            .api
+            .read(cx)
+            .editor_action_plugins()
+            .into_iter()
+            .map(|a| gpui_glint::components::EditorContextAction {
+                id: a.action_key().into(),
+                label: a.title.into(),
+                requires_selection: a.requires_selection,
+            })
+            .collect();
+        self.agent.update(cx, |agent, cx| {
+            agent.set_editor_context_actions(actions, cx);
+        });
+    }
+
+    fn install_editor_action_handler(&self, cx: &mut Context<Self>) {
+        let weak_workbench = cx.entity().downgrade();
+        self.agent.update(cx, |agent, _| {
+            agent.set_editor_action_handler(std::rc::Rc::new(move |event, cx| {
+                let _ = weak_workbench.update(cx, |this, cx| {
+                    this.handle_editor_action(event, cx);
+                });
+            }));
+        });
+    }
+
+    fn handle_editor_action(
+        &mut self,
+        event: glint_agent::ProjectEditorAction,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(spec) = self
+            .api
+            .read(cx)
+            .editor_action_plugins()
+            .into_iter()
+            .find(|a| a.action_key() == event.action_id)
+        else {
+            return;
+        };
+        let project_str = event.project.display().to_string();
+        let relative_path = std::path::Path::new(&event.path)
+            .strip_prefix(&event.project)
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|_| event.path.clone());
+        let language = std::path::Path::new(&event.path)
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|ext| {
+                let lower = ext.to_ascii_lowercase();
+                match lower.as_str() {
+                    "rs" => "rust".to_string(),
+                    "py" => "python".to_string(),
+                    "ts" | "tsx" => "ts".to_string(),
+                    "js" | "jsx" => "js".to_string(),
+                    "go" => "go".to_string(),
+                    "cpp" | "cc" | "cxx" | "hpp" => "cpp".to_string(),
+                    "c" | "h" => "c".to_string(),
+                    "java" => "java".to_string(),
+                    "kt" => "kotlin".to_string(),
+                    "md" => "markdown".to_string(),
+                    "yml" | "yaml" => "yaml".to_string(),
+                    "toml" => "toml".to_string(),
+                    "json" => "json".to_string(),
+                    "sh" | "bash" => "bash".to_string(),
+                    "ps1" => "powershell".to_string(),
+                    "sql" => "sql".to_string(),
+                    "html" => "html".to_string(),
+                    "css" => "css".to_string(),
+                    _ => lower,
+                }
+            })
+            .unwrap_or_default();
+        let prompt = spec
+            .prompt_template
+            .replace("{{project}}", &project_str)
+            .replace("{{path}}", &event.path)
+            .replace("{{relative_path}}", &relative_path)
+            .replace("{{start_line}}", &event.selection.start_line.to_string())
+            .replace("{{end_line}}", &event.selection.end_line.to_string())
+            .replace("{{language}}", &language)
+            .replace("{{selection}}", &event.selection.text);
+
+        match spec.target {
+            glint_api::EditorActionTarget::Web => {
+                self.route = Route::Web;
+                let web = self.ensure_web(cx);
+                web.update(cx, |web, cx| {
+                    web.set_host_active(true, cx);
+                    web.receive_prompt(spec.app_id.as_deref(), prompt, cx);
+                });
+                self.sync_navigation(cx);
+                cx.notify();
+            }
+            glint_api::EditorActionTarget::Clipboard => {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(prompt));
+            }
+            glint_api::EditorActionTarget::Agent => {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(prompt));
+                self.route = Route::Agent(glint_agent::Page::Chat);
+                self.sync_navigation(cx);
+                cx.notify();
+            }
         }
     }
 

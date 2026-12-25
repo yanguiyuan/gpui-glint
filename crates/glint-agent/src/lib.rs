@@ -217,6 +217,10 @@ impl SessionRun {
     }
 }
 
+pub use project_files::ProjectEditorAction;
+pub type EditorActionHandler =
+    std::rc::Rc<dyn Fn(project_files::ProjectEditorAction, &mut gpui::App)>;
+
 pub struct AgentWorkspace {
     runs: std::collections::HashMap<Uuid, SessionRun>,
     idle_run: SessionRun,
@@ -230,6 +234,8 @@ pub struct AgentWorkspace {
     file_preview: file_preview::State,
     git_commit: Entity<git_changes_ui::GitCommitState>,
     project_files: Entity<project_files::ProjectFiles>,
+    editor_context_actions: Vec<gpui_glint::components::EditorContextAction>,
+    on_editor_action: Option<EditorActionHandler>,
     project_workspaces: Vec<projects_page::ProjectWorkspaceTab>,
     project_workspace_seq: u64,
     project_tabs_ui: projects_page::ProjectTabsUiState,
@@ -380,6 +386,43 @@ impl PinnedEnd {
 }
 
 impl AgentWorkspace {
+    pub fn set_editor_context_actions(
+        &mut self,
+        actions: Vec<gpui_glint::components::EditorContextAction>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.editor_context_actions == actions {
+            return;
+        }
+        self.editor_context_actions = actions.clone();
+        self.file_preview.view.update(cx, |view, cx| {
+            view.set_extra_context_actions(actions.clone(), cx);
+        });
+        self.for_each_project_files(
+            |files, cx| {
+                files.update(cx, |files, cx| {
+                    files.set_extra_context_actions(actions.clone(), cx);
+                });
+            },
+            cx,
+        );
+        cx.notify();
+    }
+
+    pub fn set_editor_action_handler(&mut self, handler: EditorActionHandler) {
+        self.on_editor_action = Some(handler);
+    }
+
+    pub(crate) fn dispatch_editor_action(
+        &self,
+        action: project_files::ProjectEditorAction,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(handler) = self.on_editor_action.clone() {
+            cx.defer(move |cx| handler(action, cx));
+        }
+    }
+
     pub(crate) fn apply_diff_style(&mut self, cx: &mut Context<Self>) {
         let style = self.history.diff_style;
         self.for_each_project_files(|files, cx| {
@@ -932,6 +975,8 @@ impl AgentWorkspace {
                     files
                 })
             },
+            editor_context_actions: Vec::new(),
+            on_editor_action: None,
             project_workspaces: history
                 .open_project_workspaces
                 .iter()
@@ -1109,6 +1154,12 @@ impl AgentWorkspace {
             &workspace.project_files,
             |this, _, excerpt: &project_files::ProjectExcerpt, cx| {
                 this.quote_project_excerpt(excerpt, cx);
+            },
+        ));
+        workspace._subscriptions.push(cx.subscribe(
+            &workspace.project_files,
+            |this, _, action: &project_files::ProjectEditorAction, cx| {
+                this.dispatch_editor_action(action.clone(), cx);
             },
         ));
         workspace._subscriptions.push(cx.subscribe(

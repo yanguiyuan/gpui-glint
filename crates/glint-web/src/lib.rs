@@ -57,6 +57,7 @@ pub struct WebWorkspace {
     add_dialog: Option<AddAppForm>,
     send_to_agent: Option<SendToAgentHandler>,
     open_plugins: Option<OpenPluginsHandler>,
+    pending_prompt: Option<(String, String)>,
     toasts: Entity<ToastHost>,
     #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
     contexts: std::rc::Rc<
@@ -113,6 +114,7 @@ impl WebWorkspace {
             add_dialog: None,
             send_to_agent: None,
             open_plugins: None,
+            pending_prompt: None,
             toasts,
             #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
             contexts: std::rc::Rc::new(std::cell::RefCell::new(HashMap::new())),
@@ -177,7 +179,14 @@ impl WebWorkspace {
     }
 
     pub fn activate(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        self.active_in_host = true;
+        self.set_host_active(true, cx);
+    }
+
+    pub fn set_host_active(&mut self, active: bool, cx: &mut Context<Self>) {
+        self.active_in_host = active;
+        if !active {
+            self.close_actions_menu(cx);
+        }
         self.sync_native_visibility(cx);
         cx.notify();
     }
@@ -187,6 +196,49 @@ impl WebWorkspace {
         self.active_in_host = false;
         self.close_actions_menu(cx);
         self.sync_native_visibility(cx);
+        cx.notify();
+    }
+
+    /// Switch to the requested (or currently active) WebApp and insert a prompt into its composer.
+    /// Always copies to clipboard as a safety fallback when the site is in Disabled mode or still loading.
+    pub fn receive_prompt(
+        &mut self,
+        app_id: Option<&str>,
+        prompt: String,
+        cx: &mut Context<Self>,
+    ) {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(prompt.clone()));
+        if let Some(target_id) = app_id
+            && self.apps.iter().any(|a| a.id == target_id)
+        {
+            self.select_app(target_id.to_owned(), cx);
+        }
+        let Some(active) = self.active_app().cloned() else {
+            self.push_toast("已复制到剪贴板，请先选择一个 AI 网页", ToastKind::Info, cx);
+            return;
+        };
+        if active.tweak_policy == TweakPolicy::Disabled {
+            self.push_toast(
+                "当前站点处于纯净模式，已复制到剪贴板，请 Ctrl+V 粘贴",
+                ToastKind::Info,
+                cx,
+            );
+            return;
+        }
+        #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
+        if let Some(session) = self.sessions.iter().find(|s| s.app_id == active.id) {
+            let _ = session
+                .webview
+                .read(cx)
+                .evaluate_script(&bridge::js_insert_prompt(&prompt));
+            return;
+        }
+        self.pending_prompt = Some((active.id, prompt));
+        self.push_toast(
+            "正在打开网页并准备填入，内容也已复制到剪贴板",
+            ToastKind::Info,
+            cx,
+        );
         cx.notify();
     }
 
@@ -466,6 +518,30 @@ impl WebWorkspace {
                             _ipc_task: ipc_task,
                         });
                         this.last_error = None;
+                        if let Some((target_id, prompt)) = this.pending_prompt.clone()
+                            && target_id == app.id
+                            && policy != TweakPolicy::Disabled
+                        {
+                            this.pending_prompt = None;
+                            let weak_prompt = cx.entity().downgrade();
+                            window
+                                .spawn(cx, async move |cx| {
+                                    cx.background_executor()
+                                        .timer(std::time::Duration::from_millis(1600))
+                                        .await;
+                                    let _ = weak_prompt.update(cx, |this, cx| {
+                                        if let Some(session) =
+                                            this.sessions.iter().find(|s| s.app_id == target_id)
+                                        {
+                                            let _ = session
+                                                .webview
+                                                .read(cx)
+                                                .evaluate_script(&bridge::js_insert_prompt(&prompt));
+                                        }
+                                    });
+                                })
+                                .detach();
+                        }
                     }
                     Err(err) => {
                         this.last_error = Some(format!("创建 WebView 失败：{err}"));

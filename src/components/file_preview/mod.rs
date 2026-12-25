@@ -299,6 +299,11 @@ pub enum FilePreviewEvent {
         path: String,
         selection: CodeSelection,
     },
+    CustomActionRequested {
+        action_id: SharedString,
+        path: String,
+        selection: CodeSelection,
+    },
     HistoryRequested {
         path: String,
     },
@@ -353,6 +358,7 @@ struct TreeContextMenu {
 pub struct FilePreview {
     header_accessory: Option<gpui::AnyView>,
     quote_label: Option<SharedString>,
+    extra_context_actions: Vec<super::EditorContextAction>,
     #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
     html: Option<String>,
     #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
@@ -446,6 +452,7 @@ impl FilePreview {
             active: false,
             header_accessory: None,
             quote_label: None,
+            extra_context_actions: Vec::new(),
             expanded: false,
             standalone: false,
             content_only: false,
@@ -499,6 +506,26 @@ impl FilePreview {
     pub fn quote_label(mut self, label: impl Into<SharedString>) -> Self {
         self.quote_label = Some(label.into());
         self
+    }
+
+    pub fn extra_context_actions(mut self, actions: Vec<super::EditorContextAction>) -> Self {
+        self.extra_context_actions = actions;
+        self
+    }
+
+    pub fn set_extra_context_actions(
+        &mut self,
+        actions: Vec<super::EditorContextAction>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.extra_context_actions == actions {
+            return;
+        }
+        self.extra_context_actions = actions.clone();
+        if let Page::File(Some(editor)) = &self.page {
+            editor.update(cx, |editor, cx| editor.set_extra_context_actions(actions, cx));
+        }
+        cx.notify();
     }
 
     pub fn on_symbol(
@@ -1276,6 +1303,7 @@ impl FilePreview {
                 .theme(self.theme);
             editor.external_formatter = self.external_formatter;
             editor.symbol_handler = self.symbol_handler.clone();
+            let editor = editor.extra_context_actions(self.extra_context_actions.clone());
             match &self.quote_label {
                 Some(label) => editor.quote_label(label.clone()),
                 None => editor,
@@ -1291,6 +1319,9 @@ impl FilePreview {
                     })
                 }
                 CodeCardEvent::QuoteRequested => this.quote(cx),
+                CodeCardEvent::CustomActionRequested(action_id) => {
+                    this.emit_custom_action(action_id.clone(), cx)
+                }
                 CodeCardEvent::HistoryRequested if !this.path.is_empty() => {
                     if this.history_action {
                         cx.emit(FilePreviewEvent::HistoryRequested {
@@ -1628,6 +1659,24 @@ impl FilePreview {
                     },
                 });
             }
+        }
+    }
+
+    fn emit_custom_action(&self, action_id: SharedString, cx: &mut Context<Self>) {
+        if self.loading_path.is_some() {
+            return;
+        }
+        if let Page::File(Some(editor)) = &self.page {
+            let selection = editor.read(cx).selected_excerpt().unwrap_or(CodeSelection {
+                text: String::new(),
+                start_line: 1,
+                end_line: 1,
+            });
+            cx.emit(FilePreviewEvent::CustomActionRequested {
+                action_id,
+                path: self.path.clone(),
+                selection,
+            });
         }
     }
     /// Select the rendered view when the current file supports it.

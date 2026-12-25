@@ -13,33 +13,53 @@ impl ProjectFiles {
         if !crate::settings::active_feature_toggles(cx).split_editor {
             return;
         }
+        let extra_actions = self.extra_context_actions.clone();
         let view = cx.new(|cx| {
             FilePreview::new(cx)
                 .editable(true)
                 .history_action(false)
                 .quote_label("交给 Agent 修改")
+                .extra_context_actions(extra_actions)
         });
         cx.observe(&view, |_, _, cx| cx.notify()).detach();
         cx.subscribe(&view, |this, preview, event: &FilePreviewEvent, cx| {
-            if let FilePreviewEvent::SaveRequested { path, content } = event {
-                let save_path = PathBuf::from(path);
-                let content = content.clone();
-                let preview_weak = preview.downgrade();
-                let work = cx.background_executor().spawn(async move {
-                    std::fs::write(&save_path, content.as_bytes()).map_err(|e| e.to_string())?;
-                    Ok::<_, String>(content)
-                });
-                cx.spawn(async move |weak, cx| {
-                    if let Ok(saved) = work.await {
-                        let _ = preview_weak.update(cx, |v, cx| v.mark_saved(&saved, cx));
-                        let _ = weak.update(cx, |this, cx| {
-                            this.reload_open_clean_files(cx);
-                            this.refresh_tree_git_status(cx);
+            match event {
+                FilePreviewEvent::CustomActionRequested {
+                    action_id,
+                    path,
+                    selection,
+                } => {
+                    if let Some(project) = &this.root {
+                        cx.emit(ProjectEditorAction {
+                            action_id: action_id.to_string(),
+                            project: project.clone(),
+                            path: path.clone(),
+                            selection: selection.clone(),
                         });
                     }
-                })
-                .detach();
-                this.refresh_changes(cx);
+                }
+                FilePreviewEvent::SaveRequested { path, content } => {
+                    let save_path = PathBuf::from(path);
+                    let content = content.clone();
+                    let preview_weak = preview.downgrade();
+                    let work = cx.background_executor().spawn(async move {
+                        std::fs::write(&save_path, content.as_bytes())
+                            .map_err(|e| e.to_string())?;
+                        Ok::<_, String>(content)
+                    });
+                    cx.spawn(async move |weak, cx| {
+                        if let Ok(saved) = work.await {
+                            let _ = preview_weak.update(cx, |v, cx| v.mark_saved(&saved, cx));
+                            let _ = weak.update(cx, |this, cx| {
+                                this.reload_open_clean_files(cx);
+                                this.refresh_tree_git_status(cx);
+                            });
+                        }
+                    })
+                    .detach();
+                    this.refresh_changes(cx);
+                }
+                _ => {}
             }
         })
         .detach();

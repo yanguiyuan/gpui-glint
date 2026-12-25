@@ -74,6 +74,14 @@ pub struct ProjectExcerpt {
     pub selection: CodeSelection,
 }
 
+#[derive(Clone, Debug)]
+pub struct ProjectEditorAction {
+    pub action_id: String,
+    pub project: PathBuf,
+    pub path: String,
+    pub selection: CodeSelection,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 struct Location {
     path: String,
@@ -267,10 +275,12 @@ pub struct ProjectFiles {
     git_log_resize: Option<(gpui::Pixels, f32)>,
     bottom_panel: Option<gpui::AnyElement>,
     external_status_bar: bool,
+    extra_context_actions: Vec<gpui_glint::components::EditorContextAction>,
     next_document_id: u64,
 }
 
 impl EventEmitter<ProjectExcerpt> for ProjectFiles {}
+impl EventEmitter<ProjectEditorAction> for ProjectFiles {}
 
 async fn read(target: Target) -> Result<(String, Option<String>, Loaded), String> {
     if target.root.as_deref().is_some_and(ssh_project::is_remote) {
@@ -285,6 +295,30 @@ async fn read(target: Target) -> Result<(String, Option<String>, Loaded), String
 impl ProjectFiles {
     pub fn root(&self) -> Option<&Path> {
         self.root.as_deref()
+    }
+
+    pub fn set_extra_context_actions(
+        &mut self,
+        actions: Vec<gpui_glint::components::EditorContextAction>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.extra_context_actions == actions {
+            return;
+        }
+        self.extra_context_actions = actions.clone();
+        for doc in &self.documents {
+            if let DocumentView::File(view) = &doc.view {
+                view.update(cx, |view, cx| {
+                    view.set_extra_context_actions(actions.clone(), cx);
+                });
+            }
+        }
+        if let Some(split) = &self.split_pane {
+            split.view.update(cx, |view, cx| {
+                view.set_extra_context_actions(actions.clone(), cx);
+            });
+        }
+        cx.notify();
     }
 
     pub fn toggle_explorer(&mut self, cx: &mut Context<Self>) {
@@ -459,6 +493,7 @@ impl ProjectFiles {
             definition_error: None,
             documents: vec![],
             recent_files: Vec::new(),
+            extra_context_actions: Vec::new(),
             split_pane: None,
             quick_picker: None,
             symbol_outline_task: None,

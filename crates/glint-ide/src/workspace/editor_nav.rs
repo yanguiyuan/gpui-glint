@@ -381,11 +381,13 @@ impl ProjectFiles {
         let local = self
             .root()
             .is_some_and(|root| !ssh_project::is_remote(root));
+        let extra_actions = self.extra_context_actions.clone();
         let view = cx.new(|cx| {
             let preview = FilePreview::new(cx)
                 .editable(true)
                 .history_action(true)
-                .quote_label("交给 Agent 修改");
+                .quote_label("交给 Agent 修改")
+                .extra_context_actions(extra_actions);
             if !local {
                 return preview;
             }
@@ -418,6 +420,23 @@ impl ProjectFiles {
                         && matches!(&this.documents[index].view, DocumentView::File(view) if *view == preview)
                     {
                         cx.emit(ProjectExcerpt {
+                            project: project.clone(),
+                            path: path.clone(),
+                            selection: selection.clone(),
+                        });
+                    }
+                }
+                FilePreviewEvent::CustomActionRequested {
+                    action_id,
+                    path,
+                    selection,
+                } => {
+                    if let Some(project) = &this.root
+                        && let Some(index) = this.active
+                        && matches!(&this.documents[index].view, DocumentView::File(view) if *view == preview)
+                    {
+                        cx.emit(ProjectEditorAction {
+                            action_id: action_id.to_string(),
                             project: project.clone(),
                             path: path.clone(),
                             selection: selection.clone(),

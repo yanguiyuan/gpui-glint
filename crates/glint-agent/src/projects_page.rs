@@ -244,6 +244,7 @@ impl AgentWorkspace {
         let commit_state = self.git_commit.clone();
         let theme = self.theme;
         let tools = self.project_files.read(cx).language_tools().clone();
+        let extra_actions = self.editor_context_actions.clone();
         let entity = cx.new(|cx| {
             let mut files = project_files::ProjectFiles::new(cx);
             files.set_language_tools(tools, cx);
@@ -258,6 +259,7 @@ impl AgentWorkspace {
             files.set_toc_style(toc_style, cx);
             files.set_md_content_width(md_width, cx);
             files.set_definition_modifier(definition_modifier, cx);
+            files.set_extra_context_actions(extra_actions, cx);
             files.set_theme(theme, cx);
             files
         });
@@ -267,6 +269,13 @@ impl AgentWorkspace {
                 this.quote_project_excerpt(excerpt, cx);
             },
         );
+        cx.subscribe(
+            &entity,
+            |this, _, action: &project_files::ProjectEditorAction, cx| {
+                this.dispatch_editor_action(action.clone(), cx);
+            },
+        )
+        .detach();
         (entity, sub)
     }
 

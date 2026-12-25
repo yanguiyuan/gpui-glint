@@ -34,6 +34,8 @@ pub const LANGUAGE_SERVER: &str = "language.server";
 pub const TEXT_TRANSFORM: &str = "text.transform";
 /// Declarative CSS/JS UI tweak contribution for mounted WebApps in glint-web.
 pub const WEB_TWEAK: &str = "web.tweak";
+/// Declarative context-menu action contributed to project code editors.
+pub const EDITOR_ACTION: &str = "editor.action";
 /// Declarative plugin-level setting: manifest supplies defaults, plugin detail page edits overrides.
 pub const PLUGIN_SETTING: &str = "plugin.setting";
 const SETTING_IPC_PREFIX: &str = "\0glint-setting::";
@@ -241,6 +243,9 @@ pub fn validate_manifest(manifest: &gpui_glint::plugins::Manifest) -> Result<(),
                         "Web tweak script requires web.tweak.script capability".into(),
                     ));
                 }
+            }
+            EDITOR_ACTION => {
+                EditorActionContribution::parse(contribution)?;
             }
             REQUIREMENTS_PROVIDER | REQUIREMENTS_ENRICHER if !contribution.hook.is_empty() => {}
             _ => return Err(PluginError("Unsupported API plugin contribution".into())),

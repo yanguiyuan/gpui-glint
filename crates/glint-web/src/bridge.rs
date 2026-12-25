@@ -261,6 +261,65 @@ pub const HOST_RUNTIME_JS: &str = r#"
         return;
       }
       post({ type: 'send_to_agent', title: document.title || 'Web 摘录', content: text });
+    },
+    _insertPrompt(text) {
+      if (typeof text !== 'string' || !text) return;
+      for (const rec of plugins.values()) {
+        if (rec && rec.handlers && typeof rec.handlers.onReceivePrompt === 'function') {
+          try {
+            if (rec.handlers.onReceivePrompt({ text }) === true) return;
+          } catch (_) {}
+        }
+      }
+      const isVisible = (el) => {
+        if (!el || el.closest('[hidden],[aria-hidden="true"]')) return false;
+        const rect = el.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0;
+      };
+      const selectors = [
+        'rich-textarea .ql-editor[contenteditable="true"]',
+        '#prompt-textarea',
+        '.input-area [contenteditable="true"]',
+        'textarea:not([disabled]):not([readonly])',
+        '[contenteditable="true"]'
+      ];
+      let target = null;
+      for (const sel of selectors) {
+        const list = document.querySelectorAll(sel);
+        for (const el of list) {
+          if (isVisible(el)) { target = el; break; }
+        }
+        if (target) break;
+      }
+      if (!target) {
+        post({ type: 'toast', message: '未找到网页输入框，内容已复制到剪贴板，请直接 Ctrl+V 粘贴', kind: 'info' });
+        return;
+      }
+      try {
+        target.focus();
+        if (target.tagName === 'TEXTAREA' || target.tagName === 'INPUT') {
+          const proto = target.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+          const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+          const next = target.value ? target.value + '\n' + text : text;
+          if (setter) setter.call(target, next);
+          else target.value = next;
+          target.dispatchEvent(new Event('input', { bubbles: true }));
+          target.selectionStart = target.selectionEnd = target.value.length;
+        } else {
+          const sel = window.getSelection();
+          if (sel) {
+            const range = document.createRange();
+            range.selectNodeContents(target);
+            range.collapse(false);
+            sel.removeAllRanges();
+            sel.addRange(range);
+          }
+          const prefix = (target.innerText || '').trim() ? '\n' : '';
+          document.execCommand('insertText', false, prefix + text);
+        }
+      } catch (err) {
+        post({ type: 'toast', message: '自动填入失败，内容已复制到剪贴板，请 Ctrl+V 粘贴', kind: 'info' });
+      }
     }
   };
 })();
@@ -308,6 +367,11 @@ pub fn js_invoke_action(runtime_key: &str, action_id: &str) -> String {
 
 pub fn js_extract_selection() -> &'static str {
     "window.__glint && window.__glint._extractSelection();"
+}
+
+pub fn js_insert_prompt(text: &str) -> String {
+    let encoded = serde_json::to_string(text).unwrap_or_else(|_| "\"\"".into());
+    format!("window.__glint && window.__glint._insertPrompt({encoded});")
 }
 
 pub fn js_history_back() -> &'static str {
