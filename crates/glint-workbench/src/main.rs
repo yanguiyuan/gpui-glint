@@ -583,12 +583,11 @@ impl Workbench {
         else {
             return;
         };
-        let project_str = event.project.display().to_string();
-        let relative_path = std::path::Path::new(&event.path)
-            .strip_prefix(&event.project)
-            .map(|p| p.display().to_string())
-            .unwrap_or_else(|_| event.path.clone());
-        let language = std::path::Path::new(&event.path)
+        let project_root = (!event.project.as_os_str().is_empty()).then_some(event.project.as_path());
+        let project_str = gpui_glint::paths::display_path(&event.project);
+        let path_str = gpui_glint::paths::display_full_path(&event.path, project_root);
+        let relative_path = gpui_glint::paths::display_relative_path(&event.path, project_root);
+        let language = std::path::Path::new(&path_str)
             .extension()
             .and_then(|e| e.to_str())
             .map(|ext| {
@@ -619,7 +618,7 @@ impl Workbench {
         let prompt = spec
             .prompt_template
             .replace("{{project}}", &project_str)
-            .replace("{{path}}", &event.path)
+            .replace("{{path}}", &path_str)
             .replace("{{relative_path}}", &relative_path)
             .replace("{{start_line}}", &event.selection.start_line.to_string())
             .replace("{{end_line}}", &event.selection.end_line.to_string())
