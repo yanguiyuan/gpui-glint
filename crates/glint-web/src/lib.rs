@@ -1732,7 +1732,7 @@ impl WebWorkspace {
                         .iter()
                         .find(|s| s.id == id && s.matches(active_id, &current_url))
                 }) {
-                    let right_resize = ResizableDivider::vertical("web-right-sidebar-resize")
+                    let right_resize = ResizableDivider::horizontal("web-right-sidebar-resize")
                         .theme(self.theme)
                         .dragging(self.right_sidebar_resize.is_some())
                         .on_drag_start(cx.listener(
@@ -1745,16 +1745,18 @@ impl WebWorkspace {
                     return div()
                         .size_full()
                         .min_w_0()
+                        .min_h_0()
+                        .overflow_hidden()
                         .flex()
-                        .child(div().flex_1().h_full().min_w_0().child(webview_box))
+                        .child(div().flex_1().h_full().min_w_0().min_h_0().child(webview_box))
                         .child(right_resize)
                         .child(
                             div()
                                 .w(px(self.right_sidebar_width))
                                 .h_full()
+                                .min_h_0()
                                 .flex_shrink_0()
-                                .border_l_1()
-                                .border_color(rgb(tokens.border_subtle))
+                                .overflow_hidden()
                                 .child(panel.view.clone()),
                         )
                         .into_any_element();

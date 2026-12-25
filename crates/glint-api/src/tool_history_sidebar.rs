@@ -879,6 +879,7 @@ impl Render for ToolHistorySidebar {
             .size_full()
             .min_h_0()
             .min_w_0()
+            .overflow_hidden()
             .flex()
             .flex_col()
             .bg(rgb(tokens.canvas))
