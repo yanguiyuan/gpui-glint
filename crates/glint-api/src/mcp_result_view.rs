@@ -79,7 +79,7 @@ impl PreviewState {
     pub(super) fn from_record(
         record: &mcp_history::Record,
         theme: ThemePreset,
-        cx: &mut Context<Workbench>,
+        cx: &mut App,
     ) -> Option<Self> {
         let presented = present_result(record)?;
         let body = match presented.body {
@@ -169,7 +169,7 @@ impl PreviewState {
         })
     }
 
-    pub(super) fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Workbench>) {
+    pub(super) fn set_theme(&mut self, theme: ThemePreset, cx: &mut App) {
         match &self.body {
             PreviewBody::Terminal { stdout, stderr } => {
                 stdout.update(cx, |card, cx| card.set_theme(theme, cx));
@@ -191,6 +191,26 @@ impl PreviewState {
     }
 
     pub(super) fn render(&self, theme: ThemePreset, cx: &mut Context<Workbench>) -> gpui::Div {
+        let weak = cx.entity().downgrade();
+        self.render_with_copy(theme, move |value, _, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(value));
+            let _ = weak.update(cx, |this, cx| {
+                this.notice = "已复制字段值".into();
+                cx.notify();
+            });
+        })
+    }
+
+    pub(super) fn render_embedded(&self, theme: ThemePreset) -> gpui::Div {
+        self.render_with_copy(theme, |value, _, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(value));
+        })
+    }
+
+    fn render_with_copy<F>(&self, theme: ThemePreset, on_copy: F) -> gpui::Div
+    where
+        F: Fn(String, &mut Window, &mut App) + Clone + 'static,
+    {
         let p = theme.palette();
         let mut root = div()
             .size_full()
@@ -359,21 +379,18 @@ impl PreviewState {
                                         .text_color(rgb(p.text))
                                         .child(value.clone()),
                                 )
-                                .child(
+                                .child({
+                                    let on_copy = on_copy.clone();
                                     IconButton::new(Icon::Copy, "复制字段值")
                                         .plain()
                                         .theme(theme)
                                         .render()
                                         .id(("mcp-preview-kv-copy", index))
                                         .size(px(24.))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            cx.write_to_clipboard(ClipboardItem::new_string(
-                                                copy_value.clone(),
-                                            ));
-                                            this.notice = "已复制字段值".into();
-                                            cx.notify();
-                                        })),
-                                ),
+                                        .on_click(move |_, window, cx| {
+                                            on_copy(copy_value.clone(), window, cx);
+                                        })
+                                }),
                         );
                     }
                     card = card.child(list);

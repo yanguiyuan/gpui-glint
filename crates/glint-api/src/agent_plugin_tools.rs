@@ -259,6 +259,25 @@ impl Workbench {
         actions
     }
 
+    /// Returns resolved `web.sidebar` panels from all enabled plugins.
+    pub fn web_sidebar_plugins(&self) -> Vec<plugins::ResolvedWebSidebar> {
+        let mut sidebars = Vec::new();
+        for plugin in &self.plugins.catalog {
+            if !self.plugin_enabled(plugin) {
+                continue;
+            }
+            for contribution in &plugin.manifest.contributions {
+                if contribution.kind != plugins::WEB_SIDEBAR {
+                    continue;
+                }
+                if let Ok(parsed) = plugins::WebSidebarContribution::parse(contribution) {
+                    sidebars.push(parsed.resolve(&plugin.manifest.id, contribution));
+                }
+            }
+        }
+        sidebars
+    }
+
     /// Resolve against current permissions on the UI thread, then run the owned job off-thread.
     pub fn prepare_agent_plugin_tool(
         &self,

@@ -21,7 +21,9 @@ mod mcp_history_ui;
 mod mcp_result_view;
 mod mcp_tools;
 mod mcp_ui;
+mod tool_history_sidebar;
 mod tool_sources;
+pub use tool_history_sidebar::ToolHistorySidebar;
 mod model;
 mod oauth;
 mod oauth_ui;
@@ -29,8 +31,8 @@ mod pair_ui;
 mod plugin_ui;
 mod plugins;
 pub use plugins::{
-    EditorActionTarget, ResolvedEditorAction, ResolvedLanguageServer, ResolvedWebTweak,
-    ResolvedWebTweakToolbarAction,
+    EditorActionTarget, ResolvedEditorAction, ResolvedLanguageServer, ResolvedWebSidebar,
+    ResolvedWebTweak, ResolvedWebTweakToolbarAction, WebSidebarGroupBy, WebSidebarPanel,
 };
 mod post_actions;
 mod presigned_upload;

@@ -1519,6 +1519,9 @@ impl Workbench {
                     if has_kind(plugins::WEB_TWEAK) {
                         badges.push("网页微调".into());
                     }
+                    if has_kind(plugins::WEB_SIDEBAR) {
+                        badges.push("网页侧栏".into());
+                    }
                     if has_kind(plugins::EDITOR_ACTION) {
                         badges.push("编辑器右键".into());
                     }
@@ -1565,6 +1568,8 @@ impl Workbench {
                         "在输入框与编辑器选中文本右键菜单中提供文本格式化转换"
                     } else if has_kind(plugins::WEB_TWEAK) {
                         "对挂载的 Web 应用注入自定义样式、DOM 增强脚本与工具栏动作"
+                    } else if has_kind(plugins::WEB_SIDEBAR) {
+                        "在挂载的 Web 应用右侧展示原生扩展侧栏"
                     } else if has_kind(plugins::EDITOR_ACTION) {
                         "在项目代码编辑器右键菜单中添加自定义快捷动作"
                     } else {

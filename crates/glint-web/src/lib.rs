@@ -20,6 +20,27 @@ const MAX_KEEP_ALIVE_SESSIONS: usize = 6;
 
 pub type SendToAgentHandler = std::rc::Rc<dyn Fn(String, String, &mut Window, &mut gpui::App)>;
 pub type OpenPluginsHandler = std::rc::Rc<dyn Fn(&mut Window, &mut gpui::App)>;
+pub type RightSidebarActiveHandler = std::rc::Rc<dyn Fn(bool, &mut gpui::App)>;
+
+const RIGHT_SIDEBAR_MIN_WIDTH: f32 = 260.;
+const RIGHT_SIDEBAR_MAX_WIDTH: f32 = 640.;
+
+pub struct WebRightSidebar {
+    pub id: String,
+    pub title: String,
+    pub app_ids: Vec<String>,
+    pub url_patterns: Vec<String>,
+    pub default_open: bool,
+    pub width: f32,
+    pub view: gpui::AnyView,
+    pub on_active_changed: Option<RightSidebarActiveHandler>,
+}
+
+impl WebRightSidebar {
+    pub fn matches(&self, app_id: &str, url: &str) -> bool {
+        model::matches_app_or_url(&self.app_ids, &self.url_patterns, app_id, url)
+    }
+}
 
 struct AddAppForm {
     name: Entity<TextEntry>,
@@ -50,6 +71,11 @@ pub struct WebWorkspace {
     sidebar_width: f32,
     sidebar_visible: bool,
     sidebar_resize: Option<(gpui::Pixels, f32)>,
+    right_sidebars: Vec<WebRightSidebar>,
+    active_right_sidebar_id: Option<String>,
+    right_sidebar_width: f32,
+    right_sidebar_resize: Option<(gpui::Pixels, f32)>,
+    right_sidebar_user_toggled: std::collections::HashSet<String>,
     tweaks: Vec<WebTweakSpec>,
     active_in_host: bool,
     occluded: bool,
@@ -107,6 +133,11 @@ impl WebWorkspace {
                 .clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH),
             sidebar_visible: saved.sidebar_visible,
             sidebar_resize: None,
+            right_sidebars: Vec::new(),
+            active_right_sidebar_id: None,
+            right_sidebar_width: 380.,
+            right_sidebar_resize: None,
+            right_sidebar_user_toggled: std::collections::HashSet::new(),
             tweaks: Vec::new(),
             active_in_host: false,
             occluded: false,
@@ -168,6 +199,91 @@ impl WebWorkspace {
         self.open_plugins = Some(handler);
     }
 
+    pub fn set_right_sidebars(
+        &mut self,
+        sidebars: Vec<WebRightSidebar>,
+        cx: &mut Context<Self>,
+    ) {
+        let prev_active = self.active_right_sidebar_id.clone();
+        self.right_sidebars = sidebars;
+        if let Some(id) = &prev_active
+            && !self.right_sidebars.iter().any(|s| &s.id == id)
+        {
+            self.active_right_sidebar_id = None;
+        }
+        self.apply_default_open_right_sidebar();
+        self.sync_right_sidebar_active(cx);
+        cx.notify();
+    }
+
+    fn current_url_for_active(&self) -> String {
+        let active_app = self.active_app();
+        #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
+        {
+            self.active_app_id
+                .as_deref()
+                .and_then(|id| self.sessions.iter().find(|s| s.app_id == id))
+                .map(|s| s.current_url.clone())
+                .or_else(|| active_app.map(|a| a.url.clone()))
+                .unwrap_or_default()
+        }
+        #[cfg(not(all(feature = "webview", any(target_os = "macos", target_os = "windows"))))]
+        {
+            active_app.map(|a| a.url.clone()).unwrap_or_default()
+        }
+    }
+
+    fn apply_default_open_right_sidebar(&mut self) {
+        if self.active_right_sidebar_id.is_some() {
+            return;
+        }
+        let Some(app_id) = self.active_app_id.as_deref() else {
+            return;
+        };
+        let url = self.current_url_for_active();
+        if let Some(panel) = self.right_sidebars.iter().find(|s| {
+            s.default_open
+                && !self.right_sidebar_user_toggled.contains(&s.id)
+                && s.matches(app_id, &url)
+        }) {
+            self.active_right_sidebar_id = Some(panel.id.clone());
+            self.right_sidebar_width = panel
+                .width
+                .clamp(RIGHT_SIDEBAR_MIN_WIDTH, RIGHT_SIDEBAR_MAX_WIDTH);
+        }
+    }
+
+    fn toggle_right_sidebar(&mut self, id: String, cx: &mut Context<Self>) {
+        self.right_sidebar_user_toggled.insert(id.clone());
+        if self.active_right_sidebar_id.as_deref() == Some(id.as_str()) {
+            self.active_right_sidebar_id = None;
+        } else {
+            if let Some(panel) = self.right_sidebars.iter().find(|s| s.id == id) {
+                self.right_sidebar_width = panel
+                    .width
+                    .clamp(RIGHT_SIDEBAR_MIN_WIDTH, RIGHT_SIDEBAR_MAX_WIDTH);
+            }
+            self.active_right_sidebar_id = Some(id);
+        }
+        self.sync_right_sidebar_active(cx);
+        cx.notify();
+    }
+
+    fn sync_right_sidebar_active(&self, cx: &mut Context<Self>) {
+        let app_id = self.active_app_id.as_deref().unwrap_or("");
+        let url = self.current_url_for_active();
+        for panel in &self.right_sidebars {
+            let is_active = self.active_in_host
+                && self.active_right_sidebar_id.as_deref() == Some(panel.id.as_str())
+                && !app_id.is_empty()
+                && panel.matches(app_id, &url);
+            if let Some(cb) = &panel.on_active_changed {
+                let cb = cb.clone();
+                cx.defer(move |cx| cb(is_active, cx));
+            }
+        }
+    }
+
     /// Hide native child views when a global GPUI overlay (e.g. topbar menu) is open.
     pub fn set_host_occluded(&mut self, occluded: bool, cx: &mut Context<Self>) {
         if self.occluded == occluded {
@@ -186,7 +302,10 @@ impl WebWorkspace {
         self.active_in_host = active;
         if !active {
             self.close_actions_menu(cx);
+        } else {
+            self.apply_default_open_right_sidebar();
         }
+        self.sync_right_sidebar_active(cx);
         self.sync_native_visibility(cx);
         cx.notify();
     }
@@ -604,6 +723,8 @@ impl WebWorkspace {
         }
         self.close_actions_menu(cx);
         self.active_app_id = Some(app_id);
+        self.apply_default_open_right_sidebar();
+        self.sync_right_sidebar_active(cx);
         self.persist_config();
         self.sync_native_visibility(cx);
         cx.notify();
@@ -1140,6 +1261,47 @@ impl WebWorkspace {
                         this.toggle_actions_menu(event.position(), window, cx);
                     })),
             );
+
+            if let Some(app) = active_app {
+                for (idx, panel) in self
+                    .right_sidebars
+                    .iter()
+                    .filter(|s| s.matches(&app.id, &current_url))
+                    .enumerate()
+                {
+                    let panel_id = panel.id.clone();
+                    let is_open =
+                        self.active_right_sidebar_id.as_deref() == Some(panel.id.as_str());
+                    bar = bar.child(
+                        div()
+                            .id(("web-right-sidebar-toggle", idx))
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .h(px(26.))
+                            .px_2p5()
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .text_size(px(12.))
+                            .text_color(rgb(if is_open {
+                                tokens.accent
+                            } else {
+                                tokens.text
+                            }))
+                            .bg(rgb(if is_open {
+                                tokens.accent_tint
+                            } else {
+                                tokens.surface_subtle
+                            }))
+                            .hover(|s| s.bg(rgb(tokens.surface_hover)))
+                            .child(Icon::Clock.render(13.))
+                            .child(SharedString::from(panel.title.clone()))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.toggle_right_sidebar(panel_id.clone(), cx);
+                            })),
+                    );
+                }
+            }
         }
 
         let external_url = current_url.clone();
@@ -1559,12 +1721,45 @@ impl WebWorkspace {
             if let Some(active_id) = self.active_app_id.as_deref()
                 && let Some(session) = self.sessions.iter().find(|s| s.app_id == active_id)
             {
-                return div()
+                let webview_box = div()
                     .size_full()
                     .p(px(1.))
                     .bg(rgb(tokens.surface))
-                    .child(session.webview.clone())
-                    .into_any_element();
+                    .child(session.webview.clone());
+                let current_url = session.current_url.clone();
+                if let Some(panel) = self.active_right_sidebar_id.as_deref().and_then(|id| {
+                    self.right_sidebars
+                        .iter()
+                        .find(|s| s.id == id && s.matches(active_id, &current_url))
+                }) {
+                    let right_resize = ResizableDivider::vertical("web-right-sidebar-resize")
+                        .theme(self.theme)
+                        .dragging(self.right_sidebar_resize.is_some())
+                        .on_drag_start(cx.listener(
+                            |this, event: &gpui::MouseDownEvent, _, cx| {
+                                this.right_sidebar_resize =
+                                    Some((event.position.x, this.right_sidebar_width));
+                                cx.stop_propagation();
+                            },
+                        ));
+                    return div()
+                        .size_full()
+                        .min_w_0()
+                        .flex()
+                        .child(div().flex_1().h_full().min_w_0().child(webview_box))
+                        .child(right_resize)
+                        .child(
+                            div()
+                                .w(px(self.right_sidebar_width))
+                                .h_full()
+                                .flex_shrink_0()
+                                .border_l_1()
+                                .border_color(rgb(tokens.border_subtle))
+                                .child(panel.view.clone()),
+                        )
+                        .into_any_element();
+                }
+                return webview_box.into_any_element();
             }
 
             if self.creating_app_id.is_some() {
@@ -1707,6 +1902,12 @@ impl Render for WebWorkspace {
                         (start_w + delta).clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH);
                     cx.notify();
                 }
+                if let Some((start_x, start_w)) = this.right_sidebar_resize {
+                    let delta: f32 = (start_x - event.position.x).into();
+                    this.right_sidebar_width =
+                        (start_w + delta).clamp(RIGHT_SIDEBAR_MIN_WIDTH, RIGHT_SIDEBAR_MAX_WIDTH);
+                    cx.notify();
+                }
             }))
             .on_mouse_up(
                 gpui::MouseButton::Left,
@@ -1714,6 +1915,7 @@ impl Render for WebWorkspace {
                     if this.sidebar_resize.take().is_some() {
                         this.persist_config();
                     }
+                    this.right_sidebar_resize = None;
                 }),
             )
             .child(root)

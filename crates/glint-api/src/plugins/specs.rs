@@ -672,3 +672,137 @@ impl EditorActionContribution {
         }
     }
 }
+
+fn default_sidebar_panel() -> WebSidebarPanel {
+    WebSidebarPanel::ToolHistory
+}
+
+fn default_sidebar_group_by() -> WebSidebarGroupBy {
+    WebSidebarGroupBy::Session
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum WebSidebarPanel {
+    ToolHistory,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum WebSidebarGroupBy {
+    Session,
+    Workspace,
+    Date,
+    None,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct WebSidebarContribution {
+    #[serde(default = "default_sidebar_panel")]
+    pub panel: WebSidebarPanel,
+    #[serde(default)]
+    pub app_ids: Vec<String>,
+    #[serde(default)]
+    pub url_patterns: Vec<String>,
+    #[serde(default)]
+    pub source_id: Option<String>,
+    #[serde(default)]
+    pub source_name: Option<String>,
+    #[serde(default)]
+    pub source_driver: Option<String>,
+    #[serde(default = "default_sidebar_group_by")]
+    pub group_by: WebSidebarGroupBy,
+    #[serde(default)]
+    pub default_open: bool,
+    #[serde(default)]
+    pub width: Option<u32>,
+    #[serde(default)]
+    pub poll_interval_secs: Option<u64>,
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedWebSidebar {
+    pub plugin_id: String,
+    pub contribution_id: String,
+    pub title: String,
+    pub panel: WebSidebarPanel,
+    pub app_ids: Vec<String>,
+    pub url_patterns: Vec<String>,
+    pub source_id: Option<String>,
+    pub source_name: Option<String>,
+    pub source_driver: Option<String>,
+    pub group_by: WebSidebarGroupBy,
+    pub default_open: bool,
+    pub width: u32,
+    pub poll_interval_secs: u64,
+    pub limit: usize,
+}
+
+impl ResolvedWebSidebar {
+    pub fn sidebar_key(&self) -> String {
+        format!("{}::{}", self.plugin_id, self.contribution_id)
+    }
+}
+
+impl WebSidebarContribution {
+    pub fn parse(contribution: &gpui_glint::plugins::Contribution) -> Result<Self, PluginError> {
+        let invalid = || PluginError("Invalid web.sidebar configuration".into());
+        if !contribution.hook.is_empty()
+            || contribution.id.trim().is_empty()
+            || contribution.title.trim().is_empty()
+        {
+            return Err(invalid());
+        }
+        let spec: Self = serde_json::from_value(contribution.data.clone().ok_or_else(invalid)?)
+            .map_err(|_| invalid())?;
+        if spec.app_ids.is_empty() && spec.url_patterns.is_empty() {
+            return Err(invalid());
+        }
+        Ok(spec)
+    }
+
+    pub fn resolve(
+        self,
+        plugin_id: &str,
+        contribution: &gpui_glint::plugins::Contribution,
+    ) -> ResolvedWebSidebar {
+        ResolvedWebSidebar {
+            plugin_id: plugin_id.to_owned(),
+            contribution_id: contribution.id.clone(),
+            title: contribution.title.clone(),
+            panel: self.panel,
+            app_ids: self
+                .app_ids
+                .into_iter()
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+                .collect(),
+            url_patterns: self
+                .url_patterns
+                .into_iter()
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+                .collect(),
+            source_id: self
+                .source_id
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty()),
+            source_name: self
+                .source_name
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty()),
+            source_driver: self
+                .source_driver
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty()),
+            group_by: self.group_by,
+            default_open: self.default_open,
+            width: self.width.unwrap_or(380).clamp(260, 640),
+            poll_interval_secs: self.poll_interval_secs.unwrap_or(3).clamp(2, 60),
+            limit: self.limit.unwrap_or(120).clamp(20, 500),
+        }
+    }
+}

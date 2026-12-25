@@ -287,20 +287,7 @@ impl WebTweakSpec {
     }
 
     pub fn matches(&self, app_id: &str, url: &str) -> bool {
-        let app_match = !self.app_ids.is_empty()
-            && self
-                .app_ids
-                .iter()
-                .any(|id| id == "*" || id.eq_ignore_ascii_case(app_id));
-        let url_match = !self.url_patterns.is_empty()
-            && self
-                .url_patterns
-                .iter()
-                .any(|pattern| wildcard_match(pattern, url));
-        if self.app_ids.is_empty() && self.url_patterns.is_empty() {
-            return false;
-        }
-        app_match || url_match
+        matches_app_or_url(&self.app_ids, &self.url_patterns, app_id, url)
     }
 
     /// Runtime guard verifying the plugin's declared `web.tweak.script:<host>` capability
@@ -313,6 +300,26 @@ impl WebTweakSpec {
             .iter()
             .any(|allowed| allowed == "*" || host_matches(&host, allowed))
     }
+}
+
+pub fn matches_app_or_url(
+    app_ids: &[String],
+    url_patterns: &[String],
+    app_id: &str,
+    url: &str,
+) -> bool {
+    if app_ids.is_empty() && url_patterns.is_empty() {
+        return false;
+    }
+    let app_match = !app_ids.is_empty()
+        && app_ids
+            .iter()
+            .any(|id| id == "*" || id.eq_ignore_ascii_case(app_id));
+    let url_match = !url_patterns.is_empty()
+        && url_patterns
+            .iter()
+            .any(|pattern| wildcard_match(pattern, url));
+    app_match || url_match
 }
 
 pub fn sanitize_key(raw: &str) -> String {

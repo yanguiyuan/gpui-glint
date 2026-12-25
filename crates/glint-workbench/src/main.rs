@@ -63,6 +63,9 @@ struct Workbench {
     synced_syntax_plugins: Vec<gpui_glint::syntax::PluginSyntaxSpec>,
     synced_language_servers: Vec<glint_api::ResolvedLanguageServer>,
     synced_text_transforms: Vec<gpui_glint::text_transform::TextTransformSpec>,
+    synced_web_sidebars: Vec<glint_api::ResolvedWebSidebar>,
+    web_history_sidebars:
+        std::collections::HashMap<String, Entity<glint_api::ToolHistorySidebar>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -214,6 +217,7 @@ impl Workbench {
                     });
                 }
                 this.sync_web_tweaks(cx);
+                this.sync_web_sidebars(cx);
                 this.sync_editor_actions(cx);
                 let route = if matches!(this.route, Route::Api(_)) {
                     Route::Api(this.api.read(cx).page())
@@ -311,6 +315,8 @@ impl Workbench {
             synced_syntax_plugins: Vec::new(),
             synced_language_servers: Vec::new(),
             synced_text_transforms: Vec::new(),
+            synced_web_sidebars: Vec::new(),
+            web_history_sidebars: std::collections::HashMap::new(),
             _subscriptions: subscriptions,
         };
         workbench.sync_navigation(cx);
@@ -541,6 +547,66 @@ impl Workbench {
         }
     }
 
+    fn sync_web_sidebars(&mut self, cx: &mut Context<Self>) {
+        let Some(web) = self.web.clone() else {
+            return;
+        };
+        let specs = self.api.read(cx).web_sidebar_plugins();
+        if specs == self.synced_web_sidebars && !self.web_history_sidebars.is_empty() {
+            return;
+        }
+        if specs == self.synced_web_sidebars && specs.is_empty() {
+            return;
+        }
+        let active_keys: std::collections::HashSet<String> =
+            specs.iter().map(|s| s.sidebar_key()).collect();
+        self.web_history_sidebars
+            .retain(|k, _| active_keys.contains(k));
+
+        let theme = self.theme;
+        let mut panels = Vec::with_capacity(specs.len());
+        for spec in &specs {
+            let key = spec.sidebar_key();
+            match spec.panel {
+                glint_api::WebSidebarPanel::ToolHistory => {
+                    let entity = if let Some(existing) = self.web_history_sidebars.get(&key) {
+                        let existing = existing.clone();
+                        let updated = spec.clone();
+                        existing.update(cx, |s, cx| {
+                            s.set_theme(theme, cx);
+                            s.update_config(updated, cx);
+                        });
+                        existing
+                    } else {
+                        let created_spec = spec.clone();
+                        let created = cx.new(|cx| {
+                            glint_api::ToolHistorySidebar::new(created_spec, theme, cx)
+                        });
+                        self.web_history_sidebars.insert(key.clone(), created.clone());
+                        created
+                    };
+                    let weak_panel = entity.downgrade();
+                    panels.push(glint_web::WebRightSidebar {
+                        id: key,
+                        title: spec.title.clone(),
+                        app_ids: spec.app_ids.clone(),
+                        url_patterns: spec.url_patterns.clone(),
+                        default_open: spec.default_open,
+                        width: spec.width as f32,
+                        view: entity.into(),
+                        on_active_changed: Some(std::rc::Rc::new(move |active, cx| {
+                            let _ = weak_panel.update(cx, |panel, cx| {
+                                panel.set_active(active, cx);
+                            });
+                        })),
+                    });
+                }
+            }
+        }
+        self.synced_web_sidebars = specs;
+        web.update(cx, |web, cx| web.set_right_sidebars(panels, cx));
+    }
+
     fn sync_editor_actions(&self, cx: &mut Context<Self>) {
         let actions: Vec<gpui_glint::components::EditorContextAction> = self
             .api
@@ -691,6 +757,8 @@ impl Workbench {
             web
         });
         self.web = Some(web.clone());
+        self.synced_web_sidebars.clear();
+        self.sync_web_sidebars(cx);
         web
     }
 
@@ -864,6 +932,9 @@ impl Workbench {
                     web.set_host_theme(theme, cx);
                 }
             });
+        }
+        for sidebar in self.web_history_sidebars.values() {
+            sidebar.update(cx, |s, cx| s.set_theme(theme, cx));
         }
     }
 }
