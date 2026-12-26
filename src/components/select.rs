@@ -67,6 +67,7 @@ pub struct Select {
     scroll_pending: bool,
     width: f32,
     min_width: f32,
+    full_width: bool,
     embedded: bool,
     theme: ThemePreset,
     focus: FocusHandle,
@@ -112,6 +113,7 @@ impl Select {
             scroll_pending: true,
             width: 220.,
             min_width: 100.,
+            full_width: false,
             embedded: false,
             theme: ThemePreset::default(),
             focus: cx.focus_handle(),
@@ -153,6 +155,10 @@ impl Select {
     /// Applied independently of builder order; the popup follows the effective width.
     pub fn min_width(mut self, width: f32) -> Self {
         self.min_width = width.max(0.);
+        self
+    }
+    pub fn full_width(mut self, full_width: bool) -> Self {
+        self.full_width = full_width;
         self
     }
     pub fn set_min_width(&mut self, width: f32, cx: &mut Context<Self>) {
@@ -450,8 +456,10 @@ impl Render for Select {
         let mut root = div()
             .id("glass-select")
             .relative()
-            .w(px(self.width.max(self.min_width)))
-            .flex_shrink_0()
+            .when(self.full_width, |el| el.w_full().min_w(px(self.min_width)))
+            .when(!self.full_width, |el| {
+                el.w(px(self.width.max(self.min_width))).flex_shrink_0()
+            })
             .track_focus(&self.focus)
             .tab_index(if self.disabled { -1 } else { 0 })
             .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {

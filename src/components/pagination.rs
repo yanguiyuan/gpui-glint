@@ -10,9 +10,20 @@ pub struct PaginationBar {
     current_count: usize,
     theme: ThemePreset,
     locale: GlintLocale,
+    compact: bool,
     page_sizes: &'static [usize],
     on_page_change: Option<Rc<dyn Fn(usize, &mut gpui::Window, &mut gpui::App)>>,
     on_page_size_change: Option<Rc<dyn Fn(usize, &mut gpui::Window, &mut gpui::App)>>,
+}
+
+fn next_page_size(current: usize, sizes: &[usize]) -> usize {
+    if sizes.is_empty() {
+        return current;
+    }
+    match sizes.iter().position(|&s| s == current) {
+        Some(idx) => sizes[(idx + 1) % sizes.len()],
+        None => sizes[0],
+    }
 }
 
 impl PaginationBar {
@@ -24,10 +35,16 @@ impl PaginationBar {
             current_count,
             theme: ThemePreset::default(),
             locale: GlintLocale::default(),
+            compact: false,
             page_sizes: &[25, 50, 100, 200],
             on_page_change: None,
             on_page_size_change: None,
         }
+    }
+
+    pub fn compact(mut self, compact: bool) -> Self {
+        self.compact = compact;
+        self
     }
 
     pub fn total_items(mut self, total: Option<u64>) -> Self {
@@ -88,42 +105,66 @@ impl PaginationBar {
             .w_full()
             .h(px(36.))
             .flex_shrink_0()
-            .px_3()
+            .overflow_hidden()
+            .when(self.compact, |b| b.px_2().gap_2())
+            .when(!self.compact, |b| b.px_3().gap_3())
             .border_t_1()
             .border_color(rgb(p.border))
             .bg(rgb(p.surface))
             .flex()
             .items_center()
             .justify_between()
-            .gap_3()
             .text_size(px(11.))
             .text_color(rgb(p.text_muted))
-            .child(div().child(summary));
+            .child(div().min_w_0().truncate().child(summary));
 
-        let mut controls = div().flex().items_center().gap_2();
+        let mut controls = div().flex().items_center().gap_2().flex_shrink_0();
         if let Some(on_size) = self.on_page_size_change {
-            let mut sizes = div().flex().items_center().gap_1();
-            for &size_opt in self.page_sizes {
-                let active = size_opt == self.page_size;
+            if self.compact {
+                let next_size = next_page_size(self.page_size, self.page_sizes);
                 let cb = on_size.clone();
-                sizes = sizes.child(
+                controls = controls.child(
                     div()
-                        .id(gpui::SharedString::from(format!("page-size-{size_opt}")))
+                        .id("page-size-cycle")
+                        .flex_shrink_0()
                         .px_1p5()
                         .py(px(2.))
                         .rounded(px(4.))
+                        .border_1()
+                        .border_color(rgb(p.border))
+                        .bg(rgb(p.accent_tint))
+                        .text_color(rgb(p.accent))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .whitespace_nowrap()
                         .cursor_pointer()
-                        .when(active, |d| {
-                            d.bg(rgb(p.accent_tint))
-                                .text_color(rgb(p.accent))
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                        })
-                        .when(!active, |d| d.hover(|s| s.bg(rgb(p.surface_subtle))))
-                        .child(locale.pagination_page_size(size_opt))
-                        .on_click(move |_, window, cx| cb(size_opt, window, cx)),
+                        .hover(|s| s.opacity(0.85))
+                        .child(locale.pagination_page_size(self.page_size))
+                        .on_click(move |_, window, cx| cb(next_size, window, cx)),
                 );
+            } else {
+                let mut sizes = div().flex().items_center().gap_1();
+                for &size_opt in self.page_sizes {
+                    let active = size_opt == self.page_size;
+                    let cb = on_size.clone();
+                    sizes = sizes.child(
+                        div()
+                            .id(gpui::SharedString::from(format!("page-size-{size_opt}")))
+                            .px_1p5()
+                            .py(px(2.))
+                            .rounded(px(4.))
+                            .cursor_pointer()
+                            .when(active, |d| {
+                                d.bg(rgb(p.accent_tint))
+                                    .text_color(rgb(p.accent))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                            })
+                            .when(!active, |d| d.hover(|s| s.bg(rgb(p.surface_subtle))))
+                            .child(locale.pagination_page_size(size_opt))
+                            .on_click(move |_, window, cx| cb(size_opt, window, cx)),
+                    );
+                }
+                controls = controls.child(sizes);
             }
-            controls = controls.child(sizes);
         }
 
         controls = controls
@@ -131,6 +172,8 @@ impl PaginationBar {
                 div()
                     .id("pagination-prev")
                     .debug_selector(|| "pagination-prev".into())
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
                     .px_2()
                     .py(px(2.))
                     .rounded(px(4.))
@@ -153,6 +196,8 @@ impl PaginationBar {
                 div()
                     .id("pagination-next")
                     .debug_selector(|| "pagination-next".into())
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
                     .px_2()
                     .py(px(2.))
                     .rounded(px(4.))
@@ -201,5 +246,15 @@ mod tests {
                 .total_pages(),
             None
         );
+    }
+
+    #[test]
+    fn next_page_size_cycles_and_wraps() {
+        let sizes = &[25, 50, 100, 200];
+        assert_eq!(next_page_size(25, sizes), 50);
+        assert_eq!(next_page_size(50, sizes), 100);
+        assert_eq!(next_page_size(100, sizes), 200);
+        assert_eq!(next_page_size(200, sizes), 25);
+        assert_eq!(next_page_size(75, sizes), 25);
     }
 }

@@ -11,27 +11,38 @@ mod cli_open;
 mod desktop_adapter;
 mod md_association;
 mod navigation;
+mod popout;
 mod state;
 mod switcher;
 
 use gpui::{
-    App, AppContext, ClipboardItem, Context, Entity, EventEmitter, KeyBinding, Subscription,
-    TitlebarOptions, Window, WindowOptions, actions, div, point, prelude::*, px, rgb, size,
+    AnyElement, AnyView, App, AppContext, ClipboardItem, Context, Entity, EventEmitter,
+    KeyBinding, MouseButton, MouseMoveEvent, Subscription, TitlebarOptions, Window,
+    WindowOptions, actions, div, point, prelude::*, px, rgb, size,
 };
 use gpui_glint::{
     components::{
-        AppLayout, Button, ButtonKind, CommandPalette, CommandPaletteEvent, GlintAssets,
-        ShellRenderer, Skeleton,
+        AppLayout, Button, ButtonKind, ButtonSize, CommandPalette, CommandPaletteEvent,
+        GlintAssets, Icon, IconButton, ResizableDivider, ShellRenderer, Skeleton,
     },
     theme::ThemePreset,
 };
-use navigation::{Action, Navigation, Route};
-use std::collections::HashSet;
+use navigation::{Action, ModuleKind, Navigation, Route};
+use popout::ShellMode;
+use std::collections::{HashMap, HashSet};
+
+const MIN_SPLIT_RATIO: f32 = 0.28;
+const MAX_SPLIT_RATIO: f32 = 0.72;
+const DEFAULT_SPLIT_RATIO: f32 = 0.52;
 
 actions!(
     glint_workbench,
     [
         OpenSwitcher,
+        NavBack,
+        NavForward,
+        ToggleSplit,
+        SwapSplitPanes,
         SwitchSlot1,
         SwitchSlot2,
         SwitchSlot3,
@@ -48,6 +59,14 @@ fn bind_workbench_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("cmd-shift-p", OpenSwitcher, None),
         KeyBinding::new("ctrl-shift-p", OpenSwitcher, None),
+        KeyBinding::new("cmd-[", NavBack, None),
+        KeyBinding::new("ctrl-[", NavBack, None),
+        KeyBinding::new("cmd-]", NavForward, None),
+        KeyBinding::new("ctrl-]", NavForward, None),
+        KeyBinding::new("cmd-alt-\\", ToggleSplit, None),
+        KeyBinding::new("ctrl-alt-\\", ToggleSplit, None),
+        KeyBinding::new("cmd-alt-shift-\\", SwapSplitPanes, None),
+        KeyBinding::new("ctrl-alt-shift-\\", SwapSplitPanes, None),
     ]);
     let slot_mod = if cfg!(target_os = "macos") {
         "cmd"
@@ -93,22 +112,55 @@ impl ShellRouteSlot {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum IndicatorEvent {
+    OpenSwitcher,
+    Back,
+    Forward,
+    ToggleSplit,
+}
+
 struct RouteIndicator {
     route: Route,
     theme: ThemePreset,
+    can_back: bool,
+    can_forward: bool,
+    split_active: bool,
 }
 
-impl EventEmitter<()> for RouteIndicator {}
+impl EventEmitter<IndicatorEvent> for RouteIndicator {}
 
 impl RouteIndicator {
     fn new(route: Route, theme: ThemePreset) -> Self {
-        Self { route, theme }
+        Self {
+            route,
+            theme,
+            can_back: false,
+            can_forward: false,
+            split_active: false,
+        }
     }
 
-    fn set_state(&mut self, route: Route, theme: ThemePreset, cx: &mut Context<Self>) {
-        if self.route != route || self.theme != theme {
+    fn set_state(
+        &mut self,
+        route: Route,
+        theme: ThemePreset,
+        can_back: bool,
+        can_forward: bool,
+        split_active: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.route != route
+            || self.theme != theme
+            || self.can_back != can_back
+            || self.can_forward != can_forward
+            || self.split_active != split_active
+        {
             self.route = route;
             self.theme = theme;
+            self.can_back = can_back;
+            self.can_forward = can_forward;
+            self.split_active = split_active;
             cx.notify();
         }
     }
@@ -118,37 +170,101 @@ impl Render for RouteIndicator {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let entry = navigation::entry_for_route(self.route);
         let p = self.theme.palette();
+        let can_back = self.can_back;
+        let can_forward = self.can_forward;
+        let split_active = self.split_active;
+        let nav_btn = |id: &'static str, icon: Icon, enabled: bool| {
+            let disabled_color = gpui::rgba((p.text_muted << 8) | 0x48);
+            div()
+                .id(id)
+                .w(px(20.))
+                .h(px(20.))
+                .rounded(px(5.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(enabled, |b| {
+                    b.text_color(rgb(p.text_muted))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgb(p.surface_subtle)).text_color(rgb(p.text)))
+                })
+                .when(!enabled, |b| b.text_color(disabled_color))
+                .child(icon.render(11.))
+        };
         div()
-            .id("workbench-route-indicator")
-            .h(px(22.))
-            .px(px(8.))
-            .rounded(px(6.))
             .flex()
             .items_center()
-            .gap(px(6.))
+            .gap(px(4.))
             .flex_shrink_0()
-            .bg(rgb(p.surface_subtle))
-            .border_1()
-            .border_color(rgb(p.border))
-            .text_size(px(11.))
-            .cursor_pointer()
-            .hover(|s| s.border_color(rgb(p.accent)).text_color(rgb(p.text)))
-            .child(entry.icon.render(12.).text_color(rgb(p.text_muted)))
             .child(
-                div()
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(rgb(p.text))
-                    .child(entry.title),
+                nav_btn("wb-nav-back", Icon::ArrowLeft, can_back).when(can_back, |b| {
+                    b.on_click(cx.listener(|_, _, _, cx| cx.emit(IndicatorEvent::Back)))
+                }),
+            )
+            .child(
+                nav_btn("wb-nav-forward", Icon::ArrowRight, can_forward).when(can_forward, |b| {
+                    b.on_click(cx.listener(|_, _, _, cx| cx.emit(IndicatorEvent::Forward)))
+                }),
             )
             .child(
                 div()
-                    .text_size(px(10.))
-                    .text_color(rgb(p.text_muted))
-                    .child(switcher::switcher_shortcut_hint()),
+                    .id("workbench-route-indicator")
+                    .h(px(22.))
+                    .px(px(8.))
+                    .rounded(px(6.))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .bg(rgb(p.surface_subtle))
+                    .border_1()
+                    .border_color(rgb(p.border))
+                    .text_size(px(11.))
+                    .cursor_pointer()
+                    .hover(|s| s.border_color(rgb(p.accent)).text_color(rgb(p.text)))
+                    .child(entry.icon.render(12.).text_color(rgb(p.text_muted)))
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(rgb(p.text))
+                            .child(entry.title),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.))
+                            .text_color(rgb(p.text_muted))
+                            .child(switcher::switcher_shortcut_hint()),
+                    )
+                    .on_click(cx.listener(|_, _, _, cx| {
+                        cx.emit(IndicatorEvent::OpenSwitcher);
+                    })),
             )
-            .on_click(cx.listener(|_, _, _, cx| {
-                cx.emit(());
-            }))
+            .child(
+                div()
+                    .id("wb-toggle-split")
+                    .h(px(22.))
+                    .px(px(6.))
+                    .rounded(px(6.))
+                    .flex()
+                    .items_center()
+                    .gap(px(3.))
+                    .cursor_pointer()
+                    .text_size(px(10.5))
+                    .when(split_active, |b| {
+                        b.bg(rgb(p.accent_tint))
+                            .border_1()
+                            .border_color(rgb(p.accent))
+                            .text_color(rgb(p.accent))
+                    })
+                    .when(!split_active, |b| {
+                        b.text_color(rgb(p.text_muted))
+                            .hover(|s| s.bg(rgb(p.surface_subtle)).text_color(rgb(p.text)))
+                    })
+                    .child(Icon::Sidebar.render(11.))
+                    .child("分屏")
+                    .on_click(cx.listener(|_, _, _, cx| {
+                        cx.emit(IndicatorEvent::ToggleSplit);
+                    })),
+            )
     }
 }
 
@@ -162,7 +278,6 @@ impl gpui::Global for LaunchMarkdownQueue {}
 struct Workbench {
     vault: Entity<glint_vault::VaultPage>,
     _api_tools_task: gpui::Task<()>,
-    shell: ShellRenderer,
     api: Entity<glint_api::Workbench>,
     agent: Entity<glint_agent::AgentWorkspace>,
     db: Option<Entity<glint_db::DbWorkspace>>,
@@ -171,8 +286,19 @@ struct Workbench {
     web: Option<Entity<glint_web::WebWorkspace>>,
     navigation: Entity<Navigation>,
     route_indicator: Entity<RouteIndicator>,
+    task_menu_slot: ShellTasksSlot,
+    shell_modes: popout::ShellModeMap,
+    popouts: HashMap<ModuleKind, popout::PopoutHandle>,
     switcher: Entity<CommandPalette>,
     route: Route,
+    secondary_route: Option<Route>,
+    split_ratio: f32,
+    split_resizing: Option<(gpui::Pixels, f32)>,
+    split_bounds_width: std::rc::Rc<std::cell::Cell<f32>>,
+    route_back: Vec<Route>,
+    route_forward: Vec<Route>,
+    rail_menu: Option<(Route, gpui::Point<gpui::Pixels>)>,
+    secondary_picker: Option<gpui::Point<gpui::Pixels>>,
     theme: ThemePreset,
     light_theme: ThemePreset,
     dark_theme: ThemePreset,
@@ -192,27 +318,19 @@ struct Workbench {
     _subscriptions: Vec<Subscription>,
 }
 
-impl Workbench {
-    fn from_preloaded(
-        preloaded_api: glint_api::PreloadedWorkbench,
-        preloaded_agent: glint_agent::PreloadedAgent,
-        saved_state: state::WorkbenchStateFile,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let hidden_nav_ids: HashSet<String> = saved_state
-            .hidden_nav_ids
-            .iter()
-            .filter(|id| navigation::is_toggleable_nav_id(id))
-            .cloned()
-            .collect();
-        let navigation = cx.new(|_| Navigation::default());
-        let rail = navigation.clone();
-        let task_menu = ShellTasksSlot::default();
-        let shell_tasks = task_menu.clone();
-        let route_slot = ShellRouteSlot::default();
-        let shell_route = route_slot.clone();
-        let shell: ShellRenderer = std::rc::Rc::new(move |mut slots| {
+fn build_module_shell(
+    module: ModuleKind,
+    shell_modes: popout::ShellModeMap,
+    rail: Entity<Navigation>,
+    route_slot: ShellRouteSlot,
+    task_slot: ShellTasksSlot,
+    workbench_weak: gpui::WeakEntity<Workbench>,
+) -> ShellRenderer {
+    std::rc::Rc::new(move |mut slots| {
+        let mode = popout::get_shell_mode(&shell_modes, module);
+        let transition_key = format!("wb-{}-{module:?}", mode.surface_key());
+        match mode {
+        ShellMode::FullMain => {
             slots.topbar = div()
                 .size_full()
                 .flex()
@@ -236,7 +354,7 @@ impl Workbench {
                                 .window_control_area(gpui::WindowControlArea::Drag)
                                 .when(!cfg!(target_os = "windows"), |region| {
                                     region.on_mouse_down(
-                                        gpui::MouseButton::Left,
+                                        MouseButton::Left,
                                         |event, window, _| {
                                             if event.click_count == 2 {
                                                 window.zoom_window();
@@ -248,27 +366,298 @@ impl Workbench {
                                 })
                                 .child("Glint Workbench"),
                         )
-                        .when_some(shell_route.get(), |header, indicator| {
+                        .when_some(route_slot.get(), |header, indicator| {
                             header.child(indicator)
                         }),
                 )
                 .child(div().flex_1().min_w_0().h_full().child(slots.topbar))
-                .when_some(shell_tasks.get(), |bar, tasks| {
+                .when_some(task_slot.get(), |bar, tasks| {
                     bar.child(div().flex_shrink_0().pr_3().child(tasks))
                 })
                 .into_any_element();
             AppLayout::from_slots(slots)
+                .transition_key(transition_key)
                 .navigation_rail(rail.clone())
                 .navigation_rail_width(46.)
                 .into_any_element()
-        });
+        }
+        ShellMode::SplitPrimary(_route) => {
+            let theme = slots.theme;
+            let weak_pop = workbench_weak.clone();
+            let pop_btn = IconButton::new(Icon::External, "在独立窗口打开")
+                .plain()
+                .theme(theme)
+                .render()
+                .id(gpui::ElementId::Name(
+                    format!("split-pri-popout-{module:?}").into(),
+                ))
+                .w(px(22.))
+                .h(px(22.))
+                .flex_shrink_0()
+                .on_click(move |_, window, cx| {
+                    let _ = weak_pop.update(cx, |wb, cx| {
+                        let route = wb.route;
+                        wb.popout_route(route, window, cx);
+                    });
+                });
+            slots.topbar = div()
+                .size_full()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .pl(px(6.))
+                .pr(px(4.))
+                .text_size(px(12.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .overflow_hidden()
+                        .child(slots.topbar),
+                )
+                .child(pop_btn)
+                .into_any_element();
+            AppLayout::from_slots(slots)
+                .embedded(true)
+                .outer_margins(false, false)
+                .topbar_height(36.)
+                .transition_key(transition_key)
+                .window_controls(false)
+                .into_any_element()
+        }
+        ShellMode::SplitSecondary(route) => {
+            let p = slots.theme.palette();
+            let theme = slots.theme;
+            let weak_pick = workbench_weak.clone();
+            let weak_swap = workbench_weak.clone();
+            let weak_pop = workbench_weak.clone();
+            let weak_close = workbench_weak.clone();
+            let route_title = navigation::entry_for_route(route).title;
+            let picker_badge = div()
+                .id(gpui::ElementId::Name(
+                    format!("split-sec-picker-{module:?}").into(),
+                ))
+                .h(px(22.))
+                .px(px(6.))
+                .rounded(px(6.))
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .flex_shrink_0()
+                .bg(rgb(p.surface_subtle))
+                .border_1()
+                .border_color(rgb(p.border))
+                .text_size(px(11.))
+                .text_color(rgb(p.text))
+                .cursor_pointer()
+                .hover(|s| s.border_color(rgb(p.accent)))
+                .child(div().font_weight(gpui::FontWeight::MEDIUM).child(route_title))
+                .child(Icon::ChevronDown.render(10.).text_color(rgb(p.text_muted)))
+                .on_mouse_down(MouseButton::Left, move |event, _, cx| {
+                    cx.stop_propagation();
+                    let pos = event.position;
+                    let _ = weak_pick.update(cx, |wb, cx| {
+                        wb.open_secondary_picker(pos, cx);
+                    });
+                });
+            let actions = div()
+                .flex()
+                .items_center()
+                .gap(px(2.))
+                .flex_shrink_0()
+                .child(
+                    IconButton::new(Icon::Shuffle, "换到左侧主屏")
+                        .plain()
+                        .theme(theme)
+                        .render()
+                        .id(gpui::ElementId::Name(
+                            format!("split-sec-swap-{module:?}").into(),
+                        ))
+                        .w(px(22.))
+                        .h(px(22.))
+                        .on_click(move |_, window, cx| {
+                            let _ = weak_swap.update(cx, |wb, cx| {
+                                wb.swap_split_panes(window, cx);
+                            });
+                        }),
+                )
+                .child(
+                    IconButton::new(Icon::External, "在独立窗口打开")
+                        .plain()
+                        .theme(theme)
+                        .render()
+                        .id(gpui::ElementId::Name(
+                            format!("split-sec-popout-{module:?}").into(),
+                        ))
+                        .w(px(22.))
+                        .h(px(22.))
+                        .on_click(move |_, window, cx| {
+                            let _ = weak_pop.update(cx, |wb, cx| {
+                                if let Some(sec) = wb.secondary_route {
+                                    wb.popout_route(sec, window, cx);
+                                }
+                            });
+                        }),
+                )
+                .child(
+                    IconButton::new(Icon::Close, "关闭副屏")
+                        .plain()
+                        .theme(theme)
+                        .render()
+                        .id(gpui::ElementId::Name(
+                            format!("split-sec-close-{module:?}").into(),
+                        ))
+                        .w(px(22.))
+                        .h(px(22.))
+                        .on_click(move |_, window, cx| {
+                            let _ = weak_close.update(cx, |wb, cx| {
+                                wb.close_split(window, cx);
+                            });
+                        }),
+                );
+            slots.topbar = div()
+                .size_full()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .pl(px(4.))
+                .pr(px(8.))
+                .text_size(px(12.))
+                .child(picker_badge)
+                .child(div().w(px(1.)).h(px(14.)).flex_shrink_0().bg(rgb(p.border)))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .overflow_hidden()
+                        .child(slots.topbar),
+                )
+                .child(actions)
+                .into_any_element();
+            AppLayout::from_slots(slots)
+                .embedded(true)
+                .outer_margins(false, true)
+                .topbar_height(36.)
+                .transition_key(transition_key)
+                .window_controls(false)
+                .into_any_element()
+        }
+        ShellMode::PopoutWindow => {
+            let p = slots.theme.palette();
+            let theme = slots.theme;
+            let weak_recall = workbench_weak.clone();
+            let recall_btn = Button::new("收回主窗口")
+                .kind(ButtonKind::Glass)
+                .size(ButtonSize::Mini)
+                .theme(theme)
+                .render()
+                .id("popout-recall-btn")
+                .on_click(move |_, _, cx| {
+                    let _ = weak_recall.update(cx, |wb, cx| {
+                        wb.recall_popout(module, None, cx);
+                    });
+                });
+            let divider = || {
+                div()
+                    .w(px(1.))
+                    .h(px(14.))
+                    .flex_shrink_0()
+                    .bg(rgb(p.border))
+            };
+            slots.topbar = div()
+                .size_full()
+                .flex()
+                .items_center()
+                .gap_2p5()
+                .text_size(px(12.))
+                .child(
+                    div()
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .flex_shrink_0()
+                        .pl(px(if cfg!(target_os = "macos") { 84. } else { 14. }))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(rgb(p.text))
+                        .window_control_area(gpui::WindowControlArea::Drag)
+                        .when(!cfg!(target_os = "windows"), |region| {
+                            region.on_mouse_down(MouseButton::Left, |event, window, _| {
+                                if event.click_count == 2 {
+                                    window.zoom_window();
+                                } else {
+                                    window.start_window_move();
+                                }
+                            })
+                        })
+                        .child(format!("Glint · {}", module.label())),
+                )
+                .child(divider())
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .overflow_hidden()
+                        .child(slots.topbar),
+                )
+                .child(divider())
+                .child(div().flex_shrink_0().pr(px(12.)).child(recall_btn))
+                .into_any_element();
+            AppLayout::from_slots(slots)
+                .transition_key(transition_key)
+                .into_any_element()
+        }
+        }
+    })
+}
+
+impl Workbench {
+    fn from_preloaded(
+        preloaded_api: glint_api::PreloadedWorkbench,
+        preloaded_agent: glint_agent::PreloadedAgent,
+        saved_state: state::WorkbenchStateFile,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let hidden_nav_ids: HashSet<String> = saved_state
+            .hidden_nav_ids
+            .iter()
+            .filter(|id| navigation::is_toggleable_nav_id(id))
+            .cloned()
+            .collect();
+        let initial_split_ratio = saved_state
+            .split_ratio
+            .filter(|v| v.is_finite())
+            .unwrap_or(DEFAULT_SPLIT_RATIO)
+            .clamp(MIN_SPLIT_RATIO, MAX_SPLIT_RATIO);
+        let navigation = cx.new(|_| Navigation::default());
+        let task_menu = ShellTasksSlot::default();
+        let route_slot = ShellRouteSlot::default();
+        let shell_modes: popout::ShellModeMap = Default::default();
+        let wb_weak = cx.entity().downgrade();
+
+        let make_shell = |kind: ModuleKind| {
+            build_module_shell(
+                kind,
+                shell_modes.clone(),
+                navigation.clone(),
+                route_slot.clone(),
+                task_menu.clone(),
+                wb_weak.clone(),
+            )
+        };
+
         gpui_glint::desktop::set_active_theme(cx, ThemePreset::Moonstone);
         let vault = cx.new(|cx| {
             glint_vault::VaultPage::new(glint_vault::default_path(), ThemePreset::Moonstone, cx)
         });
+        let api_shell = make_shell(ModuleKind::Api);
         let api = cx.new(|cx| {
             glint_api::Workbench::hosted_with_preloaded(
-                shell.clone(),
+                api_shell,
                 preloaded_api,
                 Some(vault.clone()),
                 cx,
@@ -276,9 +665,10 @@ impl Workbench {
         });
         let (tools, api_tools_task, plugin_catalog_subscription) =
             api_tools::ApiTools::connect(&api, cx);
+        let agent_shell = make_shell(ModuleKind::Agent);
         let agent = cx.new(|cx| {
             let mut agent = glint_agent::AgentWorkspace::hosted_with_preloaded(
-                shell.clone(),
+                agent_shell,
                 preloaded_agent,
                 Some(vault.clone()),
                 cx,
@@ -340,8 +730,11 @@ impl Workbench {
             cx.subscribe_in(
                 &route_indicator,
                 window,
-                |this, _, _: &(), window, cx| {
-                    this.open_switcher(window, cx);
+                |this, _, event: &IndicatorEvent, window, cx| match event {
+                    IndicatorEvent::OpenSwitcher => this.open_switcher(window, cx),
+                    IndicatorEvent::Back => this.navigate_back(window, cx),
+                    IndicatorEvent::Forward => this.navigate_forward(window, cx),
+                    IndicatorEvent::ToggleSplit => this.toggle_split(window, cx),
                 },
             ),
             cx.subscribe_in(
@@ -405,7 +798,7 @@ impl Workbench {
                     this.sync_web_tweaks(cx);
                 }
                 if route != this.route || theme != this.theme {
-                    this.set_route_and_persist(route, cx);
+                    this.set_route_and_persist(route, false, cx);
                     this.sync_theme(theme, cx);
                     this.sync_navigation(cx);
                     cx.notify();
@@ -454,7 +847,7 @@ impl Workbench {
                     || terminal_open != this.terminal_open
                     || terminal_running != this.terminal_running
                 {
-                    this.set_route_and_persist(route, cx);
+                    this.set_route_and_persist(route, false, cx);
                     this.git_log_open = git_log_open;
                     this.terminal_open = terminal_open;
                     this.terminal_running = terminal_running;
@@ -480,7 +873,6 @@ impl Workbench {
         let mut workbench = Self {
             vault,
             _api_tools_task: api_tools_task,
-            shell,
             api,
             agent,
             db: None,
@@ -489,8 +881,19 @@ impl Workbench {
             web: None,
             navigation,
             route_indicator,
+            task_menu_slot: task_menu,
+            shell_modes,
+            popouts: HashMap::new(),
             switcher,
             route: Route::Agent(glint_agent::Page::Chat),
+            secondary_route: None,
+            split_ratio: initial_split_ratio,
+            split_resizing: None,
+            split_bounds_width: std::rc::Rc::new(std::cell::Cell::new(1200.0)),
+            route_back: Vec::new(),
+            route_forward: Vec::new(),
+            rail_menu: None,
+            secondary_picker: None,
             theme: initial_theme,
             light_theme: initial_light,
             dark_theme: initial_dark,
@@ -509,19 +912,83 @@ impl Workbench {
             synced_text_transforms: Vec::new(),
             _subscriptions: subscriptions,
         };
+        workbench.sync_shell_modes(cx);
         workbench.sync_navigation(cx);
         workbench.sync_language_plugins(cx);
         workbench
     }
 
-    pub(crate) fn set_route_and_persist(&mut self, route: Route, cx: &mut Context<Self>) {
+    fn make_module_shell(&self, module: ModuleKind, cx: &mut Context<Self>) -> ShellRenderer {
+        let route_slot = ShellRouteSlot::default();
+        route_slot.set(self.route_indicator.clone());
+        build_module_shell(
+            module,
+            self.shell_modes.clone(),
+            self.navigation.clone(),
+            route_slot,
+            self.task_menu_slot.clone(),
+            cx.entity().downgrade(),
+        )
+    }
+
+    fn sync_shell_modes(&self, cx: &mut Context<Self>) {
+        let is_split = self.secondary_route.is_some();
+        let sec_route = self.secondary_route.unwrap_or(self.route);
+        for kind in ModuleKind::ALL {
+            let mode = if self.popouts.contains_key(&kind) {
+                ShellMode::PopoutWindow
+            } else if is_split {
+                if self.route.module() == kind {
+                    ShellMode::SplitPrimary(self.route)
+                } else {
+                    ShellMode::SplitSecondary(sec_route)
+                }
+            } else {
+                ShellMode::FullMain
+            };
+            popout::set_shell_mode(&self.shell_modes, kind, mode);
+        }
+        self.agent.update(cx, |agent, cx| {
+            agent.set_host_split_pane(is_split, cx);
+        });
+        if let Some(db) = &self.db {
+            db.update(cx, |db, cx| db.set_host_split_pane(is_split, cx));
+        }
+    }
+
+    fn is_route_visible_in_main(&self, route: Route) -> bool {
+        self.route.module() == route.module()
+            || self
+                .secondary_route
+                .is_some_and(|sec| sec.module() == route.module())
+    }
+
+    fn persist_layout_state(&mut self) {
+        self.persisted_state.last_route = Some(state::route_to_id(self.route).to_owned());
+        self.persisted_state.secondary_route = self
+            .secondary_route
+            .map(|r| state::route_to_id(r).to_owned());
+        self.persisted_state.split_ratio = Some(self.split_ratio);
+        state::save(&self.persisted_state);
+    }
+
+    pub(crate) fn set_route_and_persist(
+        &mut self,
+        route: Route,
+        record_history: bool,
+        cx: &mut Context<Self>,
+    ) {
         if self.route != route {
-            self.route = route;
-            let id = state::route_to_id(route);
-            if self.persisted_state.last_route.as_deref() != Some(id) {
-                self.persisted_state.last_route = Some(id.to_owned());
-                state::save(&self.persisted_state);
+            if record_history {
+                self.route_back.push(self.route);
+                if self.route_back.len() > 40 {
+                    self.route_back.remove(0);
+                }
+                self.route_forward.clear();
             }
+            self.route = route;
+            self.sync_shell_modes(cx);
+            self.persist_layout_state();
             let _ = cx;
         }
     }
@@ -564,6 +1031,32 @@ impl Workbench {
         }
     }
 
+    pub(crate) fn close_rail_menu(&mut self, cx: &mut Context<Self>) {
+        if self.rail_menu.take().is_some() {
+            self.sync_web_occlusion(cx);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn open_secondary_picker(
+        &mut self,
+        position: gpui::Point<gpui::Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        self.rail_menu = None;
+        self.customizer_open = false;
+        self.secondary_picker = Some(position);
+        self.sync_web_occlusion(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn close_secondary_picker(&mut self, cx: &mut Context<Self>) {
+        if self.secondary_picker.take().is_some() {
+            self.sync_web_occlusion(cx);
+            cx.notify();
+        }
+    }
+
     pub(crate) fn set_tasks_menu_open(&mut self, open: bool, cx: &mut Context<Self>) {
         if self.tasks_menu_open != open {
             self.tasks_menu_open = open;
@@ -572,8 +1065,11 @@ impl Workbench {
     }
 
     fn sync_web_occlusion(&self, cx: &mut Context<Self>) {
-        let occluded =
-            self.tasks_menu_open || self.customizer_open || self.switcher.read(cx).is_open();
+        let occluded = self.tasks_menu_open
+            || self.customizer_open
+            || self.rail_menu.is_some()
+            || self.secondary_picker.is_some()
+            || self.switcher.read(cx).is_open();
         if let Some(web) = &self.web {
             web.update(cx, |web, cx| web.set_host_occluded(occluded, cx));
         }
@@ -585,14 +1081,373 @@ impl Workbench {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        if matches!(self.route, Route::Web) && !matches!(next, Route::Web) {
-            if let Some(web) = &self.web {
-                web.update(cx, |web, cx| web.deactivate(window, cx));
-            }
+        let secondary_is_web = self
+            .secondary_route
+            .is_some_and(|sec| matches!(sec, Route::Web));
+        let secondary_is_api = self
+            .secondary_route
+            .is_some_and(|sec| matches!(sec, Route::Api(_)));
+        let web_popped = self.popouts.contains_key(&ModuleKind::Web);
+        let api_popped = self.popouts.contains_key(&ModuleKind::Api);
+
+        if matches!(self.route, Route::Web)
+            && !matches!(next, Route::Web)
+            && !secondary_is_web
+            && !web_popped
+            && let Some(web) = &self.web
+        {
+            web.update(cx, |web, cx| web.deactivate(window, cx));
         }
-        if matches!(self.route, Route::Api(_)) && !matches!(next, Route::Api(_)) {
+        if matches!(self.route, Route::Api(_))
+            && !matches!(next, Route::Api(_))
+            && !secondary_is_api
+            && !api_popped
+        {
             self.api.update(cx, |api, cx| api.deactivate(window, cx));
         }
+    }
+
+    fn activate_route_entity(&mut self, target: Route, window: &mut Window, cx: &mut Context<Self>) {
+        match target {
+            Route::Api(page) => {
+                self.api
+                    .update(cx, |api, cx| api.navigate(page, window, cx));
+            }
+            Route::Agent(page) => {
+                self.agent
+                    .update(cx, |agent, cx| agent.navigate(page, window, cx));
+            }
+            Route::Db => {
+                self.ensure_db(cx);
+            }
+            Route::Markdown => {
+                let focus = self.ensure_markdown(cx).read(cx).focus.clone();
+                window.focus(&focus, cx);
+            }
+            Route::Requirements => {
+                self.ensure_req(cx);
+            }
+            Route::Web => {
+                let web = self.ensure_web(cx);
+                web.update(cx, |web, cx| web.activate(window, cx));
+            }
+        }
+    }
+
+    pub(crate) fn open_in_split(&mut self, target: Route, window: &mut Window, cx: &mut Context<Self>) {
+        // Chat + Projects share the single AgentWorkspace entity: route to built-in side-by-side mode!
+        if matches!(
+            (self.route, target),
+            (
+                Route::Agent(glint_agent::Page::Chat),
+                Route::Agent(glint_agent::Page::Projects)
+            ) | (
+                Route::Agent(glint_agent::Page::Projects),
+                Route::Agent(glint_agent::Page::Chat)
+            )
+        ) {
+            if self.secondary_route.is_some() {
+                self.close_split(window, cx);
+            }
+            self.dispatch(
+                Action::Navigate(Route::Agent(glint_agent::Page::Projects)),
+                window,
+                cx,
+            );
+            self.agent.update(cx, |agent, cx| {
+                agent.set_project_agent_open(true, Some(window), cx);
+            });
+            return;
+        }
+        // Prevent mounting the exact same module entity in both panes.
+        if target.module() == self.route.module() {
+            self.dispatch(Action::Navigate(target), window, cx);
+            return;
+        }
+        if self.popouts.contains_key(&target.module()) {
+            self.recall_popout(target.module(), Some(window), cx);
+        }
+        self.activate_route_entity(target, window, cx);
+        let old_secondary = self.secondary_route;
+        self.secondary_route = Some(target);
+        if let Some(old) = old_secondary
+            && old.module() != target.module()
+            && !self.is_route_visible_in_main(old)
+            && !self.popouts.contains_key(&old.module())
+        {
+            match old {
+                Route::Web => {
+                    if let Some(web) = &self.web {
+                        web.update(cx, |web, cx| web.deactivate(window, cx));
+                    }
+                }
+                Route::Api(_) => {
+                    self.api.update(cx, |api, cx| api.deactivate(window, cx));
+                }
+                _ => {}
+            }
+        }
+        self.sync_shell_modes(cx);
+        self.persist_layout_state();
+        self.sync_navigation(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn close_split(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(closed) = self.secondary_route.take() else {
+            return;
+        };
+        if !self.is_route_visible_in_main(closed) && !self.popouts.contains_key(&closed.module()) {
+            match closed {
+                Route::Web => {
+                    if let Some(web) = &self.web {
+                        web.update(cx, |web, cx| web.deactivate(window, cx));
+                    }
+                }
+                Route::Api(_) => {
+                    self.api.update(cx, |api, cx| api.deactivate(window, cx));
+                }
+                _ => {}
+            }
+        }
+        self.sync_shell_modes(cx);
+        self.persist_layout_state();
+        self.sync_navigation(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.secondary_route.is_some() {
+            self.close_split(window, cx);
+            return;
+        }
+        if self.route == Route::Agent(glint_agent::Page::Projects)
+            && self.agent.read(cx).project_agent_open()
+        {
+            self.agent.update(cx, |agent, cx| {
+                agent.set_project_agent_open(false, Some(window), cx);
+            });
+            return;
+        }
+        if self.route == Route::Agent(glint_agent::Page::Chat) {
+            self.open_in_split(Route::Agent(glint_agent::Page::Projects), window, cx);
+            return;
+        }
+        let target = self
+            .route_back
+            .iter()
+            .rev()
+            .copied()
+            .find(|r| r.module() != self.route.module())
+            .unwrap_or(match self.route.module() {
+                ModuleKind::Agent => Route::Db,
+                ModuleKind::Db | ModuleKind::Api => Route::Agent(glint_agent::Page::Projects),
+                _ => Route::Agent(glint_agent::Page::Chat),
+            });
+        self.open_in_split(target, window, cx);
+    }
+
+    pub(crate) fn swap_split_panes(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(sec) = self.secondary_route.replace(self.route) {
+            self.route = sec;
+            self.sync_shell_modes(cx);
+            self.persist_layout_state();
+            self.sync_navigation(cx);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn navigate_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(prev) = self.route_back.pop() else {
+            return;
+        };
+        let current = self.route;
+        self.route_forward.push(current);
+        self.apply_navigation_without_history(prev, window, cx);
+    }
+
+    pub(crate) fn navigate_forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(next) = self.route_forward.pop() else {
+            return;
+        };
+        let current = self.route;
+        self.route_back.push(current);
+        self.apply_navigation_without_history(next, window, cx);
+    }
+
+    fn apply_navigation_without_history(
+        &mut self,
+        next: Route,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .secondary_route
+            .is_some_and(|sec| sec.module() == next.module())
+        {
+            self.secondary_route = Some(self.route);
+        } else {
+            self.deactivate_leaving_route(next, window, cx);
+        }
+        self.activate_route_entity(next, window, cx);
+        self.set_route_and_persist(next, false, cx);
+        self.sync_navigation(cx);
+        cx.notify();
+    }
+
+    fn module_view(&mut self, module: ModuleKind, cx: &mut Context<Self>) -> AnyView {
+        match module {
+            ModuleKind::Agent => self.agent.clone().into(),
+            ModuleKind::Api => self.api.clone().into(),
+            ModuleKind::Db => self.ensure_db(cx).into(),
+            ModuleKind::Markdown => self.ensure_markdown(cx).into(),
+            ModuleKind::Requirements => self.ensure_req(cx).into(),
+            ModuleKind::Web => self.ensure_web(cx).into(),
+        }
+    }
+
+    pub(crate) fn popout_route(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
+        let module = route.module();
+        if self.popouts.contains_key(&module) {
+            self.focus_popout(module, cx);
+            return;
+        }
+        if self
+            .secondary_route
+            .is_some_and(|sec| sec.module() == module)
+        {
+            self.secondary_route = None;
+        }
+        self.activate_route_entity(route, window, cx);
+        let content = self.module_view(module, cx);
+        popout::set_shell_mode(&self.shell_modes, module, ShellMode::PopoutWindow);
+        let weak_self = cx.entity().downgrade();
+        if let Some(handle) =
+            popout::open_popout_window(module, content, self.theme, weak_self, cx)
+        {
+            self.popouts.insert(module, handle);
+            self.sync_shell_modes(cx);
+            self.persist_layout_state();
+            self.sync_navigation(cx);
+            cx.notify();
+        } else {
+            self.sync_shell_modes(cx);
+        }
+    }
+
+    pub(crate) fn focus_popout(&self, module: ModuleKind, cx: &mut App) {
+        if let Some(handle) = self.popouts.get(&module) {
+            let _ = handle.window.update(cx, |_, window, _| {
+                window.activate_window();
+            });
+        }
+    }
+
+    pub(crate) fn recall_popout(
+        &mut self,
+        module: ModuleKind,
+        _window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(handle) = self.popouts.remove(&module) {
+            let _ = handle.window.update(cx, |_, window, _| {
+                window.remove_window();
+            });
+        }
+        self.sync_shell_modes(cx);
+        self.sync_navigation(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn on_popout_closed(&mut self, module: ModuleKind, cx: &mut Context<Self>) {
+        if self.popouts.remove(&module).is_some() {
+            self.sync_shell_modes(cx);
+            self.sync_navigation(cx);
+            cx.notify();
+        }
+    }
+
+    fn close_all_popouts(&mut self, cx: &mut App) {
+        let handles: Vec<_> = self.popouts.drain().map(|(_, h)| h).collect();
+        for handle in handles {
+            let _ = handle.window.update(cx, |_, window, _| {
+                window.remove_window();
+            });
+        }
+    }
+
+    fn render_popped_placeholder(&self, module: ModuleKind, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.theme.palette();
+        div()
+            .size_full()
+            .bg(rgb(p.workspace))
+            .flex()
+            .items_center()
+            .justify_center()
+            .p_6()
+            .child(
+                div()
+                    .max_w(px(380.))
+                    .p_5()
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(rgb(p.border))
+                    .bg(rgb(p.surface))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_3()
+                    .child(Icon::External.render(22.).text_color(rgb(p.accent)))
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(rgb(p.text))
+                            .child(format!("「{}」已在独立窗口中打开", module.label())),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(rgb(p.text_muted))
+                            .child("为保持状态同步与零冲突，同一模块不会在两个窗口重复挂载。"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .pt_1()
+                            .child(
+                                Button::new("置前显示")
+                                    .kind(ButtonKind::Glass)
+                                    .size(ButtonSize::Small)
+                                    .theme(self.theme)
+                                    .render()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.focus_popout(module, cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("收回主窗口")
+                                    .kind(ButtonKind::Primary)
+                                    .size(ButtonSize::Small)
+                                    .theme(self.theme)
+                                    .render()
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.recall_popout(module, Some(window), cx);
+                                    })),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_pane_content(&mut self, route: Route, cx: &mut Context<Self>) -> AnyElement {
+        let module = route.module();
+        if self.popouts.contains_key(&module) {
+            return self.render_popped_placeholder(module, cx);
+        }
+        self.module_view(module, cx).into_any_element()
     }
 
     fn open_switcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -600,6 +1455,7 @@ impl Workbench {
             self.customizer_open = false;
             self.sync_navigation(cx);
         }
+        self.rail_menu = None;
         self.switcher.update(cx, |palette, cx| {
             if palette.is_open() {
                 palette.close(window, cx);
@@ -620,6 +1476,34 @@ impl Workbench {
         match cmd {
             switcher::SwitcherCommand::Navigate(route) => {
                 self.dispatch(Action::Navigate(route), window, cx);
+            }
+            switcher::SwitcherCommand::ToggleSplit => {
+                self.toggle_split(window, cx);
+            }
+            switcher::SwitcherCommand::SwapSplitPanes => {
+                self.swap_split_panes(window, cx);
+            }
+            switcher::SwitcherCommand::NavBack => {
+                self.navigate_back(window, cx);
+            }
+            switcher::SwitcherCommand::NavForward => {
+                self.navigate_forward(window, cx);
+            }
+            switcher::SwitcherCommand::OpenProjectsWithAgent => {
+                if self.secondary_route.is_some() {
+                    self.close_split(window, cx);
+                }
+                self.dispatch(
+                    Action::Navigate(Route::Agent(glint_agent::Page::Projects)),
+                    window,
+                    cx,
+                );
+                self.agent.update(cx, |agent, cx| {
+                    agent.set_project_agent_open(true, Some(window), cx);
+                });
+            }
+            switcher::SwitcherCommand::PopoutCurrent => {
+                self.popout_route(self.route, window, cx);
             }
             switcher::SwitcherCommand::ToggleGitLog => {
                 self.dispatch(Action::ToggleGitLog, window, cx);
@@ -685,9 +1569,12 @@ impl Workbench {
         if let Some(db) = &self.db {
             return db.clone();
         }
+        let shell = self.make_module_shell(ModuleKind::Db, cx);
+        let is_split = self.secondary_route.is_some();
         let db = cx.new(|cx| {
-            let mut db = glint_db::DbWorkspace::hosted(self.shell.clone(), cx);
+            let mut db = glint_db::DbWorkspace::hosted(shell, cx);
             db.set_host_theme(self.theme, cx);
+            db.set_host_split_pane(is_split, cx);
             db
         });
         let sub = cx.observe(&db, |this, _, cx| {
@@ -717,8 +1604,9 @@ impl Workbench {
         let theme = self.theme;
         let toc_style = self.toc_style;
         let content_width = self.content_width;
+        let shell = self.make_module_shell(ModuleKind::Markdown, cx);
         let markdown = cx.new(|cx| {
-            let mut markdown = glint_mdeditor::MarkdownWorkspace::hosted(self.shell.clone(), cx);
+            let mut markdown = glint_mdeditor::MarkdownWorkspace::hosted(shell, cx);
             markdown.set_host_theme(theme, cx);
             markdown.set_host_toc_style(toc_style, cx);
             markdown.set_host_content_width(content_width, cx);
@@ -784,11 +1672,12 @@ impl Workbench {
         let workbench_for_plugins = workbench.clone();
         let agent_handle = self.agent.clone();
         let theme = self.theme;
+        let shell = self.make_module_shell(ModuleKind::Requirements, cx);
         let api_ref = self.api.read(cx);
         let providers = api_ref.requirements_provider_plugins();
         let enrichers = api_ref.requirements_enricher_plugins();
         let req = cx.new(|cx| {
-            let mut req = glint_req::ReqWorkspace::hosted(self.shell.clone(), cx);
+            let mut req = glint_req::ReqWorkspace::hosted(shell, cx);
             req.set_host_theme(theme, cx);
             req.set_send_to_agent(std::rc::Rc::new(move |title, content, window, cx| {
                 let _ = workbench.update(cx, |this, cx| {
@@ -874,9 +1763,10 @@ impl Workbench {
         let workbench_for_plugins = workbench.clone();
         let agent_handle = self.agent.clone();
         let theme = self.theme;
+        let shell = self.make_module_shell(ModuleKind::Web, cx);
         let tweaks = self.resolve_web_tweaks(cx);
         let web = cx.new(|cx| {
-            let mut web = glint_web::WebWorkspace::hosted(self.shell.clone(), cx);
+            let mut web = glint_web::WebWorkspace::hosted(shell, cx);
             web.set_host_theme(theme, cx);
             web.set_send_to_agent(std::rc::Rc::new(move |title, content, window, cx| {
                 let _ = workbench.update(cx, |this, cx| {
@@ -925,7 +1815,7 @@ impl Workbench {
     ) {
         if !paths.is_empty() {
             self.deactivate_leaving_route(Route::Markdown, window, cx);
-            self.set_route_and_persist(Route::Markdown, cx);
+            self.set_route_and_persist(Route::Markdown, true, cx);
             let markdown = self.ensure_markdown(cx);
             for path in paths {
                 glint_mdeditor::open_external(&markdown, path, cx);
@@ -942,37 +1832,35 @@ impl Workbench {
     fn dispatch(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
         match action {
             Action::Navigate(next) => {
-                self.deactivate_leaving_route(next, window, cx);
-                match next {
-                    Route::Api(page) => {
-                        self.api
-                            .update(cx, |api, cx| api.navigate(page, window, cx));
-                    }
-                    Route::Agent(page) => {
-                        self.agent
-                            .update(cx, |agent, cx| agent.navigate(page, window, cx));
-                    }
-                    Route::Db => {
-                        self.ensure_db(cx);
-                    }
-                    Route::Markdown => {
-                        let focus = self.ensure_markdown(cx).read(cx).focus.clone();
-                        window.focus(&focus, cx);
-                    }
-                    Route::Requirements => {
-                        self.ensure_req(cx);
-                    }
-                    Route::Web => {
-                        let web = self.ensure_web(cx);
-                        web.update(cx, |web, cx| web.activate(window, cx));
-                    }
+                // If user clicks a module already shown in the right split pane, swap panes cleanly.
+                if self
+                    .secondary_route
+                    .is_some_and(|sec| sec.module() == next.module())
+                {
+                    let old_primary = self.route;
+                    self.secondary_route = (old_primary.module() != next.module()).then_some(old_primary);
+                    self.activate_route_entity(next, window, cx);
+                    self.set_route_and_persist(next, true, cx);
+                } else {
+                    self.deactivate_leaving_route(next, window, cx);
+                    self.activate_route_entity(next, window, cx);
+                    self.set_route_and_persist(next, true, cx);
                 }
-                self.set_route_and_persist(next, cx);
+            }
+            Action::OpenInSplit(target) => {
+                self.open_in_split(target, window, cx);
+                return;
+            }
+            Action::OpenRailMenu { route, position } => {
+                self.rail_menu = Some((route, position));
+                self.sync_web_occlusion(cx);
+                cx.notify();
+                return;
             }
             Action::ToggleGitLog => {
                 let next = Route::Agent(glint_agent::Page::Projects);
                 self.deactivate_leaving_route(next, window, cx);
-                self.set_route_and_persist(next, cx);
+                self.set_route_and_persist(next, true, cx);
                 self.agent
                     .update(cx, |agent, cx| agent.toggle_project_git_log(window, cx));
             }
@@ -983,7 +1871,7 @@ impl Workbench {
                 ) {
                     let next = Route::Agent(glint_agent::Page::Chat);
                     self.deactivate_leaving_route(next, window, cx);
-                    self.set_route_and_persist(next, cx);
+                    self.set_route_and_persist(next, true, cx);
                     self.agent.update(cx, |agent, cx| {
                         agent.navigate(glint_agent::Page::Chat, window, cx)
                     });
@@ -1012,19 +1900,32 @@ impl Workbench {
                 matches!(
                     self.route,
                     Route::Api(glint_api::Page::Vault) | Route::Agent(glint_agent::Page::Vault)
+                ) || matches!(
+                    self.secondary_route,
+                    Some(Route::Api(glint_api::Page::Vault))
+                        | Some(Route::Agent(glint_agent::Page::Vault))
                 ),
                 self.theme,
                 cx,
             );
         });
         self.route_indicator.update(cx, |indicator, cx| {
-            indicator.set_state(self.route, self.theme, cx);
+            indicator.set_state(
+                self.route,
+                self.theme,
+                !self.route_back.is_empty(),
+                !self.route_forward.is_empty(),
+                self.secondary_route.is_some(),
+                cx,
+            );
         });
+        let popped_modules: HashSet<ModuleKind> = self.popouts.keys().copied().collect();
         let git_log_open = self.agent.read(cx).project_git_log_open(cx);
         let terminal_open = self.agent.read(cx).project_terminal_open();
         let terminal_running = self.agent.read(cx).project_terminal_running(cx);
         self.navigation.update(cx, |navigation, cx| {
             navigation.set_state(self.route, self.theme, cx);
+            navigation.set_multi_context_state(self.secondary_route, &popped_modules, cx);
             navigation.set_git_log_open(git_log_open, cx);
             navigation.set_terminal_state(terminal_open, terminal_running, cx);
             navigation.set_customizer_open(self.customizer_open, cx);
@@ -1041,6 +1942,9 @@ impl Workbench {
         self.switcher.update(cx, |palette, cx| {
             palette.set_theme(theme, cx);
         });
+        for handle in self.popouts.values() {
+            handle.view.update(cx, |view, cx| view.set_theme(theme, cx));
+        }
         self.api.update(cx, |api, cx| {
             if api.host_theme() != theme {
                 api.set_host_theme(theme, cx);
@@ -1080,13 +1984,160 @@ impl Workbench {
             });
         }
     }
+
+    fn render_split_view(&mut self, sec_route: Route, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.theme.palette();
+        let theme = self.theme;
+        let ratio = self.split_ratio.clamp(MIN_SPLIT_RATIO, MAX_SPLIT_RATIO);
+        let split_bounds_w = self.split_bounds_width.clone();
+        let has_wallpaper = theme.is_dark() || theme == ThemePreset::JetBrainsLight;
+
+        let topbar = div()
+            .w_full()
+            .h(px(42.))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .text_size(px(12.))
+            .child(
+                div()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .flex_shrink_0()
+                    .pl(px(if cfg!(target_os = "macos") { 80. } else { 16. }))
+                    .child(
+                        div()
+                            .h_full()
+                            .flex()
+                            .items_center()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .window_control_area(gpui::WindowControlArea::Drag)
+                            .when(!cfg!(target_os = "windows"), |region| {
+                                region.on_mouse_down(MouseButton::Left, |event, window, _| {
+                                    if event.click_count == 2 {
+                                        window.zoom_window();
+                                    } else {
+                                        window.start_window_move();
+                                    }
+                                })
+                            })
+                            .child("Glint Workbench"),
+                    )
+                    .child(self.route_indicator.clone()),
+            )
+            .child(div().flex_1().h_full().window_control_area(gpui::WindowControlArea::Drag))
+            .when_some(self.task_menu_slot.get(), |bar, tasks| {
+                bar.child(div().flex_shrink_0().pr_3().child(tasks))
+            });
+
+        let primary_el = self.render_pane_content(self.route, cx);
+        let secondary_el = self.render_pane_content(sec_route, cx);
+
+        let divider = div()
+            .w(px(6.))
+            .h_full()
+            .py(px(6.))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                ResizableDivider::horizontal("wb-split-divider")
+                    .overlay(true)
+                    .thickness(6.)
+                    .theme(theme)
+                    .dragging(self.split_resizing.is_some())
+                    .render()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                            this.split_resizing = Some((event.position.x, this.split_ratio));
+                            cx.stop_propagation();
+                        }),
+                    ),
+            );
+
+        let panes = div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .overflow_hidden()
+            .child(
+                gpui::canvas(
+                    move |bounds, _, _| {
+                        let w = f32::from(bounds.size.width);
+                        if w > 100.0 {
+                            split_bounds_w.set(w);
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .w(gpui::relative(ratio))
+                    .min_w_0()
+                    .h_full()
+                    .overflow_hidden()
+                    .child(primary_el),
+            )
+            .child(divider)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .overflow_hidden()
+                    .child(secondary_el),
+            );
+
+        div()
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .bg(rgb(p.canvas))
+            .text_color(rgb(p.text))
+            .when(has_wallpaper, |root| {
+                root.child(gpui_glint::components::wallpaper(theme))
+            })
+            .child(topbar)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .flex()
+                    .child(
+                        div()
+                            .w(px(46.))
+                            .h_full()
+                            .flex_shrink_0()
+                            .child(self.navigation.clone()),
+                    )
+                    .child(panes),
+            )
+            .into_any_element()
+    }
 }
 
 impl Render for Workbench {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         use gpui::AnimationExt as _;
-        let content = if matches!(self.route, Route::Web) {
-            self.ensure_web(cx).into_any_element()
+        let content = if let Some(sec_route) = self.secondary_route {
+            self.render_split_view(sec_route, cx)
+        } else if matches!(self.route, Route::Web) {
+            self.render_pane_content(Route::Web, cx)
         } else {
             let route_key = match self.route {
                 Route::Agent(_) => 0usize,
@@ -1098,14 +2149,7 @@ impl Render for Workbench {
             };
             div()
                 .size_full()
-                .child(match self.route {
-                    Route::Agent(_) => self.agent.clone().into_any_element(),
-                    Route::Api(_) => self.api.clone().into_any_element(),
-                    Route::Db => self.ensure_db(cx).into_any_element(),
-                    Route::Markdown => self.ensure_markdown(cx).into_any_element(),
-                    Route::Requirements => self.ensure_req(cx).into_any_element(),
-                    Route::Web => self.ensure_web(cx).into_any_element(),
-                })
+                .child(self.render_pane_content(self.route, cx))
                 .with_animation(
                     ("workbench-route-enter", route_key),
                     gpui::Animation::new(std::time::Duration::from_millis(110))
@@ -1126,11 +2170,62 @@ impl Render for Workbench {
             .customizer_open
             .then(|| switcher::render_rail_customizer(&self.hidden_nav_ids, self.theme, cx));
 
+        let rail_menu_overlay = self.rail_menu.map(|(route, position)| {
+            let is_popped = self.popouts.contains_key(&route.module());
+            switcher::render_rail_context_menu(route, position, is_popped, self.theme, cx)
+        });
+
+        let secondary_picker_overlay = self.secondary_picker.zip(self.secondary_route).map(
+            |(position, current_sec)| {
+                switcher::render_secondary_picker_menu(
+                    self.route,
+                    current_sec,
+                    position,
+                    self.theme,
+                    cx,
+                )
+            },
+        );
+
         div()
             .relative()
             .size_full()
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                if let Some((start_x, start_ratio)) = this.split_resizing {
+                    if event.dragging() {
+                        let w = this.split_bounds_width.get().max(400.0);
+                        let delta = f32::from(event.position.x - start_x) / w;
+                        this.split_ratio = (start_ratio + delta).clamp(MIN_SPLIT_RATIO, MAX_SPLIT_RATIO);
+                        cx.notify();
+                    } else {
+                        this.split_resizing = None;
+                        this.persist_layout_state();
+                    }
+                    cx.stop_propagation();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| {
+                    if this.split_resizing.take().is_some() {
+                        this.persist_layout_state();
+                    }
+                }),
+            )
             .on_action(cx.listener(|this, _: &OpenSwitcher, window, cx| {
                 this.open_switcher(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NavBack, window, cx| {
+                this.navigate_back(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NavForward, window, cx| {
+                this.navigate_forward(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleSplit, window, cx| {
+                this.toggle_split(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SwapSplitPanes, window, cx| {
+                this.swap_split_panes(window, cx);
             }))
             .on_action(cx.listener(|this, _: &SwitchSlot1, window, cx| {
                 this.switch_slot(1, window, cx);
@@ -1160,14 +2255,24 @@ impl Render for Workbench {
                 this.switch_slot(9, window, cx);
             }))
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-                if this.customizer_open && event.keystroke.key == "escape" {
-                    this.set_customizer_open(false, cx);
-                    cx.stop_propagation();
+                if event.keystroke.key == "escape" {
+                    if this.secondary_picker.is_some() {
+                        this.close_secondary_picker(cx);
+                        cx.stop_propagation();
+                    } else if this.rail_menu.is_some() {
+                        this.close_rail_menu(cx);
+                        cx.stop_propagation();
+                    } else if this.customizer_open {
+                        this.set_customizer_open(false, cx);
+                        cx.stop_propagation();
+                    }
                 }
             }))
             .child(content)
             .children(switcher_overlay)
             .children(customizer_overlay)
+            .children(rail_menu_overlay)
+            .children(secondary_picker_overlay)
     }
 }
 
@@ -1266,6 +2371,12 @@ impl WorkbenchHost {
             .as_deref()
             .and_then(state::route_from_id)
             .unwrap_or(Route::Agent(glint_agent::Page::Chat));
+        let initial_secondary = self
+            .saved_state
+            .secondary_route
+            .as_deref()
+            .and_then(state::route_from_id)
+            .filter(|sec| sec.module() != initial_route.module());
         let saved_state = self.saved_state.clone();
         let app = cx.new(|cx| {
             Workbench::from_preloaded(preloaded_api, preloaded_agent, saved_state, window, cx)
@@ -1275,6 +2386,9 @@ impl WorkbenchHost {
                 app.open_markdown_files(pending_md_files, window, cx);
             } else {
                 app.dispatch(Action::Navigate(initial_route), window, cx);
+                if let Some(sec) = initial_secondary {
+                    app.open_in_split(sec, window, cx);
+                }
             }
         });
         self.state = WorkbenchState::Ready(app);
@@ -1309,11 +2423,12 @@ impl WorkbenchHost {
         let WorkbenchState::Ready(app) = &self.state else {
             return true;
         };
-        app.update(cx, |workbench, _| {
+        app.update(cx, |workbench, cx| {
             if let Some(window) = window {
                 workbench.persisted_state.capture_window_bounds(window);
             }
-            state::save(&workbench.persisted_state);
+            workbench.persist_layout_state();
+            workbench.close_all_popouts(cx);
         });
         let api = app.read(cx).api.clone();
         api.update(cx, |api, cx| api.flush(cx));
@@ -1497,7 +2612,7 @@ fn render_boot_skeleton(theme: ThemePreset) -> gpui::AnyElement {
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .window_control_area(gpui::WindowControlArea::Drag)
                 .when(!cfg!(target_os = "windows"), |region| {
-                    region.on_mouse_down(gpui::MouseButton::Left, |event, window, _| {
+                    region.on_mouse_down(MouseButton::Left, |event, window, _| {
                         if event.click_count == 2 {
                             window.zoom_window();
                         } else {
@@ -1646,10 +2761,6 @@ fn main() {
 
     #[cfg(all(target_os = "windows", feature = "webview"))]
     if std::env::var_os("GPUI_DISABLE_DIRECT_COMPOSITION").is_none() {
-        // SAFETY: runs at startup on the main thread before spawning worker threads
-        // or initializing GPUI's Windows platform. GPUI's DirectComposition target uses
-        // `CreateTargetForHwnd(hwnd, true)` (`topmost = true`), which composites GPUI's
-        // swap chain above WS_CHILD WebView2 windows and hides embedded webviews.
         unsafe {
             std::env::set_var("GPUI_DISABLE_DIRECT_COMPOSITION", "1");
         }
@@ -1815,5 +2926,18 @@ mod tests {
     #[gpui::test]
     fn bind_workbench_keys_registers_without_panic(cx: &mut gpui::TestAppContext) {
         cx.update(bind_workbench_keys);
+    }
+
+    #[test]
+    fn route_modules_group_subpages_correctly() {
+        assert_eq!(
+            Route::Agent(glint_agent::Page::Chat).module(),
+            Route::Agent(glint_agent::Page::Projects).module()
+        );
+        assert_eq!(
+            Route::Api(glint_api::Page::Requests).module(),
+            Route::Api(glint_api::Page::Environments).module()
+        );
+        assert_ne!(Route::Db.module(), Route::Agent(glint_agent::Page::Projects).module());
     }
 }

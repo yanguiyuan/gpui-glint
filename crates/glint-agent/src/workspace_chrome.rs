@@ -9,6 +9,42 @@ impl AgentWorkspace {
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let p = self.theme.palette();
+        let border_color = if self.theme == ThemePreset::JetBrainsLight {
+            rgb(self.theme.tokens().border_strong).into()
+        } else if self.theme == ThemePreset::JetBrainsDark {
+            gpui::rgba(0xffffff12)
+        } else {
+            rgb(p.border).into()
+        };
+        let bg_color = rgb(if self.theme.is_dark() {
+            p.panel
+        } else {
+            p.surface
+        });
+        if self.host_split_pane {
+            return div()
+                .id(id)
+                .debug_selector(move || selector.into())
+                .w(px(68.))
+                .h(px(26.))
+                .flex_shrink_0()
+                .overflow_hidden()
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .px_2()
+                .rounded(px(8.))
+                .border_1()
+                .border_color(border_color)
+                .bg(bg_color)
+                .text_color(rgb(p.text_muted))
+                .text_size(px(11.5))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(p.surface_subtle)))
+                .child(Icon::Search.render(13.).flex_shrink_0())
+                .child(div().whitespace_nowrap().child("搜索"))
+                .on_click(cx.listener(|this, _, window, cx| this.open_commands(window, cx)));
+        }
         div()
             .id(id)
             .debug_selector(move || selector.into())
@@ -22,18 +58,8 @@ impl AgentWorkspace {
             .px_3()
             .rounded(px(8.))
             .border_1()
-            .border_color(if self.theme == ThemePreset::JetBrainsLight {
-                rgb(self.theme.tokens().border_strong).into()
-            } else if self.theme == ThemePreset::JetBrainsDark {
-                gpui::rgba(0xffffff12)
-            } else {
-                rgb(p.border).into()
-            })
-            .bg(rgb(if self.theme.is_dark() {
-                p.panel
-            } else {
-                p.surface
-            }))
+            .border_color(border_color)
+            .bg(bg_color)
             .text_color(rgb(p.text_muted))
             .text_size(px(11.5))
             .cursor_pointer()
@@ -69,7 +95,8 @@ impl AgentWorkspace {
             } else {
                 16.
             }))
-            .pr_3()
+            .when(self.host_split_pane, |bar| bar.pr_1())
+            .when(!self.host_split_pane, |bar| bar.pr_3())
             .text_size(px(12.))
             .when(
                 self.page == crate::Page::Settings || self.page == crate::Page::Vault,
@@ -144,6 +171,22 @@ impl AgentWorkspace {
             .child(window_drag_region())
             .when(show_project_tools, |bar| {
                 bar.child(self.command_palette_trigger("topbar-search", "agent-topbar-search", cx))
+            })
+            .when(self.page == crate::Page::Chat, |bar| {
+                let split_btn = IconButton::new(Icon::Box, "项目 + Agent 同屏")
+                    .plain()
+                    .theme(self.theme)
+                    .render()
+                    .id("agent-open-projects-split")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.navigate(crate::Page::Projects, window, cx);
+                        this.set_project_agent_open(true, Some(window), cx);
+                    }));
+                bar.child(
+                    Tooltip::new(split_btn, "项目 + Agent 同屏")
+                        .theme(self.theme)
+                        .render(cx),
+                )
             })
             .when(!self.background_tasks.host, |bar| {
                 bar.child(self.background_tasks_menu(cx))

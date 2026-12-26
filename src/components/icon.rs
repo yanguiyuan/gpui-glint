@@ -28,6 +28,7 @@ pub enum Icon {
     Play,
     More,
     Database,
+    Table,
     Globe,
     Workflow,
     GitBranch,
@@ -48,10 +49,12 @@ pub enum Icon {
     Filter,
     Close,
     ArrowLeft,
+    ArrowRight,
     ArrowUp,
     ArrowDown,
     ChevronUp,
     ChevronDown,
+    ChevronLeft,
     ChevronRight,
     Pause,
     Video,
@@ -129,6 +132,7 @@ impl Icon {
             Self::Play => "play",
             Self::More => "more",
             Self::Database => "database",
+            Self::Table => "table",
             Self::Globe => "globe",
             Self::Workflow => "workflow",
             Self::GitBranch => "git-branch",
@@ -149,9 +153,11 @@ impl Icon {
             Self::Filter => "filter",
             Self::Close => "close",
             Self::ArrowLeft => "arrow-left",
+            Self::ArrowRight => "arrow-right",
             Self::ArrowUp | Self::ArrowDown => "arrow-up",
             Self::ChevronUp => "chevron-up",
             Self::ChevronDown => "chevron-down",
+            Self::ChevronLeft => "chevron-left",
             Self::ChevronRight => "chevron-right",
             Self::Pause => "pause",
             Self::Video => "video",
@@ -796,9 +802,11 @@ fn icon_svg(name: &str) -> Option<String> {
         ),
         "close" => ("<path d='M6 6l12 12M18 6 6 18'/>", "none"),
         "arrow-left" => ("<path d='M20 12H4m0 0 6-6m-6 6 6 6'/>", "none"),
+        "arrow-right" => ("<path d='M4 12h16m0 0-6-6m6 6-6 6'/>", "none"),
         "arrow-up" => ("<path d='M12 20V4m0 0-6 6m6-6 6 6'/>", "none"),
         "chevron-up" => ("<path d='m6 14.5 6-6 6 6'/>", "none"),
         "chevron-down" => ("<path d='m6 9.5 6 6 6-6'/>", "none"),
+        "chevron-left" => ("<path d='m14.5 6-6 6 6 6'/>", "none"),
         "chevron-right" => ("<path d='m9.5 6 6 6-6 6'/>", "none"),
         "pause" => ("<path d='M8.5 5.5v13M15.5 5.5v13'/>", "none"),
         "video" => (
@@ -853,6 +861,10 @@ fn icon_svg(name: &str) -> Option<String> {
         ),
         "database" => (
             "<ellipse cx='12' cy='5.5' rx='8' ry='3'/><path d='M4 5.5v13c0 1.7 3.6 3 8 3s8-1.3 8-3v-13M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3'/>",
+            "none",
+        ),
+        "table" => (
+            "<rect x='3.5' y='4.5' width='17' height='15' rx='2'/><path d='M3.5 9.5h17M3.5 14.5h17M9.5 9.5v10'/>",
             "none",
         ),
         "git-branch" => (
@@ -1242,5 +1254,30 @@ mod tests {
         let mut icon = Icon::Star.render(20.).text_color(explicit);
         icon.inherit_color(hover);
         assert_eq!(icon.style().text.color, Some(explicit));
+    }
+
+    #[cfg(feature = "mermaid")]
+    #[test]
+    fn symmetric_navigation_arrow_and_chevron_icons_render() {
+        let assets = GlintAssets;
+        for (icon, name) in [
+            (Icon::ArrowLeft, "arrow-left"),
+            (Icon::ArrowRight, "arrow-right"),
+            (Icon::ChevronLeft, "chevron-left"),
+            (Icon::ChevronRight, "chevron-right"),
+        ] {
+            assert_eq!(icon.name(), name);
+            let svg = assets
+                .load(&format!("glint-ui/icons/{name}.svg"))
+                .unwrap()
+                .expect("embedded nav icon");
+            let tree = resvg::usvg::Tree::from_data(&svg, &Default::default()).unwrap();
+            let mut pixels = resvg::tiny_skia::Pixmap::new(24, 24).unwrap();
+            resvg::render(&tree, Default::default(), &mut pixels.as_mut());
+            assert!(
+                pixels.pixels().iter().any(|pixel| pixel.alpha() > 0),
+                "empty nav icon: {name}"
+            );
+        }
     }
 }

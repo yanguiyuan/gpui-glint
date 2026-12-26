@@ -120,13 +120,16 @@ impl Render for ProjectFiles {
                         .or(self.definition_task.as_ref().map(|_| "正在查找定义…"));
                     let can_back = !self.back.is_empty();
                     let can_forward = !self.forward.is_empty();
-                    let split_enabled =
-                        crate::settings::active_feature_toggles(cx).split_editor;
-                    let split_active = self.split_pane.is_some();
-                    let active_path_for_split = document.path.clone();
+                    let any_tool_active = self.lsp_ui.problems_open
+                        || self.p2.test_panel_open
+                        || self.p2.blame_enabled
+                        || self.branch_history.branch_panel_open
+                        || self.branch_history.history_panel_open
+                        || self.split_pane.is_some();
                     tabs.trailing(
                         div()
                             .flex()
+                            .flex_shrink_0()
                             .items_center()
                             .gap_1()
                             .when_some(status, |row, status| {
@@ -196,173 +199,6 @@ impl Render for ProjectFiles {
                                 .theme(self.theme)
                                 .render(cx),
                             )
-                            .child(
-                                gpui_glint::components::Tooltip::new(
-                                    div()
-                                        .id("project-file-symbol-outline")
-                                        .px_1p5()
-                                        .py(px(3.))
-                                        .rounded(px(5.))
-                                        .cursor_pointer()
-                                        .text_size(px(11.))
-                                        .text_color(rgb(p.text_muted))
-                                        .hover(|s| s.bg(rgb(p.surface_subtle)).text_color(rgb(p.text)))
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.open_symbol_outline_picker(window, cx);
-                                        }))
-                                        .child("符号"),
-                                    "文件符号大纲 (Ctrl+F12)",
-                                )
-                                .theme(self.theme)
-                                .render(cx),
-                            )
-                            .child({
-                                let (errs, warns) = self.lsp_ui.diagnostics.counts();
-                                let problems_open = self.lsp_ui.problems_open;
-                                let label = if errs > 0 || warns > 0 {
-                                    format!("问题 {errs}/{warns}")
-                                } else {
-                                    "问题".to_owned()
-                                };
-                                let color = if errs > 0 {
-                                    0xef4444
-                                } else if warns > 0 {
-                                    0xf59e0b
-                                } else if problems_open {
-                                    p.accent
-                                } else {
-                                    p.text_muted
-                                };
-                                gpui_glint::components::Tooltip::new(
-                                    div()
-                                        .id("project-problems-toggle")
-                                        .px_1p5()
-                                        .py(px(3.))
-                                        .rounded(px(5.))
-                                        .cursor_pointer()
-                                        .text_size(px(11.))
-                                        .text_color(rgb(color))
-                                        .hover(|s| s.bg(rgb(p.surface_subtle)))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.lsp_ui.problems_open = !this.lsp_ui.problems_open;
-                                            cx.notify();
-                                        }))
-                                        .child(label),
-                                    "切换 LSP 诊断问题面板",
-                                )
-                                .theme(self.theme)
-                                .render(cx)
-                            })
-                            .child({
-                                let test_count = self
-                                    .active_file_tests(cx)
-                                    .map(|(_, t)| t.len())
-                                    .unwrap_or(0);
-                                let test_open = self.p2.test_panel_open;
-                                let label = if test_count > 0 {
-                                    format!("单测({test_count})")
-                                } else {
-                                    "单测".to_owned()
-                                };
-                                gpui_glint::components::Tooltip::new(
-                                    div()
-                                        .id("project-tests-toggle")
-                                        .px_1p5()
-                                        .py(px(3.))
-                                        .rounded(px(5.))
-                                        .cursor_pointer()
-                                        .text_size(px(11.))
-                                        .text_color(rgb(if test_open || test_count > 0 {
-                                            p.accent
-                                        } else {
-                                            p.text_muted
-                                        }))
-                                        .hover(|s| s.bg(rgb(p.surface_subtle)))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.p2.test_panel_open = !this.p2.test_panel_open;
-                                            cx.notify();
-                                        }))
-                                        .child(label),
-                                    "切换单测运行器面板",
-                                )
-                                .theme(self.theme)
-                                .render(cx)
-                            })
-                            .child({
-                                let blame_on = self.p2.blame_enabled;
-                                gpui_glint::components::Tooltip::new(
-                                    div()
-                                        .id("project-blame-toggle")
-                                        .px_1p5()
-                                        .py(px(3.))
-                                        .rounded(px(5.))
-                                        .cursor_pointer()
-                                        .text_size(px(11.))
-                                        .text_color(rgb(if blame_on {
-                                            p.accent
-                                        } else {
-                                            p.text_muted
-                                        }))
-                                        .hover(|s| s.bg(rgb(p.surface_subtle)))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.toggle_git_blame(cx);
-                                        }))
-                                        .child("Blame"),
-                                    "开关行内 Git Blame（悬停行查看提交详情）",
-                                )
-                                .theme(self.theme)
-                                .render(cx)
-                            })
-                            .child({
-                                let branch_open = self.branch_history.branch_panel_open;
-                                gpui_glint::components::Tooltip::new(
-                                    div()
-                                        .id("project-branch-manager-toggle")
-                                        .px_1p5()
-                                        .py(px(3.))
-                                        .rounded(px(5.))
-                                        .cursor_pointer()
-                                        .text_size(px(11.))
-                                        .text_color(rgb(if branch_open {
-                                            p.accent
-                                        } else {
-                                            p.text_muted
-                                        }))
-                                        .hover(|s| s.bg(rgb(p.surface_subtle)))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.toggle_branch_panel(cx);
-                                        }))
-                                        .child("分支"),
-                                    "分支创建、合并、Rebase、Cherry-pick 与 Push/Pull",
-                                )
-                                .theme(self.theme)
-                                .render(cx)
-                            })
-                            .child({
-                                let hist_open = self.branch_history.history_panel_open;
-                                gpui_glint::components::Tooltip::new(
-                                    div()
-                                        .id("project-local-history-toggle")
-                                        .px_1p5()
-                                        .py(px(3.))
-                                        .rounded(px(5.))
-                                        .cursor_pointer()
-                                        .text_size(px(11.))
-                                        .text_color(rgb(if hist_open {
-                                            p.accent
-                                        } else {
-                                            p.text_muted
-                                        }))
-                                        .hover(|s| s.bg(rgb(p.surface_subtle)))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.toggle_local_history_panel(cx);
-                                        }))
-                                        .child("历史"),
-                                    "打开独立于 Git 的 Local History 快照对比与回滚",
-                                )
-                                .theme(self.theme)
-                                .render(cx)
-                            })
                             .when_some(
                                 self.active_line_blame(cx)
                                     .filter(|b| !b.is_uncommitted())
@@ -396,43 +232,55 @@ impl Render for ProjectFiles {
                                     )
                                 },
                             )
-                            .when(split_enabled, |row| {
-                                row.child(
-                                    gpui_glint::components::Tooltip::new(
-                                        div()
-                                            .id("project-file-split-toggle")
-                                            .px_1p5()
-                                            .py(px(3.))
-                                            .rounded(px(5.))
-                                            .cursor_pointer()
-                                            .text_size(px(11.))
-                                            .text_color(rgb(if split_active {
-                                                p.accent
-                                            } else {
-                                                p.text_muted
-                                            }))
-                                            .hover(|s| s.bg(rgb(p.surface_subtle)))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                if this.split_pane.is_some() {
-                                                    this.close_split_pane(cx);
-                                                } else {
-                                                    this.split_file_right(
-                                                        active_path_for_split.clone(),
-                                                        cx,
-                                                    );
-                                                }
-                                            }))
-                                            .child(if split_active { "关分屏" } else { "分屏" }),
-                                        if split_active {
-                                            "关闭右侧分屏"
+                            .child(
+                                gpui_glint::components::Tooltip::new(
+                                    div()
+                                        .id("project-editor-tools-menu")
+                                        .size(px(24.))
+                                        .rounded(px(5.))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .text_color(rgb(if any_tool_active {
+                                            p.accent
                                         } else {
-                                            "向右拆分编辑器"
-                                        },
-                                    )
-                                    .theme(self.theme)
-                                    .render(cx),
+                                            p.text_muted
+                                        }))
+                                        .when(any_tool_active, |b| b.bg(rgb(p.accent_tint)))
+                                        .hover(|s| {
+                                            s.bg(rgb(p.surface_subtle)).text_color(rgb(p.text))
+                                        })
+                                        .on_mouse_down(
+                                            gpui::MouseButton::Left,
+                                            cx.listener(
+                                                |this,
+                                                 event: &gpui::MouseDownEvent,
+                                                 window,
+                                                 cx| {
+                                                    cx.stop_propagation();
+                                                    let items = this.editor_tools_menu_entries(cx);
+                                                    if !open_context_popup(
+                                                        items,
+                                                        event.position,
+                                                        window,
+                                                        cx,
+                                                    ) {
+                                                        let focus = cx.focus_handle();
+                                                        window.focus(&focus, cx);
+                                                        this.editor_tools_menu =
+                                                            Some((event.position, focus));
+                                                        cx.notify();
+                                                    }
+                                                },
+                                            ),
+                                        )
+                                        .child(Icon::More.render(14.)),
+                                    "更多工具（符号、问题、单测、Blame、分支、历史、分屏）",
                                 )
-                            })
+                                .theme(self.theme)
+                                .render(cx),
+                            )
                             .when(is_dirty, |row| {
                                 row.child(
                                     Button::new("保存")
@@ -993,6 +841,7 @@ impl Render for ProjectFiles {
             )
             .when(!self.external_status_bar, |el| el.child(self.render_status_bar(cx)))
             .children(self.tab_context_menu(window, cx))
+            .children(self.editor_tools_overlay(cx))
             .children(self.change_context_menu(window, cx))
             .children(self.stash_context_menu(cx))
             .children(self.change_action_dialog(cx))

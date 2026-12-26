@@ -233,6 +233,28 @@ impl AgentWorkspace {
         self.terminal_ui.open
     }
 
+    pub fn project_agent_open(&self) -> bool {
+        self.layout.project_agent_open
+    }
+
+    pub fn set_host_split_pane(&mut self, split: bool, cx: &mut Context<Self>) {
+        if self.host_split_pane != split {
+            self.host_split_pane = split;
+            cx.notify();
+        }
+    }
+
+    pub fn set_project_agent_open(
+        &mut self,
+        open: bool,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.layout.project_agent_open != open {
+            self.toggle_project_agent_sidebar(window, cx);
+        }
+    }
+
     pub fn toggle_project_git_log(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.page != crate::Page::Projects {
             self.navigate(crate::Page::Projects, window, cx);

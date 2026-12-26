@@ -2,6 +2,38 @@ use gpui::{Context, EventEmitter, ScrollHandle, Window, prelude::*};
 use gpui_glint::{components::Icon, theme::ThemePreset};
 use std::collections::HashSet;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ModuleKind {
+    Agent,
+    Api,
+    Db,
+    Markdown,
+    Requirements,
+    Web,
+}
+
+impl ModuleKind {
+    pub const ALL: [Self; 6] = [
+        Self::Agent,
+        Self::Api,
+        Self::Db,
+        Self::Markdown,
+        Self::Requirements,
+        Self::Web,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Agent => "Agent",
+            Self::Api => "API 工作台",
+            Self::Db => "数据库管理",
+            Self::Markdown => "Markdown 文档",
+            Self::Requirements => "需求管理",
+            Self::Web => "AI 网页",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Route {
     Api(glint_api::Page),
@@ -10,6 +42,19 @@ pub enum Route {
     Markdown,
     Requirements,
     Web,
+}
+
+impl Route {
+    pub fn module(self) -> ModuleKind {
+        match self {
+            Self::Agent(_) => ModuleKind::Agent,
+            Self::Api(_) => ModuleKind::Api,
+            Self::Db => ModuleKind::Db,
+            Self::Markdown => ModuleKind::Markdown,
+            Self::Requirements => ModuleKind::Requirements,
+            Self::Web => ModuleKind::Web,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -244,6 +289,11 @@ pub fn is_toggleable_nav_id(id: &str) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Navigate(Route),
+    OpenInSplit(Route),
+    OpenRailMenu {
+        route: Route,
+        position: gpui::Point<gpui::Pixels>,
+    },
     ToggleGitLog,
     ToggleTerminal,
     ToggleRailCustomizer,
@@ -252,6 +302,8 @@ pub enum Action {
 
 pub struct Navigation {
     route: Route,
+    secondary_route: Option<Route>,
+    popped_modules: HashSet<ModuleKind>,
     theme: ThemePreset,
     git_log_open: bool,
     terminal_open: bool,
@@ -265,6 +317,8 @@ impl Default for Navigation {
     fn default() -> Self {
         Self {
             route: Route::Agent(glint_agent::Page::Chat),
+            secondary_route: None,
+            popped_modules: HashSet::new(),
             theme: ThemePreset::Moonstone,
             git_log_open: false,
             terminal_open: false,
@@ -316,6 +370,19 @@ impl Navigation {
         }
     }
 
+    pub fn set_multi_context_state(
+        &mut self,
+        secondary_route: Option<Route>,
+        popped_modules: &HashSet<ModuleKind>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.secondary_route != secondary_route || self.popped_modules != *popped_modules {
+            self.secondary_route = secondary_route;
+            self.popped_modules = popped_modules.clone();
+            cx.notify();
+        }
+    }
+
     fn is_visible(&self, entry: &NavEntry) -> bool {
         !entry.toggleable || !self.hidden_ids.contains(entry.id)
     }
@@ -325,7 +392,23 @@ impl Render for Navigation {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         use gpui_glint::components::{NavigationGroup, NavigationItem, NavigationRail};
 
-        let to_item = |entry: &NavEntry| NavigationItem::new(entry.id, entry.title, entry.icon);
+        let secondary_id = self.secondary_route.map(|r| entry_for_route(r).id);
+        let accent_dot = self.theme.palette().accent;
+        let warning_dot = self.theme.tokens().warning;
+        let to_item = |entry: &NavEntry| {
+            let is_secondary = secondary_id == Some(entry.id);
+            let is_popped = self.popped_modules.contains(&entry.route.module());
+            let dot = if is_popped {
+                Some(warning_dot)
+            } else if is_secondary {
+                Some(accent_dot)
+            } else {
+                None
+            };
+            NavigationItem::new(entry.id, entry.title, entry.icon)
+                .active(is_secondary || is_popped)
+                .status_dot(dot)
+        };
         let group_items = |group: NavGroup| -> Vec<NavigationItem> {
             NAV_ENTRIES
                 .iter()
@@ -381,6 +464,22 @@ impl Render for Navigation {
                     }
                 }),
             )
+            .on_alt_select(cx.listener(|_, id: &gpui::SharedString, _, cx| {
+                if let Some(entry) = NAV_ENTRIES.iter().find(|entry| entry.id == id.as_ref()) {
+                    cx.emit(Action::OpenInSplit(entry.route));
+                }
+            }))
+            .on_secondary_click({
+                let entity = cx.entity().downgrade();
+                move |id: &gpui::SharedString, position: gpui::Point<gpui::Pixels>, _, cx| {
+                    if let Some(entry) = NAV_ENTRIES.iter().find(|entry| entry.id == id.as_ref()) {
+                        let route = entry.route;
+                        let _ = entity.update(cx, |_, cx| {
+                            cx.emit(Action::OpenRailMenu { route, position });
+                        });
+                    }
+                }
+            })
             .render(cx)
     }
 }

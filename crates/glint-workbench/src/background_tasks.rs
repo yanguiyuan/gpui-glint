@@ -145,7 +145,7 @@ impl Render for Tasks {
                         );
                         this.api
                             .update(cx, |api, cx| api.focus_background_task(id, window, cx));
-                        this.set_route_and_persist(Route::Api(this.api.read(cx).page()), cx);
+                        this.set_route_and_persist(Route::Api(this.api.read(cx).page()), false, cx);
                     } else if let Some(id) = id.strip_prefix("agent/") {
                         this.deactivate_leaving_route(
                             Route::Agent(glint_agent::Page::Chat),
@@ -154,7 +154,7 @@ impl Render for Tasks {
                         );
                         this.agent
                             .update(cx, |agent, cx| agent.focus_background_task(id, window, cx));
-                        this.set_route_and_persist(Route::Agent(this.agent.read(cx).page()), cx);
+                        this.set_route_and_persist(Route::Agent(this.agent.read(cx).page()), false, cx);
                     }
                     this.sync_navigation(cx);
                     cx.notify();

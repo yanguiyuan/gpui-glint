@@ -106,7 +106,7 @@ struct SidebarTransition {
 }
 
 thread_local! {
-    static SIDEBAR_TRANSITION: std::cell::RefCell<SidebarTransition> = Default::default();
+    static SIDEBAR_TRANSITION: std::cell::RefCell<std::collections::HashMap<SharedString, SidebarTransition>> = Default::default();
 }
 
 impl SidebarTransition {
@@ -232,6 +232,10 @@ pub struct AppLayout {
     sidebar_resize_handle: Option<AnyElement>,
     content_manages_islands: bool,
     window_controls: bool,
+    embedded: bool,
+    outer_margins: Option<(bool, bool)>,
+    topbar_height: f32,
+    transition_key: SharedString,
     theme: ThemePreset,
 }
 
@@ -305,7 +309,17 @@ impl AppLayout {
     /// Keep the outgoing content mounted through the last slide-out frame.
     /// The first hidden render precedes the transition starting in `render`.
     pub fn sidebar_needs_content(visible: bool) -> bool {
-        SIDEBAR_TRANSITION.with(|state| state.borrow().needs_content(visible))
+        Self::sidebar_needs_content_for("default", visible)
+    }
+
+    pub fn sidebar_needs_content_for(key: &str, visible: bool) -> bool {
+        SIDEBAR_TRANSITION.with(|states| {
+            states
+                .borrow()
+                .get(key)
+                .is_some_and(|state| state.needs_content(visible))
+                || visible
+        })
     }
 
     pub fn from_slots(slots: WorkspaceSlots) -> Self {
@@ -336,8 +350,37 @@ impl AppLayout {
             sidebar_resize_handle: None,
             content_manages_islands: false,
             window_controls: cfg!(target_os = "windows"),
+            embedded: false,
+            outer_margins: None,
+            topbar_height: 42.,
+            transition_key: "default".into(),
             theme: ThemePreset::default(),
         }
+    }
+
+    /// Renders transparently without painting an outer wallpaper layer, for
+    /// embedding inside a host split-view container that paints one shared backdrop.
+    pub fn embedded(mut self, embedded: bool) -> Self {
+        self.embedded = embedded;
+        self
+    }
+
+    /// Explicitly overrides left/right outer horizontal margins around the workspace.
+    pub fn outer_margins(mut self, left: bool, right: bool) -> Self {
+        self.outer_margins = Some((left, right));
+        self
+    }
+
+    /// Sets the topbar height in pixels. Defaults to 42px.
+    pub fn topbar_height(mut self, height: f32) -> Self {
+        self.topbar_height = height.max(28.);
+        self
+    }
+
+    /// Isolates sidebar slide transition state across concurrent windows and split panes.
+    pub fn transition_key(mut self, key: impl Into<SharedString>) -> Self {
+        self.transition_key = key.into();
+        self
     }
 
     pub fn status_bar(mut self, bar: WorkspaceStatusBar) -> Self {
@@ -399,7 +442,7 @@ impl AppLayout {
         let palette = self.theme.palette();
         let topbar = div()
             .w_full()
-            .h(px(42.))
+            .h(px(self.topbar_height))
             .flex_shrink_0()
             .flex()
             .items_center()
@@ -409,10 +452,19 @@ impl AppLayout {
             });
 
         let is_jetbrains_islands = self.theme.is_jetbrains_islands();
+        let has_rail = self.navigation_rail.is_some();
+        let (margin_left, margin_right) = self.outer_margins.unwrap_or((!has_rail, true));
         let sidebar_width = self.sidebar_width;
+        let transition_key = self.transition_key.clone();
         // A page without a sidebar has no outgoing content to animate.
         let transition = SIDEBAR_TRANSITION
-            .with(|state| state.borrow_mut().update(self.sidebar_visible))
+            .with(|states| {
+                states
+                    .borrow_mut()
+                    .entry(transition_key.clone())
+                    .or_default()
+                    .update(self.sidebar_visible)
+            })
             .filter(|_| sidebar_width > 0.);
         let sliding_island = is_jetbrains_islands && transition.is_some();
         let round_bottom_left = !is_jetbrains_islands && self.status_bar.is_some();
@@ -429,8 +481,10 @@ impl AppLayout {
                     .border_color(rgba(self.theme.glass_line()))
             })
             .when(!is_jetbrains_islands, |el| {
-                el.rounded_tl(px(15.))
-                    .when(round_bottom_left, |el| el.rounded_bl(px(15.)))
+                el.rounded_tl(px(if has_rail { 15. } else { 11. }))
+                    .when(round_bottom_left || !has_rail, |el| {
+                        el.rounded_bl(px(if has_rail { 15. } else { 11. }))
+                    })
                     .border_r_1()
                     .border_color(if self.theme.is_dark() {
                         rgba(0xffffff14)
@@ -479,7 +533,9 @@ impl AppLayout {
                 };
                 let overlay = overlay
                     .with_animation(
-                        SharedString::from(format!("layout-sidebar-{generation}")),
+                        SharedString::from(format!(
+                            "layout-sidebar-{transition_key}-{generation}"
+                        )),
                         gpui::Animation::new(SIDEBAR_DURATION).with_easing(ease_out_cubic),
                         move |wrapper, t| {
                             let t = if showing { t } else { 1. - t };
@@ -522,7 +578,9 @@ impl AppLayout {
         // Paint the outer left spandrels in the canvas color so square child
         // backgrounds (such as sidebars with `p.panel`) cannot bleed outside the
         // 16px rounded corners on any page.
-        let paint_left_corners = !is_jetbrains_islands
+        let paint_left_corners = has_rail
+            && !margin_left
+            && !is_jetbrains_islands
             && (!self.theme.is_dark() || self.theme == ThemePreset::DarkMidnight);
         let corner_border = rgba(self.theme.glass_line());
         let corner_mask = |is_top: bool| {
@@ -628,7 +686,8 @@ impl AppLayout {
             .min_w_0()
             .flex()
             .when(is_jetbrains_islands, |el| {
-                el.mr(px(6.))
+                el.when(margin_left, |el| el.ml(px(6.)))
+                    .when(margin_right, |el| el.mr(px(6.)))
                     .mb(px(if self.status_bar.is_some() {
                         0.
                     } else if self.content_manages_islands && !self.sidebar_visible {
@@ -640,8 +699,19 @@ impl AppLayout {
             })
             .when(!is_jetbrains_islands, |el| {
                 el.overflow_hidden()
-                    .rounded_tl(px(16.))
-                    .when(round_bottom_left, |el| el.rounded_bl(px(16.)))
+                    .when(margin_left, |el| el.ml(px(6.)))
+                    .when(margin_right, |el| el.mr(px(6.)))
+                    .when(margin_left || margin_right, |el| {
+                        el.rounded(px(12.))
+                            .when(self.status_bar.is_none(), |el| el.mb(px(6.)))
+                    })
+                    .when(!margin_left && !margin_right, |el| {
+                        el.when(has_rail, |el| {
+                            el.rounded_tl(px(16.))
+                                .when(round_bottom_left, |el| el.rounded_bl(px(16.)))
+                        })
+                        .when(!has_rail, |el| el.rounded(px(12.)))
+                    })
                     .border_1()
                     .border_color(rgba(self.theme.glass_line()))
                     .bg(if self.theme.is_dark() && !self.theme.is_solid_ide_dark() {
@@ -659,13 +729,14 @@ impl AppLayout {
             .children(top_left_corner_mask)
             .children(bottom_left_corner_mask);
 
-        let has_wallpaper = self.theme.is_dark() || self.theme == ThemePreset::JetBrainsLight;
+        let has_wallpaper =
+            !self.embedded && (self.theme.is_dark() || self.theme == ThemePreset::JetBrainsLight);
         let mut body = div()
             .flex_1()
             .h(px(0.))
             .min_h_0()
             .flex()
-            .bg(if has_wallpaper {
+            .bg(if has_wallpaper || self.embedded {
                 rgba(0x00000000)
             } else {
                 rgb(palette.canvas)
@@ -697,7 +768,11 @@ impl AppLayout {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .bg(rgb(palette.canvas))
+            .bg(if self.embedded {
+                rgba(0x00000000)
+            } else {
+                rgb(palette.canvas).into()
+            })
             .child(topbar)
             .child(body)
     }
@@ -821,5 +896,84 @@ mod tests {
         let content = window.debug_bounds("content").unwrap();
         assert!(handle.left() < sidebar.right());
         assert!(handle.right() > content.left());
+    }
+
+    #[test]
+    fn sidebar_transitions_are_isolated_by_transition_key() {
+        let key_main: SharedString = "test-iso-main".into();
+        let key_popout: SharedString = "test-iso-popout".into();
+        SIDEBAR_TRANSITION.with(|states| {
+            let mut map = states.borrow_mut();
+            // First render establishes baseline with no animation.
+            assert!(map.entry(key_main.clone()).or_default().update(false).is_none());
+            assert!(map.entry(key_popout.clone()).or_default().update(true).is_none());
+            // Interleaved renders must not trigger a spurious transition on either surface.
+            assert!(map.entry(key_main.clone()).or_default().update(false).is_none());
+            assert!(map.entry(key_popout.clone()).or_default().update(true).is_none());
+            assert!(map.entry(key_main.clone()).or_default().update(false).is_none());
+            assert!(map.entry(key_popout.clone()).or_default().update(true).is_none());
+            // Real visibility change on one key only animates that key.
+            assert!(map.entry(key_popout.clone()).or_default().update(false).is_some());
+            assert!(map.entry(key_main.clone()).or_default().update(false).is_none());
+            map.remove(&key_main);
+            map.remove(&key_popout);
+        });
+    }
+
+    #[gpui::test]
+    fn layout_without_rail_uses_symmetric_horizontal_padding(cx: &mut gpui::TestAppContext) {
+        struct NoRailLayout(ThemePreset);
+        impl gpui::Render for NoRailLayout {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                let pane = |name: &'static str| div().size_full().debug_selector(move || name.into());
+                AppLayout::new(div(), pane("sidebar"), pane("content"))
+                    .sidebar_width(200.)
+                    .theme(self.0)
+            }
+        }
+        for theme in [ThemePreset::JetBrainsLight, ThemePreset::Moonstone] {
+            let (_, window) = cx.add_window_view(|_, _| NoRailLayout(theme));
+            window.simulate_resize(gpui::size(px(1000.), px(640.)));
+            window.run_until_parked();
+            let sidebar = window.debug_bounds("sidebar").unwrap();
+            let content = window.debug_bounds("content").unwrap();
+            let right_gap = px(1000.) - content.right();
+            assert!(
+                sidebar.left() >= px(6.),
+                "expected left padding >= 6px for {theme:?}, got {:?}",
+                sidebar.left()
+            );
+            assert!(
+                (f32::from(sidebar.left()) - f32::from(right_gap)).abs() <= 2.0,
+                "expected symmetric horizontal padding for {theme:?}: left={:?}, right={:?}",
+                sidebar.left(),
+                right_gap
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn explicit_outer_margins_override_defaults(cx: &mut gpui::TestAppContext) {
+        struct SplitEmbedded(bool, bool);
+        impl gpui::Render for SplitEmbedded {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                AppLayout::new(
+                    div(),
+                    div().size_full().debug_selector(|| "sb".into()),
+                    div().size_full().debug_selector(|| "ct".into()),
+                )
+                .embedded(true)
+                .outer_margins(self.0, self.1)
+                .topbar_height(36.)
+                .sidebar_width(200.)
+                .theme(ThemePreset::JetBrainsLight)
+            }
+        }
+        let (_, window) = cx.add_window_view(|_, _| SplitEmbedded(false, false));
+        window.simulate_resize(gpui::size(px(800.), px(600.)));
+        window.run_until_parked();
+        assert!(window.debug_bounds("sb").unwrap().left() <= px(2.));
+        assert!(px(800.) - window.debug_bounds("ct").unwrap().right() <= px(2.));
+        assert!((f32::from(window.debug_bounds("sb").unwrap().top()) - 36.0).abs() <= 1.0);
     }
 }

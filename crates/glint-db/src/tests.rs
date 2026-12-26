@@ -265,9 +265,16 @@
 
         wait_for_table("alpha_tbl", window);
         assert!(window.debug_bounds("db-connection-select").is_some());
+        assert!(window.debug_bounds("db-connection-menu").is_some());
+        assert!(window.debug_bounds("db-refresh-tables").is_some());
+
+        let menu_btn = window.debug_bounds("db-connection-menu").unwrap();
+        window.simulate_click(menu_btn.center(), Default::default());
+        window.run_until_parked();
         assert!(window.debug_bounds("db-edit-connection").is_some());
         assert!(window.debug_bounds("db-delete-connection").is_some());
-        assert!(window.debug_bounds("db-refresh-tables").is_some());
+        window.simulate_click(gpui::point(px(10.), px(10.)), Default::default());
+        window.run_until_parked();
 
         workspace.update(window, |ws, cx| {
             ws.connection_select.update(cx, |_, cx| {
@@ -290,6 +297,9 @@
         });
 
         // Deleting requires confirmation: cancel preserves the connection, confirm deletes it.
+        let menu_btn = window.debug_bounds("db-connection-menu").unwrap();
+        window.simulate_click(menu_btn.center(), Default::default());
+        window.run_until_parked();
         let delete_btn = window.debug_bounds("db-delete-connection").unwrap();
         window.simulate_click(delete_btn.center(), Default::default());
         window.run_until_parked();
@@ -305,6 +315,9 @@
             assert_eq!(ws.connections.len(), 2);
         });
 
+        let menu_btn = window.debug_bounds("db-connection-menu").unwrap();
+        window.simulate_click(menu_btn.center(), Default::default());
+        window.run_until_parked();
         let delete_btn = window.debug_bounds("db-delete-connection").unwrap();
         window.simulate_click(delete_btn.center(), Default::default());
         window.run_until_parked();
@@ -315,5 +328,114 @@
             assert_eq!(ws.pending_delete, None);
             assert_eq!(ws.connections.len(), 1);
             assert_eq!(ws.active_connection, Some(cfg_a.id));
+        });
+    }
+
+    #[test]
+    fn format_result_csv_escapes_quotes_commas_and_newlines() {
+        let result = QueryResult {
+            columns: vec!["id".into(), "note".into()],
+            rows: vec![
+                vec!["1".into(), "plain".into()],
+                vec!["2".into(), "a, \"quoted\"\nline".into()],
+            ],
+            total_rows: Some(2),
+            affected_rows: None,
+            elapsed_ms: 1,
+            message: None,
+        };
+        assert_eq!(
+            DbWorkspace::format_result_csv(&result),
+            "id,note\n1,plain\n2,\"a, \"\"quoted\"\"\nline\""
+        );
+    }
+
+    #[gpui::test]
+    async fn multi_tab_switches_and_closes_tables_and_sql_tabs(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = TempDir::new().unwrap();
+        let db_path = dir.path().join("tabs.sqlite");
+        let storage_path = dir.path().join("connections.json");
+
+        let cfg = ConnectionConfig::sqlite("tabs", db_path.to_string_lossy().as_ref());
+        driver::execute_query(&cfg, None, "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)")
+            .unwrap();
+        driver::execute_query(&cfg, None, "CREATE TABLE orders (id INTEGER PRIMARY KEY, sku TEXT)")
+            .unwrap();
+        driver::execute_query(&cfg, None, "INSERT INTO users (id, name) VALUES (1, 'alice')")
+            .unwrap();
+        driver::execute_query(&cfg, None, "INSERT INTO orders (id, sku) VALUES (10, 'sku-a')")
+            .unwrap();
+        storage::save(
+            &storage_path,
+            &storage::SavedWorkspace {
+                links: Vec::new(),
+                connections: vec![cfg.clone()],
+                active_connection: Some(cfg.id),
+                sidebar_width: None,
+            },
+        )
+        .unwrap();
+
+        let (workspace, window) =
+            cx.add_window_view(|_, cx| DbWorkspace::new_with_storage(storage_path, None, cx));
+
+        let wait_ready = |window: &mut gpui::VisualTestContext| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                window.run_until_parked();
+                if workspace.read_with(window, |ws, _| !ws.loading) {
+                    break;
+                }
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+
+        wait_ready(window);
+        let first_tab = workspace.read_with(window, |ws, _| ws.active_tab_id.unwrap());
+        let first_table = workspace.read_with(window, |ws, _| ws.selected_table.clone().unwrap());
+        let other_table = if first_table == "orders" {
+            "users"
+        } else {
+            "orders"
+        };
+
+        workspace.update(window, |ws, cx| ws.select_table(other_table.into(), cx));
+        wait_ready(window);
+        let second_tab = workspace.read_with(window, |ws, _| {
+            assert_eq!(ws.open_tabs.len(), 2);
+            ws.active_tab_id.unwrap()
+        });
+
+        workspace.update(window, |ws, cx| {
+            ws.open_new_sql_tab(cx);
+            ws.sql_editor
+                .update(cx, |ed, cx| ed.set_content("SELECT 42 AS answer;", cx));
+        });
+        let sql_tab = workspace.read_with(window, |ws, _| {
+            assert_eq!(ws.open_tabs.len(), 3);
+            assert_eq!(ws.tab, WorkspaceTab::Query);
+            ws.active_tab_id.unwrap()
+        });
+
+        workspace.update(window, |ws, cx| ws.switch_to_tab(first_tab, cx));
+        workspace.read_with(window, |ws, _| {
+            assert_eq!(ws.selected_table.as_deref(), Some(first_table.as_str()));
+            assert_eq!(ws.tab, WorkspaceTab::Browse);
+            assert!(ws.browse_result.is_some());
+        });
+
+        workspace.update(window, |ws, cx| ws.switch_to_tab(sql_tab, cx));
+        workspace.read_with(window, |ws, cx| {
+            assert_eq!(ws.tab, WorkspaceTab::Query);
+            assert_eq!(ws.sql_editor.read(cx).content(), "SELECT 42 AS answer;");
+        });
+
+        workspace.update(window, |ws, cx| ws.close_tab(sql_tab, cx));
+        workspace.read_with(window, |ws, _| {
+            assert_eq!(ws.open_tabs.len(), 2);
+            assert_ne!(ws.active_tab_id, Some(sql_tab));
+            assert!(ws.active_tab_id == Some(second_tab) || ws.active_tab_id == Some(first_tab));
         });
     }

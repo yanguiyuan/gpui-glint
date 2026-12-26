@@ -54,6 +54,8 @@ impl NavigationGroup {
     }
 }
 type SelectHandler = Rc<dyn Fn(&SharedString, &mut Window, &mut App)>;
+type SecondaryClickHandler =
+    Rc<dyn Fn(&SharedString, gpui::Point<gpui::Pixels>, &mut Window, &mut App)>;
 pub struct NavigationRail {
     groups: Vec<NavigationGroup>,
     footer: NavigationGroup,
@@ -62,6 +64,8 @@ pub struct NavigationRail {
     compact: bool,
     scroll_handle: Option<ScrollHandle>,
     on_select: Option<SelectHandler>,
+    on_alt_select: Option<SelectHandler>,
+    on_secondary_click: Option<SecondaryClickHandler>,
 }
 impl NavigationRail {
     pub fn new(items: impl IntoIterator<Item = NavigationItem>) -> Self {
@@ -73,6 +77,8 @@ impl NavigationRail {
             compact: false,
             scroll_handle: None,
             on_select: None,
+            on_alt_select: None,
+            on_secondary_click: None,
         }
     }
     pub fn footer(mut self, items: impl IntoIterator<Item = NavigationItem>) -> Self {
@@ -108,6 +114,20 @@ impl NavigationRail {
         handler: impl Fn(&SharedString, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_select = Some(Rc::new(handler));
+        self
+    }
+    pub fn on_alt_select(
+        mut self,
+        handler: impl Fn(&SharedString, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_alt_select = Some(Rc::new(handler));
+        self
+    }
+    pub fn on_secondary_click(
+        mut self,
+        handler: impl Fn(&SharedString, gpui::Point<gpui::Pixels>, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_secondary_click = Some(Rc::new(handler));
         self
     }
     pub fn render(self, cx: &mut Context<impl Render>) -> AnyElement {
@@ -243,8 +263,11 @@ impl NavigationRail {
     }
     fn button(&self, item: &NavigationItem, cx: &mut Context<impl Render>) -> AnyElement {
         let id = item.id.clone();
+        let id_right = item.id.clone();
         let selector = item.id.clone();
         let handler = self.on_select.clone();
+        let alt_handler = self.on_alt_select.clone();
+        let right_handler = self.on_secondary_click.clone();
         let palette = self.theme.palette();
         let selected = self.selected.as_ref() == Some(&item.id);
         let trigger = IconButton::new(item.icon, item.label.clone())
@@ -260,9 +283,16 @@ impl NavigationRail {
                     .text_color(rgb(palette.accent))
             })
             .when(!selected && item.active, |button| {
+                let subtle = if self.theme.is_dark() {
+                    rgba(0xffffff0d)
+                } else {
+                    rgba(0x0f172a0b)
+                };
                 button
-                    .bg(rgb(palette.surface_subtle))
-                    .text_color(rgb(palette.accent))
+                    .bg(subtle)
+                    .border_1()
+                    .border_color(rgb(palette.border))
+                    .text_color(rgb(palette.text))
             })
             .when(
                 !selected && !item.active && self.theme == ThemePreset::JetBrainsDark,
@@ -279,8 +309,18 @@ impl NavigationRail {
                         .bg(rgb(dot_color)),
                 )
             })
-            .on_click(move |_, window, cx| {
-                if let Some(handler) = &handler {
+            .when_some(right_handler, |button, handler| {
+                button.on_mouse_down(gpui::MouseButton::Right, move |event, window, cx| {
+                    cx.stop_propagation();
+                    handler(&id_right, event.position, window, cx);
+                })
+            })
+            .on_click(move |event, window, cx| {
+                if event.modifiers().alt
+                    && let Some(alt_handler) = &alt_handler
+                {
+                    alt_handler(&id, window, cx);
+                } else if let Some(handler) = &handler {
                     handler(&id, window, cx);
                 }
             });
@@ -373,5 +413,33 @@ mod tests {
         assert!((f32::from(first.size.height) - 26.0).abs() < 0.5);
         assert!(last_main.bottom() < window.debug_bounds("f-0").unwrap().top());
         assert!(last_footer.bottom() <= px(640.));
+    }
+
+    #[gpui::test]
+    fn alt_click_dispatches_on_alt_select(cx: &mut gpui::TestAppContext) {
+        let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        struct AltDemo(std::rc::Rc<std::cell::RefCell<Vec<String>>>);
+        impl Render for AltDemo {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let a = self.0.clone();
+                let b = self.0.clone();
+                NavigationRail::new([NavigationItem::new("item-a", "A", Icon::Box)])
+                    .on_select(move |id, _, _| a.borrow_mut().push(format!("normal:{id}")))
+                    .on_alt_select(move |id, _, _| b.borrow_mut().push(format!("alt:{id}")))
+                    .render(cx)
+            }
+        }
+        let (_, window) = cx.add_window_view(|_, _| AltDemo(events.clone()));
+        window.run_until_parked();
+        let bounds = window.debug_bounds("item-a").unwrap();
+        window.simulate_click(bounds.center(), gpui::Modifiers::default());
+        window.simulate_click(
+            bounds.center(),
+            gpui::Modifiers {
+                alt: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(events.borrow().as_slice(), ["normal:item-a", "alt:item-a"]);
     }
 }

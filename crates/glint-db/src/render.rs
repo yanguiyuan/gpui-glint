@@ -10,7 +10,8 @@ impl Render for DbWorkspace {
             .theme(self.theme)
             .dragging(self.sidebar_resize.is_some())
             .on_drag_start(cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
-                this.sidebar_resize = Some((event.position.x, this.sidebar_width));
+                this.sidebar_resize =
+                    Some((event.position.x, this.effective_sidebar_width()));
                 cx.stop_propagation();
             }));
         let content = self.render_main(cx);
@@ -22,8 +23,8 @@ impl Render for DbWorkspace {
                 sidebar: sidebar.into_any_element(),
                 content: content.into_any_element(),
                 status_bar: Some(status_bar),
-                sidebar_width: self.sidebar_width,
-                sidebar_visible: true,
+                sidebar_width: self.effective_sidebar_width(),
+                sidebar_visible: self.sidebar_visible,
                 sidebar_resize_handle: Some(resize_handle.into_any_element()),
                 content_manages_islands: false,
                 theme: self.theme,
@@ -35,8 +36,9 @@ impl Render for DbWorkspace {
                 .flex()
                 .min_h_0()
                 .min_w_0()
-                .child(sidebar)
-                .child(resize_handle)
+                .when(self.sidebar_visible, |r| {
+                    r.child(sidebar).child(resize_handle)
+                })
                 .child(content);
             let frame = div()
                 .size_full()
@@ -60,11 +62,12 @@ impl Render for DbWorkspace {
         };
 
         let weak_kind = cx.entity().downgrade();
+        let weak_parse = cx.entity().downgrade();
         let weak_test = cx.entity().downgrade();
         let weak_cancel = cx.entity().downgrade();
         let weak_save = cx.entity().downgrade();
         let dialog = self.dialog.as_ref().map(|form| {
-            connection_dialog::render_connection_dialog(
+            connection_dialog::render_connection_drawer(
                 form,
                 self.theme,
                 move |kind, _, cx| {
@@ -74,6 +77,9 @@ impl Render for DbWorkspace {
                             cx.notify();
                         }
                     });
+                },
+                move |_, _, cx| {
+                    let _ = weak_parse.update(cx, |this, cx| this.parse_dialog_dsn(cx));
                 },
                 move |_, _, cx| {
                     let _ = weak_test.update(cx, |this, cx| this.test_dialog_connection(cx));
@@ -86,7 +92,6 @@ impl Render for DbWorkspace {
                 },
                 cx,
             )
-            .render()
         });
 
         let cell_menu_overlay = self.cell_menu.as_ref().map(|menu| {
@@ -332,10 +337,166 @@ impl Render for DbWorkspace {
             )
         });
 
+        let connection_menu_overlay = self.connection_menu.and_then(|pos| {
+            let conn_id = self.active_connection?;
+            let summary = self.active_config().map(|c| c.summary());
+            Some(
+                div()
+                    .id("db-conn-menu-backdrop")
+                    .absolute()
+                    .inset_0()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.connection_menu = None;
+                            cx.notify();
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, _, _, cx| {
+                            this.connection_menu = None;
+                            cx.notify();
+                        }),
+                    )
+                    .child(
+                        gpui::anchored()
+                            .position(pos)
+                            .snap_to_window_with_margin(px(8.))
+                            .child(
+                                div()
+                                    .id("db-conn-context-menu")
+                                    .w(px(184.))
+                                    .p_1()
+                                    .rounded(px(8.))
+                                    .border_1()
+                                    .border_color(rgb(p.border))
+                                    .bg(rgb(p.surface))
+                                    .shadow_lg()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_0p5()
+                                    .text_size(px(12.))
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .child(
+                                        div()
+                                            .id("db-conn-menu-edit")
+                                            .debug_selector(|| "db-edit-connection".into())
+                                            .px_2p5()
+                                            .py_1p5()
+                                            .rounded(px(5.))
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(rgb(p.surface_subtle)))
+                                            .child(Icon::Pencil.render(13.).text_color(rgb(p.text_muted)))
+                                            .child("编辑当前连接")
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.connection_menu = None;
+                                                this.open_edit_connection(conn_id, cx);
+                                            })),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("db-conn-menu-refresh")
+                                            .px_2p5()
+                                            .py_1p5()
+                                            .rounded(px(5.))
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(rgb(p.surface_subtle)))
+                                            .child(Icon::Refresh.render(13.).text_color(rgb(p.text_muted)))
+                                            .child("刷新连接与表")
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.connection_menu = None;
+                                                this.connect_and_load(conn_id, cx);
+                                            })),
+                                    )
+                                    .when_some(summary, |menu, text| {
+                                        menu.child(
+                                            div()
+                                                .id("db-conn-menu-copy")
+                                                .px_2p5()
+                                                .py_1p5()
+                                                .rounded(px(5.))
+                                                .flex()
+                                                .items_center()
+                                                .gap_2()
+                                                .cursor_pointer()
+                                                .hover(|s| s.bg(rgb(p.surface_subtle)))
+                                                .child(
+                                                    Icon::Copy
+                                                        .render(13.)
+                                                        .text_color(rgb(p.text_muted)),
+                                                )
+                                                .child("复制连接概要")
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.connection_menu = None;
+                                                    cx.write_to_clipboard(
+                                                        ClipboardItem::new_string(text.clone()),
+                                                    );
+                                                    this.push_toast(
+                                                        "已复制连接概要",
+                                                        ToastKind::Success,
+                                                        cx,
+                                                    );
+                                                    cx.notify();
+                                                })),
+                                        )
+                                    })
+                                    .child(div().my_1().h(px(1.)).bg(rgb(p.border)))
+                                    .child(
+                                        div()
+                                            .id("db-conn-menu-new")
+                                            .px_2p5()
+                                            .py_1p5()
+                                            .rounded(px(5.))
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(rgb(p.surface_subtle)))
+                                            .child(Icon::Plus.render(13.).text_color(rgb(p.text_muted)))
+                                            .child("新建连接")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.connection_menu = None;
+                                                this.open_new_connection(DbKind::Sqlite, cx);
+                                            })),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("db-conn-menu-delete")
+                                            .debug_selector(|| "db-delete-connection".into())
+                                            .px_2p5()
+                                            .py_1p5()
+                                            .rounded(px(5.))
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .cursor_pointer()
+                                            .text_color(rgb(0xd9342b))
+                                            .hover(|s| s.bg(rgb(p.surface_subtle)))
+                                            .child(Icon::Trash.render(13.).text_color(rgb(0xd9342b)))
+                                            .child("删除当前连接")
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.connection_menu = None;
+                                                this.request_delete_connection(conn_id, cx);
+                                            })),
+                                    ),
+                            ),
+                    ),
+            )
+        });
+
         div()
             .relative()
             .size_full()
-            .bg(rgb(p.workspace))
+            .when(self.shell.is_none(), |el| el.bg(rgb(p.workspace)))
             .text_color(rgb(p.text))
             .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
                 if let Some((start_x, start_w)) = this.sidebar_resize {
@@ -371,6 +532,7 @@ impl Render for DbWorkspace {
             .child(main)
             .children(dialog)
             .children(delete_confirm_dialog)
+            .children(connection_menu_overlay)
             .children(cell_menu_overlay)
             .children(cell_detail_dialog)
             .children(self.render_cell_editor(cx))

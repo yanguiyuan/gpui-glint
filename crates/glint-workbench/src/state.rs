@@ -19,6 +19,8 @@ pub struct WorkbenchStateFile {
     pub window_y: Option<f32>,
     pub window_maximized: bool,
     pub last_route: Option<String>,
+    pub secondary_route: Option<String>,
+    pub split_ratio: Option<f32>,
     pub hidden_nav_ids: Vec<String>,
 }
 
@@ -209,6 +211,8 @@ mod tests {
             window_y: Some(80.0),
             window_maximized: true,
             last_route: Some("api:requests".into()),
+            secondary_route: Some("db".into()),
+            split_ratio: Some(0.58),
             hidden_nav_ids: vec!["nav-db".into(), "nav-req".into()],
         };
         save_to(&path, &original);

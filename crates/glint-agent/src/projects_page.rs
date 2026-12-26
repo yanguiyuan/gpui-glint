@@ -900,10 +900,15 @@ impl AgentWorkspace {
         let p = self.theme.palette();
         let explorer_visible = self.project_files.read(cx).is_explorer_visible();
         let branch_selector = self.git_branch_selector(cx);
+        let effective_width = if self.host_split_pane {
+            viewport_width * 0.5
+        } else {
+            viewport_width
+        };
         let show_system_metrics =
             glint_ide::settings::active_feature_toggles(cx).system_metrics_bar
                 && projects_topbar_has_metrics_space(
-                    viewport_width,
+                    effective_width,
                     self.host_shell.is_some(),
                     self.browser_repositories.select.is_some(),
                     branch_selector.is_some(),
@@ -921,7 +926,8 @@ impl AgentWorkspace {
             } else {
                 16.
             }))
-            .pr_3()
+            .when(self.host_split_pane, |bar| bar.pr_1())
+            .when(!self.host_split_pane, |bar| bar.pr_3())
             .text_size(px(12.))
             .debug_selector(|| "projects-topbar".into())
             .child(

@@ -269,6 +269,7 @@ impl ClosableTabs {
             .gap_1()
             .text_size(px(12.5));
 
+        let has_tabs = !self.tabs.is_empty();
         for tab in self.tabs {
             let active = self.selected == Some(tab.id);
             let select = self.on_select.clone();
@@ -344,7 +345,7 @@ impl ClosableTabs {
                 .min_w(px(if is_pill {
                     72.
                 } else if is_doc_pill {
-                    68.
+                    104.
                 } else {
                     MIN_TAB_WIDTH
                 }))
@@ -555,10 +556,14 @@ impl ClosableTabs {
                     .flex_shrink_0()
                     .flex()
                     .items_center()
-                    .child(strip.w_0().flex_1())
+                    .child(strip.w_0().flex_1().when(has_tabs, |s| s.min_w(px(140.))))
                     .child(
                         div()
-                            .flex_shrink_0()
+                            .id("closable-tabs-trailing")
+                            .min_w_0()
+                            .flex_shrink_1()
+                            .overflow_x_scroll()
+                            .whitespace_nowrap()
                             .when(is_folder, |d| d.pt(px(6.)))
                             .px_2()
                             .child(trailing),
