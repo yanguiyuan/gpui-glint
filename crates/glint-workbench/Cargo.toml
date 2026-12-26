@@ -23,6 +23,7 @@ glint-req.workspace = true
 glint-web = { workspace = true, default-features = false }
 gpui-glint.workspace = true
 async-channel.workspace = true
+serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 tokio = { workspace = true, features = ["time"] }
 tracing.workspace = true
@@ -34,7 +35,6 @@ windows-sys = { version = "0.61", features = ["Win32_Security", "Win32_System_Jo
 
 [target.'cfg(all(target_os = "windows", target_arch = "x86_64"))'.dependencies]
 reqwest = { workspace = true, features = ["blocking", "json", "rustls-tls"] }
-serde = { workspace = true, features = ["derive"] }
 sha2.workspace = true
 tempfile.workspace = true
 

@@ -39,6 +39,42 @@ impl Workbench {
             })
     }
 
+    /// Returns a lightweight, allocation-free fingerprint covering plugin catalog,
+    /// enabled/disabled state, approved agent tool fingerprints, and plugin settings.
+    pub fn plugin_sync_fingerprint(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.plugins.catalog.len().hash(&mut hasher);
+        for plugin in &self.plugins.catalog {
+            plugin.identity().hash(&mut hasher);
+            plugin.manifest.version.hash(&mut hasher);
+            plugin.source.len().hash(&mut hasher);
+            plugin.manifest.contributions.len().hash(&mut hasher);
+        }
+        let fold_set = |set: &std::collections::HashSet<String>, hasher: &mut std::collections::hash_map::DefaultHasher| {
+            let mut xor = 0u64;
+            let mut sum = 0u64;
+            for item in set {
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                item.hash(&mut h);
+                let v = h.finish();
+                xor ^= v;
+                sum = sum.wrapping_add(v);
+            }
+            set.len().hash(hasher);
+            xor.hash(hasher);
+            sum.hash(hasher);
+        };
+        fold_set(&self.plugins.disabled, &mut hasher);
+        fold_set(&self.plugins.approved_agent, &mut hasher);
+        self.plugins.action_settings.len().hash(&mut hasher);
+        for (k, v) in &self.plugins.action_settings {
+            k.hash(&mut hasher);
+            v.hash(&mut hasher);
+        }
+        hasher.finish()
+    }
+
     pub fn agent_plugin_tool_catalog(&self) -> Vec<Value> {
         self.approved_agent_tools()
             .filter_map(|(_, contribution, name)| {
@@ -341,6 +377,40 @@ mod tests {
             host.set_agent_tool_approval(fingerprint, false, cx)
                 .unwrap();
             assert!(host.agent_plugin_tool_catalog().is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn plugin_sync_fingerprint_tracks_mutations_and_restores(cx: &mut gpui::TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        let host = cx.new(|cx| {
+            let store =
+                crate::storage::Store::open(&data.path().join("workspace.sqlite3")).unwrap();
+            Workbench::with_store(store, cx)
+        });
+        host.update(cx, |host, _| {
+            let initial = host.plugin_sync_fingerprint();
+            assert_eq!(initial, host.plugin_sync_fingerprint());
+
+            host.plugins.disabled.insert("org.test.disabled".into());
+            let with_disabled = host.plugin_sync_fingerprint();
+            assert_ne!(initial, with_disabled);
+            host.plugins.disabled.remove("org.test.disabled");
+            assert_eq!(initial, host.plugin_sync_fingerprint());
+
+            host.plugins.approved_agent.insert("fp-123".into());
+            let with_approved = host.plugin_sync_fingerprint();
+            assert_ne!(initial, with_approved);
+            host.plugins.approved_agent.remove("fp-123");
+            assert_eq!(initial, host.plugin_sync_fingerprint());
+
+            host.plugins
+                .action_settings
+                .insert("org.test::key".into(), "value".into());
+            let with_setting = host.plugin_sync_fingerprint();
+            assert_ne!(initial, with_setting);
+            host.plugins.action_settings.remove("org.test::key");
+            assert_eq!(initial, host.plugin_sync_fingerprint());
         });
     }
 }

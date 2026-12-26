@@ -88,11 +88,25 @@ pub fn is_markdown_path(path: &Path) -> bool {
 }
 
 fn decode_file_url_path(uri: &str) -> Option<String> {
-    // Handle file:///C:/foo, file://localhost/Users/foo, file:///Users/foo, and verbatim prefixes.
-    let without_host = uri
-        .strip_prefix("file://localhost")
-        .map(|rest| format!("file://{rest}"));
-    let stripped = gpui_glint::paths::strip_file_uri(without_host.as_deref().unwrap_or(uri))?;
+    // Handle file:///C:/foo, file://localhost/Users/foo, file:///Users/foo,
+    // verbatim prefixes, and bare URI path components like /C:/foo.
+    let stripped = if let Some(rest) = uri.strip_prefix("file://localhost") {
+        let rewritten = format!("file://{rest}");
+        std::borrow::Cow::Owned(gpui_glint::paths::strip_file_uri(&rewritten)?.into_owned())
+    } else if uri.starts_with("file://") {
+        gpui_glint::paths::strip_file_uri(uri)?
+    } else {
+        let trimmed = uri.trim_start_matches('/');
+        let normalized = gpui_glint::paths::normalize_windows_verbatim_path(trimmed);
+        let bytes = normalized.as_bytes();
+        if (bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':')
+            || normalized.starts_with(r"\\")
+        {
+            normalized
+        } else {
+            std::borrow::Cow::Borrowed(uri)
+        }
+    };
     let bytes = percent_decode(&stripped);
     String::from_utf8(bytes).ok()
 }
@@ -125,7 +139,7 @@ fn hex_val(b: u8) -> Option<u8> {
     }
 }
 
-pub fn ipc_endpoint_path() -> PathBuf {
+pub fn app_data_dir() -> PathBuf {
     #[cfg(target_os = "macos")]
     let base = std::env::var_os("HOME")
         .map(|h| PathBuf::from(h).join("Library/Application Support/Glint Workbench"))
@@ -142,7 +156,11 @@ pub fn ipc_endpoint_path() -> PathBuf {
             std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share/glint-workbench"))
         })
         .unwrap_or_else(|| std::env::temp_dir().join("glint-workbench"));
-    base.join("workbench-open-ipc.json")
+    base
+}
+
+pub fn ipc_endpoint_path() -> PathBuf {
+    app_data_dir().join("workbench-open-ipc.json")
 }
 
 pub struct IpcGuard {

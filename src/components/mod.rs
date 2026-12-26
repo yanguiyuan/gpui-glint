@@ -2,6 +2,11 @@
 mod apple_preview;
 mod background_tasks;
 mod badge;
+mod blueprint;
+pub use blueprint::{
+    BlueprintData, BlueprintEdge, BlueprintEvent, BlueprintGraph, BlueprintNode,
+    BlueprintNodeTemplate, BlueprintPin, NodeExecutionState, NodeTone, PinDirection, PinKind,
+};
 pub use background_tasks::{
     BackgroundTask, BackgroundTaskInbox, BackgroundTaskState, BackgroundTasksMenu,
 };

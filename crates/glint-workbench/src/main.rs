@@ -11,16 +11,61 @@ mod cli_open;
 mod desktop_adapter;
 mod md_association;
 mod navigation;
+mod state;
+mod switcher;
 
 use gpui::{
-    App, AppContext, Bounds, Context, Entity, Subscription, TitlebarOptions, Window, WindowBounds,
-    WindowOptions, div, point, prelude::*, px, rgb, size,
+    App, AppContext, ClipboardItem, Context, Entity, EventEmitter, KeyBinding, Subscription,
+    TitlebarOptions, Window, WindowOptions, actions, div, point, prelude::*, px, rgb, size,
 };
 use gpui_glint::{
-    components::{AppLayout, GlintAssets, ShellRenderer, Skeleton},
+    components::{
+        AppLayout, Button, ButtonKind, CommandPalette, CommandPaletteEvent, GlintAssets,
+        ShellRenderer, Skeleton,
+    },
     theme::ThemePreset,
 };
 use navigation::{Action, Navigation, Route};
+use std::collections::HashSet;
+
+actions!(
+    glint_workbench,
+    [
+        OpenSwitcher,
+        SwitchSlot1,
+        SwitchSlot2,
+        SwitchSlot3,
+        SwitchSlot4,
+        SwitchSlot5,
+        SwitchSlot6,
+        SwitchSlot7,
+        SwitchSlot8,
+        SwitchSlot9,
+    ]
+);
+
+fn bind_workbench_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("cmd-shift-p", OpenSwitcher, None),
+        KeyBinding::new("ctrl-shift-p", OpenSwitcher, None),
+    ]);
+    let slot_mod = if cfg!(target_os = "macos") {
+        "cmd"
+    } else {
+        "ctrl"
+    };
+    cx.bind_keys([
+        KeyBinding::new(&format!("{slot_mod}-1"), SwitchSlot1, None),
+        KeyBinding::new(&format!("{slot_mod}-2"), SwitchSlot2, None),
+        KeyBinding::new(&format!("{slot_mod}-3"), SwitchSlot3, None),
+        KeyBinding::new(&format!("{slot_mod}-4"), SwitchSlot4, None),
+        KeyBinding::new(&format!("{slot_mod}-5"), SwitchSlot5, None),
+        KeyBinding::new(&format!("{slot_mod}-6"), SwitchSlot6, None),
+        KeyBinding::new(&format!("{slot_mod}-7"), SwitchSlot7, None),
+        KeyBinding::new(&format!("{slot_mod}-8"), SwitchSlot8, None),
+        KeyBinding::new(&format!("{slot_mod}-9"), SwitchSlot9, None),
+    ]);
+}
 
 #[derive(Clone, Default)]
 struct ShellTasksSlot(std::rc::Rc<std::cell::RefCell<Option<Entity<background_tasks::Tasks>>>>);
@@ -32,6 +77,78 @@ impl ShellTasksSlot {
 
     fn get(&self) -> Option<Entity<background_tasks::Tasks>> {
         self.0.borrow().clone()
+    }
+}
+
+#[derive(Clone, Default)]
+struct ShellRouteSlot(std::rc::Rc<std::cell::RefCell<Option<Entity<RouteIndicator>>>>);
+
+impl ShellRouteSlot {
+    fn set(&self, indicator: Entity<RouteIndicator>) {
+        *self.0.borrow_mut() = Some(indicator);
+    }
+
+    fn get(&self) -> Option<Entity<RouteIndicator>> {
+        self.0.borrow().clone()
+    }
+}
+
+struct RouteIndicator {
+    route: Route,
+    theme: ThemePreset,
+}
+
+impl EventEmitter<()> for RouteIndicator {}
+
+impl RouteIndicator {
+    fn new(route: Route, theme: ThemePreset) -> Self {
+        Self { route, theme }
+    }
+
+    fn set_state(&mut self, route: Route, theme: ThemePreset, cx: &mut Context<Self>) {
+        if self.route != route || self.theme != theme {
+            self.route = route;
+            self.theme = theme;
+            cx.notify();
+        }
+    }
+}
+
+impl Render for RouteIndicator {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let entry = navigation::entry_for_route(self.route);
+        let p = self.theme.palette();
+        div()
+            .id("workbench-route-indicator")
+            .h(px(22.))
+            .px(px(8.))
+            .rounded(px(6.))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .flex_shrink_0()
+            .bg(rgb(p.surface_subtle))
+            .border_1()
+            .border_color(rgb(p.border))
+            .text_size(px(11.))
+            .cursor_pointer()
+            .hover(|s| s.border_color(rgb(p.accent)).text_color(rgb(p.text)))
+            .child(entry.icon.render(12.).text_color(rgb(p.text_muted)))
+            .child(
+                div()
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(rgb(p.text))
+                    .child(entry.title),
+            )
+            .child(
+                div()
+                    .text_size(px(10.))
+                    .text_color(rgb(p.text_muted))
+                    .child(switcher::switcher_shortcut_hint()),
+            )
+            .on_click(cx.listener(|_, _, _, cx| {
+                cx.emit(());
+            }))
     }
 }
 
@@ -53,13 +170,22 @@ struct Workbench {
     req: Option<Entity<glint_req::ReqWorkspace>>,
     web: Option<Entity<glint_web::WebWorkspace>>,
     navigation: Entity<Navigation>,
+    route_indicator: Entity<RouteIndicator>,
+    switcher: Entity<CommandPalette>,
     route: Route,
     theme: ThemePreset,
+    light_theme: ThemePreset,
+    dark_theme: ThemePreset,
     toc_style: gpui_glint::components::DocumentTocStyle,
     content_width: gpui_glint::components::DocumentContentWidth,
     git_log_open: bool,
     terminal_open: bool,
     terminal_running: bool,
+    tasks_menu_open: bool,
+    customizer_open: bool,
+    hidden_nav_ids: HashSet<String>,
+    persisted_state: state::WorkbenchStateFile,
+    last_plugin_fingerprint: u64,
     synced_syntax_plugins: Vec<gpui_glint::syntax::PluginSyntaxSpec>,
     synced_language_servers: Vec<glint_api::ResolvedLanguageServer>,
     synced_text_transforms: Vec<gpui_glint::text_transform::TextTransformSpec>,
@@ -70,13 +196,22 @@ impl Workbench {
     fn from_preloaded(
         preloaded_api: glint_api::PreloadedWorkbench,
         preloaded_agent: glint_agent::PreloadedAgent,
+        saved_state: state::WorkbenchStateFile,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let hidden_nav_ids: HashSet<String> = saved_state
+            .hidden_nav_ids
+            .iter()
+            .filter(|id| navigation::is_toggleable_nav_id(id))
+            .cloned()
+            .collect();
         let navigation = cx.new(|_| Navigation::default());
         let rail = navigation.clone();
         let task_menu = ShellTasksSlot::default();
         let shell_tasks = task_menu.clone();
+        let route_slot = ShellRouteSlot::default();
+        let shell_route = route_slot.clone();
         let shell: ShellRenderer = std::rc::Rc::new(move |mut slots| {
             slots.topbar = div()
                 .size_full()
@@ -89,20 +224,33 @@ impl Workbench {
                         .h_full()
                         .flex()
                         .items_center()
+                        .gap_2()
                         .flex_shrink_0()
                         .pl(px(if cfg!(target_os = "macos") { 80. } else { 16. }))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .window_control_area(gpui::WindowControlArea::Drag)
-                        .when(!cfg!(target_os = "windows"), |region| {
-                            region.on_mouse_down(gpui::MouseButton::Left, |event, window, _| {
-                                if event.click_count == 2 {
-                                    window.zoom_window();
-                                } else {
-                                    window.start_window_move();
-                                }
-                            })
-                        })
-                        .child("Glint Workbench"),
+                        .child(
+                            div()
+                                .h_full()
+                                .flex()
+                                .items_center()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .window_control_area(gpui::WindowControlArea::Drag)
+                                .when(!cfg!(target_os = "windows"), |region| {
+                                    region.on_mouse_down(
+                                        gpui::MouseButton::Left,
+                                        |event, window, _| {
+                                            if event.click_count == 2 {
+                                                window.zoom_window();
+                                            } else {
+                                                window.start_window_move();
+                                            }
+                                        },
+                                    )
+                                })
+                                .child("Glint Workbench"),
+                        )
+                        .when_some(shell_route.get(), |header, indicator| {
+                            header.child(indicator)
+                        }),
                 )
                 .child(div().flex_1().min_w_0().h_full().child(slots.topbar))
                 .when_some(shell_tasks.get(), |bar, tasks| {
@@ -152,6 +300,10 @@ impl Workbench {
                 agent.host_content_width(),
             )
         };
+        let route_indicator =
+            cx.new(|_| RouteIndicator::new(Route::Agent(glint_agent::Page::Chat), initial_theme));
+        route_slot.set(route_indicator.clone());
+        let switcher = switcher::create_palette(initial_theme, cx);
         gpui_glint::desktop::set_active_theme(cx, initial_theme);
         api.update(cx, |api, cx| {
             api.set_host_theme_preferences(initial_light, initial_dark);
@@ -182,8 +334,34 @@ impl Workbench {
             });
             api.update(cx, |api, _| api.set_host_plugin_panel(panel.into()));
         }
+        let initial_plugin_fp = api.read(cx).plugin_sync_fingerprint();
         let subscriptions = vec![
             plugin_catalog_subscription,
+            cx.subscribe_in(
+                &route_indicator,
+                window,
+                |this, _, _: &(), window, cx| {
+                    this.open_switcher(window, cx);
+                },
+            ),
+            cx.subscribe_in(
+                &switcher,
+                window,
+                |this, _, event: &CommandPaletteEvent, window, cx| match event {
+                    CommandPaletteEvent::Executed(id) => {
+                        this.sync_web_occlusion(cx);
+                        if let Some(cmd) = switcher::resolve_command(id.as_ref()) {
+                            this.run_switcher_command(cmd, window, cx);
+                        }
+                        cx.notify();
+                    }
+                    CommandPaletteEvent::Dismissed => {
+                        this.sync_web_occlusion(cx);
+                        cx.notify();
+                    }
+                    CommandPaletteEvent::SearchChanged { .. } => {}
+                },
+            ),
             cx.subscribe_in(
                 &vault,
                 window,
@@ -203,25 +381,31 @@ impl Workbench {
                 },
             ),
             cx.observe(&api, |this, _, cx| {
-                this.sync_language_plugins(cx);
-                if let Some(req) = &this.req {
+                let (fp, route, theme) = {
                     let api_ref = this.api.read(cx);
-                    let providers = api_ref.requirements_provider_plugins();
-                    let enrichers = api_ref.requirements_enricher_plugins();
-                    req.update(cx, |req, cx| {
-                        req.sync_managed_plugins(providers, cx);
-                        req.sync_managed_enrichers(enrichers, cx);
-                    });
-                }
-                this.sync_web_tweaks(cx);
-                let route = if matches!(this.route, Route::Api(_)) {
-                    Route::Api(this.api.read(cx).page())
-                } else {
-                    this.route
+                    let route = if matches!(this.route, Route::Api(_)) {
+                        Route::Api(api_ref.page())
+                    } else {
+                        this.route
+                    };
+                    (api_ref.plugin_sync_fingerprint(), route, api_ref.host_theme())
                 };
-                let theme = this.api.read(cx).host_theme();
+                if fp != this.last_plugin_fingerprint {
+                    this.last_plugin_fingerprint = fp;
+                    this.sync_language_plugins(cx);
+                    if let Some(req) = &this.req {
+                        let api_ref = this.api.read(cx);
+                        let providers = api_ref.requirements_provider_plugins();
+                        let enrichers = api_ref.requirements_enricher_plugins();
+                        req.update(cx, |req, cx| {
+                            req.sync_managed_plugins(providers, cx);
+                            req.sync_managed_enrichers(enrichers, cx);
+                        });
+                    }
+                    this.sync_web_tweaks(cx);
+                }
                 if route != this.route || theme != this.theme {
-                    this.route = route;
+                    this.set_route_and_persist(route, cx);
                     this.sync_theme(theme, cx);
                     this.sync_navigation(cx);
                     cx.notify();
@@ -255,9 +439,13 @@ impl Workbench {
                         agent.project_terminal_running(cx),
                     )
                 };
-                this.api.update(cx, |api, _| {
-                    api.set_host_theme_preferences(light_theme, dark_theme);
-                });
+                if light_theme != this.light_theme || dark_theme != this.dark_theme {
+                    this.light_theme = light_theme;
+                    this.dark_theme = dark_theme;
+                    this.api.update(cx, |api, _| {
+                        api.set_host_theme_preferences(light_theme, dark_theme);
+                    });
+                }
                 if route != this.route
                     || theme != this.theme
                     || toc_style != this.toc_style
@@ -266,7 +454,7 @@ impl Workbench {
                     || terminal_open != this.terminal_open
                     || terminal_running != this.terminal_running
                 {
-                    this.route = route;
+                    this.set_route_and_persist(route, cx);
                     this.git_log_open = git_log_open;
                     this.terminal_open = terminal_open;
                     this.terminal_running = terminal_running;
@@ -300,13 +488,22 @@ impl Workbench {
             req: None,
             web: None,
             navigation,
+            route_indicator,
+            switcher,
             route: Route::Agent(glint_agent::Page::Chat),
             theme: initial_theme,
+            light_theme: initial_light,
+            dark_theme: initial_dark,
             toc_style,
             content_width,
             git_log_open: false,
             terminal_open: false,
             terminal_running: false,
+            tasks_menu_open: false,
+            customizer_open: false,
+            hidden_nav_ids,
+            persisted_state: saved_state,
+            last_plugin_fingerprint: initial_plugin_fp,
             synced_syntax_plugins: Vec::new(),
             synced_language_servers: Vec::new(),
             synced_text_transforms: Vec::new(),
@@ -315,6 +512,137 @@ impl Workbench {
         workbench.sync_navigation(cx);
         workbench.sync_language_plugins(cx);
         workbench
+    }
+
+    pub(crate) fn set_route_and_persist(&mut self, route: Route, cx: &mut Context<Self>) {
+        if self.route != route {
+            self.route = route;
+            let id = state::route_to_id(route);
+            if self.persisted_state.last_route.as_deref() != Some(id) {
+                self.persisted_state.last_route = Some(id.to_owned());
+                state::save(&self.persisted_state);
+            }
+            let _ = cx;
+        }
+    }
+
+    pub(crate) fn toggle_nav_visibility(&mut self, id: &str, cx: &mut Context<Self>) {
+        if !navigation::is_toggleable_nav_id(id) {
+            return;
+        }
+        if !self.hidden_nav_ids.remove(id) {
+            self.hidden_nav_ids.insert(id.to_owned());
+        }
+        self.persist_hidden_nav_ids();
+        self.sync_navigation(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn reset_rail_visibility(&mut self, cx: &mut Context<Self>) {
+        if self.hidden_nav_ids.is_empty() {
+            return;
+        }
+        self.hidden_nav_ids.clear();
+        self.persist_hidden_nav_ids();
+        self.sync_navigation(cx);
+        cx.notify();
+    }
+
+    fn persist_hidden_nav_ids(&mut self) {
+        let mut ids: Vec<String> = self.hidden_nav_ids.iter().cloned().collect();
+        ids.sort();
+        self.persisted_state.hidden_nav_ids = ids;
+        state::save(&self.persisted_state);
+    }
+
+    pub(crate) fn set_customizer_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        if self.customizer_open != open {
+            self.customizer_open = open;
+            self.sync_web_occlusion(cx);
+            self.sync_navigation(cx);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn set_tasks_menu_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        if self.tasks_menu_open != open {
+            self.tasks_menu_open = open;
+            self.sync_web_occlusion(cx);
+        }
+    }
+
+    fn sync_web_occlusion(&self, cx: &mut Context<Self>) {
+        let occluded =
+            self.tasks_menu_open || self.customizer_open || self.switcher.read(cx).is_open();
+        if let Some(web) = &self.web {
+            web.update(cx, |web, cx| web.set_host_occluded(occluded, cx));
+        }
+    }
+
+    pub(crate) fn deactivate_leaving_route(
+        &self,
+        next: Route,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(self.route, Route::Web) && !matches!(next, Route::Web) {
+            if let Some(web) = &self.web {
+                web.update(cx, |web, cx| web.deactivate(window, cx));
+            }
+        }
+        if matches!(self.route, Route::Api(_)) && !matches!(next, Route::Api(_)) {
+            self.api.update(cx, |api, cx| api.deactivate(window, cx));
+        }
+    }
+
+    fn open_switcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.customizer_open {
+            self.customizer_open = false;
+            self.sync_navigation(cx);
+        }
+        self.switcher.update(cx, |palette, cx| {
+            if palette.is_open() {
+                palette.close(window, cx);
+            } else {
+                palette.open(window, cx);
+            }
+        });
+        self.sync_web_occlusion(cx);
+        cx.notify();
+    }
+
+    fn run_switcher_command(
+        &mut self,
+        cmd: switcher::SwitcherCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match cmd {
+            switcher::SwitcherCommand::Navigate(route) => {
+                self.dispatch(Action::Navigate(route), window, cx);
+            }
+            switcher::SwitcherCommand::ToggleGitLog => {
+                self.dispatch(Action::ToggleGitLog, window, cx);
+            }
+            switcher::SwitcherCommand::ToggleTerminal => {
+                self.dispatch(Action::ToggleTerminal, window, cx);
+            }
+            switcher::SwitcherCommand::ToggleTheme => {
+                self.dispatch(Action::ToggleTheme, window, cx);
+            }
+            switcher::SwitcherCommand::ToggleRailCustomizer => {
+                self.dispatch(Action::ToggleRailCustomizer, window, cx);
+            }
+            switcher::SwitcherCommand::ResetRailVisibility => {
+                self.reset_rail_visibility(cx);
+            }
+        }
+    }
+
+    fn switch_slot(&mut self, slot: u8, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(route) = navigation::route_for_slot(slot) {
+            self.dispatch(Action::Navigate(route), window, cx);
+        }
     }
 
     fn sync_language_plugins(&mut self, cx: &mut Context<Self>) {
@@ -538,12 +866,6 @@ impl Workbench {
         }
     }
 
-    pub(crate) fn set_web_occluded(&self, occluded: bool, cx: &mut Context<Self>) {
-        if let Some(web) = &self.web {
-            web.update(cx, |web, cx| web.set_host_occluded(occluded, cx));
-        }
-    }
-
     fn ensure_web(&mut self, cx: &mut Context<Self>) -> Entity<glint_web::WebWorkspace> {
         if let Some(web) = &self.web {
             return web.clone();
@@ -580,6 +902,17 @@ impl Workbench {
             web.sync_managed_tweaks(tweaks, cx);
             web
         });
+        let sub = cx.observe(&web, |this, _, cx| {
+            if let Some(web) = &this.web {
+                let theme = web.read(cx).host_theme();
+                if theme != this.theme {
+                    this.sync_theme(theme, cx);
+                    this.sync_navigation(cx);
+                    cx.notify();
+                }
+            }
+        });
+        self._subscriptions.push(sub);
         self.web = Some(web.clone());
         web
     }
@@ -591,7 +924,8 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         if !paths.is_empty() {
-            self.route = Route::Markdown;
+            self.deactivate_leaving_route(Route::Markdown, window, cx);
+            self.set_route_and_persist(Route::Markdown, cx);
             let markdown = self.ensure_markdown(cx);
             for path in paths {
                 glint_mdeditor::open_external(&markdown, path, cx);
@@ -606,60 +940,39 @@ impl Workbench {
     }
 
     fn dispatch(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
-        let leaving_web = matches!(self.route, Route::Web)
-            && !matches!(action, Action::Navigate(Route::Web) | Action::ToggleTheme);
-        if leaving_web && let Some(web) = &self.web {
-            web.update(cx, |web, cx| web.deactivate(window, cx));
-        }
         match action {
-            Action::Navigate(Route::Api(page)) => {
-                self.route = Route::Api(page);
-                self.api
-                    .update(cx, |api, cx| api.navigate(page, window, cx));
-            }
-            Action::Navigate(Route::Agent(page)) => {
-                if matches!(self.route, Route::Api(_)) {
-                    self.api.update(cx, |api, cx| api.deactivate(window, cx));
+            Action::Navigate(next) => {
+                self.deactivate_leaving_route(next, window, cx);
+                match next {
+                    Route::Api(page) => {
+                        self.api
+                            .update(cx, |api, cx| api.navigate(page, window, cx));
+                    }
+                    Route::Agent(page) => {
+                        self.agent
+                            .update(cx, |agent, cx| agent.navigate(page, window, cx));
+                    }
+                    Route::Db => {
+                        self.ensure_db(cx);
+                    }
+                    Route::Markdown => {
+                        let focus = self.ensure_markdown(cx).read(cx).focus.clone();
+                        window.focus(&focus, cx);
+                    }
+                    Route::Requirements => {
+                        self.ensure_req(cx);
+                    }
+                    Route::Web => {
+                        let web = self.ensure_web(cx);
+                        web.update(cx, |web, cx| web.activate(window, cx));
+                    }
                 }
-                self.route = Route::Agent(page);
-                self.agent
-                    .update(cx, |agent, cx| agent.navigate(page, window, cx));
-            }
-            Action::Navigate(Route::Db) => {
-                if matches!(self.route, Route::Api(_)) {
-                    self.api.update(cx, |api, cx| api.deactivate(window, cx));
-                }
-                self.ensure_db(cx);
-                self.route = Route::Db;
-            }
-            Action::Navigate(Route::Markdown) => {
-                if matches!(self.route, Route::Api(_)) {
-                    self.api.update(cx, |api, cx| api.deactivate(window, cx));
-                }
-                self.route = Route::Markdown;
-                let focus = self.ensure_markdown(cx).read(cx).focus.clone();
-                window.focus(&focus, cx);
-            }
-            Action::Navigate(Route::Requirements) => {
-                if matches!(self.route, Route::Api(_)) {
-                    self.api.update(cx, |api, cx| api.deactivate(window, cx));
-                }
-                self.ensure_req(cx);
-                self.route = Route::Requirements;
-            }
-            Action::Navigate(Route::Web) => {
-                if matches!(self.route, Route::Api(_)) {
-                    self.api.update(cx, |api, cx| api.deactivate(window, cx));
-                }
-                let web = self.ensure_web(cx);
-                web.update(cx, |web, cx| web.activate(window, cx));
-                self.route = Route::Web;
+                self.set_route_and_persist(next, cx);
             }
             Action::ToggleGitLog => {
-                if matches!(self.route, Route::Api(_)) {
-                    self.api.update(cx, |api, cx| api.deactivate(window, cx));
-                }
-                self.route = Route::Agent(glint_agent::Page::Projects);
+                let next = Route::Agent(glint_agent::Page::Projects);
+                self.deactivate_leaving_route(next, window, cx);
+                self.set_route_and_persist(next, cx);
                 self.agent
                     .update(cx, |agent, cx| agent.toggle_project_git_log(window, cx));
             }
@@ -668,16 +981,19 @@ impl Workbench {
                     self.route,
                     Route::Agent(glint_agent::Page::Chat | glint_agent::Page::Projects)
                 ) {
-                    if matches!(self.route, Route::Api(_)) {
-                        self.api.update(cx, |api, cx| api.deactivate(window, cx));
-                    }
-                    self.route = Route::Agent(glint_agent::Page::Chat);
+                    let next = Route::Agent(glint_agent::Page::Chat);
+                    self.deactivate_leaving_route(next, window, cx);
+                    self.set_route_and_persist(next, cx);
                     self.agent.update(cx, |agent, cx| {
                         agent.navigate(glint_agent::Page::Chat, window, cx)
                     });
                 }
                 self.agent
                     .update(cx, |agent, cx| agent.toggle_project_terminal(window, cx));
+            }
+            Action::ToggleRailCustomizer => {
+                self.set_customizer_open(!self.customizer_open, cx);
+                return;
             }
             Action::ToggleTheme => {
                 let next = self
@@ -701,6 +1017,9 @@ impl Workbench {
                 cx,
             );
         });
+        self.route_indicator.update(cx, |indicator, cx| {
+            indicator.set_state(self.route, self.theme, cx);
+        });
         let git_log_open = self.agent.read(cx).project_git_log_open(cx);
         let terminal_open = self.agent.read(cx).project_terminal_open();
         let terminal_running = self.agent.read(cx).project_terminal_running(cx);
@@ -708,6 +1027,8 @@ impl Workbench {
             navigation.set_state(self.route, self.theme, cx);
             navigation.set_git_log_open(git_log_open, cx);
             navigation.set_terminal_state(terminal_open, terminal_running, cx);
+            navigation.set_customizer_open(self.customizer_open, cx);
+            navigation.set_hidden_ids(&self.hidden_nav_ids, cx);
         });
     }
 
@@ -717,6 +1038,9 @@ impl Workbench {
         }
         self.theme = theme;
         gpui_glint::desktop::set_active_theme(cx, theme);
+        self.switcher.update(cx, |palette, cx| {
+            palette.set_theme(theme, cx);
+        });
         self.api.update(cx, |api, cx| {
             if api.host_theme() != theme {
                 api.set_host_theme(theme, cx);
@@ -761,37 +1085,89 @@ impl Workbench {
 impl Render for Workbench {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         use gpui::AnimationExt as _;
-        if matches!(self.route, Route::Web) {
-            return div()
+        let content = if matches!(self.route, Route::Web) {
+            self.ensure_web(cx).into_any_element()
+        } else {
+            let route_key = match self.route {
+                Route::Agent(_) => 0usize,
+                Route::Api(_) => 1,
+                Route::Db => 2,
+                Route::Markdown => 3,
+                Route::Requirements => 4,
+                Route::Web => 5,
+            };
+            div()
                 .size_full()
-                .child(self.ensure_web(cx).into_any_element())
-                .into_any_element();
-        }
-        let route_key = match self.route {
-            Route::Agent(_) => 0usize,
-            Route::Api(_) => 1,
-            Route::Db => 2,
-            Route::Markdown => 3,
-            Route::Requirements => 4,
-            Route::Web => 5,
+                .child(match self.route {
+                    Route::Agent(_) => self.agent.clone().into_any_element(),
+                    Route::Api(_) => self.api.clone().into_any_element(),
+                    Route::Db => self.ensure_db(cx).into_any_element(),
+                    Route::Markdown => self.ensure_markdown(cx).into_any_element(),
+                    Route::Requirements => self.ensure_req(cx).into_any_element(),
+                    Route::Web => self.ensure_web(cx).into_any_element(),
+                })
+                .with_animation(
+                    ("workbench-route-enter", route_key),
+                    gpui::Animation::new(std::time::Duration::from_millis(110))
+                        .with_easing(gpui::ease_out_quint()),
+                    |view, t| view.opacity(0.88 + 0.12 * t),
+                )
+                .into_any_element()
         };
+
+        let switcher_overlay = self
+            .switcher
+            .read(cx)
+            .is_open()
+            .then(|| self.switcher.update(cx, |p, cx| p.overlay(cx)))
+            .flatten();
+
+        let customizer_overlay = self
+            .customizer_open
+            .then(|| switcher::render_rail_customizer(&self.hidden_nav_ids, self.theme, cx));
+
         div()
+            .relative()
             .size_full()
-            .child(match self.route {
-                Route::Agent(_) => self.agent.clone().into_any_element(),
-                Route::Api(_) => self.api.clone().into_any_element(),
-                Route::Db => self.ensure_db(cx).into_any_element(),
-                Route::Markdown => self.ensure_markdown(cx).into_any_element(),
-                Route::Requirements => self.ensure_req(cx).into_any_element(),
-                Route::Web => self.ensure_web(cx).into_any_element(),
-            })
-            .with_animation(
-                ("workbench-route-enter", route_key),
-                gpui::Animation::new(std::time::Duration::from_millis(110))
-                    .with_easing(gpui::ease_out_quint()),
-                |view, t| view.opacity(0.88 + 0.12 * t),
-            )
-            .into_any_element()
+            .on_action(cx.listener(|this, _: &OpenSwitcher, window, cx| {
+                this.open_switcher(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SwitchSlot1, window, cx| {
+                this.switch_slot(1, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SwitchSlot2, window, cx| {
+                this.switch_slot(2, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SwitchSlot3, window, cx| {
+                this.switch_slot(3, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SwitchSlot4, window, cx| {
+                this.switch_slot(4, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SwitchSlot5, window, cx| {
+                this.switch_slot(5, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SwitchSlot6, window, cx| {
+                this.switch_slot(6, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SwitchSlot7, window, cx| {
+                this.switch_slot(7, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SwitchSlot8, window, cx| {
+                this.switch_slot(8, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SwitchSlot9, window, cx| {
+                this.switch_slot(9, window, cx);
+            }))
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                if this.customizer_open && event.keystroke.key == "escape" {
+                    this.set_customizer_open(false, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .child(content)
+            .children(switcher_overlay)
+            .children(customizer_overlay)
     }
 }
 
@@ -809,16 +1185,12 @@ enum WorkbenchState {
 
 struct WorkbenchHost {
     state: WorkbenchState,
+    saved_state: state::WorkbenchStateFile,
     _boot_task: Option<gpui::Task<()>>,
 }
 
 impl WorkbenchHost {
-    fn new(
-        theme: ThemePreset,
-        initial_md_files: Vec<std::path::PathBuf>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    fn spawn_boot(window: &mut Window, cx: &mut Context<Self>) -> gpui::Task<()> {
         let api_task = cx
             .background_executor()
             .spawn(async { glint_api::preload_workbench() });
@@ -826,20 +1198,44 @@ impl WorkbenchHost {
             .background_executor()
             .spawn(async { glint_agent::preload_workspace() });
         let weak = cx.entity().downgrade();
-        let boot_task = window.spawn(cx, async move |cx| {
+        window.spawn(cx, async move |cx| {
             let preloaded_api = api_task.await;
             let preloaded_agent = agent_task.await;
             let _ = weak.update_in(cx, |host, window, cx| {
                 host.finish_boot(preloaded_api, preloaded_agent, window, cx);
             });
-        });
+        })
+    }
+
+    fn new(
+        theme: ThemePreset,
+        initial_md_files: Vec<std::path::PathBuf>,
+        saved_state: state::WorkbenchStateFile,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let boot_task = Self::spawn_boot(window, cx);
         Self {
             state: WorkbenchState::Loading {
                 theme,
                 pending_md_files: initial_md_files,
             },
+            saved_state,
             _boot_task: Some(boot_task),
         }
+    }
+
+    fn retry_boot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let theme = match &self.state {
+            WorkbenchState::Failed { theme, .. } => *theme,
+            _ => return,
+        };
+        self.state = WorkbenchState::Loading {
+            theme,
+            pending_md_files: Vec::new(),
+        };
+        self._boot_task = Some(Self::spawn_boot(window, cx));
+        cx.notify();
     }
 
     fn finish_boot(
@@ -864,16 +1260,21 @@ impl WorkbenchHost {
                 return;
             }
         };
-        let app = cx.new(|cx| Workbench::from_preloaded(preloaded_api, preloaded_agent, window, cx));
+        let initial_route = self
+            .saved_state
+            .last_route
+            .as_deref()
+            .and_then(state::route_from_id)
+            .unwrap_or(Route::Agent(glint_agent::Page::Chat));
+        let saved_state = self.saved_state.clone();
+        let app = cx.new(|cx| {
+            Workbench::from_preloaded(preloaded_api, preloaded_agent, saved_state, window, cx)
+        });
         app.update(cx, |app, cx| {
             if !pending_md_files.is_empty() {
                 app.open_markdown_files(pending_md_files, window, cx);
             } else {
-                app.dispatch(
-                    Action::Navigate(Route::Agent(glint_agent::Page::Chat)),
-                    window,
-                    cx,
-                );
+                app.dispatch(Action::Navigate(initial_route), window, cx);
             }
         });
         self.state = WorkbenchState::Ready(app);
@@ -904,10 +1305,16 @@ impl WorkbenchHost {
         }
     }
 
-    fn flush_before_close(&self, cx: &mut App) -> bool {
+    fn flush_before_close(&self, window: Option<&Window>, cx: &mut App) -> bool {
         let WorkbenchState::Ready(app) = &self.state else {
             return true;
         };
+        app.update(cx, |workbench, _| {
+            if let Some(window) = window {
+                workbench.persisted_state.capture_window_bounds(window);
+            }
+            state::save(&workbench.persisted_state);
+        });
         let api = app.read(cx).api.clone();
         api.update(cx, |api, cx| api.flush(cx));
         let markdown = app.read(cx).markdown.clone();
@@ -1117,11 +1524,13 @@ fn render_boot_skeleton(theme: ThemePreset) -> gpui::AnyElement {
 }
 
 impl Render for WorkbenchHost {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         match &self.state {
             WorkbenchState::Loading { theme, .. } => render_boot_skeleton(*theme),
             WorkbenchState::Failed { theme, message } => {
                 let p = theme.palette();
+                let theme = *theme;
+                let error_text = message.clone();
                 div()
                     .size_full()
                     .bg(rgb(p.canvas))
@@ -1132,7 +1541,8 @@ impl Render for WorkbenchHost {
                     .p(px(24.))
                     .child(
                         div()
-                            .max_w(px(480.))
+                            .max_w(px(500.))
+                            .w_full()
                             .rounded(px(12.))
                             .bg(rgb(p.surface))
                             .border_1()
@@ -1140,7 +1550,7 @@ impl Render for WorkbenchHost {
                             .p(px(20.))
                             .flex()
                             .flex_col()
-                            .gap_2()
+                            .gap_3()
                             .child(
                                 div()
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
@@ -1150,7 +1560,35 @@ impl Render for WorkbenchHost {
                                 div()
                                     .text_size(px(12.))
                                     .text_color(rgb(p.text_muted))
-                                    .child(message.clone()),
+                                    .child(error_text.clone()),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_end()
+                                    .gap_2()
+                                    .pt(px(4.))
+                                    .child(
+                                        Button::new("复制错误信息")
+                                            .kind(ButtonKind::Gray)
+                                            .theme(theme)
+                                            .render()
+                                            .on_click(move |_, _, cx| {
+                                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                                    error_text.clone(),
+                                                ));
+                                            }),
+                                    )
+                                    .child(
+                                        Button::new("重试加载")
+                                            .kind(ButtonKind::Primary)
+                                            .theme(theme)
+                                            .render()
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.retry_boot(window, cx);
+                                            })),
+                                    ),
                             ),
                     )
                     .into_any_element()
@@ -1268,6 +1706,7 @@ fn main() {
         glint_api::initialize(cx);
         glint_agent::initialize(cx);
         glint_mdeditor::bind_workspace_keys(cx);
+        bind_workbench_keys(cx);
         #[cfg(not(target_os = "macos"))]
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
@@ -1281,7 +1720,7 @@ fn main() {
             "Glint Workbench",
             open_workbench_window,
             |host, window, cx| host.ensure_ready_agent(window, cx),
-            |host, cx| host.flush_before_close(cx),
+            |host, cx| host.flush_before_close(None, cx),
         );
         #[cfg(not(target_os = "macos"))]
         open_workbench_window(cx);
@@ -1292,10 +1731,11 @@ fn main() {
 fn open_workbench_window(cx: &mut App) -> gpui::WindowHandle<WorkbenchHost> {
     let initial_theme = glint_agent::peek_active_theme();
     gpui_glint::desktop::set_active_theme(cx, initial_theme);
-    let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
+    let saved_state = state::load();
+    let window_bounds = saved_state.resolve_window_bounds(cx);
     cx.open_window(
         WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_bounds: Some(window_bounds),
             window_min_size: Some(size(px(1100.), px(700.))),
             titlebar: Some(TitlebarOptions {
                 title: Some("Glint Workbench".into()),
@@ -1311,11 +1751,13 @@ fn open_workbench_window(cx: &mut App) -> gpui::WindowHandle<WorkbenchHost> {
             } else {
                 (Vec::new(), None)
             };
-            let host = cx.new(|cx| WorkbenchHost::new(initial_theme, initial_md_files, window, cx));
+            let host = cx.new(|cx| {
+                WorkbenchHost::new(initial_theme, initial_md_files, saved_state, window, cx)
+            });
             let weak_close = host.downgrade();
-            window.on_window_should_close(cx, move |_, cx| {
+            window.on_window_should_close(cx, move |window, cx| {
                 weak_close
-                    .update(cx, |host, cx| host.flush_before_close(cx))
+                    .update(cx, |host, cx| host.flush_before_close(Some(window), cx))
                     .unwrap_or(true)
             });
             if let Some(rx) = ipc_rx {
@@ -1336,4 +1778,42 @@ fn open_workbench_window(cx: &mut App) -> gpui::WindowHandle<WorkbenchHost> {
         },
     )
     .expect("无法打开 Glint Workbench 窗口")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slot_shortcuts_map_to_expected_routes() {
+        assert_eq!(
+            navigation::route_for_slot(1),
+            Some(Route::Agent(glint_agent::Page::Chat))
+        );
+        assert_eq!(
+            navigation::route_for_slot(2),
+            Some(Route::Agent(glint_agent::Page::Projects))
+        );
+        assert_eq!(
+            navigation::route_for_slot(3),
+            Some(Route::Api(glint_api::Page::Requests))
+        );
+        assert_eq!(navigation::route_for_slot(4), Some(Route::Db));
+        assert_eq!(navigation::route_for_slot(5), Some(Route::Markdown));
+        assert_eq!(navigation::route_for_slot(6), Some(Route::Requirements));
+        assert_eq!(navigation::route_for_slot(7), Some(Route::Web));
+        assert_eq!(
+            navigation::route_for_slot(8),
+            Some(Route::Api(glint_api::Page::Vault))
+        );
+        assert_eq!(
+            navigation::route_for_slot(9),
+            Some(Route::Api(glint_api::Page::Plugins))
+        );
+    }
+
+    #[gpui::test]
+    fn bind_workbench_keys_registers_without_panic(cx: &mut gpui::TestAppContext) {
+        cx.update(bind_workbench_keys);
+    }
 }

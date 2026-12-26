@@ -1,6 +1,165 @@
 use super::*;
 
 impl WorkflowView {
+    pub(super) fn alloc_draft_key(&mut self) -> String {
+        let key = format!("stage_node_{}", self.next_draft_seq);
+        self.next_draft_seq += 1;
+        key
+    }
+
+    pub(super) fn observe_draft(&mut self, draft: &StageDraft, cx: &mut Context<Self>) {
+        self._blueprint_subscriptions
+            .push(cx.observe(&draft.name, |this, _, cx| {
+                this.sync_editor_blueprint(false, cx);
+            }));
+        self._blueprint_subscriptions
+            .push(cx.observe(&draft.id, |this, _, cx| {
+                this.sync_editor_blueprint(false, cx);
+            }));
+        self._blueprint_subscriptions
+            .push(cx.observe(&draft.body, |this, _, cx| {
+                this.sync_editor_blueprint(false, cx);
+            }));
+    }
+
+    pub(super) fn sync_editor_blueprint(&mut self, fit: bool, cx: &mut Context<Self>) {
+        let workflow_name = self.name.read(cx).value().to_owned();
+        let snapshots = blueprint_bridge::snapshot_drafts(&self.stage_drafts, cx);
+        let data =
+            blueprint_bridge::build_editor_blueprint(&workflow_name, self.start_position, &snapshots);
+        let selected = self.selected_node_id.clone();
+        self.blueprint.update(cx, |graph, cx| {
+            graph.set_data(data, cx);
+            graph.set_selected_node(selected, cx);
+            if fit {
+                graph.fit_to_view(cx);
+            }
+        });
+    }
+
+    pub(super) fn sync_run_blueprint(&mut self, fit: bool, cx: &mut Context<Self>) {
+        let Some(run) = self
+            .selected_run
+            .and_then(|id| self.runs.iter().find(|r| r.id == id))
+            .cloned()
+        else {
+            return;
+        };
+        let spec = self
+            .workflows
+            .iter()
+            .find(|w| w.id == run.workflow_id);
+        let data = blueprint_bridge::build_run_blueprint(&run, spec);
+        let selected = self
+            .selected_run_stage
+            .map(|idx| format!("run_stage:{idx}"));
+        self.run_blueprint.update(cx, |graph, cx| {
+            graph.set_data(data, cx);
+            graph.set_selected_node(selected, cx);
+            if fit {
+                graph.fit_to_view(cx);
+            }
+        });
+    }
+
+    pub(super) fn handle_blueprint_event(
+        &mut self,
+        event: BlueprintEvent,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            BlueprintEvent::SelectNode(node_id) => {
+                self.selected_node_id = node_id;
+                cx.notify();
+            }
+            BlueprintEvent::NodeMoved { node_id, position } => {
+                if node_id == blueprint_bridge::START_NODE_ID {
+                    self.start_position = Some(position);
+                } else if let Some(draft) = self.stage_drafts.iter_mut().find(|d| d.key == node_id)
+                {
+                    draft.position = Some(position);
+                }
+            }
+            BlueprintEvent::AddNodeRequested {
+                template_kind,
+                position,
+            } => {
+                let stage_type = blueprint_bridge::stage_type_from_template(&template_kind);
+                self.add_workflow_stage_at(stage_type, Some(position), cx);
+            }
+            BlueprintEvent::NodeRemoved(node_id) => {
+                if let Some(idx) = self.stage_drafts.iter().position(|d| d.key == node_id) {
+                    self.remove_workflow_stage(idx, cx);
+                }
+            }
+            BlueprintEvent::EdgeCreated(edge) => {
+                if edge.from_pin == blueprint_bridge::PIN_EXEC_OUT
+                    && edge.to_pin == blueprint_bridge::PIN_EXEC_IN
+                {
+                    let keys: Vec<String> = self.stage_drafts.iter().map(|d| d.key.clone()).collect();
+                    let edges = self.blueprint.read(cx).data().edges.clone();
+                    let new_order = blueprint_bridge::reorder_indices_from_exec_edges(&keys, &edges);
+                    let mut slots: Vec<Option<StageDraft>> =
+                        self.stage_drafts.drain(..).map(Some).collect();
+                    self.stage_drafts = new_order
+                        .into_iter()
+                        .filter_map(|idx| slots[idx].take())
+                        .collect();
+                    self.sync_editor_blueprint(false, cx);
+                    self.set_workflow_notice("已根据执行连线更新阶段顺序。", false, cx);
+                    cx.notify();
+                } else if edge.to_pin == blueprint_bridge::PIN_DATA_IN {
+                    let token = if edge.from_node == blueprint_bridge::START_NODE_ID
+                        && edge.from_pin == blueprint_bridge::PIN_INPUT
+                    {
+                        Some("{{input}}".to_owned())
+                    } else if edge.from_pin == blueprint_bridge::PIN_APPROVAL_COMMENT {
+                        Some("{{approval_comment}}".to_owned())
+                    } else {
+                        self.stage_drafts
+                            .iter()
+                            .find(|d| d.key == edge.from_node)
+                            .and_then(|src| {
+                                let id = src.id.read(cx).value().trim().to_owned();
+                                (!id.is_empty()).then(|| format!("{{{{stages.{id}}}}}"))
+                            })
+                    };
+                    if let (Some(token), Some(target_idx)) = (
+                        token,
+                        self.stage_drafts.iter().position(|d| d.key == edge.to_node),
+                    ) {
+                        let already_present = self.stage_drafts[target_idx]
+                            .body
+                            .read(cx)
+                            .value()
+                            .contains(&token);
+                        if !already_present {
+                            self.insert_stage_token(target_idx, &token, cx);
+                        }
+                        self.sync_editor_blueprint(false, cx);
+                    }
+                }
+            }
+            BlueprintEvent::EdgeRemoved(_) => {
+                // Keep manual wire feedback lightweight; users edit data bindings via Details or Alt+Click.
+            }
+            BlueprintEvent::AutoLayoutRequested => {
+                let nodes = self.blueprint.read(cx).data().nodes.clone();
+                for node in nodes {
+                    if node.id == blueprint_bridge::START_NODE_ID {
+                        self.start_position = Some(node.position);
+                    } else if let Some(draft) =
+                        self.stage_drafts.iter_mut().find(|d| d.key == node.id)
+                    {
+                        draft.position = Some(node.position);
+                    }
+                }
+                self.set_workflow_notice("已按执行拓扑自动排版。", false, cx);
+                cx.notify();
+            }
+        }
+    }
+
     pub(super) fn clear_workflow_notice(&mut self) {
         self.notice = None;
         self.notice_is_error = false;
@@ -46,6 +205,9 @@ impl WorkflowView {
                     let next = self.workflows.first().map(|w| w.id);
                     self.select_workflow(next, cx);
                 }
+                if self.view == ViewMode::Run {
+                    self.sync_run_blueprint(false, cx);
+                }
             }
             (Err(err), _) | (_, Err(err)) => {
                 self.set_workflow_notice(format!("加载工作流失败：{err}"), true, cx);
@@ -54,16 +216,41 @@ impl WorkflowView {
         cx.notify();
     }
 
-    pub(super) fn load_stages_into_editor(&mut self, stages: &[WorkflowStage], cx: &mut Context<Self>) {
+    pub(super) fn load_stages_into_editor(
+        &mut self,
+        stages: &[WorkflowStage],
+        start_position: Option<(f32, f32)>,
+        fit: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.start_position = start_position;
         let theme = self.theme;
-        self.stage_drafts = stages
-            .iter()
-            .map(|s| StageDraft::from_stage(s, theme, cx))
-            .collect();
+        let mut drafts = Vec::with_capacity(stages.len());
+        for stage in stages {
+            let key = self.alloc_draft_key();
+            let draft = StageDraft::from_stage(stage, key, theme, cx);
+            self.observe_draft(&draft, cx);
+            drafts.push(draft);
+        }
+        self.stage_drafts = drafts;
+        if self
+            .selected_node_id
+            .as_deref()
+            .is_some_and(|id| {
+                id != blueprint_bridge::START_NODE_ID
+                    && !self.stage_drafts.iter().any(|d| d.key == id)
+            })
+        {
+            self.selected_node_id = self
+                .stage_drafts
+                .first()
+                .map(|d| d.key.clone())
+                .or_else(|| Some(blueprint_bridge::START_NODE_ID.to_owned()));
+        }
         let json_str = serde_json::to_string_pretty(stages).unwrap_or_else(|_| "[]".into());
-        self
-            .stages_json
+        self.stages_json
             .update(cx, |e, cx| e.set_value(json_str, cx));
+        self.sync_editor_blueprint(fit, cx);
     }
 
     pub(super) fn collect_editor_stages(&self, cx: &App) -> Result<Vec<WorkflowStage>, String> {
@@ -89,9 +276,7 @@ impl WorkflowView {
                 Ok(stages) => {
                     let pretty =
                         serde_json::to_string_pretty(&stages).unwrap_or_else(|_| "[]".into());
-                    self
-                        .stages_json
-                        .update(cx, |e, cx| e.set_value(pretty, cx));
+                    self.stages_json.update(cx, |e, cx| e.set_value(pretty, cx));
                     self.editor_mode = EditorMode::Json;
                     self.clear_workflow_notice();
                 }
@@ -99,17 +284,14 @@ impl WorkflowView {
             },
             EditorMode::Visual => match self.collect_editor_stages(cx) {
                 Ok(stages) => {
-                    let theme = self.theme;
-                    self.stage_drafts = stages
-                        .iter()
-                        .map(|s| StageDraft::from_stage(s, theme, cx))
-                        .collect();
+                    let start_pos = self.start_position;
                     self.editor_mode = EditorMode::Visual;
+                    self.load_stages_into_editor(&stages, start_pos, true, cx);
                     self.clear_workflow_notice();
                 }
                 Err(err) => {
                     self.set_workflow_notice(
-                        format!("无法切回可视化模式，请先修正 JSON 语法：{err}"),
+                        format!("无法切回蓝图画布，请先修正 JSON 语法：{err}"),
                         true,
                         cx,
                     );
@@ -120,16 +302,43 @@ impl WorkflowView {
     }
 
     pub(super) fn add_workflow_stage(&mut self, stage_type: StageType, cx: &mut Context<Self>) {
+        let pos = self
+            .stage_drafts
+            .last()
+            .and_then(|d| d.position)
+            .map(|(x, y)| (x + 300.0, y))
+            .or_else(|| Some(blueprint_bridge::default_stage_position(self.stage_drafts.len())));
+        self.add_workflow_stage_at(stage_type, pos, cx);
+    }
+
+    pub(super) fn add_workflow_stage_at(
+        &mut self,
+        stage_type: StageType,
+        position: Option<(f32, f32)>,
+        cx: &mut Context<Self>,
+    ) {
         let next_idx = self.stage_drafts.len() + 1;
-        let draft = StageDraft::new_blank(stage_type, next_idx, self.theme, cx);
+        let key = self.alloc_draft_key();
+        let draft = StageDraft::new_blank(stage_type, next_idx, key.clone(), position, self.theme, cx);
+        self.observe_draft(&draft, cx);
         self.stage_drafts.push(draft);
+        self.selected_node_id = Some(key);
         self.editor_mode = EditorMode::Visual;
+        self.sync_editor_blueprint(false, cx);
         cx.notify();
     }
 
     pub(super) fn remove_workflow_stage(&mut self, index: usize, cx: &mut Context<Self>) {
         if index < self.stage_drafts.len() {
-            self.stage_drafts.remove(index);
+            let removed = self.stage_drafts.remove(index);
+            if self.selected_node_id.as_deref() == Some(removed.key.as_str()) {
+                self.selected_node_id = self
+                    .stage_drafts
+                    .get(index.saturating_sub(1))
+                    .map(|d| d.key.clone())
+                    .or_else(|| Some(blueprint_bridge::START_NODE_ID.to_owned()));
+            }
+            self.sync_editor_blueprint(false, cx);
             cx.notify();
         }
     }
@@ -138,6 +347,7 @@ impl WorkflowView {
         let target = index as isize + delta;
         if target >= 0 && (target as usize) < self.stage_drafts.len() {
             self.stage_drafts.swap(index, target as usize);
+            self.sync_editor_blueprint(false, cx);
             cx.notify();
         }
     }
@@ -150,6 +360,7 @@ impl WorkflowView {
     ) {
         if let Some(draft) = self.stage_drafts.get_mut(index) {
             draft.stage_type = stage_type;
+            self.sync_editor_blueprint(false, cx);
             cx.notify();
         }
     }
@@ -164,6 +375,7 @@ impl WorkflowView {
                 value.push_str(token);
                 editor.set_value(value, cx);
             });
+            self.sync_editor_blueprint(false, cx);
             cx.notify();
         }
     }
@@ -173,35 +385,27 @@ impl WorkflowView {
         self.view = ViewMode::Workflow;
         self.sidebar_tab = SidebarTab::Workflows;
         self.clear_workflow_notice();
-        let spec = id.and_then(|target| {
-            self
-                .workflows
-                .iter()
-                .find(|w| w.id == target)
-                .cloned()
-        });
-        let (name, desc, stages) = match spec {
-            Some(spec) => (spec.name, spec.description, spec.stages),
-            None => (String::new(), String::new(), Vec::new()),
+        let spec = id.and_then(|target| self.workflows.iter().find(|w| w.id == target).cloned());
+        let (name, desc, start_pos, stages) = match spec {
+            Some(spec) => (spec.name, spec.description, spec.start_position, spec.stages),
+            None => (String::new(), String::new(), None, Vec::new()),
         };
-        self
-            .name
-            .update(cx, |e, cx| e.set_value(name, cx));
-        self
-            .description
-            .update(cx, |e, cx| e.set_value(desc, cx));
-        self.load_stages_into_editor(&stages, cx);
+        self.name.update(cx, |e, cx| e.set_value(name, cx));
+        self.description.update(cx, |e, cx| e.set_value(desc, cx));
+        self.selected_node_id = None;
+        self.load_stages_into_editor(&stages, start_pos, true, cx);
         cx.notify();
     }
 
     pub(super) fn select_workflow_run(&mut self, id: Uuid, cx: &mut Context<Self>) {
         self.selected_run = Some(id);
+        self.selected_run_stage = None;
         self.view = ViewMode::Run;
         self.sidebar_tab = SidebarTab::Runs;
         self.clear_workflow_notice();
-        self
-            .approval_comment
+        self.approval_comment
             .update(cx, |e, cx| e.set_value("", cx));
+        self.sync_run_blueprint(true, cx);
         cx.notify();
     }
 
@@ -213,15 +417,13 @@ impl WorkflowView {
         self.selected_workflow = None;
         self.view = ViewMode::Workflow;
         self.editor_mode = EditorMode::Visual;
-        self
-            .name
-            .update(cx, |e, cx| e.set_value(spec.name, cx));
-        self
-            .description
+        self.name.update(cx, |e, cx| e.set_value(spec.name, cx));
+        self.description
             .update(cx, |e, cx| e.set_value(spec.description, cx));
-        self.load_stages_into_editor(&spec.stages, cx);
+        self.selected_node_id = None;
+        self.load_stages_into_editor(&spec.stages, spec.start_position, true, cx);
         self.set_workflow_notice(
-            "已填入工作流模板，可直接调整各阶段卡片后点击右上角「保存工作流」。",
+            "已填入蓝图模板，可拖拽节点或连线后点击右上角「保存」。",
             false,
             cx,
         );
@@ -230,12 +432,7 @@ impl WorkflowView {
 
     pub(super) fn save_workflow_form(&mut self, cx: &mut Context<Self>) -> Option<Uuid> {
         let name = self.name.read(cx).value().trim().to_owned();
-        let description = self
-            .description
-            .read(cx)
-            .value()
-            .trim()
-            .to_owned();
+        let description = self.description.read(cx).value().trim().to_owned();
         let stages = match self.collect_editor_stages(cx) {
             Ok(stages) => stages,
             Err(err) => {
@@ -245,24 +442,18 @@ impl WorkflowView {
             }
         };
         let now = chrono::Local::now();
-        let existing = self.selected_workflow.and_then(|id| {
-            self
-                .workflows
-                .iter()
-                .find(|w| w.id == id)
-                .cloned()
-        });
+        let existing = self
+            .selected_workflow
+            .and_then(|id| self.workflows.iter().find(|w| w.id == id).cloned());
         let spec = WorkflowSpec {
-            id: existing
-                .as_ref()
-                .map(|w| w.id)
-                .unwrap_or_else(Uuid::new_v4),
+            id: existing.as_ref().map(|w| w.id).unwrap_or_else(Uuid::new_v4),
             name,
             description,
             project: existing
                 .as_ref()
                 .and_then(|w| w.project.clone())
                 .or_else(|| self.active_project.clone()),
+            start_position: self.start_position,
             stages,
             created_at: existing.as_ref().map(|w| w.created_at).unwrap_or(now),
             updated_at: now,
@@ -272,9 +463,13 @@ impl WorkflowView {
             Ok(()) => {
                 let saved_id = spec.id;
                 self.selected_workflow = Some(saved_id);
-                self.load_stages_into_editor(&spec.stages, cx);
+                let json_str =
+                    serde_json::to_string_pretty(&spec.stages).unwrap_or_else(|_| "[]".into());
+                self.stages_json
+                    .update(cx, |e, cx| e.set_value(json_str, cx));
                 self.reload_workflows(cx);
-                self.set_workflow_notice("工作流已保存。", false, cx);
+                self.sync_editor_blueprint(false, cx);
+                self.set_workflow_notice("工作流蓝图已保存。", false, cx);
                 cx.notify();
                 Some(saved_id)
             }
@@ -312,15 +507,11 @@ impl WorkflowView {
                 None => return,
             },
         };
-        let Some(spec) = self
-            .workflows
-            .iter()
-            .find(|w| w.id == wf_id)
-            .cloned()
-        else {
+        let Some(spec) = self.workflows.iter().find(|w| w.id == wf_id).cloned() else {
             return;
         };
-        let Some(project) = self.active_project
+        let Some(project) = self
+            .active_project
             .clone()
             .or_else(|| spec.project.clone())
         else {
@@ -339,9 +530,11 @@ impl WorkflowView {
         }
         self.runs.insert(0, run.clone());
         self.selected_run = Some(run_id);
+        self.selected_run_stage = None;
         self.sidebar_tab = SidebarTab::Runs;
         self.view = ViewMode::Run;
         self.clear_workflow_notice();
+        self.sync_run_blueprint(true, cx);
         self.spawn_workflow_execution(run_id, Ok((spec, run)), cx);
     }
 
@@ -369,7 +562,7 @@ impl WorkflowView {
                 stage.error = Some("用户手动暂停了该工作流，可从断点继续执行。".into());
             }
             let _ = repo.save_run(&run);
-            self.upsert_workflow_run_in_ui(run);
+            self.upsert_workflow_run_in_ui(run, cx);
         }
         cx.notify();
     }
@@ -383,20 +576,26 @@ impl WorkflowView {
             self.selected_run = self.runs.first().map(|r| r.id);
             if self.selected_run.is_none() {
                 self.view = ViewMode::Workflow;
+            } else {
+                self.sync_run_blueprint(true, cx);
             }
         }
         cx.notify();
     }
 
-    pub(super) fn upsert_workflow_run_in_ui(&mut self, updated: WorkflowRun) {
-        if let Some(slot) = self
-            .runs
-            .iter_mut()
-            .find(|r| r.id == updated.id)
-        {
+    pub(super) fn upsert_workflow_run_in_ui(
+        &mut self,
+        updated: WorkflowRun,
+        cx: &mut Context<Self>,
+    ) {
+        let is_selected = self.selected_run == Some(updated.id);
+        if let Some(slot) = self.runs.iter_mut().find(|r| r.id == updated.id) {
             *slot = updated;
         } else {
             self.runs.insert(0, updated);
+        }
+        if is_selected {
+            self.sync_run_blueprint(false, cx);
         }
     }
 
@@ -456,21 +655,21 @@ impl WorkflowView {
                     update = futures_util::FutureExt::fuse(update_rx.recv()) => {
                         if let Ok(run) = update {
                             let _ = weak.update(cx, |this, cx| {
-                                this.upsert_workflow_run_in_ui(run);
+                                this.upsert_workflow_run_in_ui(run, cx);
                                 cx.notify();
                             });
                         }
                     }
                     result = futures_util::FutureExt::fuse(result_fut.as_mut()) => {
                         while let Ok(run) = update_rx.try_recv() {
-                            let _ = weak.update(cx, |this, _| {
-                                this.upsert_workflow_run_in_ui(run);
+                            let _ = weak.update(cx, |this, cx| {
+                                this.upsert_workflow_run_in_ui(run, cx);
                             });
                         }
                         let _ = weak.update(cx, |this, cx| {
                             this.running_tasks.remove(&run_id);
                             match result {
-                                Ok(run) => this.upsert_workflow_run_in_ui(run),
+                                Ok(run) => this.upsert_workflow_run_in_ui(run, cx),
                                 Err(err) => this.set_workflow_notice(err, true, cx),
                             }
                             cx.notify();
@@ -483,5 +682,4 @@ impl WorkflowView {
         self.running_tasks.insert(run_id, task);
         cx.notify();
     }
-
 }

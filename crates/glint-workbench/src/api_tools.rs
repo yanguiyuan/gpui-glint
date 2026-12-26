@@ -98,9 +98,16 @@ impl ApiTools {
     ) -> (Arc<dyn HostTools>, Task<()>, gpui::Subscription) {
         let (sender, receiver) = async_channel::bounded::<Invocation>(32);
         let plugin_catalog = Arc::new(RwLock::new(api.read(cx).agent_plugin_tool_catalog()));
+        let mut last_fp = api.read(cx).plugin_sync_fingerprint();
         let snapshot = plugin_catalog.clone();
         let subscription = cx.observe(api, move |_, api, cx| {
-            let catalog = api.read(cx).agent_plugin_tool_catalog();
+            let api_ref = api.read(cx);
+            let fp = api_ref.plugin_sync_fingerprint();
+            if fp == last_fp {
+                return;
+            }
+            last_fp = fp;
+            let catalog = api_ref.agent_plugin_tool_catalog();
             if let Ok(mut snapshot) = snapshot.write() {
                 *snapshot = catalog;
             }
