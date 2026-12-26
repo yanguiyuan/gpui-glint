@@ -112,6 +112,8 @@ mod select;
 mod separator;
 pub use scroll_fade::ScrollFade;
 pub use scrollbar::{Scrollbar, ScrollbarState};
+mod progress_bar;
+pub use progress_bar::IndeterminateProgressBar;
 mod skeleton;
 pub use skeleton::Skeleton;
 mod shimmer_text;

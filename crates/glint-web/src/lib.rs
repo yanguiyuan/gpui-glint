@@ -1,4 +1,5 @@
 pub mod bridge;
+mod harness;
 pub mod model;
 pub mod storage;
 
@@ -41,6 +42,7 @@ struct WebSession {
 }
 
 pub struct WebWorkspace {
+    harness: harness::Harness,
     shell: Option<ShellRenderer>,
     theme: ThemePreset,
     config_path: PathBuf,
@@ -93,7 +95,13 @@ impl WebWorkspace {
         let saved = storage::load_config(&config_path);
         let theme = ThemePreset::Moonstone;
         let toasts = cx.new(|_| ToastHost::new().theme(theme));
+        cx.on_app_quit(|this, _| {
+            this.harness = harness::Harness::default();
+            async {}
+        })
+        .detach();
         Self {
+            harness: harness::Harness::default(),
             shell,
             theme,
             config_path,
@@ -138,6 +146,9 @@ impl WebWorkspace {
             return;
         }
         self.theme = theme;
+        if let Some(key) = &self.harness.key {
+            key.update(cx, |input, cx| input.set_theme(theme, cx));
+        }
         self.toasts.update(cx, |host, cx| {
             host.set_theme(theme, cx);
         });
@@ -204,6 +215,7 @@ impl WebWorkspace {
     fn persist_config(&self) {
         let saved = storage::SavedWebWorkspace {
             apps: self.apps.clone(),
+            harness_preset_added: true,
             active_app_id: self.active_app_id.clone(),
             sidebar_width: Some(self.sidebar_width),
             sidebar_visible: self.sidebar_visible,
@@ -304,9 +316,14 @@ impl WebWorkspace {
     /// borrows held (preventing re-entrant `WndProc` `BorrowMutError` crashes).
     #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
     fn schedule_active_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(app) = self.active_app().cloned() else {
+        let Some(mut app) = self.active_app().cloned() else {
             return;
         };
+        if app.id == harness::ID {
+            app = WebAppSpec::deepseek_harness();
+            let Some(url) = self.harness.public_url() else { return };
+            app.url = url.to_owned();
+        }
         if let Some(pos) = self.sessions.iter().position(|s| s.app_id == app.id) {
             self.use_counter += 1;
             self.sessions[pos].last_used = self.use_counter;
@@ -350,6 +367,7 @@ impl WebWorkspace {
         let weak = cx.entity().downgrade();
         let app_id = app.id.clone();
 
+        let login_url = if app.id == harness::ID { self.harness.login_url.clone() } else { None };
         self.creating_app_id = Some(app_id.clone());
         self.last_error = None;
 
@@ -384,7 +402,7 @@ impl WebWorkspace {
 
                 let mut builder =
                     gpui_glint::components::wry::WebViewBuilder::new_with_web_context(web_context)
-                        .with_url(&app.url)
+                        .with_url(login_url.as_deref().unwrap_or(&app.url))
                         .with_new_window_req_handler(move |url, _features| {
                             if popup_app.allows_in_app_popup(&url) {
                                 gpui_glint::components::wry::NewWindowResponse::Allow
@@ -575,6 +593,10 @@ impl WebWorkspace {
     }
 
     fn close_session(&mut self, app_id: &str, cx: &mut Context<Self>) {
+        if app_id == harness::ID {
+            self.stop_harness(cx);
+            return;
+        }
         #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
         {
             if let Some(pos) = self.sessions.iter().position(|s| s.app_id == app_id) {
@@ -611,6 +633,9 @@ impl WebWorkspace {
         let Some(pos) = self.apps.iter().position(|a| a.id == app_id) else {
             return;
         };
+        if app_id == harness::ID {
+            self.stop_harness(cx);
+        }
         let removed_name = self.apps[pos].name.clone();
         self.apps.remove(pos);
         #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
@@ -899,6 +924,9 @@ impl WebWorkspace {
             }
         };
 
+        let current_url = if active_app.is_some_and(|app| app.id == harness::ID) {
+            self.harness.public_url().unwrap_or("本机服务").to_owned()
+        } else { current_url };
         let active_policy = active_app
             .map(|a| a.tweak_policy)
             .unwrap_or(TweakPolicy::StyleOnly);
@@ -1024,7 +1052,18 @@ impl WebWorkspace {
 
         // Collapse plugin toolbar actions, send-to-agent, and tweak policy into one dropdown
         // so the topbar stays compact regardless of how many plugins are installed.
-        if active_app.is_some() {
+        if active_app.is_some_and(|app| app.id == harness::ID) {
+            if self.harness.login_url.is_none() {
+                return bar.into_any_element();
+            }
+            bar = bar.child(
+                Button::new("停止服务")
+                    .kind(ButtonKind::Plain)
+                    .theme(self.theme)
+                    .render()
+                    .on_click(cx.listener(|this, _, _, cx| this.stop_harness(cx))),
+            );
+        } else if active_app.is_some() {
             let plugin_action_count: usize = active_tweaks
                 .iter()
                 .map(|t| t.toolbar_actions.len())
@@ -1066,7 +1105,11 @@ impl WebWorkspace {
             );
         }
 
-        let external_url = current_url.clone();
+        let external_url = if active_app.is_some_and(|app| app.id == harness::ID) {
+            self.harness.login_url.clone().unwrap_or_default()
+        } else {
+            current_url.clone()
+        };
         bar = bar
             .child(
                 IconButton::new(Icon::External, "在系统浏览器中打开")
@@ -1120,6 +1163,7 @@ impl WebWorkspace {
 
             let mut row = div()
                 .id(SharedString::from(format!("web-app-{}", app.id)))
+                .debug_selector(|| format!("web-app-{}", app.id))
                 .w_full()
                 .px_2p5()
                 .py_2()
@@ -1436,6 +1480,13 @@ impl WebWorkspace {
 
     fn render_content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let tokens = self.theme.tokens();
+        if self.active_app_id.as_deref() == Some(harness::ID)
+            && (self.harness.login_url.is_none()
+                || !cfg!(all(feature = "webview", any(target_os = "macos", target_os = "windows"))))
+        {
+            self.sync_native_visibility(cx);
+            return self.harness_panel(cx);
+        }
         #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
         {
             if self.active_in_host && !self.has_overlay() {
@@ -1486,6 +1537,7 @@ impl WebWorkspace {
                 return div()
                     .size_full()
                     .p(px(1.))
+                    .rounded(px(10.))
                     .bg(rgb(tokens.surface))
                     .child(session.webview.clone())
                     .into_any_element();
@@ -1586,7 +1638,7 @@ impl Render for WebWorkspace {
         let sidebar = self.render_sidebar(cx);
         let content = self.render_content(window, cx);
         let status_bar = self.render_status_bar();
-        let resize_handle = ResizableDivider::vertical("web-sidebar-resize")
+        let resize_handle = ResizableDivider::horizontal("web-sidebar-resize")
             .theme(self.theme)
             .dragging(self.sidebar_resize.is_some())
             .on_drag_start(cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
@@ -1616,7 +1668,7 @@ impl Render for WebWorkspace {
                     row.child(div().w(px(self.sidebar_width)).h_full().child(sidebar))
                         .child(resize_handle)
                 })
-                .child(div().flex_1().h_full().child(content));
+                .child(div().flex_1().min_w_0().h_full().child(content));
             status_bar.below(row, self.theme).into_any_element()
         };
 

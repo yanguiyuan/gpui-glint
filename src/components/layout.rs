@@ -155,6 +155,18 @@ impl WorkspaceStatusBar {
         )
     }
 
+    pub fn with_right_item(self, item: impl IntoElement) -> Self {
+        Self::new(
+            self.left,
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .child(self.right)
+                .child(item),
+        )
+    }
+
     pub fn render(self, theme: ThemePreset) -> gpui::Div {
         let tokens = theme.tokens();
         div()

@@ -1758,8 +1758,8 @@ impl AgentWorkspace {
                     ))
                     .child(div().border_t_1().border_color(rgb(p.border)))
                     .child(toggle_row(
-                        "顶栏本机 CPU / 内存监控",
-                        "在项目页顶栏空间充足时显示本机实时占用。关闭后立即停止后台采样。",
+                        "状态栏本机 CPU / 内存监控",
+                        "在项目页状态栏空间充足时显示本机实时占用。关闭后立即停止后台采样。",
                         "feature-system-metrics-bar",
                         ws.features.system_metrics_bar,
                         Box::new(|s, v| s.features.system_metrics_bar = v),

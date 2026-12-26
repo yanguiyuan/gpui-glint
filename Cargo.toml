@@ -94,7 +94,7 @@ mermaid = ["dep:mermaid-rs-renderer", "dep:resvg"]
 diff = ["dep:similar"]
 html = ["dep:html5ever", "dep:stacker"]
 temporal = ["dep:chrono"]
-webview = ["dep:wry"]
+webview = ["dep:wry", "objc2-app-kit/objc2-quartz-core", "dep:objc2-quartz-core"]
 video = ["webview", "dep:async-channel"]
 plugins = ["dep:glint-plugin"]
 plugin-registry = ["dep:glint-plugin-registry"]
@@ -110,6 +110,7 @@ block2 = "0.6"
 objc2 = "0.6"
 objc2-core-foundation = "0.3"
 objc2-core-graphics = "0.3"
+objc2-quartz-core = { version = "0.3", optional = true, default-features = false, features = ["CALayer", "objc2-core-foundation"] }
 raw-window-handle = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSCell", "NSImage", "NSMenu", "NSMenuItem", "NSPasteboard", "NSResponder", "NSView", "NSWorkspace", "objc2-core-foundation"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSNotification", "NSOperation", "NSString", "block2"] }

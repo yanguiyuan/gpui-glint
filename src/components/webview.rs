@@ -204,7 +204,23 @@ impl Render for WebView {
                             let phys_r = (radius * scale).round() as i32;
                             apply_windows_rounded_region(&native, phys_w, phys_h, phys_r);
                         }
-                        #[cfg(not(target_os = "windows"))]
+                        #[cfg(target_os = "macos")]
+                        if res.is_ok() {
+                            use wry::WebViewExtMacOS;
+                            // WKWebView sits above GPUI's clip mask. AppKit uses logical points.
+                            let view = native.webview();
+                            let radius = f64::from(*corner_radius.borrow());
+                            if radius > 0. && !view.wantsLayer() {
+                                view.setWantsLayer(true);
+                            }
+                            if let Some(layer) = view.layer() {
+                                layer.setCornerRadius(radius);
+                                if radius > 0. {
+                                    layer.setMasksToBounds(true);
+                                }
+                            }
+                        }
+                        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
                         let _ = &corner_radius;
                         res
                     } else {

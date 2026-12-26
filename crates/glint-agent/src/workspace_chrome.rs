@@ -74,9 +74,9 @@ impl AgentWorkspace {
             .on_click(cx.listener(|this, _, window, cx| this.open_commands(window, cx)))
     }
 
-    pub(crate) fn topbar(&self, viewport_width: f32, cx: &mut Context<Self>) -> gpui::Div {
+    pub(crate) fn topbar(&self, cx: &mut Context<Self>) -> gpui::Div {
         if self.page == crate::Page::Projects {
-            return self.projects_topbar(viewport_width, cx);
+            return self.projects_topbar(cx);
         }
         let p = self.theme.palette();
         let show_project_tools = self.page != crate::Page::Calendar
@@ -350,6 +350,7 @@ impl AgentWorkspace {
 
     pub(crate) fn workspace_status(
         &self,
+        viewport_width: f32,
         cx: &mut Context<Self>,
     ) -> Option<gpui_glint::components::WorkspaceStatusBar> {
         use gpui_glint::components::WorkspaceStatusBar as Bar;
@@ -368,16 +369,20 @@ impl AgentWorkspace {
                 }
                 Bar::text(title, status)
             }
-            Page::Projects if self.browser_project.is_some() => {
-                self.project_files.update(cx, |files, cx| {
-                    files.set_external_status_bar(true);
-                    files.status_bar(cx)
-                })
+            Page::Projects => {
+                let bar = if self.browser_project.is_some() {
+                    self.project_files.update(cx, |files, cx| {
+                        files.set_external_status_bar(true);
+                        files.status_bar(cx)
+                    })
+                } else {
+                    Bar::text("项目", format!("{} 个最近项目", self.history.projects.len()))
+                };
+                match self.project_status_metrics(viewport_width, cx) {
+                    Some(metrics) => bar.with_right_item(metrics),
+                    None => bar,
+                }
             }
-            Page::Projects => Bar::text(
-                "项目",
-                format!("{} 个最近项目", self.history.projects.len()),
-            ),
             Page::Partners => {
                 Bar::text("伙伴", format!("{} 个伙伴", self.cached_partners(cx).len()))
             }
@@ -805,7 +810,7 @@ impl Render for AgentWorkspace {
                 let workspace_bg = self.theme.palette().workspace;
                 let panel_bg = self.theme.palette().panel;
                 let slots = gpui_glint::components::WorkspaceSlots {
-                    topbar: self.topbar(f32::from(viewport.width), cx).into_any_element(),
+                    topbar: self.topbar(cx).into_any_element(),
                     sidebar: if !AppLayout::sidebar_needs_content(sidebar_visible) {
                         div().into_any_element()
                     } else if self.page == crate::Page::Settings {
@@ -1021,7 +1026,7 @@ impl Render for AgentWorkspace {
                             })
                     })
                     .into_any_element(),
-                    status_bar: self.workspace_status(cx),
+                    status_bar: self.workspace_status(f32::from(viewport.width), cx),
                     sidebar_width,
                     sidebar_visible,
                     sidebar_resize_handle: None,

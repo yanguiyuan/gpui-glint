@@ -114,14 +114,12 @@ impl ShellRouteSlot {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum IndicatorEvent {
-    OpenSwitcher,
     Back,
     Forward,
     ToggleSplit,
 }
 
 struct RouteIndicator {
-    route: Route,
     theme: ThemePreset,
     can_back: bool,
     can_forward: bool,
@@ -131,9 +129,8 @@ struct RouteIndicator {
 impl EventEmitter<IndicatorEvent> for RouteIndicator {}
 
 impl RouteIndicator {
-    fn new(route: Route, theme: ThemePreset) -> Self {
+    fn new(theme: ThemePreset) -> Self {
         Self {
-            route,
             theme,
             can_back: false,
             can_forward: false,
@@ -143,20 +140,17 @@ impl RouteIndicator {
 
     fn set_state(
         &mut self,
-        route: Route,
         theme: ThemePreset,
         can_back: bool,
         can_forward: bool,
         split_active: bool,
         cx: &mut Context<Self>,
     ) {
-        if self.route != route
-            || self.theme != theme
+        if self.theme != theme
             || self.can_back != can_back
             || self.can_forward != can_forward
             || self.split_active != split_active
         {
-            self.route = route;
             self.theme = theme;
             self.can_back = can_back;
             self.can_forward = can_forward;
@@ -168,7 +162,6 @@ impl RouteIndicator {
 
 impl Render for RouteIndicator {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let entry = navigation::entry_for_route(self.route);
         let p = self.theme.palette();
         let can_back = self.can_back;
         let can_forward = self.can_forward;
@@ -205,38 +198,6 @@ impl Render for RouteIndicator {
                 nav_btn("wb-nav-forward", Icon::ArrowRight, can_forward).when(can_forward, |b| {
                     b.on_click(cx.listener(|_, _, _, cx| cx.emit(IndicatorEvent::Forward)))
                 }),
-            )
-            .child(
-                div()
-                    .id("workbench-route-indicator")
-                    .h(px(22.))
-                    .px(px(8.))
-                    .rounded(px(6.))
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .bg(rgb(p.surface_subtle))
-                    .border_1()
-                    .border_color(rgb(p.border))
-                    .text_size(px(11.))
-                    .cursor_pointer()
-                    .hover(|s| s.border_color(rgb(p.accent)).text_color(rgb(p.text)))
-                    .child(entry.icon.render(12.).text_color(rgb(p.text_muted)))
-                    .child(
-                        div()
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(rgb(p.text))
-                            .child(entry.title),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(10.))
-                            .text_color(rgb(p.text_muted))
-                            .child(switcher::switcher_shortcut_hint()),
-                    )
-                    .on_click(cx.listener(|_, _, _, cx| {
-                        cx.emit(IndicatorEvent::OpenSwitcher);
-                    })),
             )
             .child(
                 div()
@@ -690,8 +651,7 @@ impl Workbench {
                 agent.host_content_width(),
             )
         };
-        let route_indicator =
-            cx.new(|_| RouteIndicator::new(Route::Agent(glint_agent::Page::Chat), initial_theme));
+        let route_indicator = cx.new(|_| RouteIndicator::new(initial_theme));
         route_slot.set(route_indicator.clone());
         let switcher = switcher::create_palette(initial_theme, cx);
         gpui_glint::desktop::set_active_theme(cx, initial_theme);
@@ -731,7 +691,6 @@ impl Workbench {
                 &route_indicator,
                 window,
                 |this, _, event: &IndicatorEvent, window, cx| match event {
-                    IndicatorEvent::OpenSwitcher => this.open_switcher(window, cx),
                     IndicatorEvent::Back => this.navigate_back(window, cx),
                     IndicatorEvent::Forward => this.navigate_forward(window, cx),
                     IndicatorEvent::ToggleSplit => this.toggle_split(window, cx),
@@ -1911,7 +1870,6 @@ impl Workbench {
         });
         self.route_indicator.update(cx, |indicator, cx| {
             indicator.set_state(
-                self.route,
                 self.theme,
                 !self.route_back.is_empty(),
                 !self.route_forward.is_empty(),
