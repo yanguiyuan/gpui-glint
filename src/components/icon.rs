@@ -114,28 +114,6 @@ pub enum Icon {
     BackgroundTasks,
 }
 
-fn ascii_lower_stack<'a, const N: usize>(input: &str, buf: &'a mut [u8; N]) -> Option<&'a str> {
-    let bytes = input.as_bytes();
-    if bytes.len() > N || !bytes.is_ascii() {
-        return None;
-    }
-    for (dst, &src) in buf.iter_mut().zip(bytes) {
-        *dst = src.to_ascii_lowercase();
-    }
-    std::str::from_utf8(&buf[..bytes.len()]).ok()
-}
-
-fn starts_with_ignore_ascii_case(haystack: &str, prefix: &str) -> bool {
-    haystack.len() >= prefix.len()
-        && haystack.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
-}
-
-fn ends_with_ignore_ascii_case(haystack: &str, suffix: &str) -> bool {
-    haystack.len() >= suffix.len()
-        && haystack.as_bytes()[haystack.len() - suffix.len()..]
-            .eq_ignore_ascii_case(suffix.as_bytes())
-}
-
 macro_rules! define_icon_assets {
     ($($pat:pat => $slug:literal),+ $(,)?) => {
         impl Icon {
@@ -253,7 +231,7 @@ impl Icon {
     /// Resolve a Markdown fence language, falling back to the generic code icon.
     pub fn for_language(language: &str) -> Self {
         let mut buf = [0u8; 32];
-        let Some(lower) = ascii_lower_stack(language.trim(), &mut buf) else {
+        let Some(lower) = crate::ascii::lower_stack(language.trim(), &mut buf) else {
             return Self::Code;
         };
         match lower {
@@ -290,15 +268,15 @@ impl Icon {
         }
         if file.eq_ignore_ascii_case("dockerfile")
             || file.eq_ignore_ascii_case("containerfile")
-            || starts_with_ignore_ascii_case(file, "dockerfile.")
-            || ends_with_ignore_ascii_case(file, ".dockerfile")
-            || ends_with_ignore_ascii_case(file, ".dockerignore")
+            || crate::ascii::starts_with_ignore_case(file, "dockerfile.")
+            || crate::ascii::ends_with_ignore_case(file, ".dockerfile")
+            || crate::ascii::ends_with_ignore_case(file, ".dockerignore")
         {
             return Self::Docker;
         }
         if file.eq_ignore_ascii_case("makefile")
             || file.eq_ignore_ascii_case("gnumakefile")
-            || starts_with_ignore_ascii_case(file, "makefile.")
+            || crate::ascii::starts_with_ignore_case(file, "makefile.")
         {
             return Self::Makefile;
         }
@@ -323,8 +301,8 @@ impl Icon {
             .unwrap_or(name);
         if file.eq_ignore_ascii_case("dockerfile")
             || file.eq_ignore_ascii_case("containerfile")
-            || starts_with_ignore_ascii_case(file, "dockerfile.")
-            || ends_with_ignore_ascii_case(file, ".dockerfile")
+            || crate::ascii::starts_with_ignore_case(file, "dockerfile.")
+            || crate::ascii::ends_with_ignore_case(file, ".dockerfile")
         {
             return Some(0x2496ed);
         }
@@ -336,7 +314,7 @@ impl Icon {
             .and_then(|ext| ext.to_str())
             .unwrap_or_default();
         let mut buf = [0u8; 32];
-        let ext = ascii_lower_stack(extension, &mut buf)?;
+        let ext = crate::ascii::lower_stack(extension, &mut buf)?;
         match ext {
             "rs" => Some(0xde5b27),
             "ts" | "tsx" | "mts" | "cts" => Some(0x3178c6),

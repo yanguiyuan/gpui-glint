@@ -546,12 +546,6 @@ impl ProjectFiles {
         self.bind_commit_state(commit_state, cx);
     }
 
-    #[cfg(test)]
-    fn commit_entry(&self, cx: &App) -> Option<Entity<gpui_glint::components::PromptEditor>> {
-        let root = self.root.as_ref()?;
-        self.commit_state.read(cx).draft(root)
-    }
-
     /// Points the commit footer at the workspace that owns model and prompt
     /// preferences. Set once, when the workspace is created. The footer reads
     /// live workspace state (busy flag, menu, notice), so it must repaint
