@@ -547,7 +547,7 @@ impl AgentWorkspace {
         let bottom = action_panel || self.terminal_ui.bottom;
         let height = self.terminal_ui.bottom_height();
         let dragging = self.terminal_ui.bottom_resize.is_some();
-        let islands = self.theme.is_jetbrains_islands();
+        let islands = self.theme.uses_floating_islands();
         let resize_handle = bottom.then(|| {
             let p = self.theme.palette();
             div()
@@ -664,7 +664,7 @@ pub(crate) fn terminal_panel(
     use gpui::AnimationExt as _;
     let p = theme.palette();
     let has_resize = resize_handle.is_some();
-    let islands = theme.is_jetbrains_islands();
+    let islands = theme.uses_floating_islands();
     let (outer_resize, inner_resize) = if islands && bottom {
         (resize_handle, None)
     } else {
@@ -675,15 +675,17 @@ pub(crate) fn terminal_panel(
         .flex_shrink_0()
         .flex()
         .flex_col()
-        .bg(rgb(p.panel))
+        .when(islands, |el| {
+            gpui_glint::components::ThemeSurfaceExt::island_surface(
+                el,
+                theme,
+                gpui_glint::components::IslandSurface::Panel,
+            )
+        })
+        .when(!islands, |el| el.bg(rgb(p.panel)))
         .when(islands && bottom, |view| {
             let card_h = (height - if has_resize { 6. } else { 0. }).max(80.);
-            view.w_full()
-                .h(px(card_h))
-                .rounded(px(10.))
-                .border_1()
-                .border_color(gpui::rgba(theme.glass_line()))
-                .overflow_hidden()
+            view.w_full().h(px(card_h))
         })
         .when(!islands && bottom, |view| {
             view.w_full()
@@ -694,14 +696,7 @@ pub(crate) fn terminal_panel(
         .when(!bottom, |view| {
             view.w(px(width))
                 .h_full()
-                .border_color(rgb(p.border))
-                .when(islands, |view| {
-                    view.rounded(px(10.))
-                        .border_1()
-                        .border_color(gpui::rgba(theme.glass_line()))
-                        .overflow_hidden()
-                })
-                .when(!islands, |view| view.border_l_1())
+                .when(!islands, |view| view.border_l_1().border_color(rgb(p.border)))
         })
         .children(inner_resize)
         .child(tabs)

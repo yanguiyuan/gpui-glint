@@ -953,6 +953,150 @@ impl AgentWorkspace {
                 gpui::rgba(0x00000024)
             };
             let bar = |w: f32, color: u32| div().w(px(w)).h(px(2.5)).rounded_full().bg(rgb(color));
+            let liquid = candidate.is_liquid_glass();
+            let preview_inner = div()
+                .size_full()
+                .rounded(px(if liquid { 7. } else { 6. }))
+                .overflow_hidden()
+                .when(liquid, |el| {
+                    el.bg(gpui::linear_gradient(
+                        135.0,
+                        gpui::linear_color_stop(rgb(tp.preview_start), 0.0),
+                        gpui::linear_color_stop(rgb(tp.preview_end), 1.0),
+                    ))
+                })
+                .when(!liquid, |el| el.bg(rgb(tp.canvas)))
+                .p(px(4.))
+                .flex()
+                .flex_col()
+                .gap(px(2.5))
+                .child(
+                    div()
+                        .h(px(4.))
+                        .flex()
+                        .items_center()
+                        .gap(px(2.))
+                        .child(div().size(px(3.)).rounded_full().bg(dot_color))
+                        .child(div().size(px(3.)).rounded_full().bg(dot_color))
+                        .child(div().size(px(3.)).rounded_full().bg(dot_color)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .gap(px(3.))
+                        .child(
+                            div()
+                                .w(px(26.))
+                                .h_full()
+                                .rounded(px(if liquid { 5. } else { 3. }))
+                                .bg(if liquid {
+                                    gpui::rgba(candidate.panel_material())
+                                } else {
+                                    rgb(tp.panel).into()
+                                })
+                                .border_1()
+                                .border_color(if liquid {
+                                    gpui::rgba(candidate.glass_line())
+                                } else {
+                                    rgb(tp.border).into()
+                                })
+                                .p(px(2.5))
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .child(bar(10., tp.text_muted))
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .px(px(1.5))
+                                        .py(px(1.5))
+                                        .rounded(px(if liquid { 999. } else { 2. }))
+                                        .bg(rgb(tp.accent_tint))
+                                        .child(bar(12., tp.accent)),
+                                )
+                                .child(bar(14., tp.text_muted))
+                                .child(bar(9., tp.text_muted))
+                                .child(bar(11., td.added_marker)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .h_full()
+                                .rounded(px(if liquid { 5. } else { 3. }))
+                                .bg(if liquid {
+                                    gpui::rgba(candidate.workspace_material())
+                                } else {
+                                    rgb(tc.surface).into()
+                                })
+                                .border_1()
+                                .border_color(if liquid {
+                                    gpui::rgba(candidate.glass_line())
+                                } else {
+                                    rgb(tp.border).into()
+                                })
+                                .p(px(2.5))
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .child(
+                                    div()
+                                        .w(px(20.))
+                                        .h(px(3.5))
+                                        .rounded(px(if liquid { 999. } else { 1.5 }))
+                                        .bg(rgb(tp.surface_subtle))
+                                        .border_1()
+                                        .border_color(if liquid {
+                                            gpui::rgba(candidate.glass_line())
+                                        } else {
+                                            rgb(tp.border).into()
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(2.))
+                                        .child(bar(9., tc.key))
+                                        .child(bar(14., tc.type_name))
+                                        .child(bar(8., tc.text)),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(2.))
+                                        .pl(px(4.))
+                                        .child(bar(7., tc.key))
+                                        .child(bar(14., tc.string))
+                                        .child(bar(7., tc.number)),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(2.))
+                                        .pl(px(4.))
+                                        .child(bar(11., tc.type_name))
+                                        .child(bar(9., tc.key))
+                                        .child(bar(10., tc.text)),
+                                )
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .px(px(2.))
+                                        .py(px(1.))
+                                        .rounded(px(1.5))
+                                        .bg(rgb(td.added_row))
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(2.))
+                                        .child(bar(10., td.added_marker))
+                                        .child(bar(12., tc.string)),
+                                ),
+                        ),
+                );
             let preview = div()
                 .w(px(108.))
                 .h(px(64.))
@@ -962,124 +1106,7 @@ impl AgentWorkspace {
                 .when(!is_selected, |el| el.border_1())
                 .border_color(ring_border)
                 .hover(move |s| s.border_color(hover_border))
-                .child(
-                    div()
-                        .size_full()
-                        .rounded(px(6.))
-                        .overflow_hidden()
-                        .bg(rgb(tp.canvas))
-                        .p(px(4.))
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.5))
-                        .child(
-                            div()
-                                .h(px(4.))
-                                .flex()
-                                .items_center()
-                                .gap(px(2.))
-                                .child(div().size(px(3.)).rounded_full().bg(dot_color))
-                                .child(div().size(px(3.)).rounded_full().bg(dot_color))
-                                .child(div().size(px(3.)).rounded_full().bg(dot_color)),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_h_0()
-                                .flex()
-                                .gap(px(3.))
-                                .child(
-                                    div()
-                                        .w(px(26.))
-                                        .h_full()
-                                        .rounded(px(3.))
-                                        .bg(rgb(tp.panel))
-                                        .border_1()
-                                        .border_color(rgb(tp.border))
-                                        .p(px(2.5))
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(2.))
-                                        .child(bar(10., tp.text_muted))
-                                        .child(
-                                            div()
-                                                .w_full()
-                                                .px(px(1.5))
-                                                .py(px(1.5))
-                                                .rounded(px(2.))
-                                                .bg(rgb(tp.accent_tint))
-                                                .child(bar(12., tp.accent)),
-                                        )
-                                        .child(bar(14., tp.text_muted))
-                                        .child(bar(9., tp.text_muted))
-                                        .child(bar(11., td.added_marker)),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .h_full()
-                                        .rounded(px(3.))
-                                        .bg(rgb(tc.surface))
-                                        .border_1()
-                                        .border_color(rgb(tp.border))
-                                        .p(px(2.5))
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(2.))
-                                        .child(
-                                            div()
-                                                .w(px(20.))
-                                                .h(px(3.5))
-                                                .rounded(px(1.5))
-                                                .bg(rgb(tp.surface_subtle))
-                                                .border_1()
-                                                .border_color(rgb(tp.border)),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .gap(px(2.))
-                                                .child(bar(9., tc.key))
-                                                .child(bar(14., tc.type_name))
-                                                .child(bar(8., tc.text)),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .gap(px(2.))
-                                                .pl(px(4.))
-                                                .child(bar(7., tc.key))
-                                                .child(bar(14., tc.string))
-                                                .child(bar(7., tc.number)),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .gap(px(2.))
-                                                .pl(px(4.))
-                                                .child(bar(11., tc.type_name))
-                                                .child(bar(9., tc.key))
-                                                .child(bar(10., tc.text)),
-                                        )
-                                        .child(
-                                            div()
-                                                .w_full()
-                                                .px(px(2.))
-                                                .py(px(1.))
-                                                .rounded(px(1.5))
-                                                .bg(rgb(td.added_row))
-                                                .flex()
-                                                .items_center()
-                                                .gap(px(2.))
-                                                .child(bar(10., td.added_marker))
-                                                .child(bar(12., tc.string)),
-                                        ),
-                                ),
-                        ),
-                );
+                .child(preview_inner);
             let card = div()
                 .id(card_id)
                 .debug_selector(move || selector.clone())

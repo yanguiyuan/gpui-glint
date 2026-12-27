@@ -239,39 +239,27 @@ impl Render for GroupedDropdown {
         let mut root = div().relative().flex().child(trigger);
 
         if self.is_open || closing {
-            let mut menu = div()
-                .id("glass-grouped-dropdown-menu-surface")
-                .absolute()
-                .top(px(36.))
-                .w(px(280.))
-                .flex()
-                .flex_col()
-                .p_2()
-                .rounded(px(15.))
-                .border_1()
-                .border_color(if theme.is_dark() {
-                    rgba(theme.glass_line())
-                } else {
-                    rgb(theme.tokens().border_subtle)
-                })
-                .bg(
-                    if theme.is_dark() && !crate::desktop::reduce_transparency(cx) {
-                        rgba(theme.menu_material())
-                    } else {
-                        rgb(theme.tokens().surface)
-                    },
-                )
-                .shadow_lg()
-                // Keep wheel events inside the menu from scrolling the page
-                // content behind it.
-                .occlude()
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.is_open = false;
-                    cx.notify();
-                }));
-            if theme.is_dark() && !crate::desktop::reduce_transparency(cx) {
-                menu = menu.backdrop_blur(px(48.));
-            }
+            let mut menu = super::ThemeSurfaceExt::glass_overlay(
+                div()
+                    .id("glass-grouped-dropdown-menu-surface")
+                    .absolute()
+                    .top(px(36.))
+                    .w(px(280.))
+                    .flex()
+                    .flex_col()
+                    .p_2(),
+                theme,
+                super::OverlaySurface::Dropdown,
+                crate::desktop::reduce_transparency(cx),
+            )
+            .shadow_lg()
+            // Keep wheel events inside the menu from scrolling the page
+            // content behind it.
+            .occlude()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.is_open = false;
+                cx.notify();
+            }));
             menu = if self.align_right {
                 menu.right_0()
             } else {

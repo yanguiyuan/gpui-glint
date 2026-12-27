@@ -409,7 +409,7 @@ impl ProjectFiles {
             return None;
         }
         let p = self.theme.tokens();
-        let islands = self.theme.is_jetbrains_islands();
+        let islands = self.theme.uses_floating_islands();
         let has_items = !self.notifications.store.items.is_empty();
         let can_check_defender = cfg!(windows)
             && self
@@ -610,12 +610,11 @@ impl ProjectFiles {
                 .flex()
                 .flex_col()
                 .when(islands, |el| {
-                    el.mt(px(6.))
-                        .rounded(px(10.))
-                        .border_1()
-                        .border_color(gpui::rgba(self.theme.glass_line()))
-                        .bg(rgb(p.panel))
-                        .overflow_hidden()
+                    gpui_glint::components::ThemeSurfaceExt::island_surface(
+                        el.mt(px(self.theme.island_gap())),
+                        self.theme,
+                        gpui_glint::components::IslandSurface::Panel,
+                    )
                 })
                 .when(!islands, |el| {
                     el.bg(rgb(p.surface))

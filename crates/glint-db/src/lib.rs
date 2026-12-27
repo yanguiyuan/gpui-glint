@@ -1752,7 +1752,7 @@ impl DbWorkspace {
     fn render_sidebar(&self, cx: &mut Context<Self>) -> gpui::Div {
         let p = self.theme.palette();
         let tokens = self.theme.tokens();
-        let islands = self.theme.is_jetbrains_islands();
+        let islands = self.theme.uses_floating_islands();
         let active_id = self.active_connection;
         let filter = self.table_filter.read(cx).value().trim().to_lowercase();
         let filtered_tables: Vec<&TableInfo> = self
@@ -2272,7 +2272,7 @@ impl DbWorkspace {
 
     fn render_main(&self, cx: &mut Context<Self>) -> gpui::Div {
         let p = self.theme.palette();
-        let islands = self.theme.is_jetbrains_islands();
+        let islands = self.theme.uses_floating_islands();
         if self.active_connection.is_none() {
             return div()
                 .flex_1()

@@ -301,3 +301,8 @@ pub use navigation_rail::{NavigationGroup, NavigationItem, NavigationRail};
 
 mod form;
 pub use form::{Form, FormActions, FormField, FormSection, FormSubmit};
+
+mod surface;
+pub use surface::{
+    IslandSurface, OverlaySurface, ThemeSurfaceExt, glass_control_shadows, glass_island_shadows,
+};

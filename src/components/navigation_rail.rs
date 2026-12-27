@@ -278,9 +278,23 @@ impl NavigationRail {
             .when(self.compact, |button| button.w(px(30.)).h(px(26.)))
             .debug_selector(move || selector.to_string())
             .when(selected, |button| {
-                button
-                    .bg(rgb(palette.accent_tint))
-                    .text_color(rgb(palette.accent))
+                if self.theme.is_liquid_glass() {
+                    button
+                        .rounded_full()
+                        .bg(rgba(if self.theme.is_dark() {
+                            0xffffff20
+                        } else {
+                            0xffffffcc
+                        }))
+                        .border_1()
+                        .border_color(rgba(self.theme.glass_line()))
+                        .shadow_xs()
+                        .text_color(rgb(palette.accent))
+                } else {
+                    button
+                        .bg(rgb(palette.accent_tint))
+                        .text_color(rgb(palette.accent))
+                }
             })
             .when(!selected && item.active, |button| {
                 let subtle = if self.theme.is_dark() {

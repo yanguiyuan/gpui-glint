@@ -10,16 +10,18 @@ pub enum ModuleKind {
     Markdown,
     Requirements,
     Web,
+    Apps,
 }
 
 impl ModuleKind {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Agent,
         Self::Api,
         Self::Db,
         Self::Markdown,
         Self::Requirements,
         Self::Web,
+        Self::Apps,
     ];
 
     pub fn label(self) -> &'static str {
@@ -30,6 +32,7 @@ impl ModuleKind {
             Self::Markdown => "Markdown 文档",
             Self::Requirements => "需求管理",
             Self::Web => "AI 网页",
+            Self::Apps => "应用管理",
         }
     }
 }
@@ -42,6 +45,7 @@ pub enum Route {
     Markdown,
     Requirements,
     Web,
+    Apps,
 }
 
 impl Route {
@@ -53,6 +57,7 @@ impl Route {
             Self::Markdown => ModuleKind::Markdown,
             Self::Requirements => ModuleKind::Requirements,
             Self::Web => ModuleKind::Web,
+            Self::Apps => ModuleKind::Apps,
         }
     }
 }
@@ -225,6 +230,16 @@ pub const NAV_ENTRIES: &[NavEntry] = &[
         keywords: "web browser webview sites 网页 浏览器",
         shortcut_slot: Some(7),
         route: Route::Web,
+        group: NavGroup::Tools,
+        toggleable: true,
+    },
+    NavEntry {
+        id: "nav-apps",
+        icon: Icon::Download,
+        title: "应用管理",
+        keywords: "apps tools xcode 命令行工具 mise winget homebrew python go rust nodejs bun java dotnet zig uv pnpm yarn git gh git-lfs lazygit jq yq ripgrep fd fzf bat eza zoxide starship neovim cmake ninja just shellcheck sqlite kubectl helm k9s terraform 应用 工具 安装 更新 卸载",
+        shortcut_slot: None,
+        route: Route::Apps,
         group: NavGroup::Tools,
         toggleable: true,
     },
@@ -566,6 +581,7 @@ mod tests {
             ("nav-markdown", Action::Navigate(Route::Markdown)),
             ("nav-req", Action::Navigate(Route::Requirements)),
             ("nav-web", Action::Navigate(Route::Web)),
+            ("nav-apps", Action::Navigate(Route::Apps)),
             (
                 "nav-agent",
                 Action::Navigate(Route::Agent(glint_agent::Page::Chat)),

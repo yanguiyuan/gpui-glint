@@ -156,6 +156,7 @@ pub fn route_to_id(route: Route) -> &'static str {
         Route::Markdown => "markdown",
         Route::Requirements => "requirements",
         Route::Web => "web",
+        Route::Apps => "apps",
     }
 }
 
@@ -182,6 +183,7 @@ pub fn route_from_id(id: &str) -> Option<Route> {
         "markdown" => Route::Markdown,
         "requirements" => Route::Requirements,
         "web" => Route::Web,
+        "apps" => Route::Apps,
         _ => return None,
     })
 }
@@ -248,6 +250,7 @@ mod tests {
             Route::Markdown,
             Route::Requirements,
             Route::Web,
+            Route::Apps,
         ];
         for route in all {
             let id = route_to_id(route);

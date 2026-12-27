@@ -473,7 +473,7 @@ impl Workbench {
                     })),
             );
         }
-        let islands = self.theme.is_jetbrains_islands();
+        let islands = self.theme.uses_floating_islands();
         let content = div()
             .flex_1()
             .min_w_0()

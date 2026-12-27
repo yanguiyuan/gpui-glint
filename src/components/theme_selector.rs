@@ -236,7 +236,8 @@ impl Render for ThemeSelector {
             .flex()
             .items_center()
             .gap(px(9.))
-            .rounded(px(7.))
+            .when(self.theme.is_liquid_glass(), |el| el.rounded_full())
+            .when(!self.theme.is_liquid_glass(), |el| el.rounded(px(7.)))
             .border_1()
             .border_color(rgb(if self.open { p.accent } else { p.border }))
             .bg(rgb(p.surface))
@@ -349,37 +350,23 @@ impl Render for ThemeSelector {
                 .w(px(self.width))
                 .pt(px(36.))
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close(cx)))
-                .child({
-                    let mut surface = div()
-                        .p(px(7.))
-                        .rounded(px(11.))
-                        .border_1()
-                        .border_color(if self.theme.is_dark() {
-                            rgba(self.theme.glass_line())
-                        } else {
-                            rgb(p.border)
-                        })
-                        .bg(
-                            if self.theme.is_dark() && !crate::desktop::reduce_transparency(cx) {
-                                rgba(self.theme.menu_material())
-                            } else {
-                                rgb(p.surface)
-                            },
-                        )
-                        .shadow_lg()
-                        // Keep wheel events inside the popup from scrolling the
-                        // page content behind it.
-                        .occlude()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|_, _, _, cx| cx.stop_propagation()),
-                        )
-                        .child(options);
-                    if self.theme.is_dark() && !crate::desktop::reduce_transparency(cx) {
-                        surface = surface.backdrop_blur(px(48.));
-                    }
-                    surface
-                });
+                .child(
+                    super::ThemeSurfaceExt::glass_overlay(
+                        div().p(px(7.)),
+                        self.theme,
+                        super::OverlaySurface::ThemeSelector,
+                        crate::desktop::reduce_transparency(cx),
+                    )
+                    .shadow_lg()
+                    // Keep wheel events inside the popup from scrolling the
+                    // page content behind it.
+                    .occlude()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|_, _, _, cx| cx.stop_propagation()),
+                    )
+                    .child(options),
+                );
             root = root.child(deferred(popup).with_priority(10));
         }
         root
@@ -388,7 +375,8 @@ impl Render for ThemeSelector {
 
 fn swatch(theme: ThemePreset, width: f32, height: f32) -> gpui::Div {
     let p = theme.palette();
-    div()
+    let liquid = theme.is_liquid_glass();
+    let root = div()
         .w(px(width))
         .h(px(height))
         .flex_shrink_0()
@@ -396,40 +384,65 @@ fn swatch(theme: ThemePreset, width: f32, height: f32) -> gpui::Div {
         .overflow_hidden()
         .rounded(px(6.))
         .border_1()
-        .border_color(rgba(0x1c202018))
-        .bg(rgb(p.canvas))
-        .child(
-            div()
-                .absolute()
-                .left(px(width * 0.34))
-                .right(px(3.))
-                .top(px(4.))
-                .bottom(px(0.))
-                .rounded_t(px(4.))
-                .border_1()
-                .border_color(rgb(p.border))
-                .bg(rgb(p.surface)),
-        )
-        .child(
-            div()
-                .absolute()
-                .left(px(4.))
-                .top(px(5.))
-                .w(px(width * 0.18))
-                .h(px(height * 0.38))
-                .rounded(px(3.))
-                .bg(rgb(p.surface_subtle)),
-        )
-        .child(
-            div()
-                .absolute()
-                .left(px(width * 0.42))
-                .top(px(height * 0.52))
-                .w(px(width * 0.32))
-                .h(px(3.))
-                .rounded(px(2.))
-                .bg(rgb(p.accent)),
-        )
+        .border_color(rgba(if liquid {
+            theme.glass_line()
+        } else {
+            0x1c202018
+        }));
+    let root = if liquid {
+        root.bg(gpui::linear_gradient(
+            135.0,
+            gpui::linear_color_stop(rgb(p.preview_start), 0.0),
+            gpui::linear_color_stop(rgb(p.preview_end), 1.0),
+        ))
+    } else {
+        root.bg(rgb(p.canvas))
+    };
+    root.child(
+        div()
+            .absolute()
+            .left(px(width * 0.34))
+            .right(px(3.))
+            .top(px(4.))
+            .bottom(px(0.))
+            .rounded_t(px(if liquid { 5. } else { 4. }))
+            .border_1()
+            .border_color(if liquid {
+                rgba(theme.glass_line())
+            } else {
+                rgb(p.border).into()
+            })
+            .bg(if liquid {
+                rgba(theme.workspace_material())
+            } else {
+                rgb(p.surface).into()
+            }),
+    )
+    .child(
+        div()
+            .absolute()
+            .left(px(4.))
+            .top(px(5.))
+            .w(px(width * 0.18))
+            .h(px(height * 0.38))
+            .rounded(px(if liquid { 4. } else { 3. }))
+            .when(liquid, |el| {
+                el.border_1()
+                    .border_color(rgba(theme.glass_line()))
+                    .bg(rgba(theme.panel_material()))
+            })
+            .when(!liquid, |el| el.bg(rgb(p.surface_subtle))),
+    )
+    .child(
+        div()
+            .absolute()
+            .left(px(width * 0.42))
+            .top(px(height * 0.52))
+            .w(px(width * 0.32))
+            .h(px(3.))
+            .rounded_full()
+            .bg(rgb(p.accent)),
+    )
 }
 
 #[cfg(test)]

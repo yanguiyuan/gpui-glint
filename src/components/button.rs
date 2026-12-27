@@ -4,7 +4,7 @@ use std::hash::{Hash, Hasher};
 
 use gpui::{
     InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
-    Styled, div, px, rgb,
+    Styled, div, px, rgb, rgba,
 };
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -206,17 +206,34 @@ impl Button {
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(if self.pill { 999. } else { 7. }))
+            .rounded(px(if self.pill || theme.is_liquid_glass() {
+                999.
+            } else {
+                7.
+            }))
             .text_color(rgb(foreground))
             .text_size(px(font_size))
             .font_weight(gpui::FontWeight::MEDIUM)
             .gap(px(6.))
             .children(self.icon.map(|icon| icon.render(font_size)));
-        if let Some(background) = background {
-            button = button.bg(rgb(background));
-        }
-        if let Some(border) = border {
-            button = button.border_1().border_color(rgb(border));
+        let liquid = theme.is_liquid_glass();
+        if liquid && self.kind == ButtonKind::Glass {
+            button = button
+                .bg(rgba(if theme.is_dark() {
+                    0xffffff1a
+                } else {
+                    0xffffffc8
+                }))
+                .border_1()
+                .border_color(rgba(theme.glass_line()))
+                .shadow(super::glass_control_shadows(theme, false));
+        } else {
+            if let Some(background) = background {
+                button = button.bg(rgb(background));
+            }
+            if let Some(border) = border {
+                button = button.border_1().border_color(rgb(border));
+            }
         }
         button = if self.truncate_label {
             button
@@ -241,11 +258,15 @@ impl Button {
                 })
                 .active(move |style| style.opacity(0.82));
         }
-        button = match shadow {
-            ButtonShadow::Flat => button,
-            ButtonShadow::Subtle => button.shadow_xs(),
-            ButtonShadow::Normal => button.shadow_md(),
-        };
+        if liquid && self.kind == ButtonKind::Primary {
+            button = button.shadow(super::glass_control_shadows(theme, true));
+        } else if !(liquid && self.kind == ButtonKind::Glass) {
+            button = match shadow {
+                ButtonShadow::Flat => button,
+                ButtonShadow::Subtle => button.shadow_xs(),
+                ButtonShadow::Normal => button.shadow_md(),
+            };
+        }
         button
     }
 }

@@ -351,6 +351,10 @@ impl AgentWorkspace {
         self.active_run().busy()
     }
 
+    pub fn active_project_path(&self) -> Option<std::path::PathBuf> {
+        self.history.active().project.clone()
+    }
+
     pub(super) fn send_context_to_chat(
         &mut self,
         label: String,

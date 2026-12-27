@@ -9,18 +9,26 @@ impl AgentWorkspace {
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let p = self.theme.palette();
-        let border_color = if self.theme == ThemePreset::JetBrainsLight {
+        let liquid = self.theme.is_liquid_glass();
+        let border_color = if liquid {
+            gpui::rgba(self.theme.glass_line())
+        } else if self.theme == ThemePreset::JetBrainsLight {
             rgb(self.theme.tokens().border_strong).into()
         } else if self.theme == ThemePreset::JetBrainsDark {
             gpui::rgba(0xffffff12)
         } else {
             rgb(p.border).into()
         };
-        let bg_color = rgb(if self.theme.is_dark() {
-            p.panel
+        let bg_color = if liquid {
+            gpui::rgba(self.theme.panel_material())
         } else {
-            p.surface
-        });
+            rgb(if self.theme.is_dark() {
+                p.panel
+            } else {
+                p.surface
+            })
+            .into()
+        };
         if self.host_split_pane {
             return div()
                 .id(id)
@@ -33,10 +41,11 @@ impl AgentWorkspace {
                 .items_center()
                 .gap_1p5()
                 .px_2()
-                .rounded(px(8.))
+                .rounded(px(if liquid { 999. } else { 8. }))
                 .border_1()
                 .border_color(border_color)
                 .bg(bg_color)
+                .when(liquid, |el| el.shadow_xs())
                 .text_color(rgb(p.text_muted))
                 .text_size(px(11.5))
                 .cursor_pointer()
@@ -56,10 +65,11 @@ impl AgentWorkspace {
             .items_center()
             .gap_2()
             .px_3()
-            .rounded(px(8.))
+            .rounded(px(if liquid { 999. } else { 8. }))
             .border_1()
             .border_color(border_color)
             .bg(bg_color)
+            .when(liquid, |el| el.shadow_xs())
             .text_color(rgb(p.text_muted))
             .text_size(px(11.5))
             .cursor_pointer()
@@ -404,7 +414,7 @@ impl AgentWorkspace {
             .size_full()
             .flex()
             .flex_col()
-            .when(!self.theme.is_jetbrains_islands(), |column| {
+            .when(!self.theme.uses_floating_islands(), |column| {
                 column
                     .when(self.page != Page::Calendar, |el| el.rounded_tl(px(15.)))
                     .bg(rgb(self.theme.palette().panel))
@@ -803,12 +813,10 @@ impl Render for AgentWorkspace {
                     && ((self.file_preview.open && self.file_preview.expanded)
                         || (self.edits_ui.open && self.edits_ui.expanded));
                 let chat_multi_island = self.page == crate::Page::Chat
-                    && self.theme.is_jetbrains_islands()
+                    && self.theme.uses_floating_islands()
                     && !chat_expanded_panel
                     && (has_right_drawer || self.show_bottom_terminal());
-                let island_border = gpui::rgba(self.theme.glass_line());
-                let workspace_bg = self.theme.palette().workspace;
-                let panel_bg = self.theme.palette().panel;
+                let island_gap = self.theme.island_gap();
                 let slots = gpui_glint::components::WorkspaceSlots {
                     topbar: self.topbar(cx).into_any_element(),
                     sidebar: if !AppLayout::sidebar_needs_content(sidebar_visible) {
@@ -868,11 +876,11 @@ impl Render for AgentWorkspace {
                                             .flex()
                                             .flex_col()
                                             .when(chat_multi_island, |el| {
-                                                el.overflow_hidden()
-                                                    .rounded(px(10.))
-                                                    .bg(rgb(workspace_bg))
-                                                    .border_1()
-                                                    .border_color(island_border)
+                                                gpui_glint::components::ThemeSurfaceExt::island_surface(
+                                                    el,
+                                                    self.theme,
+                                                    gpui_glint::components::IslandSurface::Workspace,
+                                                )
                                             })
                                             .child(
                                                 div()
@@ -900,9 +908,9 @@ impl Render for AgentWorkspace {
                                         .id("agent-right-sidebar-resize")
                                         .debug_selector(|| "agent-right-sidebar-resize".into())
                                         .group("agent-right-sidebar-resize-group")
-                                        .w(px(if chat_multi_island { 6. } else { 5. }))
+                                        .w(px(if chat_multi_island { island_gap } else { 5. }))
                                         .h_full()
-                                        .when(chat_multi_island, |el| el.py(px(6.)))
+                                        .when(chat_multi_island, |el| el.py(px(island_gap)))
                                         .flex_shrink_0()
                                         .flex()
                                         .items_center()
@@ -947,11 +955,11 @@ impl Render for AgentWorkspace {
                                         .h_full()
                                         .flex_shrink_0()
                                         .when(chat_multi_island, |el| {
-                                            el.overflow_hidden()
-                                                .rounded(px(10.))
-                                                .bg(rgb(panel_bg))
-                                                .border_1()
-                                                .border_color(island_border)
+                                            gpui_glint::components::ThemeSurfaceExt::island_surface(
+                                                el,
+                                                self.theme,
+                                                gpui_glint::components::IslandSurface::Panel,
+                                            )
                                         })
                                         .child(self.file_preview_sidebar(cx))
                                         .when(chat_multi_island, |el| el.child(island_corners(self.theme)))
@@ -972,11 +980,11 @@ impl Render for AgentWorkspace {
                                         .h_full()
                                         .flex_shrink_0()
                                         .when(chat_multi_island, |el| {
-                                            el.overflow_hidden()
-                                                .rounded(px(10.))
-                                                .bg(rgb(panel_bg))
-                                                .border_1()
-                                                .border_color(island_border)
+                                            gpui_glint::components::ThemeSurfaceExt::island_surface(
+                                                el,
+                                                self.theme,
+                                                gpui_glint::components::IslandSurface::Panel,
+                                            )
                                         })
                                         .child(self.edits_sidebar(window, cx))
                                         .when(chat_multi_island, |el| el.child(island_corners(self.theme)))
@@ -1002,11 +1010,11 @@ impl Render for AgentWorkspace {
                                         .h_full()
                                         .flex_shrink_0()
                                         .when(chat_multi_island, |el| {
-                                            el.overflow_hidden()
-                                                .rounded(px(10.))
-                                                .bg(rgb(panel_bg))
-                                                .border_1()
-                                                .border_color(island_border)
+                                            gpui_glint::components::ThemeSurfaceExt::island_surface(
+                                                el,
+                                                self.theme,
+                                                gpui_glint::components::IslandSurface::Panel,
+                                            )
                                         })
                                         .when(!chat_multi_island, |el| {
                                             el.border_l_1()

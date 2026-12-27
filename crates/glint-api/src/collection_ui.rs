@@ -54,7 +54,7 @@ impl Workbench {
             );
         }
         tree = tree.child(list.render_with(|row| self.tree_row(model::tree_entry(row), cx)));
-        let islands = self.theme.is_jetbrains_islands();
+        let islands = self.theme.uses_floating_islands();
         div()
             .size_full()
             .flex()

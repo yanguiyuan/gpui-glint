@@ -58,7 +58,7 @@ pub fn panel(content: impl IntoElement, theme: ThemePreset) -> gpui::Div {
         .rounded(px(20.))
         .border_1()
         .border_color(rgba(theme.glass_line()))
-        .backdrop_blur(px(if theme.is_dark() { 36. } else { 0. }))
+        .backdrop_blur(px(if theme.uses_glass_blur() { 36. } else { 0. }))
         .bg(rgba(theme.panel_material()))
         .text_color(rgb(palette.text))
         .shadow_md()
@@ -81,7 +81,7 @@ pub fn page(
         .flex_col()
         .gap_4()
         .p_8()
-        .bg(if theme.is_dark() {
+        .bg(if theme.has_wallpaper() {
             rgba(0x00000000)
         } else {
             rgb(palette.canvas)

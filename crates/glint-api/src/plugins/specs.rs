@@ -588,3 +588,27 @@ fn read_plugin_asset(plugin_dir: &std::path::Path, rel: &str, max_bytes: u64) ->
     }
     Some(out)
 }
+
+pub use gpui_glint::plugins::{ManagedApp, ManagedAppSpec};
+
+#[test]
+fn managed_app_manifest_is_declarative() {
+    let mut plugin = Plugin::load(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/plugins/managed-deno"),
+    ).unwrap();
+    validate_manifest(&plugin.manifest).unwrap();
+    plugin.manifest.contributions[0].data = Some(json!({"tool":"deno"}));
+    validate_manifest(&plugin.manifest).unwrap();
+    for data in [
+        json!({"tool": "deno", "winget": "--id.bad"}),
+        json!({"tool": "deno", "winget": "DenoLand.Deno --force"}),
+        json!({"tool": "deno", "command": "echo bad"}),
+        json!({"tool": "--help"}),
+        json!({"tool": "npm:anything"}),
+        json!({"tool": "node@20"}),
+        json!({"tool": "../bin"}),
+    ] {
+        plugin.manifest.contributions[0].data = Some(data);
+        assert!(validate_manifest(&plugin.manifest).is_err());
+    }
+}

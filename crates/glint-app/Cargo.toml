@@ -1,0 +1,28 @@
+[package]
+name = "glint-app"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "Application management and concurrent package operations for Glint."
+license.workspace = true
+publish = false
+
+[dependencies]
+async-channel.workspace = true
+glint-plugin = { workspace = true, default-features = false }
+glint-runtime.workspace = true
+gpui.workspace = true
+gpui-glint.workspace = true
+reqwest = { workspace = true, features = ["blocking", "json", "rustls-tls", "gzip"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+url = "2"
+
+[target.'cfg(windows)'.dependencies]
+tempfile.workspace = true
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Networking_WinHttp"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+gpui = { workspace = true, features = ["test-support"] }
+gpui_platform = { workspace = true, features = ["test-support", "font-kit", "wayland", "x11"] }

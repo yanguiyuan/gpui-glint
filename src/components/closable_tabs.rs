@@ -215,9 +215,12 @@ impl ClosableTabs {
         let is_folder = self.variant == ClosableTabsVariant::Folder;
         let solid_ide = self.theme.is_solid_ide_dark();
         let is_jb_dark = self.theme == ThemePreset::JetBrainsDark;
-        let is_islands = self.theme.is_jetbrains_islands();
+        let is_islands = self.theme.uses_floating_islands();
+        let is_liquid = self.theme.is_liquid_glass();
         let tokens = self.theme.tokens();
-        let header_bg = if is_jb_dark {
+        let header_bg = if is_liquid {
+            rgba(0x00000000)
+        } else if is_jb_dark {
             rgb(p.workspace)
         } else if solid_ide {
             rgb(p.panel)
@@ -239,7 +242,9 @@ impl ClosableTabs {
         } else {
             p.border
         };
-        let header_radius = px(if is_islands {
+        let header_radius = px(if is_liquid {
+            15.
+        } else if is_islands {
             9.
         } else {
             12.
@@ -369,11 +374,15 @@ impl ClosableTabs {
                 .justify_between()
                 .gap(px(if is_doc_pill { 6. } else { 8. }))
                 .overflow_hidden()
-                .when(is_pill || is_doc_pill, |item| item.rounded(px(7.)))
+                .when(is_pill || is_doc_pill, |item| {
+                    item.rounded(px(if is_liquid { 999. } else { 7. }))
+                })
                 .when(is_folder, |item| item.rounded_t(px(9.)))
                 .when(is_jb_dark && is_doc_pill, |item| item.relative())
                 .when(active, |item| {
-                    item.bg(if is_jb_dark && is_doc_pill {
+                    item.bg(if is_liquid {
+                        rgba(if dark { 0xffffff1e } else { 0xffffffd8 })
+                    } else if is_jb_dark && is_doc_pill {
                         rgb(p.surface_subtle)
                     } else if let Some(tab_bg) = self.theme.active_tab_bg() {
                         rgb(tab_bg)
@@ -394,7 +403,12 @@ impl ClosableTabs {
                     } else {
                         rgb(p.surface)
                     })
-                    .when(is_doc_pill && !is_jb_dark, |item| {
+                    .when(is_liquid && (is_pill || is_doc_pill), |item| {
+                        item.border_1()
+                            .border_color(rgba(self.theme.glass_line()))
+                            .shadow_xs()
+                    })
+                    .when(is_doc_pill && !is_jb_dark && !is_liquid, |item| {
                         item.border_1()
                             .border_color(if dark {
                                 rgba(0xffffff18)

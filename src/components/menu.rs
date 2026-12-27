@@ -3,7 +3,7 @@ use crate::theme::ThemePreset;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     App, ColorExt, ElementId, InteractiveElement, IntoElement, ParentElement, SharedString, Styled,
-    Window, div, px, rgb, rgba,
+    Window, div, px, rgb,
 };
 
 /// A compact action row shared by application dropdown menus.
@@ -128,24 +128,14 @@ fn context_menu_surface_inner(
     width: f32,
     reduce_transparency: bool,
 ) -> gpui::Stateful<gpui::Div> {
-    let dark = theme.is_dark() && !reduce_transparency;
-    let p = theme.palette();
-    let (bg, border) = if dark {
-        (rgba(theme.menu_material()), rgba(theme.glass_line()))
-    } else {
-        (rgb(p.surface), rgb(p.border))
-    };
-    div()
-        .id(id)
-        .w(px(width))
-        .p(px(5.))
-        .rounded(px(12.))
-        .border_1()
-        .border_color(border)
-        .bg(bg)
-        .when(dark, |menu| menu.backdrop_blur(px(48.)))
-        .shadow_xl()
-        .occlude()
+    super::ThemeSurfaceExt::glass_overlay(
+        div().id(id).w(px(width)).p(px(5.)),
+        theme,
+        super::OverlaySurface::Menu,
+        reduce_transparency,
+    )
+    .shadow_xl()
+    .occlude()
 }
 
 /// Controlled action menu with shared compact spacing and popup behavior.

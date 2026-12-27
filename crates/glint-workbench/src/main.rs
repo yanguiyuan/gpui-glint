@@ -245,6 +245,7 @@ struct Workbench {
     markdown: Option<Entity<glint_mdeditor::MarkdownWorkspace>>,
     req: Option<Entity<glint_req::ReqWorkspace>>,
     web: Option<Entity<glint_web::WebWorkspace>>,
+    apps: Option<Entity<glint_app::Applications>>,
     navigation: Entity<Navigation>,
     route_indicator: Entity<RouteIndicator>,
     task_menu_slot: ShellTasksSlot,
@@ -755,6 +756,10 @@ impl Workbench {
                         });
                     }
                     this.sync_web_tweaks(cx);
+                    if let Some(apps) = &this.apps {
+                        let tools = this.api.read(cx).managed_app_plugins();
+                        apps.update(cx, |page, cx| page.sync_plugins(tools, cx));
+                    }
                 }
                 if route != this.route || theme != this.theme {
                     this.set_route_and_persist(route, false, cx);
@@ -769,28 +774,33 @@ impl Workbench {
                 } else {
                     this.route
                 };
-                let (
-                    theme,
-                    light_theme,
-                    dark_theme,
-                    toc_style,
-                    content_width,
-                    git_log_open,
-                    terminal_open,
-                    terminal_running,
-                ) = {
-                    let agent = this.agent.read(cx);
-                    (
-                        agent.host_theme(),
-                        agent.host_light_theme(),
-                        agent.host_dark_theme(),
-                        agent.host_toc_style(),
-                        agent.host_content_width(),
-                        agent.project_git_log_open(cx),
-                        agent.project_terminal_open(),
-                        agent.project_terminal_running(cx),
-                    )
-                };
+                    let (
+                        theme,
+                        light_theme,
+                        dark_theme,
+                        toc_style,
+                        content_width,
+                        git_log_open,
+                        terminal_open,
+                        terminal_running,
+                        active_project,
+                    ) = {
+                        let agent = this.agent.read(cx);
+                        (
+                            agent.host_theme(),
+                            agent.host_light_theme(),
+                            agent.host_dark_theme(),
+                            agent.host_toc_style(),
+                            agent.host_content_width(),
+                            agent.project_git_log_open(cx),
+                            agent.project_terminal_open(),
+                            agent.project_terminal_running(cx),
+                            agent.active_project_path(),
+                        )
+                    };
+                    if let Some(apps) = &this.apps {
+                        apps.update(cx, |page, cx| page.set_workspace_root(active_project, cx));
+                    }
                 if light_theme != this.light_theme || dark_theme != this.dark_theme {
                     this.light_theme = light_theme;
                     this.dark_theme = dark_theme;
@@ -838,6 +848,7 @@ impl Workbench {
             markdown: None,
             req: None,
             web: None,
+            apps: None,
             navigation,
             route_indicator,
             task_menu_slot: task_menu,
@@ -1086,6 +1097,9 @@ impl Workbench {
             Route::Requirements => {
                 self.ensure_req(cx);
             }
+            Route::Apps => {
+                self.ensure_apps(cx);
+            }
             Route::Web => {
                 let web = self.ensure_web(cx);
                 web.update(cx, |web, cx| web.activate(window, cx));
@@ -1262,6 +1276,7 @@ impl Workbench {
             ModuleKind::Markdown => self.ensure_markdown(cx).into(),
             ModuleKind::Requirements => self.ensure_req(cx).into(),
             ModuleKind::Web => self.ensure_web(cx).into(),
+            ModuleKind::Apps => self.ensure_apps(cx).into(),
         }
     }
 
@@ -1714,6 +1729,22 @@ impl Workbench {
         }
     }
 
+    fn ensure_apps(&mut self, cx: &mut Context<Self>) -> Entity<glint_app::Applications> {
+        if let Some(apps) = &self.apps {
+            return apps.clone();
+        }
+        let shell = self.make_module_shell(ModuleKind::Apps, cx);
+        let tools = self.api.read(cx).managed_app_plugins();
+        let active_project = self.agent.read(cx).active_project_path();
+        let apps = cx.new(|cx| glint_app::Applications::new(shell, self.theme, tools, cx));
+        apps.update(cx, |page, cx| page.set_workspace_root(active_project, cx));
+        if let Some(tasks) = self.task_menu_slot.get() {
+            tasks.update(cx, |tasks, cx| tasks.set_apps(apps.clone(), cx));
+        }
+        self.apps = Some(apps.clone());
+        apps
+    }
+
     fn ensure_web(&mut self, cx: &mut Context<Self>) -> Entity<glint_web::WebWorkspace> {
         if let Some(web) = &self.web {
             return web.clone();
@@ -1934,6 +1965,9 @@ impl Workbench {
                 }
             });
         }
+        if let Some(apps) = &self.apps {
+            apps.update(cx, |page, cx| page.set_theme(theme, cx));
+        }
         if let Some(web) = &self.web {
             web.update(cx, |web, cx| {
                 if web.host_theme() != theme {
@@ -1948,7 +1982,7 @@ impl Workbench {
         let theme = self.theme;
         let ratio = self.split_ratio.clamp(MIN_SPLIT_RATIO, MAX_SPLIT_RATIO);
         let split_bounds_w = self.split_bounds_width.clone();
-        let has_wallpaper = theme.is_dark() || theme == ThemePreset::JetBrainsLight;
+        let has_wallpaper = theme.has_wallpaper();
 
         let topbar = div()
             .w_full()
@@ -2104,6 +2138,7 @@ impl Render for Workbench {
                 Route::Markdown => 3,
                 Route::Requirements => 4,
                 Route::Web => 5,
+                Route::Apps => 6,
             };
             div()
                 .size_full()

@@ -598,13 +598,14 @@ impl IconButton {
             self.label.hash(&mut hasher);
             ElementId::from(("glass-icon-button", hasher.finish()))
         });
+        let liquid = theme.is_liquid_glass();
         let button = div()
             .id(element_id)
             .size(px(30.))
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(7.))
+            .rounded(px(if liquid { 999. } else { 7. }))
             .text_color(rgb(if plain {
                 p.text_muted
             } else {
@@ -616,6 +617,8 @@ impl IconButton {
                 if plain {
                     let hover_bg = if theme.is_dark() {
                         gpui::rgba(0xffffff14)
+                    } else if liquid {
+                        gpui::rgba(0xffffffa8)
                     } else {
                         rgb(p.surface_subtle).into()
                     };
@@ -630,6 +633,16 @@ impl IconButton {
             .child(self.icon.render(16.));
         if plain {
             button
+        } else if liquid {
+            button
+                .border_1()
+                .border_color(gpui::rgba(theme.glass_line()))
+                .bg(gpui::rgba(if theme.is_dark() {
+                    0xffffff16
+                } else {
+                    0xffffffbf
+                }))
+                .shadow_xs()
         } else {
             button
                 .border_1()

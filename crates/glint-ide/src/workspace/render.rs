@@ -466,8 +466,8 @@ impl Render for ProjectFiles {
             ExplorerMode::Tree => Some(self.tree.clone().into_any_element()),
         };
         let weak = cx.entity().downgrade();
-        let islands = self.theme.is_jetbrains_islands();
-        let island_border = gpui::rgba(self.theme.glass_line());
+        let islands = self.theme.uses_floating_islands();
+        let island_gap = self.theme.island_gap();
         let explorer_width = self
             .explorer_width
             .clamp(EXPLORER_MIN_WIDTH, self.explorer_maximum.get());
@@ -630,7 +630,7 @@ impl Render for ProjectFiles {
                 use gpui::AnimationExt as _;
                 let dragging = self.explorer_resize.is_some();
                 let explorer_open = self.explorer_visible;
-                let divider_w = if islands { 6. } else { EXPLORER_DIVIDER_WIDTH };
+                let divider_w = if islands { island_gap } else { EXPLORER_DIVIDER_WIDTH };
                 let total_w = explorer_width + divider_w;
                 let sidebar = div()
                     .h_full()
@@ -648,12 +648,13 @@ impl Render for ProjectFiles {
                             .flex_col()
                             .overflow_hidden()
                             .when(islands, |el| {
-                                el.rounded(px(10.))
-                                    .border_1()
-                                    .border_color(island_border)
+                                gpui_glint::components::ThemeSurfaceExt::island_surface(
+                                    el,
+                                    self.theme,
+                                    gpui_glint::components::IslandSurface::Panel,
+                                )
                             })
-                            .when(!islands, |el| el.rounded_tl(px(15.)))
-                            .bg(rgb(p.panel))
+                            .when(!islands, |el| el.rounded_tl(px(15.)).bg(rgb(p.panel)))
                             .child(
                                 div()
                                     .h(px(44.))
@@ -785,7 +786,7 @@ impl Render for ProjectFiles {
                             .min_h_0()
                             .w_full()
                             .flex()
-                            .when(islands, |row| row.gap(px(6.)))
+                            .when(islands, |row| row.gap(px(island_gap)))
                             .child(
                                 div()
                                     .flex_1()
@@ -793,30 +794,25 @@ impl Render for ProjectFiles {
                                     .min_h_0()
                                     .h_full()
                                     .when(islands, |el| {
-                                        el.rounded(px(10.))
-                                            .border_1()
-                                            .border_color(island_border)
-                                            .bg(rgb(p.workspace))
-                                            .overflow_hidden()
+                                        gpui_glint::components::ThemeSurfaceExt::island_surface(
+                                            el,
+                                            self.theme,
+                                            gpui_glint::components::IslandSurface::Workspace,
+                                        )
                                     })
                                     .child(document_pane)
                                     .when(islands, |el| el.child(island_corners(self.theme))),
                             )
                             .children(self.render_split_pane(cx).map(|split| {
                                 if islands {
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .min_h_0()
-                                        .h_full()
-                                        .rounded(px(10.))
-                                        .border_1()
-                                        .border_color(island_border)
-                                        .bg(rgb(p.workspace))
-                                        .overflow_hidden()
-                                        .child(split)
-                                        .child(island_corners(self.theme))
-                                        .into_any_element()
+                                    gpui_glint::components::ThemeSurfaceExt::island_surface(
+                                        div().flex_1().min_w_0().min_h_0().h_full(),
+                                        self.theme,
+                                        gpui_glint::components::IslandSurface::Workspace,
+                                    )
+                                    .child(split)
+                                    .child(island_corners(self.theme))
+                                    .into_any_element()
                                 } else {
                                     split.into_any_element()
                                 }

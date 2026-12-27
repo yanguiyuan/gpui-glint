@@ -12,6 +12,7 @@ type TaskSignature = (
 pub(super) struct Tasks {
     api: gpui::WeakEntity<glint_api::Workbench>,
     agent: gpui::WeakEntity<glint_agent::AgentWorkspace>,
+    apps: Option<gpui::WeakEntity<glint_app::Applications>>,
     owner: gpui::WeakEntity<Workbench>,
     open: bool,
     cached_tasks: Vec<BackgroundTask>,
@@ -44,6 +45,13 @@ impl Tasks {
         } else {
             ThemePreset::default()
         };
+        if let Some(apps) = self.apps.as_ref().and_then(|a| a.upgrade()) {
+            for mut task in apps.read(cx).background_tasks() {
+                task.id = format!("apps/{}", task.id);
+                sig_items.push((task.id.clone(), task.state, task.detail.clone()));
+                tasks.push(task);
+            }
+        }
         (tasks, (sig_items, theme), theme)
     }
 
@@ -81,6 +89,22 @@ impl Tasks {
         }));
     }
 
+    pub(super) fn set_apps(
+        &mut self,
+        apps: Entity<glint_app::Applications>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.apps.as_ref().and_then(|a| a.upgrade()).as_ref() == Some(&apps) {
+            return;
+        }
+        self._subscriptions
+            .push(cx.observe(&apps, |this, _, cx| {
+                this.schedule_refresh(cx);
+            }));
+        self.apps = Some(apps.downgrade());
+        self.refresh_now(cx);
+    }
+
     pub(super) fn new(
         api: Entity<glint_api::Workbench>,
         agent: Entity<glint_agent::AgentWorkspace>,
@@ -98,6 +122,7 @@ impl Tasks {
         let mut this = Self {
             api: api.downgrade(),
             agent: agent.downgrade(),
+            apps: None,
             owner,
             open: false,
             cached_tasks: Vec::new(),
@@ -146,6 +171,11 @@ impl Render for Tasks {
                         this.api
                             .update(cx, |api, cx| api.focus_background_task(id, window, cx));
                         this.set_route_and_persist(Route::Api(this.api.read(cx).page()), false, cx);
+                    } else if let Some(id) = id.strip_prefix("apps/") {
+                        this.dispatch(Action::Navigate(Route::Apps), window, cx);
+                        if let Some(apps) = &this.apps {
+                            apps.update(cx, |page, cx| page.focus_background_task(id, cx));
+                        }
                     } else if let Some(id) = id.strip_prefix("agent/") {
                         this.deactivate_leaving_route(
                             Route::Agent(glint_agent::Page::Chat),

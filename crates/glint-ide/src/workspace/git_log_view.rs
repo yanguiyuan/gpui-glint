@@ -179,7 +179,7 @@ impl ProjectFiles {
         let graph = self.graph.clone()?;
         let t = self.theme.tokens();
         let open = self.git_log_bottom;
-        let islands = self.theme.is_jetbrains_islands();
+        let islands = self.theme.uses_floating_islands();
         let dragging = self.git_log_resize.is_some();
         let panel_height = self
             .git_log_height
@@ -343,11 +343,11 @@ impl ProjectFiles {
         let card = div()
             .w_full()
             .when(islands, |el| {
-                el.rounded(px(10.))
-                    .border_1()
-                    .border_color(gpui::rgba(self.theme.glass_line()))
-                    .bg(rgb(t.panel))
-                    .overflow_hidden()
+                gpui_glint::components::ThemeSurfaceExt::island_surface(
+                    el,
+                    self.theme,
+                    gpui_glint::components::IslandSurface::Panel,
+                )
             })
             .child(animated)
             .when(islands, |el| el.child(island_corners(self.theme)));

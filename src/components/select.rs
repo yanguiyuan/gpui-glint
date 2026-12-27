@@ -3,7 +3,6 @@ use gpui::{
     Animation, AnimationExt as _, App, AppContext, Context, Entity, EventEmitter, FocusHandle,
     Focusable, InteractiveElement, IntoElement, MouseButton, ParentElement, Render, ScrollHandle,
     SharedString, StatefulInteractiveElement, Styled, Subscription, Window, deferred, div, px, rgb,
-    rgba,
 };
 
 use super::{Icon, TextEntry};
@@ -408,7 +407,8 @@ impl Render for Select {
             .items_center()
             .justify_between()
             .gap_2()
-            .rounded(px(7.))
+            .when(self.theme.is_liquid_glass(), |el| el.rounded_full())
+            .when(!self.theme.is_liquid_glass(), |el| el.rounded(px(7.)))
             .border_1()
             .border_color(rgb(if self.open { p.accent } else { p.border }))
             .bg(rgb(p.surface))
@@ -483,39 +483,23 @@ impl Render for Select {
                 self.width.max(self.min_width)
             };
             let menu_shell = |cx: &Context<Self>| {
-                let mut shell = div()
-                    .w(px(panel_width))
-                    .flex_shrink_0()
-                    .p(px(7.))
-                    .rounded(px(10.))
-                    .border_1()
-                    .border_color(if self.theme.is_dark() {
-                        rgba(self.theme.glass_line())
-                    } else {
-                        rgb(p.border)
-                    })
-                    .bg(
-                        if self.theme.is_dark() && !crate::desktop::reduce_transparency(cx) {
-                            rgba(self.theme.menu_material())
-                        } else {
-                            rgb(p.surface)
-                        },
-                    )
-                    .shadow_lg()
-                    // Keep wheel events inside the popup from scrolling the page
-                    // content behind it.
-                    .occlude()
-                    .flex()
-                    .flex_col()
-                    .gap(px(5.))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|_, _, _, cx| cx.stop_propagation()),
-                    );
-                if self.theme.is_dark() && !crate::desktop::reduce_transparency(cx) {
-                    shell = shell.backdrop_blur(px(48.));
-                }
-                shell
+                super::ThemeSurfaceExt::glass_overlay(
+                    div().w(px(panel_width)).flex_shrink_0().p(px(7.)),
+                    self.theme,
+                    super::OverlaySurface::Select,
+                    crate::desktop::reduce_transparency(cx),
+                )
+                .shadow_lg()
+                // Keep wheel events inside the popup from scrolling the page
+                // content behind it.
+                .occlude()
+                .flex()
+                .flex_col()
+                .gap(px(5.))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|_, _, _, cx| cx.stop_propagation()),
+                )
             };
             let mut menu = menu_shell(cx);
             if self.searchable {

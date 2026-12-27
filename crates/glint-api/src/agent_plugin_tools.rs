@@ -50,6 +50,10 @@ impl Workbench {
             plugin.manifest.version.hash(&mut hasher);
             plugin.source.len().hash(&mut hasher);
             plugin.manifest.contributions.len().hash(&mut hasher);
+            for c in plugin.manifest.contributions.iter().filter(|c| c.kind == plugins::MANAGED_APP) {
+                c.title.hash(&mut hasher);
+                c.data.hash(&mut hasher);
+            }
         }
         let fold_set = |set: &std::collections::HashSet<String>, hasher: &mut std::collections::hash_map::DefaultHasher| {
             let mut xor = 0u64;
@@ -225,6 +229,23 @@ impl Workbench {
             }
         }
         transforms
+    }
+
+    pub fn managed_app_plugins(&self) -> Vec<plugins::ManagedApp> {
+        let mut apps = Vec::new();
+        for plugin in self.plugins.catalog.iter().filter(|p| self.plugin_enabled(p)) {
+            for c in &plugin.manifest.contributions {
+                if c.kind == plugins::MANAGED_APP && let Ok(spec) = plugins::ManagedAppSpec::parse(c) {
+                    apps.push(plugins::ManagedApp {
+                        winget: spec.winget,
+                        title: c.title.clone(),
+                        tool: spec.tool,
+                        plugin_id: plugin.manifest.id.clone(),
+                    });
+                }
+            }
+        }
+        apps
     }
 
     /// Returns resolved `web.tweak` entries from all enabled plugins.

@@ -34,6 +34,7 @@ pub const LANGUAGE_SERVER: &str = "language.server";
 pub const TEXT_TRANSFORM: &str = "text.transform";
 /// Declarative CSS/JS UI tweak contribution for mounted WebApps in glint-web.
 pub const WEB_TWEAK: &str = "web.tweak";
+pub const MANAGED_APP: &str = "app.managed";
 /// Declarative plugin-level setting: manifest supplies defaults, plugin detail page edits overrides.
 pub const PLUGIN_SETTING: &str = "plugin.setting";
 const SETTING_IPC_PREFIX: &str = "\0glint-setting::";
@@ -228,6 +229,9 @@ pub fn validate_manifest(manifest: &gpui_glint::plugins::Manifest) -> Result<(),
             }
             TEXT_TRANSFORM => {
                 TextTransformContribution::parse(contribution)?;
+            }
+            MANAGED_APP => {
+                ManagedAppSpec::parse(contribution)?;
             }
             WEB_TWEAK => {
                 let spec = WebTweakContribution::parse(contribution)?;

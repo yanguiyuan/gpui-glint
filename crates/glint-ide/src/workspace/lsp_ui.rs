@@ -884,7 +884,7 @@ impl ProjectFiles {
             }
         }
 
-        let islands = self.theme.is_jetbrains_islands();
+        let islands = self.theme.uses_floating_islands();
         Some(
             div()
                 .w_full()
@@ -893,12 +893,11 @@ impl ProjectFiles {
                 .flex()
                 .flex_col()
                 .when(islands, |el| {
-                    el.mt(px(6.))
-                        .rounded(px(10.))
-                        .bg(rgb(p.panel))
-                        .border_1()
-                        .border_color(gpui::rgba(self.theme.glass_line()))
-                        .overflow_hidden()
+                    gpui_glint::components::ThemeSurfaceExt::island_surface(
+                        el.mt(px(self.theme.island_gap())),
+                        self.theme,
+                        gpui_glint::components::IslandSurface::Panel,
+                    )
                 })
                 .when(!islands, |el| {
                     el.bg(rgb(p.surface))

@@ -181,7 +181,7 @@ impl WorkspaceStatusBar {
             .text_size(px(11.))
             .text_color(rgb(tokens.text_muted))
             .overflow_hidden()
-            .when(theme.is_jetbrains_islands(), |bar| bar.pt(px(2.)))
+            .when(theme.uses_floating_islands(), |bar| bar.pt(px(2.)))
             .child(
                 div()
                     .flex_1()
@@ -251,12 +251,18 @@ pub struct AppLayout {
     theme: ThemePreset,
 }
 
+#[cfg(test)]
 const ISLAND_RADIUS: f32 = 10.;
 
 // Below one diameter the two arcs would overlap. Finish the slide by
 // fading the narrowest frame while keeping both left corners stationary.
+#[cfg(test)]
 fn island_reveal(full_width: f32, progress: f32) -> (f32, f32) {
-    let diameter = ISLAND_RADIUS * 2.;
+    island_reveal_with_radius(full_width, progress, ISLAND_RADIUS)
+}
+
+fn island_reveal_with_radius(full_width: f32, progress: f32, radius: f32) -> (f32, f32) {
+    let diameter = radius * 2.;
     let width = full_width * progress;
     (width.max(diameter), (width / diameter).min(1.))
 }
@@ -273,7 +279,8 @@ fn island_mask(theme: ThemePreset, over_content: bool) -> impl IntoElement {
         move |bounds, _, window, _| {
             let bounds = bounds.dilate(px(1.));
             let viewport = window.viewport_size();
-            let r = ISLAND_RADIUS.min(f32::from(bounds.size.width.min(bounds.size.height)) / 2.);
+            let radius = theme.island_radius();
+            let r = radius.min(f32::from(bounds.size.width.min(bounds.size.height)) / 2.);
             if r <= 0. {
                 return;
             }
@@ -463,7 +470,10 @@ impl AppLayout {
                 bar.child(WindowControls(self.theme))
             });
 
-        let is_jetbrains_islands = self.theme.is_jetbrains_islands();
+        let chrome = self.theme.chrome();
+        let is_islands = chrome.floating_islands;
+        let island_radius = chrome.island_radius;
+        let island_gap = chrome.island_gap;
         let has_rail = self.navigation_rail.is_some();
         let (margin_left, margin_right) = self.outer_margins.unwrap_or((!has_rail, true));
         let sidebar_width = self.sidebar_width;
@@ -478,21 +488,22 @@ impl AppLayout {
                     .update(self.sidebar_visible)
             })
             .filter(|_| sidebar_width > 0.);
-        let sliding_island = is_jetbrains_islands && transition.is_some();
-        let round_bottom_left = !is_jetbrains_islands && self.status_bar.is_some();
+        let sliding_island = is_islands && transition.is_some();
+        let round_bottom_left = !is_islands && self.status_bar.is_some();
         let sidebar = div()
             .relative()
             .w(px(self.sidebar_width))
             .h_full()
             .flex_shrink_0()
             .overflow_hidden()
-            .when(is_jetbrains_islands, |el| {
-                el.rounded(px(ISLAND_RADIUS))
-                    .bg(rgb(palette.panel))
-                    .border_1()
-                    .border_color(rgba(self.theme.glass_line()))
+            .when(is_islands, |el| {
+                super::ThemeSurfaceExt::island_surface_elevated(
+                    el,
+                    self.theme,
+                    super::IslandSurface::Sidebar,
+                )
             })
-            .when(!is_jetbrains_islands, |el| {
+            .when(!is_islands, |el| {
                 el.rounded_tl(px(if has_rail { 15. } else { 11. }))
                     .when(round_bottom_left || !has_rail, |el| {
                         el.rounded_bl(px(if has_rail { 15. } else { 11. }))
@@ -518,7 +529,7 @@ impl AppLayout {
             } else {
                 self.sidebar
             })
-            .when(is_jetbrains_islands, |el| {
+            .when(is_islands, |el| {
                 el.child(island_mask(self.theme, transition.is_some()))
             });
 
@@ -528,7 +539,7 @@ impl AppLayout {
         let (inline_sidebar, overlay) = match transition {
             Some(generation) => {
                 let showing = self.sidebar_visible;
-                let overlay = if is_jetbrains_islands {
+                let overlay = if is_islands {
                     sidebar.absolute().top_0().left_0().shadow_md()
                 } else {
                     div()
@@ -551,8 +562,9 @@ impl AppLayout {
                         gpui::Animation::new(SIDEBAR_DURATION).with_easing(ease_out_cubic),
                         move |wrapper, t| {
                             let t = if showing { t } else { 1. - t };
-                            if is_jetbrains_islands {
-                                let (width, opacity) = island_reveal(sidebar_width, t);
+                            if is_islands {
+                                let (width, opacity) =
+                                    island_reveal_with_radius(sidebar_width, t, island_radius);
                                 wrapper.w(px(width)).opacity(opacity)
                             } else {
                                 wrapper.left(px(-sidebar_width * (1. - t)))
@@ -571,17 +583,18 @@ impl AppLayout {
             ),
         };
 
-        let content_island = is_jetbrains_islands && !self.content_manages_islands;
+        let content_island = is_islands && !self.content_manages_islands;
         let content = div()
             .flex_1()
             .h_full()
             .min_w_0()
             .overflow_hidden()
             .when(content_island, |el| {
-                el.rounded(px(ISLAND_RADIUS))
-                    .bg(rgb(palette.workspace))
-                    .border_1()
-                    .border_color(rgba(self.theme.glass_line()))
+                super::ThemeSurfaceExt::island_surface_elevated(
+                    el,
+                    self.theme,
+                    super::IslandSurface::Workspace,
+                )
             })
             .child(self.content)
             .when(content_island, |el| el.child(island_corners(self.theme)));
@@ -592,7 +605,7 @@ impl AppLayout {
         // 16px rounded corners on any page.
         let paint_left_corners = has_rail
             && !margin_left
-            && !is_jetbrains_islands
+            && !is_islands
             && (!self.theme.is_dark() || self.theme == ThemePreset::DarkMidnight);
         let corner_border = rgba(self.theme.glass_line());
         let corner_mask = |is_top: bool| {
@@ -660,12 +673,12 @@ impl AppLayout {
             && transition.is_none()
             && let Some(handle) = self.sidebar_resize_handle
         {
-            if is_jetbrains_islands {
+            if is_islands {
                 island_seam_handle = Some(
                     div()
-                        .w(px(6.))
+                        .w(px(island_gap))
                         .h_full()
-                        .py(px(6.))
+                        .py(px(island_gap))
                         .flex_shrink_0()
                         .flex()
                         .items_center()
@@ -687,7 +700,7 @@ impl AppLayout {
                 );
             }
         }
-        let use_island_gap = is_jetbrains_islands
+        let use_island_gap = is_islands
             && self.sidebar_visible
             && island_seam_handle.is_none();
 
@@ -697,19 +710,19 @@ impl AppLayout {
             .h_full()
             .min_w_0()
             .flex()
-            .when(is_jetbrains_islands, |el| {
-                el.when(margin_left, |el| el.ml(px(6.)))
-                    .when(margin_right, |el| el.mr(px(6.)))
+            .when(is_islands, |el| {
+                el.when(margin_left, |el| el.ml(px(island_gap)))
+                    .when(margin_right, |el| el.mr(px(island_gap)))
                     .mb(px(if self.status_bar.is_some() {
                         0.
                     } else if self.content_manages_islands && !self.sidebar_visible {
                         2.
                     } else {
-                        6.
+                        island_gap
                     }))
-                    .when(use_island_gap, |el| el.gap(px(6.)))
+                    .when(use_island_gap, |el| el.gap(px(island_gap)))
             })
-            .when(!is_jetbrains_islands, |el| {
+            .when(!is_islands, |el| {
                 el.overflow_hidden()
                     .when(margin_left, |el| el.ml(px(6.)))
                     .when(margin_right, |el| el.mr(px(6.)))
@@ -741,8 +754,7 @@ impl AppLayout {
             .children(top_left_corner_mask)
             .children(bottom_left_corner_mask);
 
-        let has_wallpaper =
-            !self.embedded && (self.theme.is_dark() || self.theme == ThemePreset::JetBrainsLight);
+        let has_wallpaper = !self.embedded && self.theme.has_wallpaper();
         let mut body = div()
             .flex_1()
             .h(px(0.))
@@ -987,5 +999,46 @@ mod tests {
         assert!(window.debug_bounds("sb").unwrap().left() <= px(2.));
         assert!(px(800.) - window.debug_bounds("ct").unwrap().right() <= px(2.));
         assert!((f32::from(window.debug_bounds("sb").unwrap().top()) - 36.0).abs() <= 1.0);
+    }
+
+    #[gpui::test]
+    fn liquid_glass_layout_renders_status_bar_margins_and_resize_seam(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        struct GlassLayout(ThemePreset);
+        impl gpui::Render for GlassLayout {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                let pane = |name: &'static str| div().size_full().debug_selector(move || name.into());
+                let handle = super::super::ResizableDivider::horizontal("glass-test-resize")
+                    .debug_selector("glass-test-resize")
+                    .overlay(true)
+                    .thickness(6.)
+                    .theme(self.0)
+                    .render();
+                AppLayout::new(div(), pane("sidebar"), pane("content"))
+                    .sidebar_width(200.)
+                    .sidebar_resize_handle(handle)
+                    .status_bar(WorkspaceStatusBar::text("Liquid Glass", "Ready"))
+                    .theme(self.0)
+            }
+        }
+        for theme in [ThemePreset::LiquidGlassLight, ThemePreset::LiquidGlassDark] {
+            let (_, window) = cx.add_window_view(|_, _| GlassLayout(theme));
+            window.simulate_resize(gpui::size(px(1000.), px(640.)));
+            window.run_until_parked();
+            let bar = window.debug_bounds("workspace-status-bar").unwrap();
+            let sidebar = window.debug_bounds("sidebar").unwrap();
+            let handle = window.debug_bounds("glass-test-resize").unwrap();
+            let content = window.debug_bounds("content").unwrap();
+            let right_gap = px(1000.) - content.right();
+            assert_eq!(bar.size.height, px(24.));
+            assert_eq!(bar.bottom(), px(640.));
+            assert!(sidebar.bottom() <= bar.origin.y);
+            assert!(content.bottom() <= bar.origin.y);
+            assert!(sidebar.left() >= px(8.));
+            assert!((f32::from(sidebar.left()) - f32::from(right_gap)).abs() <= 2.0);
+            assert!(handle.left() >= sidebar.right());
+            assert!(handle.right() <= content.left());
+        }
     }
 }

@@ -1487,8 +1487,7 @@ impl AgentWorkspace {
     fn project_agent_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.theme.palette();
         let tokens = self.theme.tokens();
-        let islands = self.theme.is_jetbrains_islands();
-        let island_border = gpui::rgba(self.theme.glass_line());
+        let islands = self.theme.uses_floating_islands();
         let new_session = IconButton::new(Icon::Plus, "新建会话")
             .plain()
             .theme(self.theme)
@@ -1531,10 +1530,11 @@ impl AgentWorkspace {
             .min_h_0()
             .overflow_hidden()
             .when(islands, |el| {
-                el.rounded(px(10.))
-                    .border_1()
-                    .border_color(island_border)
-                    .bg(rgb(p.panel))
+                gpui_glint::components::ThemeSurfaceExt::island_surface(
+                    el,
+                    self.theme,
+                    gpui_glint::components::IslandSurface::Panel,
+                )
             })
             .when(!islands, |el| {
                 el.border_l_1()
@@ -1604,8 +1604,7 @@ impl AgentWorkspace {
             main.child(self.project_files.clone())
         } else {
             let p = self.theme.palette();
-            let islands = self.theme.is_jetbrains_islands();
-            let island_border = gpui::rgba(self.theme.glass_line());
+            let islands = self.theme.uses_floating_islands();
             let recent: Vec<PathBuf> = self.history.projects.iter().take(6).cloned().collect();
             let empty_panel = div()
                 .relative()
@@ -1614,10 +1613,11 @@ impl AgentWorkspace {
                 .w_full()
                 .overflow_hidden()
                 .when(islands, |el| {
-                    el.rounded(px(10.))
-                        .border_1()
-                        .border_color(island_border)
-                        .bg(rgb(p.workspace))
+                    gpui_glint::components::ThemeSurfaceExt::island_surface(
+                        el,
+                        self.theme,
+                        gpui_glint::components::IslandSurface::Workspace,
+                    )
                 })
                 .flex()
                 .flex_col()
@@ -1720,16 +1720,17 @@ impl AgentWorkspace {
             .child(main)
             .when(self.layout.project_agent_open, |row| {
                 let p = self.theme.palette();
-                let islands = self.theme.is_jetbrains_islands();
+                let islands = self.theme.uses_floating_islands();
+                let island_gap = self.theme.island_gap();
                 let dragging = self.layout.right_sidebar_resize.is_some();
                 row.child(
                     div()
                         .id("project-agent-sidebar-resize")
                         .debug_selector(|| "project-agent-sidebar-resize".into())
                         .group("project-agent-sidebar-resize-group")
-                        .w(px(if islands { 6. } else { 5. }))
+                        .w(px(if islands { island_gap } else { 5. }))
                         .h_full()
-                        .when(islands, |el| el.py(px(6.)))
+                        .when(islands, |el| el.py(px(island_gap)))
                         .flex_shrink_0()
                         .flex()
                         .items_center()
