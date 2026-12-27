@@ -21,7 +21,7 @@ impl Workbench {
             ),
             Page::Plugins => Bar::text(
                 "插件管理",
-                format!("已安装 {} 个版本", self.plugins.catalog.len()),
+                format!("已安装 {} 个版本", self.plugin_host.read(cx).catalog().len()),
             ),
             Page::Mcp => Bar::text(
                 "MCP 调用记录",
@@ -674,13 +674,6 @@ impl Render for Workbench {
             window.focus(&self.curl.input.read(cx).focus_handle(cx), cx);
             self.curl.import_needs_focus = false;
         }
-        if !self.registry.show_dialog
-            && [&self.registry.name, &self.registry.url, &self.registry.key]
-                .iter()
-                .any(|e| e.read(cx).focus_handle(cx).is_focused(window))
-        {
-            window.focus(&self.focus, cx);
-        }
         #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
         if let Some(view) = &self.html_webview {
             let visible = self.html_preview
@@ -717,11 +710,11 @@ impl Render for Workbench {
             } else if self.page == crate::Page::Mcp {
                 self.mcp_history_workspace(cx)
             } else if self.page == crate::Page::Plugins {
-                self.plugin_workspace(cx)
+                div().size_full().child(self.plugin_workspace.clone())
             } else if self.page == crate::Page::Environments {
                 self.environment_workspace(cx)
             } else if let Some(editor) = &self.directory_settings {
-                let presets = plugins::oauth_presets(&self.enabled_plugin_catalog());
+                let presets = plugins::oauth_presets(&self.enabled_plugin_catalog(cx));
                 editor.update(cx, |editor, cx| editor.set_auth_presets(presets, cx));
                 div().size_full().child(editor.clone())
             } else {
@@ -953,7 +946,6 @@ impl Render for Workbench {
                 if this.group_edit.is_none()
                     && !this.workspaces.show
                     && this.workspaces.transfer.is_none()
-                    && !this.registry.show_dialog
                     && !this.curl.show_import
                 {
                     this.open_commands(w, cx);
@@ -998,31 +990,6 @@ impl Render for Workbench {
                         window.focus(&this.focus, cx);
                         cx.stop_propagation();
                         cx.notify();
-                    }
-                    return;
-                }
-                if this.registry.show_dialog {
-                    if event.keystroke.key == "tab" {
-                        let fields = [&this.registry.name, &this.registry.url, &this.registry.key];
-                        let current = fields
-                            .iter()
-                            .position(|e| e.read(cx).focus_handle(cx).is_focused(window))
-                            .unwrap_or(0);
-                        let next = if event.keystroke.modifiers.shift {
-                            (current + 2) % 3
-                        } else {
-                            (current + 1) % 3
-                        };
-                        window.focus(&fields[next].read(cx).focus_handle(cx), cx);
-                        cx.stop_propagation();
-                    }
-                    if event.keystroke.key == "escape" {
-                        if !this.registry.adding_source {
-                            this.registry.show_dialog = false;
-                            window.focus(&this.focus, cx);
-                            cx.notify();
-                        }
-                        cx.stop_propagation();
                     }
                     return;
                 }
@@ -1113,7 +1080,6 @@ impl Render for Workbench {
             .children(overlay)
             .children(self.tab_context_menu(cx))
             .children(self.tree_context_menu_view(cx))
-            .children(self.registry_dialog(cx))
             .children(self.curl_import_dialog(cx))
             .children(self.workspace_dialog(cx))
             .children(self.workspace_transfer_dialog(cx))

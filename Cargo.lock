@@ -3385,6 +3385,7 @@ dependencies = [
  "encoding_rs",
  "form_urlencoded",
  "futures-util",
+ "glint-plugin-host",
  "glint-plugin-registry",
  "glint-runtime",
  "glint-vault",
@@ -3414,7 +3415,6 @@ dependencies = [
  "tokio-tungstenite",
  "tracing",
  "uuid",
- "wait-timeout",
  "winresource",
  "x509-parser",
 ]
@@ -3518,6 +3518,27 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "glint-plugin-host"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "glint-plugin-registry",
+ "glint-runtime",
+ "gpui-ce",
+ "gpui-glint",
+ "gpui_ce_platform",
+ "reqwest 0.12.28",
+ "rusqlite",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tracing",
+ "wait-timeout",
 ]
 
 [[package]]
@@ -3630,6 +3651,7 @@ dependencies = [
  "glint-db",
  "glint-ide",
  "glint-mdeditor",
+ "glint-plugin-host",
  "glint-req",
  "glint-runtime",
  "glint-vault",

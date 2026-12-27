@@ -1,72 +1,19 @@
 use super::*;
 use gpui_glint::components::{
-    TagBadge, TagBadgeKind, plugin_card_details, plugin_details_back, plugin_group,
-    plugin_meta_item, plugin_row, plugin_section_title, plugin_setting_card, plugin_summary,
+    TagBadge, TagBadgeKind, plugin_section_title, plugin_setting_card,
 };
 
 pub(super) struct State {
-    pub(super) catalog: Vec<gpui_glint::plugins::Plugin>,
     pub(super) environment_settings: EnvironmentSettingsCache,
-    /// Header action overrides keyed by `identity::action`, plus their cached detail-page editors.
-    pub(super) action_settings: plugins::HeaderActionSettings,
-    pub(super) sessions: std::collections::BTreeMap<String, std::collections::BTreeMap<String, serde_json::Value>>,
     pub(super) setting_entries: PluginSettingCache,
-    pub(super) disabled: HashSet<String>,
-    pub(super) approved_agent: HashSet<String>,
-    pub(super) errors: Vec<String>,
-    pub(super) manager_tab: usize,
-    pub(super) selected_detail: Option<String>,
-    pub(super) host_detail: bool,
 }
 
-pub(super) struct PreloadedPlugins {
-    catalog: Vec<gpui_glint::plugins::Plugin>,
-    action_settings: plugins::HeaderActionSettings,
-    sessions: std::collections::BTreeMap<String, std::collections::BTreeMap<String, serde_json::Value>>,
-    disabled: HashSet<String>,
-    approved_agent: HashSet<String>,
-    errors: Vec<String>,
-}
-
-impl PreloadedPlugins {
-    pub(super) fn load(storage: &storage::Store) -> Result<Self, String> {
-        let (catalog, errors) = plugins::catalog();
-        let action_settings = storage.plugin_settings()?;
-        let sessions = storage.plugin_sessions()?;
-        let disabled = storage.disabled_plugins()?;
-        let approved_agent = storage.approved_agent_plugins()?;
-        Ok(Self {
-            catalog,
-            action_settings,
-            sessions,
-            disabled,
-            approved_agent,
-            errors,
-        })
-    }
-}
-
-impl State {
-    pub(super) fn from_preloaded(preloaded: PreloadedPlugins) -> Self {
+impl Default for State {
+    fn default() -> Self {
         Self {
-            catalog: preloaded.catalog,
             environment_settings: Default::default(),
-            action_settings: preloaded.action_settings,
-            sessions: preloaded.sessions,
             setting_entries: Default::default(),
-            disabled: preloaded.disabled,
-            approved_agent: preloaded.approved_agent,
-            errors: preloaded.errors,
-            manager_tab: 0,
-            selected_detail: None,
-            host_detail: false,
         }
-    }
-
-    pub(super) fn load(storage: &storage::Store) -> Self {
-        Self::from_preloaded(
-            PreloadedPlugins::load(storage).expect("无法读取插件配置与授权状态"),
-        )
     }
 }
 
@@ -74,14 +21,12 @@ pub(super) type EnvironmentSettingsCache =
     std::cell::RefCell<HashMap<(String, String, String), EnvironmentSettings>>;
 
 pub(super) struct PluginSettingEntry {
-    entry: Entity<TextEntry>,
-    _subscriptions: Vec<Subscription>,
+    pub(super) entry: Entity<TextEntry>,
+    pub(super) _subscriptions: Vec<Subscription>,
 }
 
-/// Detail-page editors for installation-level plugin settings, keyed by setting key.
 pub(super) type PluginSettingCache = std::cell::RefCell<HashMap<String, PluginSettingEntry>>;
 
-/// Which validator and result wording one installation-level setting uses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum HeaderSettingKind {
     CopyTemplate,
@@ -98,36 +43,36 @@ impl HeaderSettingKind {
         }
     }
 
-    fn validate(self, text: &str) -> Result<(), String> {
+    pub(super) fn validate(self, text: &str) -> Result<(), String> {
         match self {
             Self::CopyTemplate => plugins::validate_header_copy_template(text),
             Self::UrlTemplate => plugins::validate_header_url_template(text),
-            Self::Headers => plugins::validate_header_names_setting(text),
+            Self::Headers if text.is_empty() => Ok(()),
+            Self::Headers => plugins::HeaderNames::parse_setting(text).map(|_| ()),
         }
     }
 }
 
-/// One labelled setting below an action card: editor, hint, and why it is unusable.
-struct SettingField<'a> {
-    /// Selector suffix, so the two fields of one action stay distinguishable in tests.
-    field: &'a str,
-    label: &'static str,
-    entry: Entity<TextEntry>,
-    customized: bool,
-    error: Option<String>,
-    /// Placeholder chips or a hint line, already built by the caller.
-    extra: Option<gpui::AnyElement>,
-    theme: ThemePreset,
+pub(super) struct SettingField<'a> {
+    pub(super) field: &'static str,
+    pub(super) label: &'a str,
+    pub(super) entry: Entity<TextEntry>,
+    pub(super) customized: bool,
+    pub(super) error: Option<String>,
+    pub(super) extra: Option<gpui::AnyElement>,
+    pub(super) theme: ThemePreset,
 }
 
 impl SettingField<'_> {
-    fn render(self, action_id: &str) -> gpui::Div {
+    pub(super) fn render(self, action_id: &str) -> gpui::Div {
         let p = self.theme.palette();
-        let status = if self.error.is_some() {
+        let status_action = action_id.to_owned();
+        let status_field = self.field;
+        let status = if let Some(error) = &self.error {
             div()
                 .text_size(px(11.))
-                .text_color(rgb(self.theme.color(0xd9342b)))
-                .child("配置无效")
+                .text_color(rgb(self.theme.color(0xd03b3b)))
+                .child(error.clone())
         } else if self.customized {
             div()
                 .text_size(px(11.))
@@ -138,14 +83,15 @@ impl SettingField<'_> {
                 .text_size(px(11.))
                 .text_color(rgb(p.text_muted))
                 .child("使用默认值")
-        };
-        let input_selector = format!("header-{}-{action_id}", self.field);
-        let status_selector = format!("header-{}-status-{action_id}", self.field);
+        }
+        .debug_selector(move || format!("header-{status_field}-status-{status_action}"));
         let border = if self.error.is_some() {
-            self.theme.color(0xd9342b)
+            self.theme.color(0xd03b3b)
         } else {
             p.border
         };
+        let debug_field = self.field;
+        let debug_action = action_id.to_owned();
         div()
             .min_w_0()
             .flex()
@@ -160,16 +106,24 @@ impl SettingField<'_> {
                     .gap_2()
                     .child(
                         div()
-                            .text_size(px(12.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(p.text))
-                            .child(self.label),
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(p.text))
+                                    .child(self.label.to_owned()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.))
+                                    .text_color(rgb(p.text_muted))
+                                    .child(debug_field),
+                            ),
                     )
-                    .child(
-                        div()
-                            .debug_selector(move || status_selector.clone())
-                            .child(status),
-                    ),
+                    .child(status),
             )
             .child(
                 div()
@@ -181,30 +135,23 @@ impl SettingField<'_> {
                     .border_1()
                     .border_color(rgb(border))
                     .bg(rgb(p.surface))
-                    .hover(|style| style.border_color(rgb(p.accent)))
-                    .debug_selector(move || input_selector.clone())
+                    .debug_selector(move || {
+                        format!("header-{debug_field}-{debug_action}")
+                    })
                     .child(self.entry),
             )
             .when_some(self.extra, |field, extra| field.child(extra))
-            .when_some(self.error, |field, error| {
-                field.child(
-                    div()
-                        .text_size(px(11.))
-                        .text_color(rgb(self.theme.color(0xd9342b)))
-                        .child(error),
-                )
-            })
     }
 }
 
 pub(super) struct EnvironmentSettings {
-    panel: Entity<gpui_glint::components::CollapsePanel>,
-    fields: Vec<(String, Entity<TextEntry>)>,
-    saved: std::collections::BTreeMap<String, String>,
-    _subscriptions: Vec<Subscription>,
+    pub(super) panel: Entity<gpui_glint::components::CollapsePanel>,
+    pub(super) fields: Vec<(String, Entity<TextEntry>)>,
+    pub(super) saved: std::collections::BTreeMap<String, String>,
+    pub(super) _subscriptions: Vec<Subscription>,
 }
 
-pub(super) fn environment_settings_panel<V: 'static>(
+pub(crate) fn environment_settings_panel<V: 'static>(
     fields: Vec<(String, Entity<TextEntry>)>,
     theme: ThemePreset,
     cx: &mut Context<V>,
@@ -239,24 +186,14 @@ pub(super) fn environment_settings_panel<V: 'static>(
     })
 }
 
-fn metadata_badge(label: impl Into<gpui::SharedString>, theme: ThemePreset) -> gpui::Div {
+pub(super) fn metadata_badge(label: impl Into<gpui::SharedString>, theme: ThemePreset) -> gpui::Div {
     TagBadge::new(label)
         .kind(TagBadgeKind::Metadata)
         .theme(theme)
         .render()
 }
 
-fn origin_label(plugin: &gpui_glint::plugins::Plugin) -> &'static str {
-    if plugin.origin.is_some() {
-        "远程"
-    } else if plugins::is_bundled(plugin) {
-        "内置"
-    } else {
-        "本地"
-    }
-}
-
-fn action_badge(label: &'static str, enabled: bool, theme: ThemePreset) -> gpui::Div {
+pub(super) fn action_badge(label: &'static str, enabled: bool, theme: ThemePreset) -> gpui::Div {
     if enabled {
         TagBadge::new(label)
             .kind(TagBadgeKind::RealData)
@@ -269,13 +206,13 @@ fn action_badge(label: &'static str, enabled: bool, theme: ThemePreset) -> gpui:
 }
 
 #[derive(Clone)]
-struct ActionDrag {
-    owner: gpui::EntityId,
-    request: usize,
-    id: String,
-    action_id: String,
-    title: String,
-    theme: ThemePreset,
+pub(super) struct ActionDrag {
+    pub(super) owner: gpui::EntityId,
+    pub(super) request: usize,
+    pub(super) id: String,
+    pub(super) action_id: String,
+    pub(super) title: String,
+    pub(super) theme: ThemePreset,
 }
 impl gpui::Render for ActionDrag {
     fn render(&mut self, _: &mut gpui::Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
@@ -289,8 +226,9 @@ impl gpui::Render for ActionDrag {
     }
 }
 
-
-mod manager;
+mod detail_extensions;
 mod request_config;
 #[cfg(test)]
 mod tests;
+
+pub(crate) use detail_extensions::build_api_plugin_extensions;

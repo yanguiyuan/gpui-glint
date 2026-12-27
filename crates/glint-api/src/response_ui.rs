@@ -273,8 +273,8 @@ impl Workbench {
             );
         }
         for (row, entry) in plugins::header_menu(
-            &self.enabled_plugin_catalog(),
-            &self.plugins.action_settings,
+            &self.enabled_plugin_catalog(cx),
+            self.plugin_host.read(cx).settings(),
             &name,
             &value,
             self.status,
@@ -321,8 +321,8 @@ impl Workbench {
             return;
         };
         let status = self.status;
-        let catalog = self.enabled_plugin_catalog();
-        let settings = self.plugins.action_settings.clone();
+        let catalog = self.enabled_plugin_catalog(cx);
+        let settings = self.plugin_host.read(cx).settings().clone();
         let variables = self.active_environment_values(cx);
         let header = name.clone();
         self.notice = "正在执行响应头插件动作…".into();
@@ -979,7 +979,7 @@ mod tests {
             host
         });
         host.update(window, |host, cx| {
-            host.plugins.catalog = vec![header_plugin()];
+            host.plugin_host.update(cx, |ph, cx| { *ph.catalog_mut() = vec![header_plugin()]; cx.notify(); });
             host.response_data = Some(HttpResponse {
                 status: 302,
                 headers: vec![

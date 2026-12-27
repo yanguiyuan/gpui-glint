@@ -17,6 +17,7 @@ glint-app.workspace = true
 glint-ide.workspace = true
 glint-vault.workspace = true
 glint-api = { workspace = true, default-features = false }
+glint-plugin-host.workspace = true
 glint-agent.workspace = true
 glint-db.workspace = true
 glint-mdeditor.workspace = true

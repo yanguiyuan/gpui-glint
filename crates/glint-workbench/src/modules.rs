@@ -82,11 +82,11 @@ impl Workbench {
 
     pub(super) fn sync_language_plugins(&mut self, cx: &mut Context<Self>) {
         let (syntax_specs, language_servers, text_transforms) = {
-            let api_ref = self.api.read(cx);
+            let host_ref = self.plugin_host.read(cx);
             (
-                api_ref.syntax_language_plugins(),
-                api_ref.language_server_plugins(),
-                api_ref.text_transform_plugins(),
+                host_ref.syntax_language_plugins(),
+                host_ref.language_server_plugins(),
+                host_ref.text_transform_plugins(),
             )
         };
         if syntax_specs != self.synced_syntax_plugins {
@@ -224,9 +224,9 @@ impl Workbench {
         let agent_handle = self.agent.clone();
         let theme = self.theme;
         let shell = self.make_module_shell(ModuleKind::Requirements, cx);
-        let api_ref = self.api.read(cx);
-        let providers = api_ref.requirements_provider_plugins();
-        let enrichers = api_ref.requirements_enricher_plugins();
+        let host_ref = self.plugin_host.read(cx);
+        let providers = host_ref.requirements_provider_plugins();
+        let enrichers = host_ref.requirements_enricher_plugins();
         let req = cx.new(|cx| {
             let mut req = glint_req::ReqWorkspace::hosted(shell, cx);
             req.set_host_theme(theme, cx);
@@ -245,7 +245,7 @@ impl Workbench {
             req.set_open_plugins(std::rc::Rc::new(move |window, cx| {
                 let _ = workbench_for_plugins.update(cx, |this, cx| {
                     this.dispatch(
-                        Action::Navigate(Route::Api(glint_api::Page::Plugins)),
+                        Action::Navigate(Route::Plugins),
                         window,
                         cx,
                     );
@@ -271,7 +271,7 @@ impl Workbench {
     }
 
     pub(super) fn resolve_web_tweaks(&self, cx: &App) -> Vec<glint_web::model::WebTweakSpec> {
-        self.api
+        self.plugin_host
             .read(cx)
             .web_tweak_plugins()
             .into_iter()
@@ -306,12 +306,52 @@ impl Workbench {
         }
     }
 
+    pub(super) fn ensure_plugins(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Entity<glint_plugin_host::PluginWorkspace> {
+        if let Some(page) = &self.plugins_page {
+            return page.clone();
+        }
+        let shell = self.make_module_shell(ModuleKind::Plugins, cx);
+        let extensions = glint_api::Workbench::plugin_manager_extensions(&self.api);
+        let host = self.plugin_host.clone();
+        let theme = self.theme;
+        let page = cx.new(|cx| {
+            let mut ws = glint_plugin_host::PluginWorkspace::new(host, theme, extensions, cx);
+            ws.set_host_shell(shell);
+            ws.set_show_agent_approval(true);
+            ws
+        });
+        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+        {
+            let page_owner = page.downgrade();
+            let panel = cx.new(|cx| {
+                desktop_adapter::Panel::new(
+                    self.agent.clone(),
+                    (
+                        include_bytes!("../adapters/dsh-pet/adapter.json"),
+                        include_bytes!("../adapters/dsh-pet/bootstrap.cjs"),
+                    ),
+                    move |open, cx| {
+                        let _ =
+                            page_owner.update(cx, |ws, cx| ws.set_host_plugin_detail(open, cx));
+                    },
+                    cx,
+                )
+            });
+            page.update(cx, |ws, _| ws.set_host_plugin_panel(panel.into()));
+        }
+        self.plugins_page = Some(page.clone());
+        page
+    }
+
     pub(super) fn ensure_apps(&mut self, cx: &mut Context<Self>) -> Entity<glint_app::Applications> {
         if let Some(apps) = &self.apps {
             return apps.clone();
         }
         let shell = self.make_module_shell(ModuleKind::Apps, cx);
-        let tools = self.api.read(cx).managed_app_plugins();
+        let tools = self.plugin_host.read(cx).managed_app_plugins();
         let active_project = self.agent.read(cx).active_project_path();
         let apps = cx.new(|cx| glint_app::Applications::new(shell, self.theme, tools, cx));
         apps.update(cx, |page, cx| page.set_workspace_root(active_project, cx));
@@ -350,7 +390,7 @@ impl Workbench {
             web.set_open_plugins(std::rc::Rc::new(move |window, cx| {
                 let _ = workbench_for_plugins.update(cx, |this, cx| {
                     this.dispatch(
-                        Action::Navigate(Route::Api(glint_api::Page::Plugins)),
+                        Action::Navigate(Route::Plugins),
                         window,
                         cx,
                     );
@@ -544,6 +584,9 @@ impl Workbench {
         }
         if let Some(apps) = &self.apps {
             apps.update(cx, |page, cx| page.set_theme(theme, cx));
+        }
+        if let Some(plugins_page) = &self.plugins_page {
+            plugins_page.update(cx, |page, cx| page.set_theme(theme, cx));
         }
         if let Some(web) = &self.web {
             web.update(cx, |web, cx| {

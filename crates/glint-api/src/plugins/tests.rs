@@ -428,6 +428,8 @@ mod tests {
 #[cfg(test)]
 mod process_tests {
     use super::super::*;
+    use std::path::PathBuf;
+    use std::time::Duration;
     #[cfg(windows)]
     fn exit_status(code: u32) -> std::process::ExitStatus {
         use std::os::windows::process::ExitStatusExt;
@@ -1567,6 +1569,8 @@ mod event_decode_tests {
 #[cfg(test)]
 mod event_process_tests {
     use super::super::*;
+    use std::path::PathBuf;
+    use std::time::Duration;
     #[test]
     #[ignore = "requires cargo build and GLINT_API_TEST_EXECUTABLE"]
     fn native_event_decoder_worker_verifies_and_decrypts_full_payload() {

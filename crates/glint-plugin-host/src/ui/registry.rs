@@ -1,31 +1,40 @@
-use super::*;
+use super::PluginWorkspace;
+use crate::registry_store;
 use glint_plugin_registry::{Client as RegistryClient, Release, Source};
+use gpui::{
+    AnyElement, Context, Entity, Focusable, FontWeight, Subscription, Task, div, prelude::*, px,
+    rgb,
+};
+use gpui_glint::components::{
+    Button, ButtonKind, ButtonSize, CountBadge, CountBadgeKind, Dialog, Icon, TagBadge,
+    TagBadgeKind, TextEntry,
+};
 
-pub(super) struct State {
+pub(crate) struct RegistryState {
     pub(super) name: Entity<TextEntry>,
-    pub(super) url: Entity<TextEntry>,
+    pub(crate) url: Entity<TextEntry>,
     pub(super) key: Entity<TextEntry>,
     pub(super) filter: Entity<TextEntry>,
     pub(super) sources: Vec<Source>,
     pub(super) releases: Vec<(Source, Release)>,
-    pub(super) task: Option<Task<()>>,
-    pub(super) message: Option<String>,
-    pub(super) show_dialog: bool,
+    pub(crate) task: Option<Task<()>>,
+    pub(crate) message: Option<String>,
+    pub(crate) show_dialog: bool,
     pub(super) adding_source: bool,
 }
 
-impl State {
-    pub(super) fn new(cx: &mut Context<Workbench>) -> (Self, Subscription) {
-        let filter = Workbench::entry("", "筛选远程插件：名称、ID、源或版本", cx);
+impl RegistryState {
+    pub(super) fn new(cx: &mut Context<PluginWorkspace>) -> (Self, Subscription) {
+        let filter = PluginWorkspace::entry("", "筛选远程插件：名称、ID、源或版本", cx);
         let sub = cx.observe(&filter, |_, _, cx| cx.notify());
-        let sources = plugins::registry_store()
+        let sources = registry_store()
             .and_then(|store| store.sources())
             .unwrap_or_default();
         (
             Self {
-                name: Workbench::entry("", "源名称，如 company", cx),
-                url: Workbench::entry("", "https://plugins.example.com", cx),
-                key: Workbench::entry("", "服务公钥（Base64，需从可信渠道确认）", cx),
+                name: PluginWorkspace::entry("", "源名称，如 company", cx),
+                url: PluginWorkspace::entry("", "https://plugins.example.com", cx),
+                key: PluginWorkspace::entry("", "服务公钥（Base64，需从可信渠道确认）", cx),
                 filter,
                 sources,
                 releases: vec![],
@@ -39,7 +48,7 @@ impl State {
     }
 }
 
-impl Workbench {
+impl PluginWorkspace {
     pub(super) fn registry_operation(
         &mut self,
         work: impl FnOnce() -> Result<Vec<(Source, Release)>, String> + Send + 'static,
@@ -54,7 +63,7 @@ impl Workbench {
             let result = cx.background_executor().spawn(async move { work() }).await;
             let _ = this.update(cx, |this, cx| {
                 this.registry.task = None;
-                this.registry.sources = plugins::registry_store()
+                this.registry.sources = registry_store()
                     .and_then(|s| s.sources())
                     .unwrap_or_default();
                 let adding_source = this.registry.adding_source;
@@ -63,10 +72,16 @@ impl Workbench {
                     Ok(releases) => {
                         if adding_source {
                             this.registry.show_dialog = false;
-                            for entry in [&this.registry.name, &this.registry.url, &this.registry.key] { entry.update(cx, |entry,cx| entry.set_value("",cx)); }
+                            for entry in [
+                                &this.registry.name,
+                                &this.registry.url,
+                                &this.registry.key,
+                            ] {
+                                entry.update(cx, |entry, cx| entry.set_value("", cx));
+                            }
                         }
                         this.registry.releases = releases;
-                        this.registry.sources = plugins::registry_store()
+                        this.registry.sources = registry_store()
                             .and_then(|s| s.sources())
                             .unwrap_or_default();
                         this.registry.message = Some(
@@ -78,27 +93,33 @@ impl Workbench {
                             .into(),
                         );
                         if refresh_plugins {
-                            (this.plugins.catalog, this.plugins.errors) = plugins::catalog();
+                            this.host.update(cx, |host, cx| host.reload_catalog(cx));
                         }
                     }
-                    Err(error) => this.registry.message = Some(format!("插件源操作失败：{error}")),
+                    Err(error) => {
+                        this.registry.message = Some(format!("插件源操作失败：{error}"))
+                    }
                 }
                 cx.notify();
             });
         }));
         cx.notify();
     }
+
     pub(super) fn refresh_registry(&mut self, cx: &mut Context<Self>) {
+        let app_id = self.extensions.host_app_id.clone();
+        let app_version = self.extensions.host_app_version.clone();
+        let validator = self.host.read(cx).validator().clone();
         self.registry_operation(
-            || {
-                let store = plugins::registry_store()?;
+            move || {
+                let store = registry_store()?;
                 let client = RegistryClient::new()?;
                 let mut releases = vec![];
                 for source in store.sources()? {
                     let index = store.refresh(&client, &source)?;
                     for release in index.releases {
-                        if release.supports("glint-api", updater::VERSION)
-                            && plugins::validate_manifest(&release.manifest).is_ok()
+                        if release.supports(&app_id, &app_version)
+                            && validator(&release.manifest).is_ok()
                         {
                             releases.push((source.clone(), release));
                         }
@@ -110,6 +131,7 @@ impl Workbench {
             cx,
         );
     }
+
     pub(super) fn registry_configuration(&self, cx: &mut Context<Self>) -> gpui::Div {
         let p = self.theme.palette();
         let mut panel = div()
@@ -123,11 +145,9 @@ impl Workbench {
                     .justify_between()
                     .child(
                         div().flex().items_center().gap_2().child("插件源").child(
-                            gpui_glint::components::CountBadge::new(
-                                self.registry.sources.len().to_string(),
-                            )
-                            .kind(gpui_glint::components::CountBadgeKind::Muted)
-                            .theme(self.theme),
+                            CountBadge::new(self.registry.sources.len().to_string())
+                                .kind(CountBadgeKind::Muted)
+                                .theme(self.theme),
                         ),
                     )
                     .child(
@@ -171,7 +191,7 @@ impl Workbench {
                 div()
                     .text_size(px(11.))
                     .text_color(rgb(p.text_muted))
-                    .child("从已添加的源获取插件，安装后可在请求中启用动作。"),
+                    .child("从已添加的源获取插件，安装后即可在各模块中使用。"),
             );
         if self.registry.sources.is_empty() {
             panel = panel.child(
@@ -221,7 +241,7 @@ impl Workbench {
                                 if this.registry.task.is_some() {
                                     return;
                                 }
-                                match plugins::registry_store()
+                                match registry_store()
                                     .and_then(|store| store.remove_source(&name))
                                 {
                                     Ok(()) => {
@@ -264,6 +284,8 @@ impl Workbench {
         for (source, release) in matches.into_iter().take(50) {
             let source = source.clone();
             let release = release.clone();
+            let app_id = self.extensions.host_app_id.clone();
+            let app_version = self.extensions.host_app_version.clone();
             let title = div()
                 .flex_1()
                 .min_w_0()
@@ -273,16 +295,13 @@ impl Workbench {
                 .gap_2()
                 .child(release.manifest.name.clone())
                 .child(
-                    gpui_glint::components::CountBadge::new(format!(
-                        "v{}",
-                        release.manifest.version
-                    ))
-                    .kind(gpui_glint::components::CountBadgeKind::Muted)
-                    .theme(self.theme),
+                    CountBadge::new(format!("v{}", release.manifest.version))
+                        .kind(CountBadgeKind::Muted)
+                        .theme(self.theme),
                 )
                 .child(
-                    gpui_glint::components::TagBadge::new(source.name.clone())
-                        .kind(gpui_glint::components::TagBadgeKind::Synced)
+                    TagBadge::new(source.name.clone())
+                        .kind(TagBadgeKind::Synced)
                         .theme(self.theme),
                 );
             let description = release.changelog.clone();
@@ -321,17 +340,19 @@ impl Workbench {
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         let source = source.clone();
                                         let release = release.clone();
+                                        let app_id = app_id.clone();
+                                        let app_version = app_version.clone();
                                         this.registry_operation(
                                             move || {
-                                                let store = plugins::registry_store()?;
+                                                let store = registry_store()?;
                                                 let client = RegistryClient::new()?;
                                                 store.install(
                                                     &client,
                                                     &source,
                                                     &release.manifest.id,
                                                     &release.manifest.version,
-                                                    "glint-api",
-                                                    updater::VERSION,
+                                                    &app_id,
+                                                    &app_version,
                                                 )?;
                                                 Ok(vec![])
                                             },
@@ -360,10 +381,8 @@ impl Workbench {
         }
         panel
     }
-}
 
-impl Workbench {
-    pub(super) fn registry_dialog(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+    pub(super) fn registry_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.registry.show_dialog {
             return None;
         }
@@ -466,6 +485,8 @@ impl Workbench {
                             cx.notify();
                             return;
                         }
+                        let app_id = this.extensions.host_app_id.clone();
+                        let app_version = this.extensions.host_app_version.clone();
                         this.registry.adding_source = true;
                         this.registry_operation(
                             move || {
@@ -477,13 +498,13 @@ impl Workbench {
                                     0,
                                     false,
                                 )?;
-                                let store = plugins::registry_store()?;
+                                let store = registry_store()?;
                                 store.add_source(source.clone())?;
                                 let index = store.refresh(&client, &source)?;
                                 Ok(index
                                     .releases
                                     .into_iter()
-                                    .filter(|r| r.supports("glint-api", updater::VERSION))
+                                    .filter(|r| r.supports(&app_id, &app_version))
                                     .map(|r| (source.clone(), r))
                                     .collect())
                             },
@@ -510,61 +531,5 @@ impl Workbench {
                 }))
                 .render(),
         )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[gpui::test]
-    fn source_form_is_modal_keeps_drafts_and_validates_before_network(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let dir = tempfile::tempdir().unwrap();
-        let (host, window) = cx.add_window_view(|_, cx| {
-            let mut host = Workbench::with_store(
-                storage::Store::open(&dir.path().join("workspace.sqlite3")).unwrap(),
-                cx,
-            );
-            host.page = crate::Page::Plugins;
-            host.plugins.manager_tab = 1;
-            host
-        });
-        assert!(window.debug_bounds("registry-source-dialog").is_none());
-        let open = window.debug_bounds("open-registry-dialog").unwrap();
-        window.simulate_click(open.center(), gpui::Modifiers::default());
-        assert!(window.debug_bounds("registry-source-dialog").is_some());
-        host.update(window, |host, cx| {
-            host.registry
-                .url
-                .update(cx, |entry, cx| entry.set_value("draft-url", cx));
-        });
-        let submit = window.debug_bounds("submit-registry-dialog").unwrap();
-        window.simulate_click(submit.center(), gpui::Modifiers::default());
-        host.update(window, |host, _| {
-            assert!(host.registry.task.is_none());
-            assert!(
-                host.registry
-                    .message
-                    .as_ref()
-                    .unwrap()
-                    .starts_with("插件源操作失败")
-            );
-            assert!(host.registry.show_dialog);
-        });
-        let cancel = window.debug_bounds("cancel-registry-dialog").unwrap();
-        window.simulate_click(cancel.center(), gpui::Modifiers::default());
-        assert!(window.debug_bounds("registry-source-dialog").is_none());
-        window.simulate_click(open.center(), gpui::Modifiers::default());
-        host.update(window, |host, cx| {
-            assert_eq!(host.registry.url.read(cx).value(), "draft-url")
-        });
-        window.simulate_keystrokes("tab");
-        window.simulate_keystrokes("x");
-        host.update(window, |host, cx| {
-            assert!(host.registry.url.read(cx).value().contains('x'))
-        });
-        window.simulate_keystrokes("escape");
-        assert!(window.debug_bounds("registry-source-dialog").is_none());
     }
 }

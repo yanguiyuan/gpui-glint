@@ -34,12 +34,19 @@ impl WorkbenchHost {
         let agent_task = cx
             .background_executor()
             .spawn(async { glint_agent::preload_workspace() });
+        let plugin_task = cx.background_executor().spawn(async {
+            glint_plugin_host::preload(
+                glint_api::bundled_plugins(),
+                std::sync::Arc::new(glint_api::validate_plugin_manifest),
+            )
+        });
         let weak = cx.entity().downgrade();
         window.spawn(cx, async move |cx| {
             let preloaded_api = api_task.await;
             let preloaded_agent = agent_task.await;
+            let preloaded_plugins = plugin_task.await;
             let _ = weak.update_in(cx, |host, window, cx| {
-                host.finish_boot(preloaded_api, preloaded_agent, window, cx);
+                host.finish_boot(preloaded_api, preloaded_agent, preloaded_plugins, window, cx);
             });
         })
     }
@@ -79,6 +86,7 @@ impl WorkbenchHost {
         &mut self,
         preloaded_api: Result<glint_api::PreloadedWorkbench, String>,
         preloaded_agent: glint_agent::PreloadedAgent,
+        preloaded_plugins: Result<glint_plugin_host::PreloadedPluginHost, String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -91,6 +99,14 @@ impl WorkbenchHost {
         };
         let preloaded_api = match preloaded_api {
             Ok(api) => api,
+            Err(message) => {
+                self.state = WorkbenchState::Failed { theme, message };
+                cx.notify();
+                return;
+            }
+        };
+        let preloaded_plugins = match preloaded_plugins {
+            Ok(plugins) => plugins,
             Err(message) => {
                 self.state = WorkbenchState::Failed { theme, message };
                 cx.notify();
@@ -111,7 +127,14 @@ impl WorkbenchHost {
             .filter(|sec| sec.module() != initial_route.module());
         let saved_state = self.saved_state.clone();
         let app = cx.new(|cx| {
-            Workbench::from_preloaded(preloaded_api, preloaded_agent, saved_state, window, cx)
+            Workbench::from_preloaded(
+                preloaded_api,
+                preloaded_agent,
+                preloaded_plugins,
+                saved_state,
+                window,
+                cx,
+            )
         });
         app.update(cx, |app, cx| {
             if !pending_md_files.is_empty() {
@@ -179,7 +202,11 @@ impl WorkbenchHost {
         if !matches!(self.state, WorkbenchState::Ready(_)) {
             let api = glint_api::preload_workbench();
             let agent = glint_agent::preload_workspace();
-            self.finish_boot(api, agent, window, cx);
+            let plugins = glint_plugin_host::preload(
+                glint_api::bundled_plugins(),
+                std::sync::Arc::new(glint_api::validate_plugin_manifest),
+            );
+            self.finish_boot(api, agent, plugins, window, cx);
         }
         let WorkbenchState::Ready(app) = &self.state else {
             panic!("Glint Workbench 初始化失败");

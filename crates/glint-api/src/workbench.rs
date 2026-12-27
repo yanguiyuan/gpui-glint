@@ -30,7 +30,8 @@ pub struct Workbench {
     pub(super) workspace: crate::workspace_service::ApiWorkspace,
     pub(super) page: crate::Page,
     pub(super) host_shell: Option<gpui_glint::components::ShellRenderer>,
-    pub(super) host_plugin_panel: Option<gpui::AnyView>,
+    pub(super) plugin_host: Entity<glint_plugin_host::PluginHost>,
+    pub(super) plugin_workspace: Entity<glint_plugin_host::PluginWorkspace>,
     pub(super) request_editors: HashMap<String, request_window::SharedRequest>,
     pub(super) request_binding: Option<request_window::Binding>,
     pub(super) directory_settings: Option<Entity<directory_ui::DirectorySettings>>,
@@ -75,7 +76,6 @@ pub struct Workbench {
     pub(super) tab_menu: Option<(usize, gpui::Point<gpui::Pixels>)>,
     pub(super) config: usize,
     pub(super) plugins: plugin_ui::State,
-    pub(super) registry: registry_ui::State,
     pub(super) response_tab: usize,
     pub(super) curl: curl_ui::State,
     pub(super) request_preview: Entity<CodeCard>,
@@ -221,15 +221,47 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> Self {
         let workspace_list = storage.workspaces().expect("无法读取工作区列表");
-        let plugins = plugin_ui::State::load(&storage);
-        Self::with_workspace_vault_preloaded(storage, data, workspace_list, plugins, vault, cx)
+        let plugin_host = Self::create_local_plugin_host(&storage, cx);
+        Self::with_workspace_vault_preloaded(
+            storage,
+            data,
+            workspace_list,
+            plugin_host,
+            vault,
+            cx,
+        )
+    }
+
+    pub(super) fn create_local_plugin_host(
+        storage: &storage::Store,
+        cx: &mut Context<Self>,
+    ) -> Entity<glint_plugin_host::PluginHost> {
+        let store = match storage.connection.path() {
+            Some(path) if !path.is_empty() => {
+                let p = std::path::Path::new(path);
+                let plugin_db = p.with_file_name("plugins.sqlite3");
+                glint_plugin_host::PluginStateStore::open_with_legacy_migration(
+                    &plugin_db,
+                    Some(p),
+                )
+                .expect("无法打开插件状态数据库")
+            }
+            _ => glint_plugin_host::PluginStateStore::memory().expect("无法初始化内存插件状态"),
+        };
+        let host = glint_plugin_host::PluginHost::with_store(
+            store,
+            plugins::bundled_plugins(),
+            std::sync::Arc::new(plugins::validate_manifest),
+        )
+        .expect("无法初始化插件宿主");
+        cx.new(|_| host)
     }
 
     pub(super) fn with_workspace_vault_preloaded(
         storage: storage::Store,
         mut data: storage::Workspace,
         workspace_list: Vec<storage::WorkspaceInfo>,
-        plugins: plugin_ui::State,
+        plugin_host: Entity<glint_plugin_host::PluginHost>,
         vault: Option<Entity<glint_vault::VaultPage>>,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -547,16 +579,35 @@ impl Workbench {
             .collect();
         let workspace =
             crate::workspace_service::ApiWorkspace::from_stored(storage, data, None, true);
-        let available_plugins = plugins
-            .catalog
-            .iter()
-            .filter(|p| !plugins.disabled.contains(&p.family_identity()))
-            .cloned()
-            .collect::<Vec<_>>();
+        let available_plugins = plugin_host.read(cx).enabled_catalog();
         let (ws, ws_subs) = websocket_ui::State::new(&available_plugins, cx);
         subscriptions.extend(ws_subs);
-        let (registry, registry_sub) = registry_ui::State::new(cx);
-        subscriptions.push(registry_sub);
+        subscriptions.push(cx.observe(&plugin_host, |this, _, cx| {
+            this.ws_refresh_decoder_select(cx);
+            this.ws_invalidate_titles();
+            this.ws_select_sync(cx);
+            cx.notify();
+        }));
+        let api_weak = cx.entity().downgrade();
+        let close_api = api_weak.clone();
+        let on_close = std::rc::Rc::new(move |_: &mut Window, cx: &mut App| {
+            let _ = close_api.update(cx, |this, cx| {
+                if this.page == crate::Page::Plugins {
+                    this.page = crate::Page::Requests;
+                }
+                cx.notify();
+            });
+        });
+        let extensions = plugin_ui::build_api_plugin_extensions(&cx.entity(), Some(on_close));
+        let plugin_workspace = cx.new(|cx| {
+            glint_plugin_host::PluginWorkspace::new(
+                plugin_host.clone(),
+                ThemePreset::Moonstone,
+                extensions,
+                cx,
+            )
+        });
+        let plugins = plugin_ui::State::default();
         let proxy = proxy_ui::State::new(&workspace.storage, cx);
         let host_owns_vault = vault.is_some();
         let vault = vault.unwrap_or_else(|| {
@@ -573,7 +624,8 @@ impl Workbench {
             request_binding: None,
             toasts: cx.new(|_| ToastHost::new()),
             host_shell: None,
-            host_plugin_panel: None,
+            plugin_host,
+            plugin_workspace,
             page: crate::Page::Requests,
             update,
             workspaces: workspace_ui::State::new(workspace_list, cx),
@@ -615,7 +667,6 @@ impl Workbench {
             tab_menu: None,
             config: 0,
             plugins,
-            registry,
             response_tab: 0,
             curl: curl_ui::State::new(cx),
             request_preview,

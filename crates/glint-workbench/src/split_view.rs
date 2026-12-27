@@ -213,6 +213,9 @@ impl Workbench {
             Route::Apps => {
                 self.ensure_apps(cx);
             }
+            Route::Plugins => {
+                self.ensure_plugins(cx).update(cx, |page, cx| page.open(cx));
+            }
             Route::Web => {
                 let web = self.ensure_web(cx);
                 web.update(cx, |web, cx| web.activate(window, cx));
@@ -390,6 +393,7 @@ impl Workbench {
             ModuleKind::Requirements => self.ensure_req(cx).into(),
             ModuleKind::Web => self.ensure_web(cx).into(),
             ModuleKind::Apps => self.ensure_apps(cx).into(),
+            ModuleKind::Plugins => self.ensure_plugins(cx).into(),
         }
     }
 

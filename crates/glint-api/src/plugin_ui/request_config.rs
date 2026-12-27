@@ -16,8 +16,9 @@ impl Workbench {
             return cached.entry.clone();
         }
         let current = self
-            .plugins
-            .action_settings
+            .plugin_host
+            .read(cx)
+            .settings()
             .get(key)
             .cloned()
             .unwrap_or_else(|| default.to_owned());
@@ -33,22 +34,19 @@ impl Workbench {
                 typed
             };
             let previous = this
-                .plugins
-                .action_settings
+                .plugin_host
+                .read(cx)
+                .settings()
                 .get(&watched)
                 .cloned()
                 .unwrap_or_default();
             if previous == value {
                 return;
             }
-            if value.is_empty() {
-                this.plugins.action_settings.remove(&watched);
-            } else {
-                this.plugins
-                    .action_settings
-                    .insert(watched.clone(), value.clone());
-            }
-            match this.workspace.storage.set_plugin_setting(&watched, &value) {
+            match this
+                .plugin_host
+                .update(cx, |host, cx| host.set_plugin_setting(&watched, &value, cx))
+            {
                 Err(error) => this.notice = error,
                 Ok(()) => {
                     if let Err(error) = validate(&value) {
@@ -83,8 +81,9 @@ impl Workbench {
             return cached.entry.clone();
         }
         let current = self
-            .plugins
-            .action_settings
+            .plugin_host
+            .read(cx)
+            .settings()
             .get(key)
             .cloned()
             .unwrap_or_else(|| default.to_owned());
@@ -108,22 +107,19 @@ impl Workbench {
                 typed
             };
             let previous = this
-                .plugins
-                .action_settings
+                .plugin_host
+                .read(cx)
+                .settings()
                 .get(&watched)
                 .cloned()
                 .unwrap_or_default();
             if previous == value {
                 return;
             }
-            if value.is_empty() {
-                this.plugins.action_settings.remove(&watched);
-            } else {
-                this.plugins
-                    .action_settings
-                    .insert(watched.clone(), value.clone());
-            }
-            match this.workspace.storage.set_plugin_setting(&watched, &value) {
+            match this
+                .plugin_host
+                .update(cx, |host, cx| host.set_plugin_setting(&watched, &value, cx))
+            {
                 Err(error) => this.notice = error,
                 // An unusable setting hides the menu row, so report why while it is typed.
                 Ok(()) => {
@@ -277,56 +273,47 @@ impl Workbench {
         settings.panel.clone()
     }
 
-    pub(crate) fn plugin_enabled(&self, plugin: &gpui_glint::plugins::Plugin) -> bool {
-        !self.plugins.disabled.contains(&plugin.family_identity())
+    pub(crate) fn plugin_enabled(&self, plugin: &gpui_glint::plugins::Plugin, cx: &App) -> bool {
+        self.plugin_host.read(cx).plugin_enabled(plugin)
     }
-    pub(crate) fn enabled_plugin_catalog(&self) -> Vec<gpui_glint::plugins::Plugin> {
-        self.plugins
-            .catalog
-            .iter()
-            .filter(|p| self.plugin_enabled(p))
-            .cloned()
-            .collect()
+    pub(crate) fn enabled_plugin_catalog(&self, cx: &App) -> Vec<gpui_glint::plugins::Plugin> {
+        self.plugin_host.read(cx).enabled_catalog()
     }
-    pub(crate) fn plugin_identity_disabled(&self, identity: &str) -> bool {
-        self.plugins.disabled.contains(identity)
-            || identity
-                .rsplit_once("::")
-                .is_some_and(|(family, _)| self.plugins.disabled.contains(family))
+    pub(crate) fn plugin_identity_disabled(&self, identity: &str, cx: &App) -> bool {
+        self.plugin_host
+            .read(cx)
+            .plugin_identity_disabled(identity)
     }
     /// Keep bindings in drafts so re-enabling restores them; skip disabled providers at execution.
     pub(crate) fn enabled_before_actions(
         &self,
         actions: &[model::BeforeAction],
+        cx: &App,
     ) -> Vec<model::BeforeAction> {
+        let host = self.plugin_host.read(cx);
         actions
             .iter()
-            .filter(|binding| !self.plugin_identity_disabled(&binding.id))
+            .filter(|binding| !host.plugin_identity_disabled(&binding.id))
             .cloned()
             .collect()
     }
+    #[cfg(test)]
     pub(crate) fn set_plugin_enabled(
         &mut self,
         identity: &str,
         enabled: bool,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let plugin = self
-            .plugins
-            .catalog
+        let name = self
+            .plugin_host
+            .read(cx)
+            .catalog()
             .iter()
             .find(|p| p.identity() == identity)
+            .map(|p| p.manifest.name.clone())
             .ok_or("插件不存在，请刷新列表")?;
-        let family = plugin.family_identity();
-        let name = plugin.manifest.name.clone();
-        self.workspace
-            .storage
-            .set_plugin_enabled(&family, enabled)?;
-        if enabled {
-            self.plugins.disabled.remove(&family);
-        } else {
-            self.plugins.disabled.insert(family);
-        }
+        self.plugin_host
+            .update(cx, |host, cx| host.set_plugin_enabled(identity, enabled, cx))?;
         self.ws_refresh_decoder_select(cx);
         self.ws_invalidate_titles();
         self.ws_select_sync(cx);
@@ -335,22 +322,18 @@ impl Workbench {
         Ok(())
     }
 
-    pub(super) fn before_action_bindings(&self) -> Vec<model::BeforeAction> {
+    pub(super) fn before_action_bindings(&self, cx: &App) -> Vec<model::BeforeAction> {
+        let host = self.plugin_host.read(cx);
+        let catalog = host.catalog();
         let mut actions = self
             .workspace
             .request(self.active)
             .map(|r| r.draft.plugins.clone())
             .unwrap_or_default();
-        for plugin in self
-            .plugins
-            .catalog
-            .iter()
-            .filter(|p| self.plugin_enabled(p))
-        {
+        for plugin in catalog.iter().filter(|p| host.plugin_enabled(p)) {
             let family = plugin.family_identity();
             let chosen = actions.iter().find(|a| {
-                self.plugins
-                    .catalog
+                catalog
                     .iter()
                     .any(|p| p.identity() == a.id && p.family_identity() == family)
             });
@@ -358,7 +341,7 @@ impl Workbench {
                 continue;
             }
             if chosen.is_none()
-                && self.plugins.catalog.iter().any(|p| {
+                && catalog.iter().any(|p| {
                     p.family_identity() == family
                         && semver::Version::parse(&p.manifest.version).ok()
                             > semver::Version::parse(&plugin.manifest.version).ok()
@@ -408,7 +391,7 @@ impl Workbench {
         {
             return;
         }
-        let mut actions = self.before_action_bindings();
+        let mut actions = self.before_action_bindings(cx);
         let Some(from) = actions
             .iter()
             .position(|a| a.id == drag.id && a.action_id == drag.action_id)
@@ -462,18 +445,16 @@ impl Workbench {
                     .child("按启用顺序执行；全局禁用的插件不执行，动作失败或超时会停止发送。"),
             );
         let mut cards = Vec::new();
-        for plugin in self
-            .plugins
-            .catalog
-            .iter()
-            .filter(|p| self.plugin_enabled(p))
-        {
+        let catalog = self.plugin_host.read(cx).catalog().to_vec();
+        for plugin in &catalog {
+            if !self.plugin_enabled(plugin, cx) {
+                continue;
+            }
             let id = plugin.identity();
             let family = plugin.family_identity();
             // A request selects one installed version per provider, without showing version controls here.
             let chosen = selected.iter().find(|a| {
-                self.plugins
-                    .catalog
+                catalog
                     .iter()
                     .any(|p| p.identity() == a.id && p.family_identity() == family)
             });
@@ -481,7 +462,7 @@ impl Workbench {
                 continue;
             }
             if chosen.is_none()
-                && self.plugins.catalog.iter().any(|p| {
+                && catalog.iter().any(|p| {
                     p.family_identity() == family
                         && semver::Version::parse(&p.manifest.version).ok()
                             > semver::Version::parse(&plugin.manifest.version).ok()
@@ -563,7 +544,7 @@ impl Workbench {
                     .checked(enabled)
                     .on_change(move |checked, _, cx| {
                         let _ = owner.update(cx, |this, cx| {
-                            let bindings = this.before_action_bindings();
+                            let bindings = this.before_action_bindings(cx);
                             if let Some(request) = this.workspace.request_mut(this.active) {
                                 request.draft.plugins = bindings;
                                 if let Some(binding) = request.draft.plugins.iter_mut().find(|a| {
@@ -689,7 +670,7 @@ impl Workbench {
         panel = panel.children(cards.into_iter().map(|(_, card)| card));
         for binding in selected
             .iter()
-            .filter(|a| !self.plugins.catalog.iter().any(|p| p.identity() == a.id))
+            .filter(|a| !catalog.iter().any(|p| p.identity() == a.id))
         {
             let id = binding.id.clone();
             let action_id = binding.action_id.clone();

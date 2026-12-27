@@ -13,7 +13,10 @@ fn environment_settings_start_collapsed_and_persist_with_the_request(
         host.save_group(cx);
         host.add_request(cx);
         host.config = 5;
-        host.plugins.catalog.truncate(1);
+        host.plugin_host.update(cx, |ph, cx| {
+            ph.catalog_mut().truncate(1);
+            cx.notify();
+        });
         host
     });
     let (panel, field) = host.read_with(window, |host, cx| {
@@ -76,7 +79,10 @@ fn enabled_plugins_persist_per_request_and_restore_from_versions(
         host.save_group(cx);
         host.add_request(cx);
         host.config = 5;
-        host.plugins.catalog.truncate(1);
+        host.plugin_host.update(cx, |ph, cx| {
+            ph.catalog_mut().truncate(1);
+            cx.notify();
+        });
         host
     });
     let bounds = window.debug_bounds("plugin-toggle-com.wps.kso1").unwrap();
@@ -160,7 +166,10 @@ mod action_tests {
                     hook: plugins::HOOK.into(),
                     data: None,
                 });
-            host.plugins.catalog = vec![plugin];
+            host.plugin_host.update(cx, |ph, cx| {
+                *ph.catalog_mut() = vec![plugin];
+                cx.notify();
+            });
             host
         });
         for selector in [
@@ -252,7 +261,10 @@ mod remote_tests {
             next.origin.as_mut().unwrap().package_sha256 = "c".repeat(64);
             let mut other = first.clone();
             other.origin.as_mut().unwrap().source_id = "d".repeat(64);
-            host.plugins.catalog = vec![first, next, other];
+            host.plugin_host.update(cx, |ph, cx| {
+                *ph.catalog_mut() = vec![first, next, other];
+                cx.notify();
+            });
             host
         });
         for (source, version) in [("a", "1.1.0"), ("d", "1.0.0")] {
@@ -262,9 +274,10 @@ mod remote_tests {
             );
             let identity = format!("{}::com.wps.kso1::{version}", source.repeat(64));
             host.update(window, |host, cx| {
-                host.plugins
-                    .catalog
-                    .sort_by_key(|p| p.identity() != identity);
+                host.plugin_host.update(cx, |ph, cx| {
+                    ph.catalog_mut().sort_by_key(|p| p.identity() != identity);
+                    cx.notify();
+                });
                 cx.notify();
             });
             // The native test selector API requires a process-lifetime string.
@@ -301,8 +314,8 @@ mod navigation_tests {
         assert!(window.debug_bounds("sidebar-resize-handle").is_none());
         let toggle = window.debug_bounds("plugin-enabled-com.wps.kso1").unwrap();
         window.simulate_click(toggle.center(), gpui::Modifiers::default());
-        host.update(window, |host, _| {
-            assert!(host.plugins.selected_detail.is_none())
+        host.update(window, |host, cx| {
+            assert!(host.plugin_workspace.read(cx).selected_detail().is_none())
         });
         let details = "plugin-details-body-com.wps.kso1";
         let row = window.debug_bounds("plugin-row-com.wps.kso1").unwrap();
@@ -318,14 +331,16 @@ mod navigation_tests {
             gpui::Modifiers::default(),
         );
         host.update(window, |host, cx| {
-            assert_eq!(host.plugins.manager_tab, 1);
+            assert_eq!(host.plugin_workspace.read(cx).manager_tab(), 1);
             assert!(host.snapshot(cx).plugins.is_empty());
         });
         window.simulate_click(
             gpui::point(sections.left() + px(16.), sections.center().y),
             gpui::Modifiers::default(),
         );
-        host.update(window, |host, _| assert_eq!(host.plugins.manager_tab, 0));
+        host.update(window, |host, cx| {
+            assert_eq!(host.plugin_workspace.read(cx).manager_tab(), 0)
+        });
         let back = window.debug_bounds("close-plugin-manager").unwrap();
         window.simulate_click(back.center(), gpui::Modifiers::default());
         host.update(window, |host, _| assert!(host.page != crate::Page::Plugins));
@@ -348,14 +363,16 @@ mod enable_tests {
             host.save_group(cx);
             host.add_request(cx);
             let plugin = host
-                .plugins
-                .catalog
+                .plugin_host
+                .read(cx)
+                .catalog()
                 .iter()
                 .find(|p| p.manifest.id == "com.wps.kso1")
-                .unwrap();
+                .unwrap()
+                .clone();
             host.workspace.entries[0].request.draft.plugins = vec![model::BeforeAction {
                 environment_bindings: Default::default(),
-                approval: gpui_glint::plugins::Approval::for_plugin(plugin),
+                approval: gpui_glint::plugins::Approval::for_plugin(&plugin),
                 action_id: "sign-request".into(),
                 enabled: true,
             }];
@@ -367,13 +384,14 @@ mod enable_tests {
         let bounds = window.debug_bounds("plugin-enabled-com.wps.kso1").unwrap();
         window.simulate_click(bounds.center(), gpui::Modifiers::default());
         host.update(window, |host, cx| {
-            let actions = host.enabled_before_actions(&host.snapshot(cx).plugins);
+            let actions = host.enabled_before_actions(&host.snapshot(cx).plugins, cx);
             assert!(actions.is_empty());
             assert_eq!(host.workspace.entries[0].request.draft.plugins.len(), 1);
+            let catalog = host.plugin_host.read(cx).catalog().to_vec();
             assert!(
                 plugins::validate_variables(
                     &actions,
-                    &host.plugins.catalog,
+                    &catalog,
                     &environment::EnvironmentValues::new(Default::default())
                 )
                 .is_ok()
@@ -390,31 +408,30 @@ mod enable_tests {
                 plugins::apply(
                     prepared,
                     &actions,
-                    &host.plugins.catalog,
+                    &catalog,
                     &environment::EnvironmentValues::new(Default::default())
                 )
                 .is_ok()
             );
             host.open_plugin_manager(cx);
-            assert!(host.plugins.disabled.contains("com.wps.kso1"));
+            assert!(host.plugin_host.read(cx).disabled().contains("com.wps.kso1"));
         });
         let reopened =
             window.new(|cx| Workbench::with_store(storage::Store::open(&path).unwrap(), cx));
         reopened.update(window, |host, cx| {
-            assert!(host.plugins.disabled.contains("com.wps.kso1"));
+            assert!(host.plugin_host.read(cx).disabled().contains("com.wps.kso1"));
             assert_eq!(host.workspace.entries[0].request.draft.plugins.len(), 1);
             host.set_plugin_enabled("com.wps.kso1", true, cx).unwrap();
             assert_eq!(
-                host.enabled_before_actions(&host.snapshot(cx).plugins)
+                host.enabled_before_actions(&host.snapshot(cx).plugins, cx)
                     .len(),
                 1
             );
             assert!(
                 !host
-                    .workspace
-                    .storage
-                    .disabled_plugins()
-                    .unwrap()
+                    .plugin_host
+                    .read(cx)
+                    .disabled()
                     .contains("com.wps.kso1")
             );
         });
@@ -430,25 +447,28 @@ mod enable_tests {
                 cx,
             )
         });
+        let plugin_db = dir.path().join("plugins.sqlite3");
         host.update(window,|host,cx| {
-            let preset_count=plugins::oauth_presets(&host.enabled_plugin_catalog()).len();
+            let preset_count=plugins::oauth_presets(&host.enabled_plugin_catalog(cx)).len();
             host.set_plugin_enabled("com.wps.oauth",false,cx).unwrap();
-            assert_eq!(plugins::oauth_presets(&host.enabled_plugin_catalog()).len(),preset_count-1);
-            assert!(plugins::oauth_presets(&host.enabled_plugin_catalog()).iter().all(|p|!p.title.contains("WPS")));
+            assert_eq!(plugins::oauth_presets(&host.enabled_plugin_catalog(cx)).len(),preset_count-1);
+            assert!(plugins::oauth_presets(&host.enabled_plugin_catalog(cx)).iter().all(|p|!p.title.contains("WPS")));
             host.group_edit=Some(GroupEdit::CreateCollection);
             host.group_name.update(cx,|e,cx|e.set_value("WS",cx));
             host.save_group(cx);host.add_request(cx);
-            let decoder=host.plugins.catalog.iter().find(|p|p.manifest.id=="com.wps.event-decrypt").unwrap();
-            host.workspace.entries[0].request.draft.event_decoder=Some(model::BeforeAction { environment_bindings: Default::default(),approval:gpui_glint::plugins::Approval::for_plugin(decoder),action_id:"decrypt-event".into(),enabled:true});
+            let decoder=host.plugin_host.read(cx).catalog().iter().find(|p|p.manifest.id=="com.wps.event-decrypt").unwrap().clone();
+            host.workspace.entries[0].request.draft.event_decoder=Some(model::BeforeAction { environment_bindings: Default::default(),approval:gpui_glint::plugins::Approval::for_plugin(&decoder),action_id:"decrypt-event".into(),enabled:true});
             host.ws.detail_tab=1;
             host.set_plugin_enabled("com.wps.event-decrypt",false,cx).unwrap();
             assert!(host.ws.decrypted.as_ref().unwrap().as_ref().unwrap_err().contains("已禁用"));
             assert!(host.workspace.entries[0].request.draft.event_decoder.is_some());
-            assert!(websocket_ui::decoder_bindings(&host.enabled_plugin_catalog()).is_empty());
-            assert_eq!(host.plugins.catalog.len(),plugins::catalog().0.len());
-            host.workspace.storage.connection.execute_batch("CREATE TRIGGER reject_enable BEFORE DELETE ON disabled_plugins BEGIN SELECT RAISE(FAIL,'test failure'); END;").unwrap();
+            assert!(websocket_ui::decoder_bindings(&host.enabled_plugin_catalog(cx)).is_empty());
+            assert_eq!(host.plugin_host.read(cx).catalog().len(),plugins::catalog().0.len());
+            let conn = rusqlite::Connection::open(&plugin_db).unwrap();
+            conn.execute_batch("CREATE TRIGGER reject_enable BEFORE DELETE ON disabled_plugins BEGIN SELECT RAISE(FAIL,'test failure'); END;").unwrap();
+            drop(conn);
             assert!(host.set_plugin_enabled("com.wps.event-decrypt",true,cx).is_err());
-            assert!(host.plugins.disabled.contains("com.wps.event-decrypt"));
+            assert!(host.plugin_host.read(cx).disabled().contains("com.wps.event-decrypt"));
         });
     }
     #[gpui::test]
@@ -463,7 +483,7 @@ mod enable_tests {
             )
         });
         host.update(window, |host, cx| {
-            let mut first = host.plugins.catalog[0].clone();
+            let mut first = host.plugin_host.read(cx).catalog()[0].clone();
             first.origin = Some(gpui_glint::plugins::Origin {
                 source_id: "a".repeat(64),
                 package_sha256: "b".repeat(64),
@@ -472,27 +492,34 @@ mod enable_tests {
             next.manifest.version = "2.0.0".into();
             let mut other = first.clone();
             other.origin.as_mut().unwrap().source_id = "c".repeat(64);
-            host.plugins
-                .catalog
-                .extend([first.clone(), next.clone(), other.clone()]);
+            host.plugin_host.update(cx, |ph, cx| {
+                ph.catalog_mut()
+                    .extend([first.clone(), next.clone(), other.clone()]);
+                cx.notify();
+            });
             host.set_plugin_enabled(&first.identity(), false, cx)
                 .unwrap();
-            assert!(!host.plugin_enabled(&first));
-            assert!(!host.plugin_enabled(&next));
-            assert!(host.plugin_enabled(&other));
-            host.plugins
-                .catalog
-                .retain(|p| p.identity() != first.identity());
+            assert!(!host.plugin_enabled(&first, cx));
+            assert!(!host.plugin_enabled(&next, cx));
+            assert!(host.plugin_enabled(&other, cx));
+            host.plugin_host.update(cx, |ph, cx| {
+                ph.catalog_mut()
+                    .retain(|p| p.identity() != first.identity());
+                cx.notify();
+            });
             let old_binding = model::BeforeAction {
                 environment_bindings: Default::default(),
                 approval: gpui_glint::plugins::Approval::for_plugin(&first),
                 action_id: "sign-request".into(),
                 enabled: true,
             };
-            assert!(host.enabled_before_actions(&[old_binding]).is_empty());
-            assert!(host.plugin_enabled(&host.plugins.catalog[0]));
-            let id = host.workspace.storage.create_workspace("Other").unwrap();
-            let (store, _) = host.workspace.storage.prepare_workspace(&id).unwrap();
+            assert!(host.enabled_before_actions(&[old_binding], cx).is_empty());
+            let first_after = host.plugin_host.read(cx).catalog()[0].clone();
+            assert!(host.plugin_enabled(&first_after, cx));
+            let store = glint_plugin_host::PluginStateStore::open(
+                &dir.path().join("plugins.sqlite3"),
+            )
+            .unwrap();
             assert!(
                 store
                     .disabled_plugins()
@@ -510,7 +537,9 @@ mod enable_tests {
         let (host, window) = cx.add_window_view(|_, cx| {
             let mut host = Workbench::with_store(storage::Store::open(&path).unwrap(), cx);
             host.open_plugin_manager(cx);
-            host.plugins.selected_detail = Some("com.glint.response-headers".into());
+            host.plugin_workspace.update(cx, |ws, cx| {
+                ws.set_selected_detail(Some("com.glint.response-headers".into()), cx);
+            });
             host
         });
         window.update(|window, _| window.refresh());
@@ -534,16 +563,17 @@ mod enable_tests {
                 entry.set_value("https://example.test/r?next={{header.value}}&t=1", cx)
             });
         });
-        host.update(window, |host, _| {
+        host.update(window, |host, cx| {
+            let ph = host.plugin_host.read(cx);
             assert_eq!(
-                host.plugins.action_settings.get(&key).map(String::as_str),
+                ph.settings().get(&key).map(String::as_str),
                 Some("https://example.test/r?next={{header.value}}&t=1")
             );
             // A relative header value becomes openable only because of this template.
             assert!(
                 plugins::header_menu(
-                    &host.plugins.catalog,
-                    &host.plugins.action_settings,
+                    ph.catalog(),
+                    ph.settings(),
                     "Location",
                     "/callback",
                     Some(302),
@@ -551,21 +581,19 @@ mod enable_tests {
                 .iter()
                 .any(|entry| entry.action_id == "open-url")
             );
+            let store =
+                glint_plugin_host::PluginStateStore::open(&dir.path().join("plugins.sqlite3"))
+                    .unwrap();
             assert_eq!(
-                host.workspace
-                    .storage
-                    .plugin_settings()
-                    .unwrap()
-                    .get(&key)
-                    .map(String::as_str),
+                store.plugin_settings().unwrap().get(&key).map(String::as_str),
                 Some("https://example.test/r?next={{header.value}}&t=1")
             );
         });
         let reopened =
             window.new(|cx| Workbench::with_store(storage::Store::open(&path).unwrap(), cx));
-        reopened.update(window, |host, _| {
+        reopened.update(window, |host, cx| {
             assert_eq!(
-                host.plugins.action_settings.get(&key).map(String::as_str),
+                host.plugin_host.read(cx).settings().get(&key).map(String::as_str),
                 Some("https://example.test/r?next={{header.value}}&t=1")
             );
         });
@@ -579,7 +607,9 @@ mod enable_tests {
         let (host, window) = cx.add_window_view(|_, cx| {
             let mut host = Workbench::with_store(storage::Store::open(&path).unwrap(), cx);
             host.open_plugin_manager(cx);
-            host.plugins.selected_detail = Some("com.glint.response-headers".into());
+            host.plugin_workspace.update(cx, |ws, cx| {
+                ws.set_selected_detail(Some("com.glint.response-headers".into()), cx);
+            });
             host
         });
         // Each field is its own editable block, and the default state offers no reset.
@@ -605,7 +635,7 @@ mod enable_tests {
             let entry = host.plugins.setting_entries.borrow()[&key].entry.clone();
             assert_eq!(entry.read(cx).value(), inserted);
             assert_eq!(
-                host.plugins.action_settings.get(&key).map(String::as_str),
+                host.plugin_host.read(cx).settings().get(&key).map(String::as_str),
                 Some(inserted.as_str())
             );
         });
@@ -619,15 +649,11 @@ mod enable_tests {
         host.update(window, |host, cx| {
             let entry = host.plugins.setting_entries.borrow()[&key].entry.clone();
             assert_eq!(entry.read(cx).value(), plugins::DEFAULT_HEADER_TEMPLATE);
-            assert!(host.plugins.action_settings.get(&key).is_none());
-            assert!(
-                host.workspace
-                    .storage
-                    .plugin_settings()
-                    .unwrap()
-                    .get(&key)
-                    .is_none()
-            );
+            assert!(host.plugin_host.read(cx).settings().get(&key).is_none());
+            let store =
+                glint_plugin_host::PluginStateStore::open(&dir.path().join("plugins.sqlite3"))
+                    .unwrap();
+            assert!(store.plugin_settings().unwrap().get(&key).is_none());
         });
         assert!(window.debug_bounds("header-reset-open-url").is_none());
     }
@@ -642,7 +668,9 @@ mod enable_tests {
         let (host, window) = cx.add_window_view(|_, cx| {
             let mut host = Workbench::with_store(storage::Store::open(&path).unwrap(), cx);
             host.open_plugin_manager(cx);
-            host.plugins.selected_detail = Some("com.glint.response-headers".into());
+            host.plugin_workspace.update(cx, |ws, cx| {
+                ws.set_selected_detail(Some("com.glint.response-headers".into()), cx);
+            });
             host
         });
         window.update(|window, _| window.refresh());
@@ -662,19 +690,17 @@ mod enable_tests {
             entry.update(cx, |entry, cx| entry.set_value("Location", cx));
         });
         window.update(|window, _| window.refresh());
-        host.update(window, |host, _| {
+        host.update(window, |host, cx| {
+            let ph = host.plugin_host.read(cx);
             assert_eq!(
-                host.plugins
-                    .action_settings
-                    .get(&headers_key)
-                    .map(String::as_str),
+                ph.settings().get(&headers_key).map(String::as_str),
                 Some("location"),
                 "typed names are normalised before they are stored"
             );
             let actions = |name: &str| {
                 plugins::header_menu(
-                    &host.plugins.catalog,
-                    &host.plugins.action_settings,
+                    ph.catalog(),
+                    ph.settings(),
                     name,
                     "https://example.test/cb",
                     Some(302),
@@ -702,18 +728,16 @@ mod enable_tests {
             entry.update(cx, |entry, cx| entry.set_value("bad/header", cx));
         });
         window.update(|window, _| window.refresh());
-        host.update(window, |host, _| {
+        host.update(window, |host, cx| {
+            let ph = host.plugin_host.read(cx);
             assert_eq!(
-                host.plugins
-                    .action_settings
-                    .get(&headers_key)
-                    .map(String::as_str),
+                ph.settings().get(&headers_key).map(String::as_str),
                 Some("bad/header")
             );
             assert!(
                 plugins::header_menu(
-                    &host.plugins.catalog,
-                    &host.plugins.action_settings,
+                    ph.catalog(),
+                    ph.settings(),
                     "location",
                     "https://example.test/cb",
                     Some(302),
@@ -721,13 +745,10 @@ mod enable_tests {
                 .iter()
                 .all(|entry| entry.action_id != "open-url")
             );
-            assert!(
-                host.workspace
-                    .storage
-                    .plugin_settings()
-                    .unwrap()
-                    .contains_key(&headers_key)
-            );
+            let store =
+                glint_plugin_host::PluginStateStore::open(&dir.path().join("plugins.sqlite3"))
+                    .unwrap();
+            assert!(store.plugin_settings().unwrap().contains_key(&headers_key));
         });
 
         // Resetting the card clears both fields, so the wildcard applies again.
@@ -739,12 +760,13 @@ mod enable_tests {
                 .entry
                 .clone();
             assert_eq!(entry.read(cx).value(), "*");
-            assert!(host.plugins.action_settings.get(&headers_key).is_none());
-            assert!(host.plugins.action_settings.get(&template_key).is_none());
+            let ph = host.plugin_host.read(cx);
+            assert!(ph.settings().get(&headers_key).is_none());
+            assert!(ph.settings().get(&template_key).is_none());
             assert!(
                 plugins::header_menu(
-                    &host.plugins.catalog,
-                    &host.plugins.action_settings,
+                    ph.catalog(),
+                    ph.settings(),
                     "X-Anything",
                     "https://example.test/cb",
                     Some(200),
@@ -752,14 +774,10 @@ mod enable_tests {
                 .iter()
                 .any(|entry| entry.action_id == "open-url")
             );
-            assert!(
-                host.workspace
-                    .storage
-                    .plugin_settings()
-                    .unwrap()
-                    .get(&headers_key)
-                    .is_none()
-            );
+            let store =
+                glint_plugin_host::PluginStateStore::open(&dir.path().join("plugins.sqlite3"))
+                    .unwrap();
+            assert!(store.plugin_settings().unwrap().get(&headers_key).is_none());
         });
     }
 }

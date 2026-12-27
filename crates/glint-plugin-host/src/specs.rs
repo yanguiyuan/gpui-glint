@@ -1,6 +1,16 @@
-use super::*;
+use crate::{
+    AGENT_TOOL, Contribution, LANGUAGE_SERVER, MANAGED_APP, ManagedAppSpec, Manifest,
+    PLUGIN_SETTING, Plugin, PluginError, REQUIREMENTS_ENRICHER, REQUIREMENTS_PROVIDER,
+    SYNTAX_LANGUAGE, TEXT_TRANSFORM, WEB_TWEAK,
+};
+use serde::Deserialize;
+use serde_json::Value;
+use std::collections::BTreeMap;
 
-pub(super) fn valid_syntax_identifier(value: &str) -> bool {
+/// Upper bound for declarative plugin setting values.
+pub const MAX_SETTING_VALUE: usize = 2048;
+
+fn valid_syntax_identifier(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 128
         && value
@@ -8,7 +18,7 @@ pub(super) fn valid_syntax_identifier(value: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._+-".contains(&b))
 }
 
-pub(super) fn valid_language_extension(value: &str) -> bool {
+fn valid_language_extension(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 64
         && value
@@ -16,12 +26,66 @@ pub(super) fn valid_language_extension(value: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_+-".contains(&b))
 }
 
-pub(super) fn valid_relative_subpath(path: &str) -> bool {
+fn valid_relative_subpath(path: &str) -> bool {
     let p = std::path::Path::new(path);
     !path.is_empty()
         && !path.contains('\0')
         && p.components()
             .all(|c| matches!(c, std::path::Component::Normal(_)))
+}
+
+fn validate_command_template(command: &[String], allow_empty: bool) -> bool {
+    if command.is_empty() {
+        return allow_empty;
+    }
+    if command.iter().any(|arg| arg.contains('\0')) {
+        return false;
+    }
+    let program = &command[0];
+    if program.trim().is_empty() {
+        return false;
+    }
+    if let Some(subpath) = program.strip_prefix("${plugin_dir}/") {
+        if !valid_relative_subpath(subpath) {
+            return false;
+        }
+    } else if !std::path::Path::new(program).is_absolute() && program.contains(['/', '\\']) {
+        return false;
+    }
+    for arg in &command[1..] {
+        if let Some(subpath) = arg.strip_prefix("${plugin_dir}/") {
+            if !valid_relative_subpath(subpath) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn resolve_command_template(
+    command: &[String],
+    plugin_dir: Option<&std::path::Path>,
+) -> Option<Vec<String>> {
+    let mut resolved = Vec::with_capacity(command.len());
+    for arg in command {
+        if arg == "${plugin_dir}" {
+            let dir = plugin_dir?.canonicalize().ok()?;
+            resolved.push(gpui_glint::paths::display_path(&dir));
+        } else if let Some(subpath) = arg.strip_prefix("${plugin_dir}/") {
+            if !valid_relative_subpath(subpath) {
+                return None;
+            }
+            let dir = plugin_dir?.canonicalize().ok()?;
+            let target = dir.join(subpath).canonicalize().ok()?;
+            if !target.starts_with(&dir) {
+                return None;
+            }
+            resolved.push(gpui_glint::paths::display_path(&target));
+        } else {
+            resolved.push(arg.clone());
+        }
+    }
+    Some(resolved)
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -38,7 +102,7 @@ pub struct SyntaxLanguageSpec {
 }
 
 impl SyntaxLanguageSpec {
-    pub fn parse(contribution: &gpui_glint::plugins::Contribution) -> Result<Self, PluginError> {
+    pub fn parse(contribution: &Contribution) -> Result<Self, PluginError> {
         let invalid = || PluginError("Invalid syntax language configuration".into());
         if !contribution.hook.is_empty() {
             return Err(invalid());
@@ -118,135 +182,8 @@ pub struct ResolvedLanguageServer {
     pub formatter: Option<Vec<String>>,
 }
 
-pub(super) fn validate_command_template(command: &[String], allow_empty: bool) -> bool {
-    if command.is_empty() {
-        return allow_empty;
-    }
-    if command.iter().any(|arg| arg.contains('\0')) {
-        return false;
-    }
-    let program = &command[0];
-    if program.trim().is_empty() {
-        return false;
-    }
-    if let Some(subpath) = program.strip_prefix("${plugin_dir}/") {
-        if !valid_relative_subpath(subpath) {
-            return false;
-        }
-    } else if !std::path::Path::new(program).is_absolute() && program.contains(['/', '\\']) {
-        return false;
-    }
-    for arg in &command[1..] {
-        if let Some(subpath) = arg.strip_prefix("${plugin_dir}/") {
-            if !valid_relative_subpath(subpath) {
-                return false;
-            }
-        }
-    }
-    true
-}
-
-pub(super) fn resolve_command_template(
-    command: &[String],
-    plugin_dir: Option<&std::path::Path>,
-) -> Option<Vec<String>> {
-    let mut resolved = Vec::with_capacity(command.len());
-    for arg in command {
-        if arg == "${plugin_dir}" {
-            let dir = plugin_dir?.canonicalize().ok()?;
-            resolved.push(gpui_glint::paths::display_path(&dir));
-        } else if let Some(subpath) = arg.strip_prefix("${plugin_dir}/") {
-            if !valid_relative_subpath(subpath) {
-                return None;
-            }
-            let dir = plugin_dir?.canonicalize().ok()?;
-            let target = dir.join(subpath).canonicalize().ok()?;
-            if !target.starts_with(&dir) {
-                return None;
-            }
-            resolved.push(gpui_glint::paths::display_path(&target));
-        } else {
-            resolved.push(arg.clone());
-        }
-    }
-    Some(resolved)
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct TextTransformContribution {
-    #[serde(default)]
-    pub description: String,
-    #[serde(default)]
-    pub pattern: Option<String>,
-    #[serde(default)]
-    pub replacement: Option<String>,
-    #[serde(default)]
-    pub rules: Vec<gpui_glint::text_transform::TextTransformRule>,
-    #[serde(default)]
-    pub command: Vec<String>,
-    #[serde(default)]
-    pub trim: bool,
-    #[serde(default)]
-    pub match_pattern: Option<String>,
-}
-
-impl TextTransformContribution {
-    pub fn parse(contribution: &gpui_glint::plugins::Contribution) -> Result<Self, PluginError> {
-        let invalid = || PluginError("Invalid text transform configuration".into());
-        if !contribution.hook.is_empty()
-            || contribution.id.trim().is_empty()
-            || contribution.title.trim().is_empty()
-        {
-            return Err(invalid());
-        }
-        let spec: Self = serde_json::from_value(contribution.data.clone().ok_or_else(invalid)?)
-            .map_err(|_| invalid())?;
-        if !spec.command.is_empty() && !validate_command_template(&spec.command, false) {
-            return Err(invalid());
-        }
-        let probe = gpui_glint::text_transform::TextTransformSpec {
-            id: contribution.id.clone(),
-            title: contribution.title.clone(),
-            description: spec.description.clone(),
-            pattern: spec.pattern.clone(),
-            replacement: spec.replacement.clone(),
-            rules: spec.rules.clone(),
-            command: spec.command.clone(),
-            trim: spec.trim,
-            match_pattern: spec.match_pattern.clone(),
-        };
-        gpui_glint::text_transform::validate(&probe).map_err(|_| invalid())?;
-        Ok(spec)
-    }
-
-    pub fn resolve(
-        self,
-        plugin_id: &str,
-        contribution: &gpui_glint::plugins::Contribution,
-        plugin_dir: Option<&std::path::Path>,
-    ) -> Option<gpui_glint::text_transform::TextTransformSpec> {
-        let command = if self.command.is_empty() {
-            Vec::new()
-        } else {
-            resolve_command_template(&self.command, plugin_dir)?
-        };
-        Some(gpui_glint::text_transform::TextTransformSpec {
-            id: format!("{plugin_id}:{}", contribution.id),
-            title: contribution.title.clone(),
-            description: self.description,
-            pattern: self.pattern,
-            replacement: self.replacement,
-            rules: self.rules,
-            command,
-            trim: self.trim,
-            match_pattern: self.match_pattern,
-        })
-    }
-}
-
 impl LanguageServerSpec {
-    pub fn parse(contribution: &gpui_glint::plugins::Contribution) -> Result<Self, PluginError> {
+    pub fn parse(contribution: &Contribution) -> Result<Self, PluginError> {
         let invalid = || PluginError("Invalid language server configuration".into());
         if !contribution.hook.is_empty() {
             return Err(invalid());
@@ -292,6 +229,79 @@ impl LanguageServerSpec {
     }
 }
 
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct TextTransformContribution {
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub pattern: Option<String>,
+    #[serde(default)]
+    pub replacement: Option<String>,
+    #[serde(default)]
+    pub rules: Vec<gpui_glint::text_transform::TextTransformRule>,
+    #[serde(default)]
+    pub command: Vec<String>,
+    #[serde(default)]
+    pub trim: bool,
+    #[serde(default)]
+    pub match_pattern: Option<String>,
+}
+
+impl TextTransformContribution {
+    pub fn parse(contribution: &Contribution) -> Result<Self, PluginError> {
+        let invalid = || PluginError("Invalid text transform configuration".into());
+        if !contribution.hook.is_empty()
+            || contribution.id.trim().is_empty()
+            || contribution.title.trim().is_empty()
+        {
+            return Err(invalid());
+        }
+        let spec: Self = serde_json::from_value(contribution.data.clone().ok_or_else(invalid)?)
+            .map_err(|_| invalid())?;
+        if !spec.command.is_empty() && !validate_command_template(&spec.command, false) {
+            return Err(invalid());
+        }
+        let probe = gpui_glint::text_transform::TextTransformSpec {
+            id: contribution.id.clone(),
+            title: contribution.title.clone(),
+            description: spec.description.clone(),
+            pattern: spec.pattern.clone(),
+            replacement: spec.replacement.clone(),
+            rules: spec.rules.clone(),
+            command: spec.command.clone(),
+            trim: spec.trim,
+            match_pattern: spec.match_pattern.clone(),
+        };
+        gpui_glint::text_transform::validate(&probe).map_err(|_| invalid())?;
+        Ok(spec)
+    }
+
+    pub fn resolve(
+        self,
+        plugin_id: &str,
+        contribution: &Contribution,
+        plugin_dir: Option<&std::path::Path>,
+    ) -> Option<gpui_glint::text_transform::TextTransformSpec> {
+        let command = if self.command.is_empty() {
+            Vec::new()
+        } else {
+            resolve_command_template(&self.command, plugin_dir)?
+        };
+        Some(gpui_glint::text_transform::TextTransformSpec {
+            id: format!("{plugin_id}:{}", contribution.id),
+            title: contribution.title.clone(),
+            description: self.description,
+            pattern: self.pattern,
+            replacement: self.replacement,
+            rules: self.rules,
+            command,
+            trim: self.trim,
+            match_pattern: self.match_pattern,
+        })
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct PluginSettingSpec {
@@ -304,14 +314,14 @@ pub struct PluginSettingSpec {
 }
 
 impl PluginSettingSpec {
-    pub fn parse(contribution: &gpui_glint::plugins::Contribution) -> Result<Self, PluginError> {
+    pub fn parse(contribution: &Contribution) -> Result<Self, PluginError> {
         let invalid = || PluginError("Invalid plugin setting configuration".into());
         if !contribution.hook.is_empty() {
             return Err(invalid());
         }
         let spec: Self = serde_json::from_value(contribution.data.clone().ok_or_else(invalid)?)
             .map_err(|_| invalid())?;
-        if spec.default.len() > MAX_HEADER_TEMPLATE
+        if spec.default.len() > MAX_SETTING_VALUE
             || spec.description.as_deref().is_some_and(|d| d.len() > 512)
             || spec.placeholder.as_deref().is_some_and(|p| p.len() > 256)
         {
@@ -376,16 +386,14 @@ pub fn resolved_plugin_settings(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct AgentTool {
+pub struct AgentTool {
     pub description: String,
     #[serde(rename = "inputSchema")]
     pub input_schema: Value,
 }
 
 impl AgentTool {
-    pub(crate) fn parse(
-        contribution: &gpui_glint::plugins::Contribution,
-    ) -> Result<Self, PluginError> {
+    pub fn parse(contribution: &Contribution) -> Result<Self, PluginError> {
         let invalid = || PluginError("Invalid Agent tool configuration".into());
         let tool: Self = serde_json::from_value(contribution.data.clone().ok_or_else(invalid)?)
             .map_err(|_| invalid())?;
@@ -403,7 +411,7 @@ impl AgentTool {
         Ok(tool)
     }
 
-    pub(crate) fn name(id: &str, fingerprint: &str) -> String {
+    pub fn name(id: &str, fingerprint: &str) -> String {
         use sha2::{Digest, Sha256};
         let hash = format!(
             "{:x}",
@@ -486,7 +494,7 @@ impl WebTweakContribution {
             || self.js_file.as_ref().is_some_and(|s| !s.trim().is_empty())
     }
 
-    pub fn parse(contribution: &gpui_glint::plugins::Contribution) -> Result<Self, PluginError> {
+    pub fn parse(contribution: &Contribution) -> Result<Self, PluginError> {
         let invalid = || PluginError("Invalid web.tweak configuration".into());
         if !contribution.hook.is_empty()
             || contribution.id.trim().is_empty()
@@ -531,7 +539,7 @@ impl WebTweakContribution {
     pub fn resolve(
         self,
         plugin_id: &str,
-        contribution: &gpui_glint::plugins::Contribution,
+        contribution: &Contribution,
         plugin_dir: Option<&std::path::Path>,
         settings: BTreeMap<String, String>,
         allowed_script_hosts: Vec<String>,
@@ -589,26 +597,75 @@ fn read_plugin_asset(plugin_dir: &std::path::Path, rel: &str, max_bytes: u64) ->
     Some(out)
 }
 
-pub use gpui_glint::plugins::{ManagedApp, ManagedAppSpec};
-
-#[test]
-fn managed_app_manifest_is_declarative() {
-    let mut plugin = Plugin::load(
-        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/plugins/managed-deno"),
-    ).unwrap();
-    validate_manifest(&plugin.manifest).unwrap();
-    plugin.manifest.contributions[0].data = Some(json!({"tool":"deno"}));
-    validate_manifest(&plugin.manifest).unwrap();
-    for data in [
-        json!({"tool": "deno", "winget": "--id.bad"}),
-        json!({"tool": "deno", "winget": "DenoLand.Deno --force"}),
-        json!({"tool": "deno", "command": "echo bad"}),
-        json!({"tool": "--help"}),
-        json!({"tool": "npm:anything"}),
-        json!({"tool": "node@20"}),
-        json!({"tool": "../bin"}),
-    ] {
-        plugin.manifest.contributions[0].data = Some(data);
-        assert!(validate_manifest(&plugin.manifest).is_err());
+/// Validates a contribution if it belongs to the universal host surface.
+/// Returns `None` for domain-specific contributions (e.g., API hooks).
+pub fn validate_universal_contribution(
+    manifest: &Manifest,
+    contribution: &Contribution,
+) -> Option<Result<(), PluginError>> {
+    match contribution.kind.as_str() {
+        AGENT_TOOL => Some(AgentTool::parse(contribution).map(|_| ())),
+        PLUGIN_SETTING => Some(PluginSettingSpec::parse(contribution).map(|_| ())),
+        SYNTAX_LANGUAGE => Some(SyntaxLanguageSpec::parse(contribution).map(|_| ())),
+        LANGUAGE_SERVER => Some(LanguageServerSpec::parse(contribution).map(|_| ())),
+        TEXT_TRANSFORM => Some(TextTransformContribution::parse(contribution).map(|_| ())),
+        MANAGED_APP => Some(ManagedAppSpec::parse(contribution).map(|_| ())),
+        WEB_TWEAK => Some((|| {
+            let spec = WebTweakContribution::parse(contribution)?;
+            if spec.has_script()
+                && !manifest
+                    .capabilities
+                    .iter()
+                    .any(|c| c == "web.tweak.script" || c.starts_with("web.tweak.script:"))
+            {
+                return Err(PluginError(
+                    "Web tweak script requires web.tweak.script capability".into(),
+                ));
+            }
+            Ok(())
+        })()),
+        REQUIREMENTS_PROVIDER | REQUIREMENTS_ENRICHER if !contribution.hook.is_empty() => {
+            Some(Ok(()))
+        }
+        REQUIREMENTS_PROVIDER | REQUIREMENTS_ENRICHER => {
+            Some(Err(PluginError("Invalid requirements contribution".into())))
+        }
+        _ => None,
     }
+}
+
+pub fn is_universal_capability(cap: &str) -> bool {
+    if matches!(
+        cap,
+        "crypto" | "http.request" | "session.cache" | "web.tweak.style" | "web.tweak.script"
+    ) {
+        return true;
+    }
+    if let Some(host) = cap
+        .strip_prefix("web.tweak.style:")
+        .or_else(|| cap.strip_prefix("web.tweak.script:"))
+    {
+        return !host.is_empty() && host.len() <= 200 && !host.contains(char::is_whitespace);
+    }
+    if let Some(name) = cap.strip_prefix("environment.read.") {
+        return !name.is_empty() && name.len() <= 128;
+    }
+    false
+}
+
+/// Validates a manifest using only universal host contributions and capabilities.
+pub fn validate_universal_manifest(manifest: &Manifest) -> Result<(), PluginError> {
+    manifest.validate()?;
+    for contribution in &manifest.contributions {
+        match validate_universal_contribution(manifest, contribution) {
+            Some(result) => result?,
+            None => return Err(PluginError("Unsupported plugin contribution".into())),
+        }
+    }
+    for cap in &manifest.capabilities {
+        if !is_universal_capability(cap) {
+            return Err(PluginError("Unsupported plugin permission".into()));
+        }
+    }
+    Ok(())
 }

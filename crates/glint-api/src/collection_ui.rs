@@ -120,7 +120,10 @@ impl Workbench {
                     .debug_selector(|| "open-curl-import".into())
                     .on_click(cx.listener(|this, _, _, cx| this.open_curl_import(cx))),
             );
-        for entry in plugins::collection_importers(&self.plugins.catalog, &self.plugins.disabled) {
+        for entry in {
+            let host = self.plugin_host.read(cx);
+            plugins::collection_importers(host.catalog(), host.disabled())
+        } {
             let item_id = format!("import-collection-{}", entry.key);
             let title = entry.title.clone();
             let action = entry.clone();
@@ -182,7 +185,7 @@ impl Workbench {
             multiple: false,
             prompt: Some(prompt.into()),
         });
-        let plugin_settings = self.plugins.action_settings.clone();
+        let plugin_settings = self.plugin_host.read(cx).settings().clone();
         let title = entry.title.clone();
         cx.spawn(async move |this, cx| {
             let result = async {
@@ -790,9 +793,10 @@ impl Workbench {
                                 this.open_curl_import(cx);
                             })),
                     );
-                for entry in
-                    plugins::collection_importers(&self.plugins.catalog, &self.plugins.disabled)
-                {
+                for entry in {
+                    let host = self.plugin_host.read(cx);
+                    plugins::collection_importers(host.catalog(), host.disabled())
+                } {
                     let item_id = format!("tree-context-import-{}", entry.key);
                     let title = entry.title.clone();
                     let action = entry.clone();

@@ -192,7 +192,7 @@ impl Workbench {
                 .unwrap_or_else(|| self.workspace.requests_vec())
                 .into_iter()
                 .map(|mut request| {
-                    request.draft.plugins = self.enabled_before_actions(&request.draft.plugins);
+                    request.draft.plugins = self.enabled_before_actions(&request.draft.plugins, cx);
                     request
                 })
                 .collect();
@@ -207,7 +207,7 @@ impl Workbench {
                 files: variables.clone(),
                 global,
                 proxy: proxy.clone(),
-                catalog: self.plugins.catalog.clone(),
+                catalog: self.plugin_host.read(cx).catalog().to_vec(),
                 completed: vec![],
             })
         } else {
@@ -221,8 +221,8 @@ impl Workbench {
                 .and_then(|request| request.with_proxy(&proxy))
                 .and_then(|request| {
                     plugins::validate_variables(
-                        &self.enabled_before_actions(&draft.plugins),
-                        &self.plugins.catalog,
+                        &self.enabled_before_actions(&draft.plugins, cx),
+                        self.plugin_host.read(cx).catalog(),
                         &variables,
                     )?;
                     Ok(request)
@@ -272,10 +272,15 @@ impl Workbench {
         let skip_tls_verification = draft.skip_tls_verification;
         let upload_proxy = proxy.clone();
         let started = Instant::now();
-        let plugin_ids = self.enabled_before_actions(&draft.plugins);
-        let plugin_catalog = self.plugins.catalog.clone();
-        let plugin_settings = self.plugins.action_settings.clone();
-        let plugin_sessions = self.plugins.sessions.clone();
+        let plugin_ids = self.enabled_before_actions(&draft.plugins, cx);
+        let (plugin_catalog, plugin_settings, plugin_sessions) = {
+            let host = self.plugin_host.read(cx);
+            (
+                host.catalog().to_vec(),
+                host.settings().clone(),
+                host.sessions().clone(),
+            )
+        };
         let plugin_proxy_url = proxy.enabled.then(|| proxy.url.clone());
         let plugin_proxy_skip_tls = proxy.enabled && proxy.skip_tls_verification;
         let plugin_variables = variables.clone();
@@ -531,20 +536,9 @@ impl Workbench {
             let _ = this.update(cx, |this, cx| {
                 this.with_request_executor(&request_id, cx, |this, cx| {
                     for (plugin_id, key, val) in all_session_updates {
-                        let entry = this.plugins.sessions.entry(plugin_id.clone()).or_default();
-                        match &val {
-                            Some(v) => {
-                                entry.insert(key.clone(), v.clone());
-                            }
-                            None => {
-                                entry.remove(&key);
-                            }
-                        }
-                        let _ = this.workspace.storage.set_plugin_session(
-                            &plugin_id,
-                            &key,
-                            val.as_ref(),
-                        );
+                        let _ = this.plugin_host.update(cx, |host, cx| {
+                            host.set_plugin_session(&plugin_id, &key, val.as_ref(), cx)
+                        });
                     }
                     let index = this.active;
                     let (label, detail) = match &result {

@@ -96,6 +96,8 @@ fn bind_workbench_keys(cx: &mut App) {
 pub(crate) struct Workbench {
     vault: Entity<glint_vault::VaultPage>,
     _api_tools_task: gpui::Task<()>,
+    plugin_host: Entity<glint_plugin_host::PluginHost>,
+    plugins_page: Option<Entity<glint_plugin_host::PluginWorkspace>>,
     api: Entity<glint_api::Workbench>,
     agent: Entity<glint_agent::AgentWorkspace>,
     db: Option<Entity<glint_db::DbWorkspace>>,
@@ -132,7 +134,7 @@ pub(crate) struct Workbench {
     persisted_state: state::WorkbenchStateFile,
     last_plugin_fingerprint: u64,
     synced_syntax_plugins: Vec<gpui_glint::syntax::PluginSyntaxSpec>,
-    synced_language_servers: Vec<glint_api::ResolvedLanguageServer>,
+    synced_language_servers: Vec<glint_plugin_host::ResolvedLanguageServer>,
     synced_text_transforms: Vec<gpui_glint::text_transform::TextTransformSpec>,
     _subscriptions: Vec<Subscription>,
 }
@@ -141,6 +143,7 @@ impl Workbench {
     fn from_preloaded(
         preloaded_api: glint_api::PreloadedWorkbench,
         preloaded_agent: glint_agent::PreloadedAgent,
+        preloaded_plugins: glint_plugin_host::PreloadedPluginHost,
         saved_state: state::WorkbenchStateFile,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -177,17 +180,20 @@ impl Workbench {
         let vault = cx.new(|cx| {
             glint_vault::VaultPage::new(glint_vault::default_path(), ThemePreset::Moonstone, cx)
         });
+        let plugin_host =
+            cx.new(|_| glint_plugin_host::PluginHost::from_preloaded(preloaded_plugins));
         let api_shell = make_shell(ModuleKind::Api);
         let api = cx.new(|cx| {
             glint_api::Workbench::hosted_with_preloaded(
                 api_shell,
                 preloaded_api,
                 Some(vault.clone()),
+                Some(plugin_host.clone()),
                 cx,
             )
         });
         let (tools, api_tools_task, plugin_catalog_subscription) =
-            api_tools::ApiTools::connect(&api, cx);
+            api_tools::ApiTools::connect(&api, &plugin_host, cx);
         let agent_shell = make_shell(ModuleKind::Agent);
         let agent = cx.new(|cx| {
             let mut agent = glint_agent::AgentWorkspace::hosted_with_preloaded(
@@ -227,26 +233,7 @@ impl Workbench {
         task_menu.set(
             cx.new(|cx| background_tasks::Tasks::new(api.clone(), agent.clone(), task_owner, cx)),
         );
-        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-        {
-            let api_owner = api.downgrade();
-            let panel = cx.new(|cx| {
-                desktop_adapter::Panel::new(
-                    agent.clone(),
-                    (
-                        include_bytes!("../adapters/dsh-pet/adapter.json"),
-                        include_bytes!("../adapters/dsh-pet/bootstrap.cjs"),
-                    ),
-                    move |open, cx| {
-                        let _ =
-                            api_owner.update(cx, |api, cx| api.set_host_plugin_detail(open, cx));
-                    },
-                    cx,
-                )
-            });
-            api.update(cx, |api, _| api.set_host_plugin_panel(panel.into()));
-        }
-        let initial_plugin_fp = api.read(cx).plugin_sync_fingerprint();
+        let initial_plugin_fp = plugin_host.read(cx).plugin_sync_fingerprint();
         let subscriptions = vec![
             plugin_catalog_subscription,
             cx.subscribe_in(
@@ -294,23 +281,15 @@ impl Workbench {
                     this.dispatch(*action, window, cx);
                 },
             ),
-            cx.observe(&api, |this, _, cx| {
-                let (fp, route, theme) = {
-                    let api_ref = this.api.read(cx);
-                    let route = if matches!(this.route, Route::Api(_)) {
-                        Route::Api(api_ref.page())
-                    } else {
-                        this.route
-                    };
-                    (api_ref.plugin_sync_fingerprint(), route, api_ref.host_theme())
-                };
+            cx.observe(&plugin_host, |this, _, cx| {
+                let fp = this.plugin_host.read(cx).plugin_sync_fingerprint();
                 if fp != this.last_plugin_fingerprint {
                     this.last_plugin_fingerprint = fp;
                     this.sync_language_plugins(cx);
                     if let Some(req) = &this.req {
-                        let api_ref = this.api.read(cx);
-                        let providers = api_ref.requirements_provider_plugins();
-                        let enrichers = api_ref.requirements_enricher_plugins();
+                        let host_ref = this.plugin_host.read(cx);
+                        let providers = host_ref.requirements_provider_plugins();
+                        let enrichers = host_ref.requirements_enricher_plugins();
                         req.update(cx, |req, cx| {
                             req.sync_managed_plugins(providers, cx);
                             req.sync_managed_enrichers(enrichers, cx);
@@ -318,10 +297,21 @@ impl Workbench {
                     }
                     this.sync_web_tweaks(cx);
                     if let Some(apps) = &this.apps {
-                        let tools = this.api.read(cx).managed_app_plugins();
+                        let tools = this.plugin_host.read(cx).managed_app_plugins();
                         apps.update(cx, |page, cx| page.sync_plugins(tools, cx));
                     }
                 }
+            }),
+            cx.observe(&api, |this, _, cx| {
+                let (route, theme) = {
+                    let api_ref = this.api.read(cx);
+                    let route = if matches!(this.route, Route::Api(_)) {
+                        Route::Api(api_ref.page())
+                    } else {
+                        this.route
+                    };
+                    (route, api_ref.host_theme())
+                };
                 if route != this.route || theme != this.theme {
                     this.set_route_and_persist(route, false, cx);
                     this.sync_theme(theme, cx);
@@ -410,6 +400,8 @@ impl Workbench {
             req: None,
             web: None,
             apps: None,
+            plugin_host,
+            plugins_page: None,
             navigation,
             route_indicator,
             task_menu_slot: task_menu,
@@ -467,6 +459,7 @@ impl Render for Workbench {
                 Route::Requirements => 4,
                 Route::Web => 5,
                 Route::Apps => 6,
+                Route::Plugins => 7,
             };
             div()
                 .size_full()
@@ -802,10 +795,7 @@ mod tests {
             navigation::route_for_slot(8),
             Some(Route::Api(glint_api::Page::Vault))
         );
-        assert_eq!(
-            navigation::route_for_slot(9),
-            Some(Route::Api(glint_api::Page::Plugins))
-        );
+        assert_eq!(navigation::route_for_slot(9), Some(Route::Plugins));
     }
 
     #[gpui::test]

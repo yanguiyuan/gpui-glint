@@ -11,10 +11,11 @@ pub enum ModuleKind {
     Requirements,
     Web,
     Apps,
+    Plugins,
 }
 
 impl ModuleKind {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Agent,
         Self::Api,
         Self::Db,
@@ -22,6 +23,7 @@ impl ModuleKind {
         Self::Requirements,
         Self::Web,
         Self::Apps,
+        Self::Plugins,
     ];
 
     pub fn label(self) -> &'static str {
@@ -33,6 +35,7 @@ impl ModuleKind {
             Self::Requirements => "需求管理",
             Self::Web => "AI 网页",
             Self::Apps => "应用管理",
+            Self::Plugins => "插件管理",
         }
     }
 }
@@ -46,6 +49,7 @@ pub enum Route {
     Requirements,
     Web,
     Apps,
+    Plugins,
 }
 
 impl Route {
@@ -58,6 +62,7 @@ impl Route {
             Self::Requirements => ModuleKind::Requirements,
             Self::Web => ModuleKind::Web,
             Self::Apps => ModuleKind::Apps,
+            Self::Plugins => ModuleKind::Plugins,
         }
     }
 }
@@ -259,7 +264,7 @@ pub const NAV_ENTRIES: &[NavEntry] = &[
         title: "插件管理",
         keywords: "plugins extensions registry marketplace 插件 扩展",
         shortcut_slot: Some(9),
-        route: Route::Api(glint_api::Page::Plugins),
+        route: Route::Plugins,
         group: NavGroup::Footer,
         toggleable: true,
     },
@@ -567,7 +572,7 @@ mod tests {
             ),
             (
                 "nav-plugins",
-                Action::Navigate(Route::Api(glint_api::Page::Plugins)),
+                Action::Navigate(Route::Plugins),
             ),
             (
                 "nav-history",

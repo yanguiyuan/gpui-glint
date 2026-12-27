@@ -733,8 +733,7 @@ impl Workbench {
             } else {
                 0
             };
-            let disabled_plugins = self.plugins.disabled.clone();
-            let plugin_catalog = self.plugins.catalog.clone();
+            let parent_plugin_host = self.plugin_host.clone();
             let mut ws = self.background_tasks.ws_background.remove(&id);
             if index == self.active
                 && (self.ws.active || self.ws.commands.is_some() || !self.ws.log.is_empty())
@@ -769,7 +768,14 @@ impl Workbench {
             let browser_owner = owner.downgrade();
             let requests_snapshot = self.workspace.requests_vec();
             let editor = cx.new(|cx| {
-                let mut editor = Self::with_workspace(storage, data, cx);
+                let mut editor = Self::with_workspace_vault_preloaded(
+                    storage,
+                    data,
+                    vec![],
+                    parent_plugin_host,
+                    None,
+                    cx,
+                );
                 editor.trigger_requests = Some(requests_snapshot);
                 editor.sync_pair_tables(cx);
                 editor.request_binding = Some(Binding {
@@ -788,8 +794,6 @@ impl Workbench {
                             .map_err(|_| "工作区已关闭，无法打开代理授权浏览器".to_owned())?
                     }));
                 editor.config = config;
-                editor.plugins.disabled = disabled_plugins;
-                editor.plugins.catalog = plugin_catalog;
                 editor.current_versions[0] = selected_version;
                 editor.trace_started = trace_started;
                 editor.error = error;
@@ -1038,8 +1042,8 @@ impl Workbench {
                 .map(|e| &e.variables)
                 .collect::<Vec<_>>(),
             &self.workspace.proxies,
-            &self.plugins.disabled,
-            &self.plugins.catalog,
+            self.plugin_host.read(cx).disabled(),
+            self.plugin_host.read(cx).catalog(),
             selected,
         ))
         .unwrap();
@@ -1072,8 +1076,6 @@ impl Workbench {
                 editor.refresh_auth_profiles(cx);
                 editor.workspace.environments = self.workspace.environments.clone();
                 editor.workspace.proxies = self.workspace.proxies.clone();
-                editor.plugins.disabled = self.plugins.disabled.clone();
-                editor.plugins.catalog = self.plugins.catalog.clone();
                 if environment_changed {
                     editor.mcp_environment_options(selected, cx);
                 }

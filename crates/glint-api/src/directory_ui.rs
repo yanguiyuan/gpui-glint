@@ -256,7 +256,7 @@ impl DirectorySettings {
                         title,
                         model::BeforeAction {
                             environment_bindings: Default::default(),
-                            approval: gpui_glint::plugins::Approval::for_plugin(plugin),
+                            approval: gpui_glint::plugins::Approval::for_plugin(&plugin),
                             action_id: id,
                             enabled: false,
                         },
@@ -1036,11 +1036,11 @@ impl Workbench {
             self.page = crate::Page::Requests;
         }
         let groups = self.workspace.collections[collection].clone();
-        let catalog = self.plugins.catalog.clone();
+        let catalog = self.plugin_host.read(cx).catalog().to_vec();
         let theme = self.theme;
         let completions = self.environment_completions_for(cx, Some(&groups.collection));
         let oauth_source = self.snapshot(cx).oauth;
-        let presets = plugins::oauth_presets(&self.enabled_plugin_catalog());
+        let presets = plugins::oauth_presets(&self.enabled_plugin_catalog(cx));
         let editor = cx.new(|cx| {
             let mut editor =
                 DirectorySettings::new(collection, path, &groups, &catalog, theme, completions, cx);
@@ -1315,10 +1315,10 @@ mod tests {
                     },
                 ),
             );
-            let plugin = &host.plugins.catalog[0];
+            let plugin = host.plugin_host.read(cx).catalog()[0].clone();
             let binding = model::BeforeAction {
                 environment_bindings: Default::default(),
-                approval: gpui_glint::plugins::Approval::for_plugin(plugin),
+                approval: gpui_glint::plugins::Approval::for_plugin(&plugin),
                 action_id: plugin
                     .manifest
                     .contributions

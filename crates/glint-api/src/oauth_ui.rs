@@ -829,7 +829,7 @@ impl Workbench {
         if self.sending.is_some() || self.oauth.task.is_some() || self.oauth.pending.is_some() {
             return;
         }
-        let preset = plugins::oauth_presets(&self.enabled_plugin_catalog())
+        let preset = plugins::oauth_presets(&self.enabled_plugin_catalog(cx))
             .into_iter()
             .find(|entry| entry.key == key);
         let result = preset
@@ -845,7 +845,7 @@ impl Workbench {
         cx.notify();
     }
     fn oauth_preset_menu(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        let presets = plugins::oauth_presets(&self.enabled_plugin_catalog());
+        let presets = plugins::oauth_presets(&self.enabled_plugin_catalog(cx));
         if presets.is_empty() {
             return None;
         }
@@ -1751,9 +1751,10 @@ mod preset_tests {
             assert!(config.client_id.is_empty());
             assert!(host.oauth.secret.read(cx).value().is_empty());
             assert!(!host.oauth.show_presets);
-            host.plugins
-                .catalog
-                .retain(|p| p.manifest.id != "com.wps.oauth");
+            host.plugin_host.update(cx, |ph, cx| {
+                ph.catalog_mut().retain(|p| p.manifest.id != "com.wps.oauth");
+                cx.notify();
+            });
             assert_eq!(host.snapshot(cx).oauth.as_ref(), Some(&config));
             cx.notify();
         });

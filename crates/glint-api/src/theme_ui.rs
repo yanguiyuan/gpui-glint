@@ -59,6 +59,8 @@ impl Workbench {
             .input
             .update(cx, |editor, cx| editor.set_theme(theme, cx));
         self.toasts.update(cx, |host, cx| host.set_theme(theme, cx));
+        self.plugin_workspace
+            .update(cx, |ws, cx| ws.set_theme(theme, cx));
         self.sync_groups(cx);
         self.sync_pair_tables(cx);
         self.response_headers_table

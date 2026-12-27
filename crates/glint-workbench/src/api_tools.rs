@@ -94,25 +94,29 @@ pub struct ApiTools {
 impl ApiTools {
     pub fn connect(
         api: &Entity<glint_api::Workbench>,
+        plugin_host: &Entity<glint_plugin_host::PluginHost>,
         cx: &mut Context<super::Workbench>,
     ) -> (Arc<dyn HostTools>, Task<()>, gpui::Subscription) {
         let (sender, receiver) = async_channel::bounded::<Invocation>(32);
-        let plugin_catalog = Arc::new(RwLock::new(api.read(cx).agent_plugin_tool_catalog()));
-        let mut last_fp = api.read(cx).plugin_sync_fingerprint();
+        let plugin_catalog = Arc::new(RwLock::new(
+            plugin_host.read(cx).agent_plugin_tool_catalog(),
+        ));
+        let mut last_fp = plugin_host.read(cx).plugin_sync_fingerprint();
         let snapshot = plugin_catalog.clone();
-        let subscription = cx.observe(api, move |_, api, cx| {
-            let api_ref = api.read(cx);
-            let fp = api_ref.plugin_sync_fingerprint();
+        let subscription = cx.observe(plugin_host, move |_, host, cx| {
+            let host_ref = host.read(cx);
+            let fp = host_ref.plugin_sync_fingerprint();
             if fp == last_fp {
                 return;
             }
             last_fp = fp;
-            let catalog = api_ref.agent_plugin_tool_catalog();
+            let catalog = host_ref.agent_plugin_tool_catalog();
             if let Ok(mut snapshot) = snapshot.write() {
                 *snapshot = catalog;
             }
         });
         let api = api.downgrade();
+        let plugin_host = plugin_host.downgrade();
         let workbench = cx.entity().downgrade();
         let task = cx.spawn(async move |_, cx| {
             while let Ok(call) = receiver.recv().await {
@@ -138,11 +142,11 @@ impl ApiTools {
                         spawn_prepared_job(job, call.deadline, call.reply, cx);
                     }
                     ToolTarget::Plugin => {
-                        let job = api
-                            .read_with(cx, |api, _| {
-                                api.prepare_agent_plugin_tool(&call.name, call.arguments)
+                        let job = plugin_host
+                            .read_with(cx, |host, _| {
+                                host.prepare_agent_plugin_tool(&call.name, call.arguments)
                             })
-                            .unwrap_or_else(|_| Err("API 工作区已关闭".into()));
+                            .unwrap_or_else(|_| Err("插件宿主已关闭".into()));
                         spawn_prepared_job(job, call.deadline, call.reply, cx);
                     }
                     ToolTarget::Api => {
