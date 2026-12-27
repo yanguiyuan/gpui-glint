@@ -10,12 +10,15 @@ impl ProjectFiles {
         let is_worktree = diff.commit == "工作区" || is_staged;
         let badge = if is_stash {
             diff.commit.clone()
+        } else if let Some(base) = &diff.base {
+            format!("{base} → 工作区")
         } else if is_staged {
-            "已暂存".to_owned()
+            "HEAD → 已暂存".to_owned()
         } else if diff.commit == "工作区" {
-            "工作区".to_owned()
+            "HEAD → 工作区".to_owned()
         } else {
-            diff.commit.chars().take(7).collect()
+            let short: String = diff.commit.chars().take(7).collect();
+            format!("{short}^ → {short}")
         };
         let display_path =
             gpui_glint::paths::display_relative_path(&diff.path, self.root.as_deref());
@@ -47,6 +50,13 @@ impl ProjectFiles {
         };
         let current_index = peers.iter().position(|(p, _)| p == &diff.path);
         let stash_ref = diff.commit.clone();
+        let sep = || {
+            div()
+                .w(px(1.))
+                .h(px(14.))
+                .flex_shrink_0()
+                .bg(rgb(t.border))
+        };
         let nav = current_index.filter(|_| peers.len() > 1).map(|idx| {
             let total = peers.len();
             let (prev_path, prev_untracked) = peers[(idx + total - 1) % total].clone();
@@ -58,6 +68,7 @@ impl ProjectFiles {
                 .items_center()
                 .gap_1()
                 .flex_shrink_0()
+                .child(sep())
                 .child(
                     div()
                         .text_size(px(11.))
@@ -65,7 +76,7 @@ impl ProjectFiles {
                         .child(format!("{} / {}", idx + 1, total)),
                 )
                 .child(
-                    IconButton::new(Icon::ChevronUp, "上一个变更文件")
+                    IconButton::new(Icon::ChevronLeft, "上一个变更文件")
                         .plain()
                         .theme(self.theme)
                         .render()
@@ -86,7 +97,7 @@ impl ProjectFiles {
                         })),
                 )
                 .child(
-                    IconButton::new(Icon::ChevronDown, "下一个变更文件")
+                    IconButton::new(Icon::ChevronRight, "下一个变更文件")
                         .plain()
                         .theme(self.theme)
                         .render()
@@ -107,9 +118,158 @@ impl ProjectFiles {
                         })),
                 )
         });
+        let card_controls = diff.card.as_ref().map(|card_entity| {
+            let card = card_entity.read(cx);
+            let (adds, dels) = card.stats();
+            let (active_change, total_changes) = card.change_progress();
+            let ws_pairs = card.whitespace_changed_pairs();
+            let hide_ws = card.hide_whitespace_enabled();
+            let has_folds = card.has_folded_hunks();
+            let prev_card = card_entity.clone();
+            let next_card = card_entity.clone();
+            let ws_card = card_entity.clone();
+            let expand_card = card_entity.clone();
+            let soft_wrap = self.diff_soft_wrap;
+            div()
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .flex_shrink_0()
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .text_size(px(11.))
+                        .font_family("monospace")
+                        .when(adds > 0, |s| {
+                            s.child(div().text_color(rgb(t.success)).child(format!("+{adds}")))
+                        })
+                        .when(dels > 0, |s| {
+                            s.child(div().text_color(rgb(t.danger)).child(format!("−{dels}")))
+                        }),
+                )
+                .when(total_changes > 0, |row| {
+                    row.child(
+                        div()
+                            .debug_selector(|| "diff-bridge-hunk-counter".into())
+                            .flex_shrink_0()
+                            .text_size(px(11.))
+                            .font_family("monospace")
+                            .text_color(rgb(t.text_muted))
+                            .child(format!("{}/{}", active_change + 1, total_changes)),
+                    )
+                    .child(
+                        IconButton::new(Icon::ChevronUp, "上一处变更")
+                            .plain()
+                            .theme(self.theme)
+                            .render()
+                            .debug_selector(|| "diff-bridge-prev-change".into())
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                prev_card.update(cx, |c, cx| c.jump_change(-1, cx));
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        IconButton::new(Icon::ChevronDown, "下一处变更")
+                            .plain()
+                            .theme(self.theme)
+                            .render()
+                            .debug_selector(|| "diff-bridge-next-change".into())
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                next_card.update(cx, |c, cx| c.jump_change(1, cx));
+                                cx.notify();
+                            })),
+                    )
+                })
+                .when(ws_pairs > 0, |row| {
+                    row.child(
+                        div()
+                            .id("diff-card-whitespace-toggle")
+                            .debug_selector(|| "diff-card-whitespace-toggle".into())
+                            .h(px(22.))
+                            .px(px(8.))
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .rounded(px(11.))
+                            .border_1()
+                            .border_color(rgb(if hide_ws { t.accent } else { t.border }))
+                            .text_size(px(11.))
+                            .text_color(rgb(if hide_ws { t.accent } else { t.text_muted }))
+                            .cursor_pointer()
+                            .hover(|s| s.text_color(rgb(t.accent)))
+                            .child(if hide_ws {
+                                format!("显示空白 {ws_pairs}")
+                            } else {
+                                format!("隐藏空白 {ws_pairs}")
+                            })
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.stop_propagation();
+                                ws_card.update(cx, |c, cx| c.set_hide_whitespace(!hide_ws, cx));
+                                cx.notify();
+                            })),
+                    )
+                })
+                .child(
+                    div()
+                        .id("diff-card-wrap-toggle")
+                        .debug_selector(|| "diff-card-wrap-toggle".into())
+                        .h(px(22.))
+                        .px(px(8.))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .rounded(px(11.))
+                        .border_1()
+                        .border_color(rgb(if soft_wrap { t.accent } else { t.border }))
+                        .text_size(px(11.))
+                        .text_color(rgb(if soft_wrap { t.accent } else { t.text_muted }))
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(rgb(t.accent)))
+                        .child("折行")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            let enabled = !this.diff_soft_wrap;
+                            this.diff_soft_wrap = enabled;
+                            for doc in &this.documents {
+                                if let DocumentView::Diff(d) = &doc.view
+                                    && let Some(card) = &d.card
+                                {
+                                    card.update(cx, |c, cx| c.set_soft_wrap(enabled, cx));
+                                }
+                            }
+                            cx.notify();
+                        })),
+                )
+                .when(has_folds, |row| {
+                    row.child(
+                        div()
+                            .id("diff-bridge-expand-all")
+                            .debug_selector(|| "diff-bridge-expand-all".into())
+                            .h(px(22.))
+                            .px(px(7.))
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .rounded(px(5.))
+                            .cursor_pointer()
+                            .text_size(px(11.))
+                            .text_color(rgb(t.text_muted))
+                            .hover(|s| s.bg(rgb(t.surface_subtle)).text_color(rgb(t.text)))
+                            .child("展开全部")
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                expand_card.update(cx, |c, cx| c.expand_all(cx));
+                                cx.notify();
+                            })),
+                    )
+                })
+        });
+        let has_card = diff.card.is_some();
         div()
             .debug_selector(|| "project-diff-context-bar".into())
-            .h(px(30.))
+            .h(px(34.))
             .flex_shrink_0()
             .px_3()
             .flex()
@@ -139,11 +299,12 @@ impl ProjectFiles {
                     .text_color(rgb(t.text_muted))
                     .child(display_path),
             )
+            .children(card_controls)
             .when(is_worktree && !is_stash, |bar| {
                 let edit_path = diff.path.clone();
                 let split_enabled =
                     crate::settings::active_feature_toggles(cx).split_editor;
-                bar.child(
+                bar.when(has_card, |b| b.child(sep())).child(
                     div()
                         .id("diff-edit-source-btn")
                         .px_2()

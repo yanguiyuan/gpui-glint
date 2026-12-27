@@ -203,6 +203,7 @@ pub struct DiffCard {
     expanded_hunks: HashMap<usize, HunkExpansion>,
     body_visible: bool,
     header_visible: bool,
+    bridge_topbar_visible: bool,
     title_clickable: bool,
     side_by_side: bool,
     diff_style: DiffStyle,
@@ -357,6 +358,7 @@ impl DiffCard {
             expanded_hunks: HashMap::new(),
             body_visible: true,
             header_visible: true,
+            bridge_topbar_visible: true,
             title_clickable: false,
             side_by_side: false,
             diff_style: DiffStyle::default(),
@@ -446,6 +448,12 @@ impl DiffCard {
         self
     }
 
+    /// Hosts with a unified diff toolbar can hide the bridge mode's own top bar.
+    pub fn bridge_topbar_visible(mut self, visible: bool) -> Self {
+        self.bridge_topbar_visible = visible;
+        self
+    }
+
     pub fn theme(mut self, theme: ThemePreset) -> Self {
         self.theme = theme;
         self
@@ -463,6 +471,10 @@ impl DiffCard {
     }
 
     /// Wrap long lines instead of scrolling horizontally.
+    pub fn soft_wrap_enabled(&self) -> bool {
+        self.soft_wrap
+    }
+
     pub fn soft_wrap(mut self, enabled: bool) -> Self {
         if self.soft_wrap != enabled {
             self.soft_wrap = enabled;
@@ -811,6 +823,86 @@ impl DiffCard {
         self.totals
     }
 
+    pub fn has_folded_hunks(&self) -> bool {
+        self.hunk_count() > 0
+    }
+
+    fn count_change_blocks(&self) -> usize {
+        let mut total = 0;
+        let mut in_change = false;
+        for (i, line) in self.lines.iter().enumerate() {
+            let changed = line.kind != DiffLineKind::Context
+                && !(self.hide_whitespace && self.whitespace_pairs.contains(&i));
+            if changed && !in_change {
+                total += 1;
+            }
+            in_change = changed;
+        }
+        total
+    }
+
+    /// Returns `(active_index, total_change_blocks)`.
+    pub fn change_progress(&self) -> (usize, usize) {
+        let total = self
+            .bridge
+            .as_ref()
+            .map(|b| b.change_blocks.len())
+            .unwrap_or_else(|| self.count_change_blocks());
+        (self.active_change.min(total.saturating_sub(1)), total)
+    }
+
+    /// Jumps to the next (`delta > 0`) or previous (`delta < 0`) change block.
+    pub fn jump_change(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if self.diff_style == DiffStyle::Bridge
+            && let Some(layout) = self.bridge.clone()
+        {
+            let total = layout.change_blocks.len();
+            if total == 0 {
+                return;
+            }
+            let next = (self.active_change as isize + delta).rem_euclid(total as isize) as usize;
+            self.jump_to_change(&layout, next, 360.);
+            cx.notify();
+            return;
+        }
+        let rows = self.ensure_rows();
+        let is_changed_line = |idx: usize| {
+            self.lines[idx].kind != DiffLineKind::Context
+                && !(self.hide_whitespace && self.whitespace_pairs.contains(&idx))
+        };
+        let mut starts = Vec::new();
+        let mut in_change = false;
+        for (row_idx, row) in rows.iter().enumerate() {
+            let changed = match *row {
+                Row::Line(idx) => is_changed_line(idx),
+                Row::Pair(l, r) => l.is_some_and(is_changed_line) || r.is_some_and(is_changed_line),
+                Row::Whitespace(_, _) | Row::Hunk { .. } => false,
+            };
+            if changed && !in_change {
+                starts.push(row_idx);
+            }
+            in_change = changed;
+        }
+        if starts.is_empty() {
+            return;
+        }
+        let next = (self.active_change as isize + delta).rem_euclid(starts.len() as isize) as usize;
+        self.active_change = next;
+        let vh = if f32::from(self.viewport_height) > 0. {
+            f32::from(self.viewport_height)
+        } else {
+            f32::from(self.scroll.bounds().size.height).max(240.)
+        };
+        let row_y = self
+            .row_offsets
+            .get(starts[next])
+            .copied()
+            .unwrap_or_else(|| starts[next] as f32 * LINE_HEIGHT);
+        let target_y = (row_y - vh * 0.35).max(0.);
+        self.scroll.set_offset(gpui::point(px(0.), px(-target_y)));
+        cx.notify();
+    }
+
     /// Returns the 1-based new-file line number of the active, visible, or first
     /// changed hunk so hosts jumping from a diff to file preview land directly
     /// on a modification instead of line 1.
@@ -986,7 +1078,7 @@ impl DiffCard {
         }
         let width = if self.diff_style == DiffStyle::Bridge {
             (self.viewport_width - px(bridge::BRIDGE_GUTTER_WIDTH)) / 2.
-                - px(bridge::BRIDGE_NUMBER_WIDTH + 24.)
+                - px(bridge::BRIDGE_NUMBER_WIDTH + 36.)
         } else if effective_side_by_side {
             (self.viewport_width - px(12. + 1.)) / 2. - px(50. + 8.)
         } else {

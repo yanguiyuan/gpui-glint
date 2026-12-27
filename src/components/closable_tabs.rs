@@ -100,6 +100,7 @@ pub struct ClosableTabs {
     on_context: Option<ContextHandler>,
     on_add: Option<AddHandler>,
     contents: Vec<(u64, AnyElement)>,
+    empty_content: Option<AnyElement>,
     fill_height: bool,
     content_padding: f32,
     trailing: Option<AnyElement>,
@@ -117,6 +118,7 @@ impl ClosableTabs {
             on_context: None,
             on_add: None,
             contents: Vec::new(),
+            empty_content: None,
             fill_height: false,
             content_padding: 20.,
             trailing: None,
@@ -171,6 +173,13 @@ impl ClosableTabs {
         self
     }
 
+    /// Registers fallback content shown in the panel when no tab is selected
+    /// or the selected tab has no registered content.
+    pub fn empty_content(mut self, content: impl IntoElement) -> Self {
+        self.empty_content = Some(content.into_any_element());
+        self
+    }
+
     pub fn on_select(mut self, handler: impl Fn(u64, &mut Window, &mut App) + 'static) -> Self {
         self.on_select = Some(Rc::new(handler));
         self
@@ -198,7 +207,11 @@ impl ClosableTabs {
     }
 
     pub fn render(mut self) -> gpui::Div {
-        if self.tabs.is_empty() && self.on_add.is_none() && self.trailing.is_none() {
+        if self.tabs.is_empty()
+            && self.on_add.is_none()
+            && self.trailing.is_none()
+            && self.empty_content.is_none()
+        {
             return div();
         }
         let p = self.theme.palette();
@@ -627,6 +640,15 @@ impl ClosableTabs {
                             .with_easing(gpui::ease_out_quint()),
                         |view, t| view.opacity(0.84 + 0.16 * t),
                     ),
+            );
+        } else if let Some(empty) = self.empty_content {
+            panel = panel.child(
+                div()
+                    .size_full()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(empty),
             );
         }
         card.child(panel)

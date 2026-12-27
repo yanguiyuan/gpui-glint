@@ -486,6 +486,7 @@ pub fn render_commit_footer<V: gpui::Render>(
     let commit_for_sync = commit.downgrade();
     let root_for_sync = props.root.clone();
     let amend_row = div()
+        .px_0p5()
         .flex()
         .items_center()
         .justify_between()
@@ -526,6 +527,7 @@ pub fn render_commit_footer<V: gpui::Render>(
                 .when_some(sync_badge, |row, badge| {
                     row.child(
                         div()
+                            .font_family("monospace")
                             .text_size(px(10.))
                             .text_color(rgb(p.text_muted))
                             .child(badge),
@@ -633,12 +635,16 @@ pub fn render_commit_footer<V: gpui::Render>(
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(6.))
-        .text_color(rgb(if disabled { p.text_muted } else { p.accent }))
+        .rounded_full()
+        .when(disabled, |button| {
+            button.bg(rgb(p.surface_subtle)).text_color(rgb(p.text_muted))
+        })
         .when(!disabled, |button| {
             button
+                .bg(rgb(p.accent))
+                .text_color(rgb(0xffffff))
                 .cursor_pointer()
-                .hover(move |style| style.bg(rgb(p.accent_tint)))
+                .hover(move |style| style.opacity(0.9))
                 .on_click(move |_, _, cx| {
                     let _ = commit_for_submit.update(cx, |state, cx| {
                         state.run_commit(root_for_submit.clone(), false, cx);
@@ -647,7 +653,7 @@ pub fn render_commit_footer<V: gpui::Render>(
         })
         .child(if submitting {
             Icon::Spinner
-                .render(14.)
+                .render(13.)
                 .with_animation(
                     ids.submit_spinner,
                     Animation::new(Duration::from_millis(900)).repeat(),
@@ -659,7 +665,7 @@ pub fn render_commit_footer<V: gpui::Render>(
                 )
                 .into_any_element()
         } else {
-            Icon::ArrowUp.render(16.).into_any_element()
+            Icon::ArrowUp.render(14.).into_any_element()
         });
 
     let wand_enabled = !generating && !submitting && props.bridge.is_some();
@@ -713,6 +719,17 @@ pub fn render_commit_footer<V: gpui::Render>(
 
     let model = props.model_picker;
 
+    let wand_tip = Tooltip::new(
+        wand,
+        if generating {
+            "正在生成提交信息…"
+        } else {
+            "AI 生成提交信息"
+        },
+    )
+    .theme(props.theme)
+    .render(cx);
+
     Some(
         div()
             .debug_selector(move || ids.footer.into())
@@ -751,7 +768,7 @@ pub fn render_commit_footer<V: gpui::Render>(
                             .flex()
                             .items_center()
                             .gap_1()
-                            .child(wand)
+                            .child(div().flex_shrink_0().child(wand_tip))
                             .child(div().flex_1().min_w_0().overflow_hidden().children(model))
                             .child(push_and_submit)
                             .child(

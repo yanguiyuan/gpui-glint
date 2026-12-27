@@ -566,7 +566,14 @@ impl ProjectFiles {
                                 // Recreate the DiffCard so its right-column header ("工作区" / "已暂存") updates too.
                                 diff.card = None;
                             }
-                            diff.set_result(result, this.theme, this.diff_style, true, cx);
+                            diff.set_result(
+                                result,
+                                this.theme,
+                                this.diff_style,
+                                this.diff_soft_wrap,
+                                true,
+                                cx,
+                            );
                         }
                     }
                     cx.notify();
@@ -1077,6 +1084,7 @@ impl ProjectFiles {
                             result.unwrap_or_else(|error| Err(error.into())),
                             this.theme,
                             this.diff_style,
+                            this.diff_soft_wrap,
                             true,
                             cx,
                         );
@@ -1153,6 +1161,7 @@ impl ProjectFiles {
                             result.unwrap_or_else(|error| Err(error.into())),
                             this.theme,
                             this.diff_style,
+                            this.diff_soft_wrap,
                             true,
                             cx,
                         );

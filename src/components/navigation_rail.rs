@@ -249,15 +249,21 @@ impl NavigationRail {
         div()
             .id(SharedString::from(id.clone()))
             .debug_selector(move || id.clone())
-            .w(px(24.))
-            .when(self.compact, |el| el.my(px(2.)))
-            .when(!self.compact, |el| el.my_1())
+            .w(px(20.))
+            .when(self.compact, |el| el.my(px(4.)))
+            .when(!self.compact, |el| el.my(px(5.)))
             .h(px(1.))
             .flex_shrink_0()
-            .bg(if self.theme == ThemePreset::JetBrainsDark {
-                gpui::rgba(0xffffff14)
+            .bg(if self.theme.is_liquid_glass() {
+                gpui::rgba(if self.theme.is_dark() {
+                    0xffffff24
+                } else {
+                    0x0f172a20
+                })
+            } else if self.theme == ThemePreset::JetBrainsDark {
+                gpui::rgba(0xffffff18)
             } else {
-                rgb(self.theme.palette().border).into()
+                rgb(self.theme.palette().border)
             })
             .into_any_element()
     }

@@ -569,6 +569,7 @@ impl DbWorkspace {
         let weak_tab = cx.entity().downgrade();
         let body: gpui::AnyElement = if self.open_tabs.is_empty() && self.tab != WorkspaceTab::Query {
             div()
+                .debug_selector(|| "db-empty-state".into())
                 .flex_1()
                 .min_h_0()
                 .flex()
@@ -1078,15 +1079,7 @@ impl DbWorkspace {
         let tabs = if let Some(active_id) = self.active_tab_id {
             tabs.content(active_id, body)
         } else {
-            return div()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .flex()
-                .flex_col()
-                .when(!islands || self.shell.is_none(), |el| el.bg(rgb(p.workspace)))
-                .child(tabs.render())
-                .child(body);
+            tabs.empty_content(body)
         };
 
         div()

@@ -439,3 +439,50 @@
             assert!(ws.active_tab_id == Some(second_tab) || ws.active_tab_id == Some(first_tab));
         });
     }
+
+    #[gpui::test]
+    async fn empty_tabs_state_fills_panel_below_tab_strip(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = TempDir::new().unwrap();
+        let db_path = dir.path().join("empty.sqlite");
+        let storage_path = dir.path().join("connections.json");
+
+        let cfg = ConnectionConfig::sqlite("empty", db_path.to_string_lossy().as_ref());
+        // Create the SQLite file with no tables.
+        let _ = driver::list_tables(&cfg, None).unwrap();
+        storage::save(
+            &storage_path,
+            &storage::SavedWorkspace {
+                links: Vec::new(),
+                connections: vec![cfg.clone()],
+                active_connection: Some(cfg.id),
+                sidebar_width: None,
+            },
+        )
+        .unwrap();
+
+        let (workspace, window) =
+            cx.add_window_view(|_, cx| DbWorkspace::new_with_storage(storage_path, None, cx));
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            window.run_until_parked();
+            if workspace.read_with(window, |ws, _| !ws.loading) {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+
+        workspace.read_with(window, |ws, _| {
+            assert!(ws.open_tabs.is_empty());
+            assert!(ws.active_tab_id.is_none());
+        });
+
+        let empty = window.debug_bounds("db-empty-state").unwrap();
+        let divider = window.debug_bounds("db-sidebar-resize").unwrap();
+        assert_eq!(empty.left(), divider.right());
+        assert_eq!(empty.top(), divider.top() + px(44.));
+        assert_eq!(empty.bottom(), divider.bottom());
+        assert_eq!(empty.size.height, divider.size.height - px(44.));
+    }
