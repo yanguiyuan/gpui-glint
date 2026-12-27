@@ -41,7 +41,11 @@ impl DocumentsPage {
                 DocumentEvent::Mermaid(_) => {}
                 DocumentEvent::TitleChanged(_) => {}
                 DocumentEvent::LinkActivated(url) => this.notice = format!("链接：{url}"),
-                DocumentEvent::ContentWidthChanged(_) | DocumentEvent::TocStyleChanged(_) => {}
+                DocumentEvent::ContentWidthChanged(_)
+                | DocumentEvent::TocStyleChanged(_)
+                | DocumentEvent::SyncScrollToggled(_)
+                | DocumentEvent::SectionCopied(_)
+                | DocumentEvent::SendToAgent { .. } => {}
             }
             cx.notify();
         });

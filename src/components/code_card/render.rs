@@ -41,21 +41,16 @@ impl CodeCard {
                         let maximum = if vertical {
                             scroll.max_offset().y
                         } else {
-                            entity
-                                .read(cx)
-                                .viewport_cache
-                                .as_ref()
-                                .map_or(px(0.), |cache| {
-                                    let gutter = viewport_gutter_width(cache.ranges.len())
-                                        + if entity.read(cx).json_folding
-                                            && entity.read(cx).is_foldable()
-                                        {
-                                            px(16.)
-                                        } else {
-                                            px(0.)
-                                        };
-                                    (cache.width + gutter + px(26.) - bounds.size.width).max(px(0.))
-                                })
+                            let card = entity.read(cx);
+                            card.viewport_cache.as_ref().map_or(px(0.), |cache| {
+                                let gutter = viewport_gutter_width(cache.ranges.len())
+                                    + if card.json_folding && card.is_foldable() {
+                                        px(16.)
+                                    } else {
+                                        px(0.)
+                                    };
+                                (cache.width + gutter + px(26.) - bounds.size.width).max(px(0.))
+                            })
                         };
                         let extent = if vertical {
                             bounds.size.height

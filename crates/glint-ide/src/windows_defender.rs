@@ -7,10 +7,12 @@ use base64::Engine as _;
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
-    process::Command,
 };
+#[cfg(windows)]
+use std::process::Command;
 
 const DISMISSED_FILE: &str = "defender_dismissed.json";
+#[cfg(windows)]
 const EXCLUDED_CACHE_FILE: &str = "defender_excluded.json";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,6 +27,7 @@ pub enum DefenderStatus {
     CheckFailed(String),
 }
 
+#[cfg(windows)]
 fn hidden_command(program: &str) -> Command {
     gpui_glint::process::background_command(program)
 }
@@ -288,10 +291,12 @@ fn dismissed_store_path() -> PathBuf {
     store_path(DISMISSED_FILE)
 }
 
+#[cfg(windows)]
 fn excluded_cache_path() -> PathBuf {
     store_path(EXCLUDED_CACHE_FILE)
 }
 
+#[cfg(windows)]
 fn is_cached_excluded(project_root: &Path) -> bool {
     let cached: Vec<String> = load_dismissed_from(&excluded_cache_path())
         .into_iter()
@@ -299,6 +304,7 @@ fn is_cached_excluded(project_root: &Path) -> bool {
     is_path_excluded(project_root, &cached)
 }
 
+#[cfg(windows)]
 fn record_excluded_path(project_root: &Path) -> Result<(), String> {
     let store = excluded_cache_path();
     let mut entries = load_dismissed_from(&store);

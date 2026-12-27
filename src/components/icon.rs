@@ -114,107 +114,149 @@ pub enum Icon {
     BackgroundTasks,
 }
 
-impl Icon {
-    pub(super) fn name(self) -> &'static str {
-        match self {
-            Self::Calendar => "calendar",
-            Self::Search => "search",
-            Self::Settings => "settings",
-            Self::Plus => "plus",
-            Self::Pencil => "pencil",
-            Self::Trash => "trash",
-            Self::Copy => "copy",
-            Self::Save => "save",
-            Self::Upload => "upload",
-            Self::Download => "download",
-            Self::Refresh => "refresh",
-            Self::Shuffle => "shuffle",
-            Self::Play => "play",
-            Self::More => "more",
-            Self::Database => "database",
-            Self::Table => "table",
-            Self::Globe => "globe",
-            Self::Workflow => "workflow",
-            Self::GitBranch => "git-branch",
-            Self::GitConflict => "git-conflict",
-            Self::Pulse => "pulse",
-            Self::Key => "key",
-            Self::Box => "box",
-            Self::Folders => "folders",
-            Self::Folder => "folder",
-            Self::FolderOpen => "folder-open",
-            Self::Compass => "compass",
-            Self::Clock => "clock",
-            Self::User => "user",
-            Self::Users => "users",
-            Self::MessageCircle => "message-circle",
-            Self::Radio => "radio",
-            Self::Sort => "sort",
-            Self::Filter => "filter",
-            Self::Close => "close",
-            Self::ArrowLeft => "arrow-left",
-            Self::ArrowRight => "arrow-right",
-            Self::ArrowUp | Self::ArrowDown => "arrow-up",
-            Self::ChevronUp => "chevron-up",
-            Self::ChevronDown => "chevron-down",
-            Self::ChevronLeft => "chevron-left",
-            Self::ChevronRight => "chevron-right",
-            Self::Pause => "pause",
-            Self::Video => "video",
-            Self::ImageGroup => "imagegroup",
-            Self::File => "file",
-            Self::Text => "text",
-            Self::Link => "link",
-            Self::ApiDoc => "apidoc",
-            Self::Script => "script",
-            Self::Puzzle => "puzzle",
-            Self::Code => "code",
-            Self::Markdown => "markdown",
-            Self::Rust => "rust",
-            Self::Go => "go",
-            Self::JavaScript => "javascript",
-            Self::TypeScript => "typescript",
-            Self::Python => "python",
-            Self::Java => "java",
-            Self::C => "c",
-            Self::Cpp => "cpp",
-            Self::Html => "html",
-            Self::Css => "css",
-            Self::Json => "json",
-            Self::Shell => "shell",
-            Self::Sql => "sql",
-            Self::Yaml => "yaml",
-            Self::Toml => "toml",
-            Self::Docker => "docker",
-            Self::Makefile => "makefile",
-            Self::Tag => "tag",
-            Self::Star => "star",
-            Self::Sparkles => "sparkles",
-            Self::Check => "check",
-            Self::CheckCircle => "check-circle",
-            Self::HalfCircle => "half-circle",
-            Self::Seal => "seal",
-            Self::List => "list",
-            Self::External => "external",
-            Self::Eye => "eye",
-            Self::Sidebar => "sidebar",
-            Self::Expand => "expand",
-            Self::Collapse => "collapse",
-            Self::Shield => "shield",
-            Self::Spinner => "spinner",
-            Self::Grip => "grip",
-            Self::Wand => "wand",
-            Self::Send => "send",
-            Self::Pin => "pin",
-            Self::Bell => "bell",
-            Self::ClipboardCheck => "clipboard-check",
-            Self::BackgroundTasks => "background-tasks",
-        }
+fn ascii_lower_stack<'a, const N: usize>(input: &str, buf: &'a mut [u8; N]) -> Option<&'a str> {
+    let bytes = input.as_bytes();
+    if bytes.len() > N || !bytes.is_ascii() {
+        return None;
     }
+    for (dst, &src) in buf.iter_mut().zip(bytes) {
+        *dst = src.to_ascii_lowercase();
+    }
+    std::str::from_utf8(&buf[..bytes.len()]).ok()
+}
 
+fn starts_with_ignore_ascii_case(haystack: &str, prefix: &str) -> bool {
+    haystack.len() >= prefix.len()
+        && haystack.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
+}
+
+fn ends_with_ignore_ascii_case(haystack: &str, suffix: &str) -> bool {
+    haystack.len() >= suffix.len()
+        && haystack.as_bytes()[haystack.len() - suffix.len()..]
+            .eq_ignore_ascii_case(suffix.as_bytes())
+}
+
+macro_rules! define_icon_assets {
+    ($($pat:pat => $slug:literal),+ $(,)?) => {
+        impl Icon {
+            pub(super) const fn name(self) -> &'static str {
+                match self {
+                    $($pat => $slug,)+
+                }
+            }
+
+            pub(super) const fn asset_path(self) -> &'static str {
+                match self {
+                    $($pat => concat!("glint-ui/icons/", $slug, ".svg"),)+
+                }
+            }
+        }
+    };
+}
+
+define_icon_assets! {
+    Self::Calendar => "calendar",
+    Self::Search => "search",
+    Self::Settings => "settings",
+    Self::Plus => "plus",
+    Self::Pencil => "pencil",
+    Self::Trash => "trash",
+    Self::Copy => "copy",
+    Self::Save => "save",
+    Self::Upload => "upload",
+    Self::Download => "download",
+    Self::Refresh => "refresh",
+    Self::Shuffle => "shuffle",
+    Self::Play => "play",
+    Self::More => "more",
+    Self::Database => "database",
+    Self::Table => "table",
+    Self::Globe => "globe",
+    Self::Workflow => "workflow",
+    Self::GitBranch => "git-branch",
+    Self::GitConflict => "git-conflict",
+    Self::Pulse => "pulse",
+    Self::Key => "key",
+    Self::Box => "box",
+    Self::Folders => "folders",
+    Self::Folder => "folder",
+    Self::FolderOpen => "folder-open",
+    Self::Compass => "compass",
+    Self::Clock => "clock",
+    Self::User => "user",
+    Self::Users => "users",
+    Self::MessageCircle => "message-circle",
+    Self::Radio => "radio",
+    Self::Sort => "sort",
+    Self::Filter => "filter",
+    Self::Close => "close",
+    Self::ArrowLeft => "arrow-left",
+    Self::ArrowRight => "arrow-right",
+    Self::ArrowUp | Self::ArrowDown => "arrow-up",
+    Self::ChevronUp => "chevron-up",
+    Self::ChevronDown => "chevron-down",
+    Self::ChevronLeft => "chevron-left",
+    Self::ChevronRight => "chevron-right",
+    Self::Pause => "pause",
+    Self::Video => "video",
+    Self::ImageGroup => "imagegroup",
+    Self::File => "file",
+    Self::Text => "text",
+    Self::Link => "link",
+    Self::ApiDoc => "apidoc",
+    Self::Script => "script",
+    Self::Puzzle => "puzzle",
+    Self::Code => "code",
+    Self::Markdown => "markdown",
+    Self::Rust => "rust",
+    Self::Go => "go",
+    Self::JavaScript => "javascript",
+    Self::TypeScript => "typescript",
+    Self::Python => "python",
+    Self::Java => "java",
+    Self::C => "c",
+    Self::Cpp => "cpp",
+    Self::Html => "html",
+    Self::Css => "css",
+    Self::Json => "json",
+    Self::Shell => "shell",
+    Self::Sql => "sql",
+    Self::Yaml => "yaml",
+    Self::Toml => "toml",
+    Self::Docker => "docker",
+    Self::Makefile => "makefile",
+    Self::Tag => "tag",
+    Self::Star => "star",
+    Self::Sparkles => "sparkles",
+    Self::Check => "check",
+    Self::CheckCircle => "check-circle",
+    Self::HalfCircle => "half-circle",
+    Self::Seal => "seal",
+    Self::List => "list",
+    Self::External => "external",
+    Self::Eye => "eye",
+    Self::Sidebar => "sidebar",
+    Self::Expand => "expand",
+    Self::Collapse => "collapse",
+    Self::Shield => "shield",
+    Self::Spinner => "spinner",
+    Self::Grip => "grip",
+    Self::Wand => "wand",
+    Self::Send => "send",
+    Self::Pin => "pin",
+    Self::Bell => "bell",
+    Self::ClipboardCheck => "clipboard-check",
+    Self::BackgroundTasks => "background-tasks",
+}
+
+impl Icon {
     /// Resolve a Markdown fence language, falling back to the generic code icon.
     pub fn for_language(language: &str) -> Self {
-        match language.trim().to_ascii_lowercase().as_str() {
+        let mut buf = [0u8; 32];
+        let Some(lower) = ascii_lower_stack(language.trim(), &mut buf) else {
+            return Self::Code;
+        };
+        match lower {
             "md" | "markdown" | "mdown" | "mkd" => Self::Markdown,
             "rs" | "rust" => Self::Rust,
             "go" | "golang" => Self::Go,
@@ -242,20 +284,22 @@ impl Icon {
         let file = std::path::Path::new(name)
             .file_name()
             .and_then(|name| name.to_str())
-            .unwrap_or(name)
-            .to_ascii_lowercase();
-        if file == ".gitignore" {
+            .unwrap_or(name);
+        if file.eq_ignore_ascii_case(".gitignore") {
             return Self::GitBranch;
         }
-        if file == "dockerfile"
-            || file == "containerfile"
-            || file.starts_with("dockerfile.")
-            || file.ends_with(".dockerfile")
-            || file.ends_with(".dockerignore")
+        if file.eq_ignore_ascii_case("dockerfile")
+            || file.eq_ignore_ascii_case("containerfile")
+            || starts_with_ignore_ascii_case(file, "dockerfile.")
+            || ends_with_ignore_ascii_case(file, ".dockerfile")
+            || ends_with_ignore_ascii_case(file, ".dockerignore")
         {
             return Self::Docker;
         }
-        if file == "makefile" || file == "gnumakefile" || file.starts_with("makefile.") {
+        if file.eq_ignore_ascii_case("makefile")
+            || file.eq_ignore_ascii_case("gnumakefile")
+            || starts_with_ignore_ascii_case(file, "makefile.")
+        {
             return Self::Makefile;
         }
         let extension = std::path::Path::new(name)
@@ -276,24 +320,24 @@ impl Icon {
         let file = std::path::Path::new(name)
             .file_name()
             .and_then(|n| n.to_str())
-            .unwrap_or(name)
-            .to_ascii_lowercase();
-        if file == "dockerfile"
-            || file == "containerfile"
-            || file.starts_with("dockerfile.")
-            || file.ends_with(".dockerfile")
+            .unwrap_or(name);
+        if file.eq_ignore_ascii_case("dockerfile")
+            || file.eq_ignore_ascii_case("containerfile")
+            || starts_with_ignore_ascii_case(file, "dockerfile.")
+            || ends_with_ignore_ascii_case(file, ".dockerfile")
         {
             return Some(0x2496ed);
         }
-        if file == ".gitignore" {
+        if file.eq_ignore_ascii_case(".gitignore") {
             return Some(0xf05032);
         }
         let extension = std::path::Path::new(name)
             .extension()
             .and_then(|ext| ext.to_str())
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        match extension.as_str() {
+            .unwrap_or_default();
+        let mut buf = [0u8; 32];
+        let ext = ascii_lower_stack(extension, &mut buf)?;
+        match ext {
             "rs" => Some(0xde5b27),
             "ts" | "tsx" | "mts" | "cts" => Some(0x3178c6),
             "js" | "jsx" | "mjs" | "cjs" => Some(0xf7df1e),
@@ -319,10 +363,7 @@ impl Icon {
 
     pub fn render(self, size: f32) -> IconSvg {
         let mut icon = svg()
-            .path(SharedString::from(format!(
-                "glint-ui/icons/{}.svg",
-                self.name()
-            )))
+            .path(SharedString::new_static(self.asset_path()))
             .size(px(size));
         if self == Self::ArrowDown {
             icon = icon.with_transformation(Transformation::rotate(radians(std::f32::consts::PI)));
@@ -1292,5 +1333,31 @@ mod tests {
                 "empty nav icon: {name}"
             );
         }
+    }
+
+    #[test]
+    fn static_asset_paths_and_case_insensitive_unicode_lookups() {
+        for icon in [
+            Icon::ArrowUp,
+            Icon::ArrowDown,
+            Icon::Search,
+            Icon::Settings,
+            Icon::Docker,
+            Icon::Rust,
+        ] {
+            assert_eq!(icon.asset_path(), format!("glint-ui/icons/{}.svg", icon.name()));
+        }
+        assert_eq!(Icon::for_language("  TypeScript "), Icon::TypeScript);
+        assert_eq!(Icon::for_language("RUST"), Icon::Rust);
+        assert_eq!(Icon::for_language("中文"), Icon::Code);
+        assert_eq!(Icon::for_file_name("文档/Dockerfile.prod"), Icon::Docker);
+        assert_eq!(Icon::for_file_name("源码/主程序.RS"), Icon::Rust);
+        assert_eq!(Icon::for_file_name(".GitIgnore"), Icon::GitBranch);
+        assert_eq!(Icon::for_file_name("notes/测试.MD"), Icon::Markdown);
+        assert_eq!(Icon::for_file_name("项目/服务.DOCKERFILE"), Icon::Docker);
+        assert_eq!(Icon::color_for_file_name("源码/主程序.RS"), Some(0xde5b27));
+        assert_eq!(Icon::color_for_file_name("文档/Dockerfile.prod"), Some(0x2496ed));
+        assert_eq!(Icon::color_for_file_name(".GitIgnore"), Some(0xf05032));
+        assert_eq!(Icon::color_for_file_name("notes/测试.MD"), Some(0x083fa1));
     }
 }

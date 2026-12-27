@@ -1035,6 +1035,8 @@ mod tests {
             providers: vec![Config::default()],
             active: None,
             active_model: String::new(),
+            terminal_provider: None,
+            terminal_model: String::new(),
         };
         let old = serde_json::to_vec(&history).unwrap();
         std::fs::write(&history_path, &old).unwrap();
@@ -1084,6 +1086,8 @@ mod tests {
                                     providers: vec![Config::default()],
                                     active: None,
                                     active_model: String::new(),
+                                    terminal_provider: None,
+                                    terminal_model: String::new(),
                                 },
                             ),
                             _ => save_schedules(&anchor, &[]),

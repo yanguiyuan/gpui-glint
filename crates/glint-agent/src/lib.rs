@@ -1619,6 +1619,8 @@ mod tests {
             providers: vec![p1, p2],
             active: Some(Uuid::parse_str("11111111-1111-1111-1111-111111111111").unwrap()),
             active_model: "glm-5.3".into(),
+            terminal_provider: None,
+            terminal_model: String::new(),
         };
 
         let chip = model_chip(
