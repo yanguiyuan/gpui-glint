@@ -178,32 +178,37 @@ fn flush_option(spec: &mut CompareSpec, current: &mut Option<CompareOption>) {
 
 fn apply_option_kv(opt: &mut CompareOption, line: &str) -> Option<&'static str> {
     let (k, v) = line.split_once(':')?;
-    let key = k.trim().to_ascii_lowercase();
+    let mut key_buf = [0u8; 32];
     let val = v.trim();
-    match key.as_str() {
-        "name" | "title" | "label" => opt.name = unquote(val),
-        "recommended" | "best" | "pick" => {
-            opt.recommended = matches!(unquote(val).to_ascii_lowercase().as_str(), "true" | "1" | "yes");
+    match crate::ascii::lower_stack(k.trim(), &mut key_buf) {
+        Some("name" | "title" | "label") => opt.name = unquote(val),
+        Some("recommended" | "best" | "pick") => {
+            let mut bool_buf = [0u8; 8];
+            let raw = unquote(val);
+            opt.recommended = matches!(
+                crate::ascii::lower_stack(&raw, &mut bool_buf),
+                Some("true" | "1" | "yes")
+            );
         }
-        "score" | "rating" => {
+        Some("score" | "rating") => {
             let s = unquote(val);
             if !s.is_empty() {
                 opt.score = Some(s);
             }
         }
-        "summary" | "desc" | "note" => {
+        Some("summary" | "desc" | "note") => {
             let s = unquote(val);
             if !s.is_empty() {
                 opt.summary = Some(s);
             }
         }
-        "pros" => {
+        Some("pros") => {
             if val.is_empty() {
                 return Some("pros");
             }
             opt.pros.extend(parse_inline_list(val));
         }
-        "cons" => {
+        Some("cons") => {
             if val.is_empty() {
                 return Some("cons");
             }

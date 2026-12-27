@@ -165,17 +165,17 @@ fn apply_tab_kv(panel: &mut TabPanel, line: &str, _indent: usize) -> bool {
     let Some((k, v)) = line.split_once(':') else {
         return false;
     };
-    let key = k.trim().to_ascii_lowercase();
+    let mut key_buf = [0u8; 32];
     let val = v.trim();
-    match key.as_str() {
-        "label" | "name" | "title" => panel.label = unquote(val),
-        "lang" | "language" => {
+    match crate::ascii::lower_stack(k.trim(), &mut key_buf) {
+        Some("label" | "name" | "title") => panel.label = unquote(val),
+        Some("lang" | "language") => {
             let l = unquote(val);
             if !l.is_empty() {
                 panel.lang = Some(l);
             }
         }
-        "content" | "code" | "body" => {
+        Some("content" | "code" | "body") => {
             if val == "|" || val == "|-" || val == ">" {
                 panel.content.clear();
                 return true;

@@ -185,34 +185,34 @@ pub fn parse_http(source: &str) -> HttpSpec {
         }
 
         if let Some((k, v)) = line.split_once(':') {
-            let key = k.trim().to_ascii_lowercase();
+            let mut key_buf = [0u8; 32];
             let val = v.trim();
-            match key.as_str() {
-                "title" => {
+            match crate::ascii::lower_stack(k.trim(), &mut key_buf) {
+                Some("title") => {
                     let t = unquote(val);
                     if !t.is_empty() {
                         spec.title = Some(t);
                     }
                 }
-                "method" => spec.method = unquote(val).to_ascii_uppercase(),
-                "url" | "path" | "endpoint" => spec.url = unquote(val),
-                "status" | "code" => {
+                Some("method") => spec.method = unquote(val).to_ascii_uppercase(),
+                Some("url" | "path" | "endpoint") => spec.url = unquote(val),
+                Some("status" | "code") => {
                     spec.status = unquote(val)
                         .split_whitespace()
                         .next()
                         .and_then(|s| s.parse::<u16>().ok());
                 }
-                "duration" | "latency" | "time" => {
+                Some("duration" | "latency" | "time") => {
                     let d = unquote(val);
                     if !d.is_empty() {
                         spec.duration = Some(d);
                     }
                 }
-                "headers" => {
+                Some("headers") => {
                     section = Some("headers");
                     section_indent = indent;
                 }
-                "body" | "request" => {
+                Some("body" | "request") => {
                     if val.is_empty() || val == "|" || val == "|-" {
                         spec.body = Some(String::new());
                         section = Some("body");
@@ -221,7 +221,7 @@ pub fn parse_http(source: &str) -> HttpSpec {
                         spec.body = Some(unquote(val));
                     }
                 }
-                "response" | "res" => {
+                Some("response" | "res") => {
                     if val.is_empty() || val == "|" || val == "|-" {
                         spec.response = Some(String::new());
                         section = Some("response");

@@ -22,9 +22,12 @@ pub enum MetricTrend {
 
 impl MetricTrend {
     fn from_str(raw: &str) -> Self {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "positive" | "up" | "good" | "success" | "ok" => Self::Positive,
-            "negative" | "down" | "bad" | "error" | "danger" | "warn" | "warning" => Self::Negative,
+        let mut buf = [0u8; 32];
+        match crate::ascii::lower_stack(raw.trim(), &mut buf) {
+            Some("positive" | "up" | "good" | "success" | "ok") => Self::Positive,
+            Some("negative" | "down" | "bad" | "error" | "danger" | "warn" | "warning") => {
+                Self::Negative
+            }
             _ => Self::Neutral,
         }
     }
@@ -180,25 +183,25 @@ fn apply_metric_kv(item: &mut MetricItem, line: &str) {
     let Some((key, value)) = line.split_once(':') else {
         return;
     };
-    let key = key.trim().to_ascii_lowercase();
+    let mut key_buf = [0u8; 32];
     let val = value.trim();
-    match key.as_str() {
-        "label" | "name" | "title" => item.label = unquote(val),
-        "value" | "val" => item.value = unquote(val),
-        "delta" | "change" => {
+    match crate::ascii::lower_stack(key.trim(), &mut key_buf) {
+        Some("label" | "name" | "title") => item.label = unquote(val),
+        Some("value" | "val") => item.value = unquote(val),
+        Some("delta" | "change") => {
             let v = unquote(val);
             if !v.is_empty() {
                 item.delta = Some(v);
             }
         }
-        "trend" | "status" => item.trend = MetricTrend::from_str(&unquote(val)),
-        "note" | "desc" | "subtitle" => {
+        Some("trend" | "status") => item.trend = MetricTrend::from_str(&unquote(val)),
+        Some("note" | "desc" | "subtitle") => {
             let v = unquote(val);
             if !v.is_empty() {
                 item.note = Some(v);
             }
         }
-        "sparkline" | "spark" | "series" => {
+        Some("sparkline" | "spark" | "series") => {
             item.sparkline = parse_number_list(val);
         }
         _ => {}

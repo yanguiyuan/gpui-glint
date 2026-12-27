@@ -349,7 +349,8 @@ enum ExtraCardKind {
 }
 impl ExtraCardKind {
     fn from_language(lang: &str) -> Option<Self> {
-        match lang.trim().to_ascii_lowercase().as_str() {
+        let mut buf = [0u8; 16];
+        match crate::ascii::lower_stack(lang.trim(), &mut buf)? {
             "tabs" | "tab" => Some(Self::Tabs),
             "tree" | "filetree" => Some(Self::FileTree),
             "steps" | "step" => Some(Self::Steps),

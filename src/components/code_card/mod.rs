@@ -2012,9 +2012,10 @@ impl CodeCard {
 
     /// JSON folds by structure, Markdown by heading, other source by indentation.
     fn is_foldable(&self) -> bool {
+        let mut buf = [0u8; 16];
         !matches!(
-            self.language.to_ascii_lowercase().as_str(),
-            "" | "text" | "txt" | "plain" | "plaintext"
+            crate::ascii::lower_stack(&self.language, &mut buf),
+            Some("" | "text" | "txt" | "plain" | "plaintext")
         )
     }
 
@@ -3095,10 +3096,14 @@ const LINE_HEIGHT: f32 = 21.;
 /// Semantic syntax colors, shared by the source and the showcase legend.
 
 mod highlight;
+mod inline_conflicts;
 mod layout;
 mod render;
+mod scrollbar;
+mod sticky_scopes;
 #[cfg(test)]
 mod tests;
+mod viewport;
 
 pub use highlight::{CodeColors, highlight_code_snippet};
 pub(crate) use highlight::{TokenKind, highlight_runs};

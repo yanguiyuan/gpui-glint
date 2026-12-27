@@ -102,9 +102,10 @@ pub fn parse_form(source: &str) -> FormSpec {
                 .fields
                 .into_iter()
                 .map(|f| {
-                    let kind = match f.kind.to_ascii_lowercase().as_str() {
-                        "select" | "enum" => FormFieldKind::Select(f.options),
-                        "toggle" | "bool" | "boolean" => FormFieldKind::Toggle,
+                    let mut kind_buf = [0u8; 16];
+                    let kind = match crate::ascii::lower_stack(&f.kind, &mut kind_buf) {
+                        Some("select" | "enum") => FormFieldKind::Select(f.options),
+                        Some("toggle" | "bool" | "boolean") => FormFieldKind::Toggle,
                         _ => FormFieldKind::Text,
                     };
                     FormField {
@@ -159,14 +160,15 @@ pub fn parse_form(source: &str) -> FormSpec {
             continue;
         }
         if let Some((k, v)) = line.split_once(':') {
-            match k.trim().to_ascii_lowercase().as_str() {
-                "title" => {
+            let mut key_buf = [0u8; 32];
+            match crate::ascii::lower_stack(k.trim(), &mut key_buf) {
+                Some("title") => {
                     let t = unquote(v);
                     if !t.is_empty() {
                         spec.title = Some(t);
                     }
                 }
-                "submit" | "submit_label" => {
+                Some("submit" | "submit_label") => {
                     let s = unquote(v);
                     if !s.is_empty() {
                         spec.submit_label = s;
@@ -195,19 +197,21 @@ fn apply_form_kv(field: &mut FormField, line: &str) {
     let Some((k, v)) = line.split_once(':') else {
         return;
     };
+    let mut key_buf = [0u8; 32];
     let val = unquote(v);
-    match k.trim().to_ascii_lowercase().as_str() {
-        "name" | "id" | "key" => field.name = val,
-        "label" => field.label = val,
-        "type" | "kind" => {
-            field.kind = match val.to_ascii_lowercase().as_str() {
-                "select" | "enum" => FormFieldKind::Select(Vec::new()),
-                "toggle" | "bool" | "boolean" => FormFieldKind::Toggle,
+    match crate::ascii::lower_stack(k.trim(), &mut key_buf) {
+        Some("name" | "id" | "key") => field.name = val,
+        Some("label") => field.label = val,
+        Some("type" | "kind") => {
+            let mut kind_buf = [0u8; 16];
+            field.kind = match crate::ascii::lower_stack(&val, &mut kind_buf) {
+                Some("select" | "enum") => FormFieldKind::Select(Vec::new()),
+                Some("toggle" | "bool" | "boolean") => FormFieldKind::Toggle,
                 _ => FormFieldKind::Text,
             };
         }
-        "options" => field.kind = FormFieldKind::Select(parse_list(v)),
-        "default" | "value" => field.default = val,
+        Some("options") => field.kind = FormFieldKind::Select(parse_list(v)),
+        Some("default" | "value") => field.default = val,
         _ => {}
     }
 }
@@ -245,7 +249,11 @@ impl FormCard {
                     selected.insert(idx, init);
                 }
                 FormFieldKind::Toggle => {
-                    let on = matches!(f.default.to_ascii_lowercase().as_str(), "true" | "1" | "yes" | "on");
+                    let mut buf = [0u8; 8];
+                    let on = matches!(
+                        crate::ascii::lower_stack(&f.default, &mut buf),
+                        Some("true" | "1" | "yes" | "on")
+                    );
                     toggles.insert(idx, on);
                 }
                 FormFieldKind::Text => {}
@@ -302,9 +310,10 @@ impl FormCard {
                     }
                     FormFieldKind::Toggle => {
                         self.toggles.entry(idx).or_insert_with(|| {
+                            let mut buf = [0u8; 8];
                             matches!(
-                                f.default.to_ascii_lowercase().as_str(),
-                                "true" | "1" | "yes" | "on"
+                                crate::ascii::lower_stack(&f.default, &mut buf),
+                                Some("true" | "1" | "yes" | "on")
                             )
                         });
                     }
