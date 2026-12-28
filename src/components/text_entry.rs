@@ -82,6 +82,7 @@ pub struct TextEntry {
     last_bounds: Option<Bounds<Pixels>>,
     scroll_x: Pixels,
     is_selecting: bool,
+    caret_motion: std::cell::RefCell<super::code_card::CaretMotion>,
 }
 
 impl TextEntry {
@@ -304,6 +305,7 @@ impl TextEntry {
             last_bounds: None,
             scroll_x: px(0.),
             is_selecting: false,
+            caret_motion: std::cell::RefCell::new(super::code_card::CaretMotion::new()),
         }
     }
 
@@ -862,21 +864,45 @@ impl Element for TextEntryElement {
             px(0.)
         };
         let bounds = Bounds::new(point(bounds.left() - scroll_x, bounds.top()), bounds.size);
+        if !focused {
+            input.caret_motion.borrow_mut().reset();
+        }
         let show_cursor = !input.read_only
             && input.focus_handle.is_focused(window)
             && input.selected_range.is_empty();
         let (selection, cursor) = if input.selected_range.is_empty() || placeholder {
             let cursor = show_cursor.then(|| {
-                fill(
-                    Bounds::new(
-                        point(
-                            bounds.left()
-                                + line.x_for_index(input.display_offset(input.cursor_offset())),
-                            bounds.top(),
-                        ),
-                        size(px(1.5), bounds.bottom() - bounds.top()),
+                let target = Bounds::new(
+                    point(
+                        bounds.left()
+                            + line.x_for_index(input.display_offset(input.cursor_offset())),
+                        bounds.top() + px(1.),
                     ),
-                    rgb(theme.tokens().accent),
+                    size(px(2.), (bounds.bottom() - bounds.top() - px(2.)).max(px(10.))),
+                );
+                let key = super::code_card::CaretKey {
+                    entity_id: self.input.entity_id(),
+                    offset: input.cursor_offset(),
+                    revision: input.content.len() as u64,
+                };
+                let (visual, alpha, needs_frame) = input.caret_motion.borrow_mut().resolve(
+                    key,
+                    target,
+                    cx.background_executor().now(),
+                    cx.reduce_motion(),
+                );
+                if needs_frame {
+                    window.request_animation_frame();
+                }
+                let mut color = gpui::rgb_to_hsla(rgb(theme.tokens().accent));
+                color.alpha *= alpha;
+                gpui::quad(
+                    visual,
+                    px(1.),
+                    color,
+                    px(0.),
+                    gpui::transparent_black(),
+                    Default::default(),
                 )
             });
             (None, cursor)

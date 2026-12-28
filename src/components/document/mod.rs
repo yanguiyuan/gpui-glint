@@ -706,6 +706,7 @@ pub struct DocumentEditor {
     render_static_rich: Cell<bool>,
     task_cursor: Cell<usize>,
     selection: Option<DocumentSelection>,
+    shared_caret: Rc<RefCell<super::code_card::CaretMotion>>,
 }
 impl DocumentEditor {
     pub fn new(cx: &mut Context<Self>, markdown: impl AsRef<str>) -> Self {
@@ -852,6 +853,7 @@ impl DocumentEditor {
             render_static_rich: Cell::new(false),
             task_cursor: Cell::new(0),
             selection: None,
+            shared_caret: Rc::new(RefCell::new(super::code_card::CaretMotion::new())),
         }
     }
     /// Read-only, content-sized Markdown for chat messages and other host scroll views.
@@ -1628,6 +1630,7 @@ impl DocumentEditor {
         self.menu = None;
         self.source_mode = None;
         self.edit_group = None;
+        self.shared_caret.borrow_mut().reset();
         self.views.clear();
         self.focus_root = true;
         cx.notify();
@@ -2185,6 +2188,7 @@ impl DocumentEditor {
                 .theme(self.theme)
                 .prose(!code)
                 .document_managed(true)
+                .shared_caret(self.shared_caret.clone())
                 .block_editing(!code && !table_mode && self.source_mode != Some(id))
         });
         let sub = cx.subscribe(&editor, move |this, _, event, cx| {
@@ -2229,6 +2233,7 @@ impl DocumentEditor {
                         .link_root(self.link_root.clone())
                         .link_fallback_roots(self.link_fallback_roots.clone())
                         .document_managed(true)
+                        .shared_caret(self.shared_caret.clone())
                         .block_editing(split)
                 });
                 view._subscriptions
@@ -2251,6 +2256,7 @@ impl DocumentEditor {
                         .link_root(self.link_root.clone())
                         .link_fallback_roots(self.link_fallback_roots.clone())
                         .document_managed(true)
+                        .shared_caret(self.shared_caret.clone())
                 });
                 let subscription = cx.subscribe(&header, move |this, _, event, cx| match event {
                     CodeCardEvent::Changed(value) => this.cell_changed(id, 0, col, value, cx),
@@ -2284,6 +2290,7 @@ impl DocumentEditor {
                             .link_root(self.link_root.clone())
                             .link_fallback_roots(self.link_fallback_roots.clone())
                             .document_managed(true)
+                            .shared_caret(self.shared_caret.clone())
                     });
                     let sub = cx.subscribe(&cell, move |this, _, event, cx| match event {
                         CodeCardEvent::Changed(value) => {

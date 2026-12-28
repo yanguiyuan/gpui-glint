@@ -1693,25 +1693,51 @@ impl DocumentEditor {
             .when(!self.embedded_preview, |row| row.child(handle))
             .child(content);
         if self.menu == Some(id) {
+            let popup = self.popup(id, false, cx);
+            let popup_el: gpui::AnyElement = if cx.reduce_motion() {
+                popup.into_any_element()
+            } else {
+                popup
+                    .with_animation(
+                        SharedString::from(format!("document-block-menu:{id}")),
+                        Animation::new(Duration::from_millis(130))
+                            .with_easing(|delta| 1. - (1. - delta).powi(3)),
+                        |el, delta| el.opacity(delta).mt(px((1. - delta) * 4.)),
+                    )
+                    .into_any_element()
+            };
             row = row.child(
                 deferred(
                     div()
                         .absolute()
                         .top(px(30.))
                         .left_0()
-                        .child(gpui::anchored().child(self.popup(id, false, cx))),
+                        .child(gpui::anchored().child(popup_el)),
                 )
                 .with_priority(30),
             );
         }
         if self.slash == Some(id) {
+            let popup = self.popup(id, true, cx);
+            let popup_el: gpui::AnyElement = if cx.reduce_motion() {
+                popup.into_any_element()
+            } else {
+                popup
+                    .with_animation(
+                        SharedString::from(format!("document-slash-menu:{id}")),
+                        Animation::new(Duration::from_millis(130))
+                            .with_easing(|delta| 1. - (1. - delta).powi(3)),
+                        |el, delta| el.opacity(delta).mt(px((1. - delta) * 4.)),
+                    )
+                    .into_any_element()
+            };
             row = row.child(
                 deferred(
                     div()
                         .absolute()
                         .top(px(30.))
                         .left_0()
-                        .child(gpui::anchored().child(self.popup(id, true, cx))),
+                        .child(gpui::anchored().child(popup_el)),
                 )
                 .with_priority(30),
             );

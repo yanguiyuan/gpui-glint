@@ -1925,3 +1925,73 @@ impl Workbench {
             assert_eq!(&editor.content[editor.selected_range.clone()], source);
         });
     }
+
+    #[gpui::test]
+    fn caret_motion_glides_retargets_tracks_scroll_and_respects_reduce_motion(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let entity = cx.new(|cx| CodeCard::new(cx, "text", "hello"));
+        let id = entity.entity_id();
+        let mut motion = CaretMotion::new();
+        let t0 = std::time::Instant::now();
+        let rect = |x: f32, y: f32, h: f32| {
+            gpui::Bounds::new(gpui::point(px(x), px(y)), gpui::size(px(2.), px(h)))
+        };
+
+        // 1. Initial focus snaps directly to target without flying in from (0, 0).
+        let k0 = CaretKey {
+            entity_id: id,
+            offset: 0,
+            revision: 0,
+        };
+        let (b0, a0, _) = motion.resolve(k0, rect(10., 20., 18.), t0, false);
+        assert_eq!(b0, rect(10., 20., 18.));
+        assert_eq!(a0, 1.0);
+
+        // 2. Moving caret initiates smooth ease-out-cubic glide.
+        let k1 = CaretKey {
+            entity_id: id,
+            offset: 5,
+            revision: 1,
+        };
+        let t1 = t0 + std::time::Duration::from_millis(20);
+        let (start_b, _, needs_frame) = motion.resolve(k1, rect(60., 20., 18.), t1, false);
+        assert_eq!(start_b.origin.x, px(10.));
+        assert!(needs_frame);
+
+        let t_mid = t1 + std::time::Duration::from_millis(42);
+        let (mid_b, _, still_gliding) = motion.resolve(k1, rect(60., 20., 18.), t_mid, false);
+        assert!(mid_b.origin.x > px(10.) && mid_b.origin.x < px(60.));
+        assert!(still_gliding);
+
+        // 3. Same logical key with shifted target (scroll) locks immediately with zero lag.
+        let (scrolled_b, _, _) = motion.resolve(k1, rect(60., 50., 18.), t_mid, false);
+        assert_eq!(scrolled_b.origin.y, px(50.));
+
+        // 4. After GLIDE_DURATION, caret settles exactly at target.
+        let t_done = t1 + CaretMotion::GLIDE_DURATION + std::time::Duration::from_millis(5);
+        let (done_b, _, gliding_after) = motion.resolve(k1, rect(60., 50., 18.), t_done, false);
+        assert_eq!(done_b, rect(60., 50., 18.));
+        assert!(!gliding_after);
+
+        // 5. Large jump (> 240px) snaps immediately instead of flying across screen.
+        let k_far = CaretKey {
+            entity_id: id,
+            offset: 50,
+            revision: 2,
+        };
+        let (far_b, _, far_gliding) = motion.resolve(k_far, rect(60., 500., 18.), t_done, false);
+        assert_eq!(far_b, rect(60., 500., 18.));
+        assert!(!far_gliding);
+
+        // 6. Reduce motion always snaps immediately.
+        let k_rm = CaretKey {
+            entity_id: id,
+            offset: 51,
+            revision: 3,
+        };
+        let (rm_b, rm_a, rm_frame) = motion.resolve(k_rm, rect(80., 500., 18.), t_done, true);
+        assert_eq!(rm_b, rect(80., 500., 18.));
+        assert_eq!(rm_a, 1.0);
+        assert!(!rm_frame);
+    }

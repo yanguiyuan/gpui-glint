@@ -587,12 +587,17 @@ impl Element for CodeLine {
                     let pos = self
                         .line
                         .position_for_index(extra.start - self.start, self.line_height);
-                    extra_cursors.push(fill(
+                    let caret_color = gpui::rgb_to_hsla(rgb(input.theme.tokens().accent));
+                    extra_cursors.push(gpui::quad(
                         Bounds::new(
-                            point(bounds.left() + pos.x, bounds.top() + pos.y),
-                            size(px(1.5), self.line_height),
+                            point(bounds.left() + pos.x, bounds.top() + pos.y + px(1.)),
+                            size(px(2.), (self.line_height - px(2.)).max(px(10.))),
                         ),
-                        rgb(0x007aff),
+                        px(1.),
+                        caret_color,
+                        px(0.),
+                        gpui::transparent_black(),
+                        Default::default(),
                     ));
                 }
             }
@@ -673,6 +678,9 @@ impl Element for CodeLine {
                 }
             }
         }
+        if !focused && self.start == 0 && input.shared_caret.is_none() {
+            input.caret_motion.borrow_mut().reset();
+        }
         let cursor = (focused
             && input.document_selection.is_none()
             && !input.read_only
@@ -683,12 +691,42 @@ impl Element for CodeLine {
                 let pos = self
                     .line
                     .position_for_index(input.cursor_offset() - self.start, self.line_height);
-                fill(
-                    Bounds::new(
-                        point(bounds.left() + pos.x, bounds.top() + pos.y),
-                        size(px(1.5), self.line_height),
-                    ),
-                    rgb(0x007aff),
+                let target = Bounds::new(
+                    point(bounds.left() + pos.x, bounds.top() + pos.y + px(1.)),
+                    size(px(2.), (self.line_height - px(2.)).max(px(10.))),
+                );
+                let key = super::CaretKey {
+                    entity_id: self.input.entity_id(),
+                    offset: input.cursor_offset(),
+                    revision: input.layout_revision,
+                };
+                let now = cx.background_executor().now();
+                let reduce_motion = cx.reduce_motion();
+                let (visual, alpha, needs_frame) = match &input.shared_caret {
+                    Some(shared) => {
+                        shared
+                            .borrow_mut()
+                            .resolve(key, target, now, reduce_motion)
+                    }
+                    None => {
+                        input
+                            .caret_motion
+                            .borrow_mut()
+                            .resolve(key, target, now, reduce_motion)
+                    }
+                };
+                if needs_frame {
+                    window.request_animation_frame();
+                }
+                let mut color = gpui::rgb_to_hsla(rgb(input.theme.tokens().accent));
+                color.alpha *= alpha;
+                gpui::quad(
+                    visual,
+                    px(1.),
+                    color,
+                    px(0.),
+                    gpui::transparent_black(),
+                    Default::default(),
                 )
             });
         let external = input.source_highlight.as_ref().and_then(|range| {
