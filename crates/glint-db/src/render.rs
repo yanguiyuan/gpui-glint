@@ -361,7 +361,7 @@ impl Render for DbWorkspace {
                         .theme(self.theme)
                         .render()
                         .debug_selector(|| "db-delete-connection".into())
-                        .text_color(rgb(self.theme.color(0xd9342b)))
+                        .text_color(rgb(self.theme.tokens().danger))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.connection_menu = None;
                             this.request_delete_connection(conn_id, cx);

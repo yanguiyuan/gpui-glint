@@ -34,7 +34,7 @@ impl Render for ProjectFiles {
                     DocumentView::Conflict { .. } => {
                         gpui_glint::components::ClosableTab::new(document.id, name)
                             .icon(Icon::GitConflict)
-                            .icon_color(self.theme.color(0xd9342b))
+                            .icon_color(self.theme.tokens().danger)
                             .badge("冲突")
                             .tooltip(full_path)
                     }

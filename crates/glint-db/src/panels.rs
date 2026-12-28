@@ -973,7 +973,7 @@ impl DbWorkspace {
                                     .rounded(px(8.))
                                     .bg(rgb(p.surface_subtle))
                                     .text_size(px(12.))
-                                    .text_color(rgb(0xd9342b))
+                                    .text_color(rgb(self.theme.tokens().danger))
                                     .child(err.clone())
                                     .into_any_element()
                             } else {

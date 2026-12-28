@@ -103,7 +103,7 @@ impl GitGraph {
                     .w(px(76.))
                     .flex_shrink_0()
                     .text_right()
-                    .font_family("monospace")
+                    .font_family(crate::code_font::family())
                     .text_size(px(10.5))
                     .text_color(rgb(p.text_muted))
                     .child(commit.date.clone()),

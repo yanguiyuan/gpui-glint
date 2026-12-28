@@ -804,7 +804,7 @@ impl AgentWorkspace {
             content = content.child(div().p_2().child("请先打开项目"));
         }
         content = content.when_some(self.project_actions.error.clone(), |body, e| {
-            body.child(div().p_2().text_color(rgb(0xd9342b)).child(e))
+            body.child(div().p_2().text_color(rgb(self.theme.tokens().danger)).child(e))
         });
         let weak = cx.entity().downgrade();
         let selector = Popover::new("project-actions", trigger, content)

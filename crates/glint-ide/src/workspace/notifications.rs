@@ -471,8 +471,8 @@ impl ProjectFiles {
                     match item.level {
                         NotificationLevel::Info => (Icon::Bell, p.accent),
                         NotificationLevel::Success => (Icon::CheckCircle, 0x22c55eu32),
-                        NotificationLevel::Warning => (Icon::Shield, 0xf59e0bu32),
-                        NotificationLevel::Error => (Icon::Close, 0xef4444u32),
+                        NotificationLevel::Warning => (Icon::Shield, p.warning),
+                        NotificationLevel::Error => (Icon::Close, p.danger),
                     }
                 };
                 let item_id = item.id;

@@ -2285,7 +2285,7 @@ impl AgentWorkspace {
                                 div()
                                     .pb_3()
                                     .text_size(px(11.))
-                                    .text_color(rgb(self.theme.color(0xd9342b)))
+                                    .text_color(rgb(self.theme.tokens().danger))
                                     .child(message),
                             )
                         },

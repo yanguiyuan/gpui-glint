@@ -465,7 +465,7 @@ impl AgentWorkspace {
                 .child(SegmentedControl::new([SegmentOption::new("执行任务"),SegmentOption::new("回顾整理")]).id("schedule-wake-mode").selected(editor.wake_mode).theme(self.theme).on_change({let weak=weak.clone(); move |index,_,cx|{let _=weak.update(cx,|this,cx|{this.schedule.editor.wake_mode=index;cx.notify();});}}).render())
                 .child(SegmentedControl::new([SegmentOption::new("一次"),SegmentOption::new("每天"),SegmentOption::new("每周")]).id("schedule-repeat").selected(editor.repeat).theme(self.theme)
                     .on_change(move |index,_,cx|{let _=weak.update(cx,|this,cx|{this.schedule.editor.repeat=index;cx.notify();});}).render())
-                .when_some(editor.notice.clone(),|page,message|page.child(div().text_color(rgb(0xd9342b)).child(message)))
+                .when_some(editor.notice.clone(),|page,message|page.child(div().text_color(rgb(self.theme.tokens().danger)).child(message)))
                 .child(div().text_size(px(11.)).text_color(rgb(p.text_muted)).child("使用创建时的项目、供应商与模型。应用关闭期间不会执行；重新打开后补执行到期任务一次。"))
                 .child(div().flex().gap_3().child(Button::new("保存任务").theme(self.theme).render().on_click(cx.listener(|this,_,_,cx|this.save_schedule(cx))))
                     .when_some(editor.editing,|row,id|row.child(Button::new("删除任务").kind(ButtonKind::DangerTinted).theme(self.theme).render().on_click(cx.listener(move |this,_,_,cx|{

@@ -594,7 +594,7 @@ impl ChangeNavigation {
                         .flex_shrink_0()
                         .w(px(12.))
                         .text_align(gpui::TextAlign::Center)
-                        .font_family("monospace")
+                        .font_family(crate::code_font::family())
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_size(px(10.5))
                         .text_color(rgb(color))
@@ -619,7 +619,7 @@ impl ChangeNavigation {
                 .flex()
                 .items_center()
                 .gap_1()
-                .font_family("monospace")
+                .font_family(crate::code_font::family())
                 .text_size(px(10.));
             if let Some(count) = add {
                 stats = stats.child(

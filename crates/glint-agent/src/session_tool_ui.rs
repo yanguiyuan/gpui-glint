@@ -808,7 +808,7 @@ fn render_session_changes(
                                     .items_center()
                                     .gap_1()
                                     .text_size(px(11.))
-                                    .font_family("monospace")
+                                    .font_family(gpui_glint::code_font::family())
                                     .child(div().text_color(rgb(t.success)).child(format!("+{added}")))
                                     .child(div().text_color(rgb(t.danger)).child(format!("-{removed}"))),
                             ),
@@ -919,7 +919,7 @@ fn render_session_changes(
                 .child(
                     div()
                         .text_size(px(11.))
-                        .font_family("monospace")
+                        .font_family(gpui_glint::code_font::family())
                         .text_color(rgb(if delta >= 0 { t.success } else { t.danger }))
                         .child(delta_text),
                 )
@@ -1011,7 +1011,7 @@ fn render_change_snapshot(
                 div()
                     .px_2p5()
                     .py_2()
-                    .font_family("monospace")
+                    .font_family(gpui_glint::code_font::family())
                     .text_size(px(11.5))
                     .line_height(px(17.5))
                     .text_color(rgb(code_colors.text))

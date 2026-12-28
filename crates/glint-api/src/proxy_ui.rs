@@ -1082,7 +1082,7 @@ impl Workbench {
                         body.child(
                             div()
                                 .text_size(px(11.))
-                                .text_color(rgb(0xd9342b))
+                                .text_color(rgb(self.theme.tokens().danger))
                                 .child(error),
                         )
                     })

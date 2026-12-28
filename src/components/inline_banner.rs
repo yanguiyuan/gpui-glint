@@ -123,9 +123,11 @@ impl InlineBanner {
             let mut right = div().flex_shrink_0().flex().items_center().gap_1p5();
             right = right.children(self.trailing);
             if let (Some(id), Some(on_dismiss)) = (self.dismiss_id, self.on_dismiss) {
+                let selector = format!("{id:?}");
                 right = right.child(
                     div()
                         .id(id)
+                        .debug_selector(move || selector.clone())
                         .w(px(20.))
                         .h(px(20.))
                         .rounded(px(4.))
@@ -150,5 +152,42 @@ impl IntoElement for InlineBanner {
 
     fn into_element(self) -> Self::Element {
         self.render()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{Context, Render};
+
+    struct BannerHost {
+        dismissed: usize,
+    }
+
+    impl Render for BannerHost {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let weak = cx.entity().downgrade();
+            div().size_full().p_4().child(
+                InlineBanner::new("同步完成")
+                    .tone(BannerTone::Success)
+                    .icon(Icon::Check)
+                    .on_dismiss("banner-close", move |_, cx| {
+                        let _ = weak.update(cx, |this, cx| {
+                            this.dismissed += 1;
+                            cx.notify();
+                        });
+                    }),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn inline_banner_renders_and_dispatches_dismiss(cx: &mut gpui::TestAppContext) {
+        let (host, window) = cx.add_window_view(|_, _| BannerHost { dismissed: 0 });
+        window.run_until_parked();
+        let close = window.debug_bounds("Name(\"banner-close\")").unwrap();
+        window.simulate_click(close.center(), gpui::Modifiers::default());
+        window.run_until_parked();
+        host.read_with(window, |h, _| assert_eq!(h.dismissed, 1));
     }
 }

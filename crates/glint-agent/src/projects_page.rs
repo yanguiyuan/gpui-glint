@@ -811,7 +811,7 @@ impl AgentWorkspace {
 
     fn system_metrics_color(&self, percent: f32) -> u32 {
         if percent >= 90.0 {
-            self.theme.color(0xdc2626)
+            self.theme.tokens().danger
         } else if percent >= 75.0 {
             self.theme.color(0xd97706)
         } else {

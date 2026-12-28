@@ -281,7 +281,7 @@ impl ProjectFiles {
                     .px_2()
                     .py_1()
                     .text_size(px(11.))
-                    .text_color(rgb(self.theme.color(0xd9342b)))
+                    .text_color(rgb(self.theme.tokens().danger))
                     .child(error.clone()),
             );
         }
@@ -449,7 +449,7 @@ impl ProjectFiles {
                                 .pl_5()
                                 .py_1()
                                 .text_size(px(11.))
-                                .text_color(rgb(self.theme.color(0xd9342b)))
+                                .text_color(rgb(self.theme.tokens().danger))
                                 .child(err.clone()),
                         );
                     } else if let Some(files) = self.stash_files_cache.get(&entry.reference) {
@@ -633,7 +633,7 @@ impl ProjectFiles {
                         .icon(Icon::Trash)
                         .theme(self.theme)
                         .render()
-                        .text_color(rgb(self.theme.color(0xd9342b)))
+                        .text_color(rgb(self.theme.tokens().danger))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.run_stash_action("drop", Some(ref_drop.clone()), cx);
                         })),

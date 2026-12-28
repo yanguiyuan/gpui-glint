@@ -52,7 +52,7 @@ impl gpui::Render for ExternalAgentView {
                         .rounded(px(8.))
                         .border_1()
                         .border_color(rgb(p.border))
-                        .when(mono, |s| s.font_family("monospace"))
+                        .when(mono, |s| s.font_family(gpui_glint::code_font::family()))
                         .child(input.clone()),
                 )
                 .when(!hint.is_empty(), |s| {
@@ -384,7 +384,7 @@ impl gpui::Render for ExternalAgentView {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .font_family("monospace")
+                            .font_family(gpui_glint::code_font::family())
                             .text_size(px(11.))
                             .text_color(rgb(p.text_muted))
                             .child(gpui_glint::paths::display_path(found)),
@@ -507,7 +507,7 @@ impl gpui::Render for ExternalAgentView {
                             .bg(input_bg)
                             .border_1()
                             .border_color(rgb(p.border))
-                            .font_family("monospace")
+                            .font_family(gpui_glint::code_font::family())
                             .text_size(px(11.))
                             .text_color(rgb(p.text))
                             .child(cmd_text),
@@ -606,7 +606,7 @@ impl gpui::Render for ExternalAgentView {
                         .bg(input_bg)
                         .border_1()
                         .border_color(rgb(p.border))
-                        .font_family("monospace")
+                        .font_family(gpui_glint::code_font::family())
                         .text_size(px(10.5))
                         .text_color(rgb(p.text_muted))
                         .child(log.clone()),

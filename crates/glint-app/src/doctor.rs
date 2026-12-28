@@ -324,7 +324,7 @@ impl Applications {
             );
         }
 
-        let mut scroll = div()
+        let scroll = div()
             .id("apps-doctor-view")
             .debug_selector(|| "apps-doctor-view".into())
             .flex_1()

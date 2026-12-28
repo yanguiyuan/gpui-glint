@@ -536,7 +536,7 @@ fn render_markdown_body(lines: &[(Option<usize>, String)], theme: ThemePreset) -
                         .border_b_1()
                         .border_color(rgb(code_colors.border))
                         .text_size(px(10.5))
-                        .font_family("monospace")
+                        .font_family(gpui_glint::code_font::family())
                         .text_color(rgb(code_colors.comment))
                         .child(lang),
                 );
@@ -545,7 +545,7 @@ fn render_markdown_body(lines: &[(Option<usize>, String)], theme: ThemePreset) -
                 div()
                     .px(px(9.))
                     .py(px(7.))
-                    .font_family("monospace")
+                    .font_family(gpui_glint::code_font::family())
                     .text_size(px(11.5))
                     .line_height(px(17.))
                     .text_color(rgb(code_colors.text))
@@ -671,7 +671,7 @@ fn render_markdown_body(lines: &[(Option<usize>, String)], theme: ThemePreset) -
                     .child(
                         div()
                             .flex_shrink_0()
-                            .font_family("monospace")
+                            .font_family(gpui_glint::code_font::family())
                             .text_size(px(11.5))
                             .text_color(rgb(p.accent))
                             .child(format!("{num_part}.")),
@@ -721,7 +721,7 @@ fn render_code_body(lines: &[(Option<usize>, String)], theme: ThemePreset) -> gp
         .min_w_0()
         .flex()
         .flex_col()
-        .font_family("monospace")
+        .font_family(gpui_glint::code_font::family())
         .text_size(px(11.5))
         .line_height(px(18.));
 

@@ -1282,7 +1282,7 @@ impl Workbench {
             form = form.child(
                 div()
                     .text_size(px(11.))
-                    .text_color(rgb(self.theme.color(0xd9342b)))
+                    .text_color(rgb(self.theme.tokens().danger))
                     .child(error.clone()),
             );
         }
@@ -1293,7 +1293,7 @@ impl Workbench {
                     .is_ok_and(|config| *key == self.oauth_key(&config, cx))
         });
         let (status, color) = if self.oauth.error.is_some() {
-            ("需要处理", self.theme.color(0xd9342b))
+            ("需要处理", self.theme.tokens().danger)
         } else if pending || busy {
             ("授权进行中", p.accent)
         } else if connected {

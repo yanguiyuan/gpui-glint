@@ -925,7 +925,7 @@ impl Workbench {
                             .px_5()
                             .py_2()
                             .text_size(px(11.))
-                            .text_color(rgb(self.theme.color(0xd9342b)))
+                            .text_color(rgb(self.theme.tokens().danger))
                             .child(format!("数据源提示：{error}")),
                     )
                 },
@@ -1327,7 +1327,7 @@ impl Workbench {
                                 div()
                                     .text_size(px(10.))
                                     .text_color(rgb(if has_err {
-                                        self.theme.color(0xd9342b)
+                                        self.theme.tokens().danger
                                     } else {
                                         p.text_muted
                                     }))

@@ -838,10 +838,10 @@ impl ProjectFiles {
                     let target_path = path.to_string_lossy().into_owned();
                     let target_line = item.line + 1;
                     let (badge, badge_color) = match item.severity {
-                        DiagnosticSeverity::Error => ("ERR", 0xef4444u32),
-                        DiagnosticSeverity::Warning => ("WARN", 0xf59e0bu32),
-                        DiagnosticSeverity::Information => ("INFO", 0x3b82f6u32),
-                        DiagnosticSeverity::Hint => ("HINT", 0x6b7280u32),
+                        DiagnosticSeverity::Error => ("ERR", p.danger),
+                        DiagnosticSeverity::Warning => ("WARN", p.warning),
+                        DiagnosticSeverity::Information => ("INFO", p.accent),
+                        DiagnosticSeverity::Hint => ("HINT", p.text_muted),
                     };
                     let id = format!("problem-item-{row_idx}");
                     row_idx += 1;
@@ -894,13 +894,13 @@ impl ProjectFiles {
                 .header_extra(
                     div()
                         .text_size(px(11.))
-                        .text_color(rgb(if errors > 0 { 0xef4444 } else { p.text_muted }))
+                        .text_color(rgb(if errors > 0 { p.danger } else { p.text_muted }))
                         .child(format!("错误 {errors}")),
                 )
                 .header_extra(
                     div()
                         .text_size(px(11.))
-                        .text_color(rgb(if warnings > 0 { 0xf59e0b } else { p.text_muted }))
+                        .text_color(rgb(if warnings > 0 { p.warning } else { p.text_muted }))
                         .child(format!("警告 {warnings}")),
                 )
                 .header_action(
@@ -1492,7 +1492,7 @@ impl ProjectFiles {
                                 col.child(
                                     div()
                                         .text_size(px(11.5))
-                                        .text_color(rgb(0xef4444))
+                                        .text_color(rgb(p.danger))
                                         .child(err),
                                 )
                             })

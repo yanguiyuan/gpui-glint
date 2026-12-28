@@ -900,4 +900,43 @@ mod tests {
             assert_eq!(host.count, 0, "Enter is opt-in");
         });
     }
+
+    struct LayoutHelpersHost;
+
+    impl Render for LayoutHelpersHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(
+                    SectionBlock::new("基础配置")
+                        .trailing(div().child("2 项"))
+                        .child(
+                            FieldRow::new("名称", div().child("demo"))
+                                .hint("用于展示")
+                                .render()
+                                .debug_selector(|| "field-row-demo".into()),
+                        )
+                        .child(
+                            SettingRow::new("自动保存", div().child("ON"))
+                                .description("修改后立即落盘")
+                                .render()
+                                .debug_selector(|| "setting-row-demo".into()),
+                        )
+                        .render()
+                        .debug_selector(|| "section-block-demo".into()),
+                )
+        }
+    }
+
+    #[gpui::test]
+    fn field_row_setting_row_and_section_block_render(cx: &mut gpui::TestAppContext) {
+        let (_host, window) = cx.add_window_view(|_, _| LayoutHelpersHost);
+        window.run_until_parked();
+        assert!(window.debug_bounds("section-block-demo").is_some());
+        assert!(window.debug_bounds("field-row-demo").is_some());
+        assert!(window.debug_bounds("setting-row-demo").is_some());
+    }
 }

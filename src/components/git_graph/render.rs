@@ -152,7 +152,7 @@ impl GitGraph {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .font_family("monospace")
+                            .font_family(crate::code_font::family())
                             .text_color(rgb(p.text_muted))
                             .debug_selector(|| "git-commit-hash-text".into())
                             .child(self.detail_hash.clone()),
@@ -388,7 +388,7 @@ impl GitGraph {
                                 d.child(
                                     div()
                                         .flex_shrink_0()
-                                        .font_family("monospace")
+                                        .font_family(crate::code_font::family())
                                         .text_size(px(10.))
                                         .text_color(rgb(self.theme.tokens().success))
                                         .child(format!("+{count}")),
@@ -398,7 +398,7 @@ impl GitGraph {
                                 d.child(
                                     div()
                                         .flex_shrink_0()
-                                        .font_family("monospace")
+                                        .font_family(crate::code_font::family())
                                         .text_size(px(10.))
                                         .text_color(rgb(self.theme.tokens().danger))
                                         .child(format!("−{count}")),

@@ -523,7 +523,7 @@ impl Workbench {
                         .rounded(px(5.))
                         .cursor_pointer()
                         .when(action == 3, |item| {
-                            item.text_color(rgb(self.theme.color(0xd9342b)))
+                            item.text_color(rgb(self.theme.tokens().danger))
                         })
                         .hover(|style| style.bg(rgb(p.surface_subtle)))
                         .child(icon.render(14.).flex_shrink_0())

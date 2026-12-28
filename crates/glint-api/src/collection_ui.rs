@@ -663,7 +663,7 @@ impl Workbench {
                             );
                         }));
                     if action == 3 {
-                        item = item.text_color(rgb(self.theme.color(0xd9342b)));
+                        item = item.text_color(rgb(self.theme.tokens().danger));
                     }
                     menu = menu.child(item);
                 }
@@ -686,7 +686,7 @@ impl Workbench {
                             .icon(Icon::Trash)
                             .theme(self.theme)
                             .render()
-                            .text_color(rgb(self.theme.color(0xd9342b)))
+                            .text_color(rgb(self.theme.tokens().danger))
                             .debug_selector(move || format!("tree-context-delete-request:{index}").into())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.tree_context_menu = None;

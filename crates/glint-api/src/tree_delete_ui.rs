@@ -33,7 +33,7 @@ impl Workbench {
                     .icon(Icon::Trash)
                     .theme(self.theme)
                     .render()
-                    .text_color(rgb(self.theme.color(0xd9342b)))
+                    .text_color(rgb(self.theme.tokens().danger))
                     .debug_selector(move || format!("delete-request:{index}").into())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();

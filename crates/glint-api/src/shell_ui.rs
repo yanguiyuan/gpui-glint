@@ -729,7 +729,7 @@ impl Render for Workbench {
                     el.child(
                         div()
                             .p_2()
-                            .text_color(rgb(0xd9342b))
+                            .text_color(rgb(self.theme.tokens().danger))
                             .child(format!("SQLite 保存失败：{error}。修改尚未写入磁盘。")),
                     )
                 },

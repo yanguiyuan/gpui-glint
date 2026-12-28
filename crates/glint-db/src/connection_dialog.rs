@@ -664,13 +664,13 @@ pub fn render_connection_drawer<V: 'static>(
                 .rounded(px(6.))
                 .bg(rgb(p.surface_subtle))
                 .text_size(px(11.))
-                .text_color(rgb(0xd9342b))
+                .text_color(rgb(theme.tokens().danger))
                 .child(err.clone()),
         );
     } else if let Some(status) = &form.test_status {
         let (color, msg) = match status {
-            Ok(msg) => (0x34a853, msg.clone()),
-            Err(msg) => (0xd9342b, msg.clone()),
+            Ok(msg) => (theme.tokens().success, msg.clone()),
+            Err(msg) => (theme.tokens().danger, msg.clone()),
         };
         fields = fields.child(
             div()

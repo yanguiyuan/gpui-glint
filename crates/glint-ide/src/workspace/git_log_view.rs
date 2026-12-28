@@ -142,7 +142,7 @@ impl ProjectFiles {
                         .items_center()
                         .gap_1()
                         .text_size(px(11.))
-                        .font_family("monospace")
+                        .font_family(gpui_glint::code_font::family())
                         .when(adds > 0, |s| {
                             s.child(div().text_color(rgb(t.success)).child(format!("+{adds}")))
                         })
@@ -156,7 +156,7 @@ impl ProjectFiles {
                             .debug_selector(|| "diff-bridge-hunk-counter".into())
                             .flex_shrink_0()
                             .text_size(px(11.))
-                            .font_family("monospace")
+                            .font_family(gpui_glint::code_font::family())
                             .text_color(rgb(t.text_muted))
                             .child(format!("{}/{}", active_change + 1, total_changes)),
                     )
@@ -285,7 +285,7 @@ impl ProjectFiles {
                     .rounded(px(4.))
                     .bg(rgb(t.accent_tint))
                     .text_color(rgb(t.accent))
-                    .font_family("monospace")
+                    .font_family(gpui_glint::code_font::family())
                     .text_size(px(10.))
                     .flex_shrink_0()
                     .child(badge),

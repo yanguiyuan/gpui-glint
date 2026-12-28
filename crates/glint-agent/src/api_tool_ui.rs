@@ -183,7 +183,7 @@ fn code_box(title: impl Into<SharedString>, text: &str, theme: ThemePreset) -> g
             div()
                 .px_2p5()
                 .py_2()
-                .font_family("monospace")
+                .font_family(gpui_glint::code_font::family())
                 .text_size(px(11.5))
                 .line_height(px(17.5))
                 .text_color(rgb(code_colors.text))
@@ -216,7 +216,7 @@ fn kv_section(title: &'static str, pairs: &[(&str, &str)], theme: ThemePreset) -
                 .items_start()
                 .gap_2()
                 .text_size(px(11.5))
-                .font_family("monospace")
+                .font_family(gpui_glint::code_font::family())
                 .child(
                     div()
                         .flex_shrink_0()
@@ -349,7 +349,7 @@ fn render_request_detail(
                 .bg(rgb(p.surface))
                 .border_1()
                 .border_color(rgb(p.border))
-                .font_family("monospace")
+                .font_family(gpui_glint::code_font::family())
                 .text_size(px(11.5))
                 .text_color(rgb(p.text))
                 .child(url),
@@ -786,7 +786,7 @@ fn render_workspace_get(
                             .w_full()
                             .min_w_0()
                             .truncate()
-                            .font_family("monospace")
+                            .font_family(gpui_glint::code_font::family())
                             .text_size(px(11.))
                             .text_color(rgb(p.text_muted))
                             .child(url),
@@ -883,7 +883,7 @@ fn render_environment_get(
                 .flex()
                 .items_center()
                 .gap_2()
-                .font_family("monospace")
+                .font_family(gpui_glint::code_font::family())
                 .text_size(px(11.5))
                 .child(
                     div()
@@ -979,7 +979,7 @@ fn render_traces(
                 .child(
                     div()
                         .flex_shrink_0()
-                        .font_family("monospace")
+                        .font_family(gpui_glint::code_font::family())
                         .text_color(rgb(p.accent))
                         .child(format!("+{ms}ms")),
                 )

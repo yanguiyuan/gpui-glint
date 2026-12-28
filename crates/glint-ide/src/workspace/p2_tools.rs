@@ -388,7 +388,10 @@ impl ProjectFiles {
     }
 
     /// Render the bottom structured Test Runner drawer.
-    pub(super) fn render_test_runner_drawer(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+    pub(super) fn render_test_runner_drawer(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Stateful<gpui::Div>> {
         if !self.p2.test_panel_open {
             return None;
         }
@@ -398,39 +401,32 @@ impl ProjectFiles {
         let failed_names = summary.map(|s| s.failed_names()).unwrap_or_default();
         let root = self.root.clone();
 
-        let mut header_left = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(rgb(p.text))
-                    .child("测试运行器 (Tests)"),
-            );
+        let mut drawer =
+            gpui_glint::components::SideDrawer::bottom("project-test-runner-drawer", "测试运行器 (Tests)")
+                .height(210.)
+                .theme(self.theme);
         if self.p2.test_running {
-            header_left = header_left.child(
+            drawer = drawer.header_extra(
                 div()
                     .text_size(px(11.))
                     .text_color(rgb(p.accent))
                     .child("运行中…"),
             );
         } else if let Some(s) = summary {
-            header_left = header_left
-                .child(
+            drawer = drawer
+                .header_extra(
                     div()
                         .text_size(px(11.))
-                        .text_color(rgb(0x16a34a))
+                        .text_color(rgb(p.success))
                         .child(format!("通过 {}", s.passed)),
                 )
-                .child(
+                .header_extra(
                     div()
                         .text_size(px(11.))
-                        .text_color(rgb(if s.failed > 0 { 0xef4444 } else { p.text_muted }))
+                        .text_color(rgb(if s.failed > 0 { p.danger } else { p.text_muted }))
                         .child(format!("失败 {}", s.failed)),
                 )
-                .child(
+                .header_extra(
                     div()
                         .text_size(px(11.))
                         .text_color(rgb(p.text_muted))
@@ -473,7 +469,7 @@ impl ProjectFiles {
                     .rounded(px(4.))
                     .cursor_pointer()
                     .text_size(px(11.))
-                    .text_color(rgb(0xef4444))
+                    .text_color(rgb(p.danger))
                     .hover(|s| s.bg(rgb(p.surface_subtle)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.run_unit_tests(file_path.clone(), fw, filter.clone(), cx);
@@ -539,7 +535,7 @@ impl ProjectFiles {
             body = body.child(
                 div()
                     .text_size(px(12.))
-                    .text_color(rgb(0xef4444))
+                    .text_color(rgb(p.danger))
                     .child(err.clone()),
             );
         }
@@ -556,9 +552,9 @@ impl ProjectFiles {
             } else {
                 for (idx, case) in summary.cases.iter().enumerate() {
                     let (badge, color) = match case.status {
-                        TestCaseStatus::Passed => ("PASS", 0x16a34a),
-                        TestCaseStatus::Failed => ("FAIL", 0xef4444),
-                        TestCaseStatus::Skipped => ("SKIP", 0x6b7280),
+                        TestCaseStatus::Passed => ("PASS", p.success),
+                        TestCaseStatus::Failed => ("FAIL", p.danger),
+                        TestCaseStatus::Skipped => ("SKIP", p.text_muted),
                     };
                     let jump_target = case.file.as_ref().and_then(|file| {
                         let line = case.line?;
@@ -626,40 +622,6 @@ impl ProjectFiles {
             }
         }
 
-        let islands = self.theme.uses_floating_islands();
-        Some(
-            div()
-                .w_full()
-                .h(px(210.))
-                .flex_shrink_0()
-                .flex()
-                .flex_col()
-                .when(islands, |el| {
-                    gpui_glint::components::ThemeSurfaceExt::island_surface(
-                        el.mt(px(self.theme.island_gap())),
-                        self.theme,
-                        gpui_glint::components::IslandSurface::Panel,
-                    )
-                })
-                .when(!islands, |el| {
-                    el.bg(rgb(p.surface))
-                        .border_t_1()
-                        .border_color(rgb(p.border))
-                })
-                .child(
-                    div()
-                        .h(px(30.))
-                        .px_3()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .border_b_1()
-                        .border_color(rgb(p.border_subtle))
-                        .child(header_left)
-                        .child(header_right),
-                )
-                .child(body)
-                .when(islands, |el| el.child(gpui_glint::components::island_corners(self.theme))),
-        )
+        Some(drawer.header_action(header_right).body(body).render())
     }
 }

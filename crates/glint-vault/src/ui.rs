@@ -923,7 +923,7 @@ impl VaultPage {
                     .when_some(self.notice.clone(), |dialog, notice| {
                         dialog.child(
                             div()
-                                .text_color(rgb(self.theme.color(0xd9342b)))
+                                .text_color(rgb(self.theme.tokens().danger))
                                 .child(notice),
                         )
                     })

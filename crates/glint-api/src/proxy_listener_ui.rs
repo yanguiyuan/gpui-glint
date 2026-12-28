@@ -328,7 +328,7 @@ impl Workbench {
                             .px_6()
                             .pb_2()
                             .flex_shrink_0()
-                            .text_color(rgb(self.theme.color(0xd9342b)))
+                            .text_color(rgb(self.theme.tokens().danger))
                             .child(error),
                     )
                 })

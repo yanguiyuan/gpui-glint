@@ -488,7 +488,7 @@ impl ToneBadge {
             .flex_shrink_0()
             .child(self.label);
         if self.mono {
-            el = el.font_family("monospace");
+            el = el.font_family(crate::code_font::family());
         }
         if self.bold {
             el = el.font_weight(gpui::FontWeight::SEMIBOLD);
@@ -502,5 +502,43 @@ impl IntoElement for ToneBadge {
 
     fn into_element(self) -> Self::Element {
         self.render()
+    }
+}
+
+#[cfg(test)]
+mod tone_badge_tests {
+    use super::*;
+    use gpui::{Context, InteractiveElement, Render, Window};
+
+    struct BadgeHost;
+
+    impl Render for BadgeHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .flex()
+                .gap_2()
+                .child(
+                    ToneBadge::new("GET")
+                        .tone(BadgeTone::Success)
+                        .mono(true)
+                        .bold(true)
+                        .render()
+                        .debug_selector(|| "tone-badge-success".into()),
+                )
+                .child(
+                    ToneBadge::new("ERR")
+                        .tone(BadgeTone::Danger)
+                        .render()
+                        .debug_selector(|| "tone-badge-danger".into()),
+                )
+        }
+    }
+
+    #[gpui::test]
+    fn tone_badge_renders_all_tones(cx: &mut gpui::TestAppContext) {
+        let (_host, window) = cx.add_window_view(|_, _| BadgeHost);
+        window.run_until_parked();
+        assert!(window.debug_bounds("tone-badge-success").is_some());
+        assert!(window.debug_bounds("tone-badge-danger").is_some());
     }
 }

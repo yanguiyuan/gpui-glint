@@ -95,8 +95,6 @@ impl AgentWorkspace {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use glint_ide::language_tools::format;
-    use std::time::Duration;
 
     #[test]
     fn overrides_merge_with_defaults_and_allow_explicit_disable() {

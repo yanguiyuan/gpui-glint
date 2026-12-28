@@ -571,7 +571,7 @@ impl WorkflowView {
                         .border_1()
                         .border_color(rgb(p.border))
                         .bg(if dark { rgb(p.panel) } else { rgb(p.surface) })
-                        .font_family("monospace")
+                        .font_family(gpui_glint::code_font::family())
                         .child(self.stages_json.clone()),
                 )
                 .into_any_element(),
@@ -716,7 +716,7 @@ impl WorkflowView {
                         .border_color(rgb(p.border))
                         .bg(rgb(p.surface_subtle))
                         .cursor_pointer()
-                        .font_family("monospace")
+                        .font_family(gpui_glint::code_font::family())
                         .text_size(px(10.))
                         .text_color(rgb(p.accent))
                         .hover(|s| s.bg(rgb(p.accent_tint)))
@@ -807,7 +807,7 @@ impl WorkflowView {
                                 .border_1()
                                 .border_color(rgb(p.border))
                                 .bg(rgb(p.workspace))
-                                .font_family("monospace")
+                                .font_family(gpui_glint::code_font::family())
                                 .child(draft.id.clone())
                                 .into_any_element(),
                         )))
@@ -830,7 +830,7 @@ impl WorkflowView {
                             .border_1()
                             .border_color(rgb(p.border))
                             .bg(rgb(p.workspace))
-                            .font_family("monospace")
+                            .font_family(gpui_glint::code_font::family())
                             .child(draft.external_agent.clone())
                             .into_any_element(),
                     ))
@@ -843,7 +843,7 @@ impl WorkflowView {
                             .border_1()
                             .border_color(rgb(p.border))
                             .bg(rgb(p.workspace))
-                            .font_family("monospace")
+                            .font_family(gpui_glint::code_font::family())
                             .child(draft.model.clone())
                             .into_any_element(),
                     ));
@@ -857,7 +857,7 @@ impl WorkflowView {
                         .border_1()
                         .border_color(rgb(p.border))
                         .bg(rgb(p.workspace))
-                        .font_family("monospace")
+                        .font_family(gpui_glint::code_font::family())
                         .child(draft.cwd.clone())
                         .into_any_element(),
                 ));
@@ -874,7 +874,7 @@ impl WorkflowView {
                         .bg(rgb(p.workspace))
                         .when(
                             matches!(st, StageType::Command | StageType::Script),
-                            |el| el.font_family("monospace"),
+                            |el| el.font_family(gpui_glint::code_font::family()),
                         )
                         .child(draft.body.clone())
                         .into_any_element(),
@@ -1257,7 +1257,7 @@ impl WorkflowView {
                             .p_2()
                             .rounded(px(6.))
                             .bg(rgb(p.surface_subtle))
-                            .font_family("monospace")
+                            .font_family(gpui_glint::code_font::family())
                             .text_size(px(11.5))
                             .whitespace_normal()
                             .child(preview),

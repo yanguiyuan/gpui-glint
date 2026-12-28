@@ -279,3 +279,45 @@ impl IntoElement for SideDrawer {
         self.render()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{Context, Render};
+
+    struct DrawerHost {
+        closed: usize,
+    }
+
+    impl Render for DrawerHost {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let weak = cx.entity().downgrade();
+            div().size_full().flex().flex_col().child(
+                SideDrawer::right("test-drawer", "连接详情")
+                    .subtitle("草稿自动保留")
+                    .width(360.)
+                    .debug_selector("test-drawer-root")
+                    .close_debug_selector("test-drawer-close")
+                    .on_close(move |_, cx| {
+                        let _ = weak.update(cx, |this, cx| {
+                            this.closed += 1;
+                            cx.notify();
+                        });
+                    })
+                    .body(div().flex_1().child("body"))
+                    .footer(div().p_2().child("footer")),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn side_drawer_renders_and_dispatches_close(cx: &mut gpui::TestAppContext) {
+        let (host, window) = cx.add_window_view(|_, _| DrawerHost { closed: 0 });
+        window.run_until_parked();
+        assert!(window.debug_bounds("test-drawer-root").is_some());
+        let close = window.debug_bounds("test-drawer-close").unwrap();
+        window.simulate_click(close.center(), gpui::Modifiers::default());
+        window.run_until_parked();
+        host.read_with(window, |h, _| assert_eq!(h.closed, 1));
+    }
+}

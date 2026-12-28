@@ -607,7 +607,7 @@ impl AgentWorkspace {
                                                 .overflow_y_scroll()
                                                 .track_scroll(&cmd_scroll)
                                                 .chain_scroll_y(&cmd_scroll)
-                                                .font_family("monospace")
+                                                .font_family(gpui_glint::code_font::family())
                                                 .text_size(px(12.))
                                                 .line_height(px(19.))
                                                 .child(
@@ -674,7 +674,7 @@ impl AgentWorkspace {
                                                 .track_scroll(&result_scroll)
                                                 .text_size(px(12.))
                                                 .line_height(px(20.))
-                                                .font_family("monospace")
+                                                .font_family(gpui_glint::code_font::family())
                                                 .text_color(rgb(p.text_muted))
                                                 .child(
                                                     div()
@@ -847,7 +847,7 @@ impl AgentWorkspace {
                                         .track_scroll(&result_scroll)
                                         .text_size(px(12.))
                                         .line_height(px(20.))
-                                        .font_family("monospace")
+                                        .font_family(gpui_glint::code_font::family())
                                         .text_color(rgb(p.text_muted))
                                         .child(div().w_full().min_w_0().pr(px(14.)).child(
                                             if pending_body {

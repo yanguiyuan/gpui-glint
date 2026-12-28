@@ -408,7 +408,7 @@ impl AgentWorkspace {
             ));
         }
         if let Some(error) = &trace.error {
-            body = body.child(div().text_color(rgb(0xd9342b)).child(error.clone()));
+            body = body.child(div().text_color(rgb(self.theme.tokens().danger)).child(error.clone()));
         }
         if let Some(stats) = &trace.stats {
             body = body.child(

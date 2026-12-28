@@ -677,7 +677,7 @@ impl SegmentedControl {
                 button = button.child(
                     div()
                         .text_size(px(10.5))
-                        .font_family("monospace")
+                        .font_family(crate::code_font::family())
                         .text_color(rgb(if selected && self.tinted {
                             t.text_on_accent
                         } else {
@@ -1249,7 +1249,7 @@ impl Stepper {
                 .border_x_1()
                 .border_color(rgb(theme.tokens().surface_muted))
                 .text_size(px(12.5))
-                .font_family("monospace")
+                .font_family(crate::code_font::family())
                 .child(self.value.to_string()),
         );
 

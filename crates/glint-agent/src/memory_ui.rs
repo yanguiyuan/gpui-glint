@@ -711,7 +711,7 @@ impl gpui::Render for MemoryView {
                                     .rounded(px(8.))
                                     .bg(rgb(p.surface_subtle))
                                     .text_size(px(11.))
-                                    .font_family("monospace")
+                                    .font_family(gpui_glint::code_font::family())
                                     .child(
                                         serde_json::to_string_pretty(&record.source)
                                             .unwrap_or_default(),

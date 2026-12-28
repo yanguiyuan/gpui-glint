@@ -136,7 +136,7 @@ fn render_connections(value: &Value, theme: ThemePreset) -> AnyElement {
                     .items_center()
                     .gap(px(6.))
                     .text_size(px(11.))
-                    .font_family("monospace")
+                    .font_family(gpui_glint::code_font::family())
                     .text_color(rgb(p.text_muted))
                     .when(!summary.is_empty(), |row| row.child(summary))
                     .when(!database.is_empty(), |row| {
@@ -195,7 +195,7 @@ fn render_databases(value: &Value, theme: ThemePreset) -> AnyElement {
             .items_center()
             .gap(px(5.))
             .text_size(px(12.))
-            .font_family("monospace")
+            .font_family(gpui_glint::code_font::family())
             .text_color(rgb(p.text))
             .child(Icon::Database.render(11.).text_color(rgb(p.text_muted)))
             .child(name.to_owned())
@@ -258,7 +258,7 @@ fn render_tables(value: &Value, theme: ThemePreset) -> AnyElement {
             .child(
                 div()
                     .text_size(px(12.))
-                    .font_family("monospace")
+                    .font_family(gpui_glint::code_font::family())
                     .text_color(rgb(p.text))
                     .child(name),
             )
@@ -376,7 +376,7 @@ fn render_describe_table(value: &Value, theme: ThemePreset) -> AnyElement {
                         div()
                             .min_w_0()
                             .truncate()
-                            .font_family("monospace")
+                            .font_family(gpui_glint::code_font::family())
                             .font_weight(if pk {
                                 FontWeight::SEMIBOLD
                             } else {
@@ -391,7 +391,7 @@ fn render_describe_table(value: &Value, theme: ThemePreset) -> AnyElement {
                     .w(px(130.))
                     .flex_shrink_0()
                     .truncate()
-                    .font_family("monospace")
+                    .font_family(gpui_glint::code_font::family())
                     .text_size(px(11.))
                     .text_color(rgb(p.accent))
                     .child(data_type),
@@ -414,7 +414,7 @@ fn render_describe_table(value: &Value, theme: ThemePreset) -> AnyElement {
                     .flex_1()
                     .min_w(px(90.))
                     .truncate()
-                    .font_family("monospace")
+                    .font_family(gpui_glint::code_font::family())
                     .text_size(px(11.))
                     .text_color(rgb(p.text_muted))
                     .child(default_val),
@@ -460,7 +460,7 @@ fn sql_preview_box(sql: &str, theme: ThemePreset) -> gpui::Div {
         .border_color(rgb(p.border))
         .text_size(px(11.))
         .line_height(px(17.))
-        .font_family("monospace")
+        .font_family(gpui_glint::code_font::family())
         .text_color(rgb(p.text))
         .child(sql.trim().to_owned())
 }
@@ -540,7 +540,7 @@ fn render_query_result(record: &ToolRecord, value: &Value, theme: ThemePreset) -
                 .truncate()
                 .text_size(px(11.))
                 .font_weight(FontWeight::SEMIBOLD)
-                .font_family("monospace")
+                .font_family(gpui_glint::code_font::family())
                 .text_color(rgb(p.text))
                 .child(col.clone())
         }));
@@ -573,7 +573,7 @@ fn render_query_result(record: &ToolRecord, value: &Value, theme: ThemePreset) -
                         .border_color(rgb(p.border))
                         .truncate()
                         .text_size(px(12.))
-                        .font_family("monospace")
+                        .font_family(gpui_glint::code_font::family())
                         .text_color(rgb(if is_null { p.text_muted } else { p.text }))
                         .child(cell_text)
                 }))

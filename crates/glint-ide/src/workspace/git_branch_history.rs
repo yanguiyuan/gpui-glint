@@ -212,7 +212,10 @@ impl ProjectFiles {
         }));
     }
 
-    pub(super) fn render_branch_manager_drawer(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+    pub(super) fn render_branch_manager_drawer(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Stateful<gpui::Div>> {
         if !self.branch_history.branch_panel_open {
             return None;
         }
@@ -288,8 +291,8 @@ impl ProjectFiles {
             );
         } else if let Some(status) = &self.branch_history.branch_status {
             let (msg, color) = match status {
-                Ok(ok) => (ok.clone(), 0x16a34au32),
-                Err(err) => (err.clone(), 0xef4444u32),
+                Ok(ok) => (ok.clone(), p.success),
+                Err(err) => (err.clone(), p.danger),
             };
             list = list.child(
                 div()
@@ -392,127 +395,83 @@ impl ProjectFiles {
             }
         }
 
-        let islands = self.theme.uses_floating_islands();
         Some(
-            div()
-                .w_full()
-                .h(px(210.))
-                .flex_shrink_0()
-                .flex()
-                .flex_col()
-                .when(islands, |el| {
-                    gpui_glint::components::ThemeSurfaceExt::island_surface(
-                        el.mt(px(self.theme.island_gap())),
-                        self.theme,
-                        gpui_glint::components::IslandSurface::Panel,
-                    )
-                })
-                .when(!islands, |el| {
-                    el.bg(rgb(p.surface))
-                        .border_t_1()
-                        .border_color(rgb(p.border))
-                })
-                .child(
+            gpui_glint::components::SideDrawer::bottom("project-branch-manager-drawer", "分支管理")
+                .height(210.)
+                .theme(self.theme)
+                .header_extra(
                     div()
-                        .h(px(30.))
-                        .px_3()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .border_b_1()
-                        .border_color(rgb(p.border_subtle))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .text_size(px(12.))
-                                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                                        .text_color(rgb(p.text))
-                                        .child("分支管理"),
-                                )
-                                .child(
-                                    div()
-                                        .px_1p5()
-                                        .py(px(1.))
-                                        .rounded(px(4.))
-                                        .bg(rgb(p.surface_subtle))
-                                        .text_size(px(11.))
-                                        .text_color(rgb(p.accent))
-                                        .child(current),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_1p5()
-                                .child(
-                                    div()
-                                        .id("branch-pull-btn")
-                                        .px_2()
-                                        .py(px(2.))
-                                        .rounded(px(4.))
-                                        .cursor_pointer()
-                                        .text_size(px(11.))
-                                        .text_color(rgb(p.accent))
-                                        .hover(|s| s.bg(rgb(p.surface_subtle)))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.run_branch_operation(
-                                                "正在 Pull 远端更新…",
-                                                |root| workspace_diff::git_pull(&root),
-                                                cx,
-                                            );
-                                        }))
-                                        .child("Pull"),
-                                )
-                                .child(
-                                    div()
-                                        .id("branch-push-btn")
-                                        .px_2()
-                                        .py(px(2.))
-                                        .rounded(px(4.))
-                                        .cursor_pointer()
-                                        .text_size(px(11.))
-                                        .text_color(rgb(p.accent))
-                                        .hover(|s| s.bg(rgb(p.surface_subtle)))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.run_branch_operation(
-                                                "正在 Push 到远端…",
-                                                |root| workspace_diff::git_push(&root),
-                                                cx,
-                                            );
-                                        }))
-                                        .child("Push"),
-                                )
-                                .child(
-                                    div()
-                                        .id("branch-panel-close")
-                                        .px_1p5()
-                                        .py(px(2.))
-                                        .rounded(px(4.))
-                                        .cursor_pointer()
-                                        .text_size(px(11.))
-                                        .text_color(rgb(p.text_muted))
-                                        .hover(|s| {
-                                            s.bg(rgb(p.surface_subtle)).text_color(rgb(p.text))
-                                        })
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.branch_history.branch_panel_open = false;
-                                            cx.notify();
-                                        }))
-                                        .child("关闭"),
-                                ),
-                        ),
+                        .px_1p5()
+                        .py(px(1.))
+                        .rounded(px(4.))
+                        .bg(rgb(p.surface_subtle))
+                        .text_size(px(11.))
+                        .text_color(rgb(p.accent))
+                        .child(current),
                 )
-                .child(list)
-                .when(islands, |el| el.child(gpui_glint::components::island_corners(self.theme))),
+                .header_action(
+                    div()
+                        .id("branch-pull-btn")
+                        .px_2()
+                        .py(px(2.))
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .text_size(px(11.))
+                        .text_color(rgb(p.accent))
+                        .hover(|s| s.bg(rgb(p.surface_subtle)))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.run_branch_operation(
+                                "正在 Pull 远端更新…",
+                                |root| workspace_diff::git_pull(&root),
+                                cx,
+                            );
+                        }))
+                        .child("Pull"),
+                )
+                .header_action(
+                    div()
+                        .id("branch-push-btn")
+                        .px_2()
+                        .py(px(2.))
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .text_size(px(11.))
+                        .text_color(rgb(p.accent))
+                        .hover(|s| s.bg(rgb(p.surface_subtle)))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.run_branch_operation(
+                                "正在 Push 到远端…",
+                                |root| workspace_diff::git_push(&root),
+                                cx,
+                            );
+                        }))
+                        .child("Push"),
+                )
+                .header_action(
+                    div()
+                        .id("branch-panel-close")
+                        .px_1p5()
+                        .py(px(2.))
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .text_size(px(11.))
+                        .text_color(rgb(p.text_muted))
+                        .hover(|s| s.bg(rgb(p.surface_subtle)).text_color(rgb(p.text)))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.branch_history.branch_panel_open = false;
+                            cx.notify();
+                        }))
+                        .child("关闭"),
+                )
+                .body(list)
+                .render(),
         )
     }
 
-    pub(super) fn render_local_history_drawer(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+    pub(super) fn render_local_history_drawer(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Stateful<gpui::Div>> {
         if !self.branch_history.history_panel_open {
             return None;
         }
@@ -632,7 +591,7 @@ impl ProjectFiles {
                                             .rounded(px(4.))
                                             .cursor_pointer()
                                             .text_size(px(11.))
-                                            .text_color(rgb(0xef4444))
+                                            .text_color(rgb(p.danger))
                                             .hover(|s| s.bg(rgb(p.surface)))
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.rollback_to_snapshot(
@@ -670,61 +629,31 @@ impl ProjectFiles {
                     .child("点击左侧快照的「对比」查看与当前内容的差异，或点击「回滚」恢复。")
             });
 
-        let islands = self.theme.uses_floating_islands();
         Some(
-            div()
-                .w_full()
-                .h(px(230.))
-                .flex_shrink_0()
-                .flex()
-                .flex_col()
-                .when(islands, |el| {
-                    gpui_glint::components::ThemeSurfaceExt::island_surface(
-                        el.mt(px(self.theme.island_gap())),
-                        self.theme,
-                        gpui_glint::components::IslandSurface::Panel,
-                    )
-                })
-                .when(!islands, |el| {
-                    el.bg(rgb(p.surface))
-                        .border_t_1()
-                        .border_color(rgb(p.border))
-                })
-                .child(
-                    div()
-                        .h(px(30.))
-                        .px_3()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .border_b_1()
-                        .border_color(rgb(p.border_subtle))
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(rgb(p.text))
-                                .child("本地历史 (Local History)"),
-                        )
-                        .child(
-                            div()
-                                .id("local-history-close")
-                                .px_1p5()
-                                .py(px(2.))
-                                .rounded(px(4.))
-                                .cursor_pointer()
-                                .text_size(px(11.))
-                                .text_color(rgb(p.text_muted))
-                                .hover(|s| s.bg(rgb(p.surface_subtle)).text_color(rgb(p.text)))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.branch_history.history_panel_open = false;
-                                    cx.notify();
-                                }))
-                                .child("关闭"),
-                        ),
-                )
-                .child(div().flex_1().min_h_0().flex().child(list).child(diff_pane))
-                .when(islands, |el| el.child(gpui_glint::components::island_corners(self.theme))),
+            gpui_glint::components::SideDrawer::bottom(
+                "project-local-history-drawer",
+                "本地历史 (Local History)",
+            )
+            .height(230.)
+            .theme(self.theme)
+            .header_action(
+                div()
+                    .id("local-history-close")
+                    .px_1p5()
+                    .py(px(2.))
+                    .rounded(px(4.))
+                    .cursor_pointer()
+                    .text_size(px(11.))
+                    .text_color(rgb(p.text_muted))
+                    .hover(|s| s.bg(rgb(p.surface_subtle)).text_color(rgb(p.text)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.branch_history.history_panel_open = false;
+                        cx.notify();
+                    }))
+                    .child("关闭"),
+            )
+            .body(div().flex_1().min_h_0().flex().child(list).child(diff_pane))
+            .render(),
         )
     }
 }

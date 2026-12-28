@@ -527,7 +527,7 @@ pub fn render_commit_footer<V: gpui::Render>(
                 .when_some(sync_badge, |row, badge| {
                     row.child(
                         div()
-                            .font_family("monospace")
+                            .font_family(gpui_glint::code_font::family())
                             .text_size(px(10.))
                             .text_color(rgb(p.text_muted))
                             .child(badge),
