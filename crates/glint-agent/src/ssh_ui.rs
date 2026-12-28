@@ -1,6 +1,6 @@
 //! Connect to a remote directory without mounting or copying the workspace.
 use super::*;
-use gpui_glint::components::{Dialog, InputField};
+use gpui_glint::components::InputField;
 
 pub struct State {
     pub open: bool,
@@ -83,31 +83,46 @@ impl AgentWorkspace {
         cx.notify();
     }
     pub(crate) fn ssh_project_dialog(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let content = div().flex().flex_col().gap_4()
-            .child(div().text_size(px(18.)).font_weight(FontWeight::SEMIBOLD).child("打开 SSH 项目"))
-            .child(InputField::new("SSH 连接").label("SSH 连接").control(self.ssh_ui.host.clone()).theme(self.theme).render())
-            .child(InputField::new("远程项目目录").label("远程项目目录").control(self.ssh_ui.directory.clone()).theme(self.theme).render())
-            .child(div().text_size(px(12.)).text_color(rgb(self.theme.palette().text_muted))
-                .child("使用系统 SSH 密钥、ssh-agent 和 ~/.ssh/config。远端需要 python3；留空目录或填写 ~ 将打开远程主目录。"))
-            .when_some(self.ssh_ui.error.clone(), |body, error| body.child(div().text_size(px(12.)).text_color(rgb(0xd9342b)).child(error)))
-            .child(div().flex().justify_end().gap_3()
-                .child(Button::new("取消").kind(ButtonKind::Plain).theme(self.theme).render()
-                    .debug_selector(|| "cancel-ssh-project".into())
-                    .on_click(cx.listener(|this, _, window, cx| this.close_ssh_project(window, cx))))
-                .child(Button::new(if self.ssh_ui.task.is_some() { "连接中…" } else { "连接并打开" }).theme(self.theme)
-                    .when(self.ssh_ui.task.is_some(), |button| button.disabled()).render()
-                    .debug_selector(|| "connect-ssh-project".into())
-                    .on_click(cx.listener(|this, _, _, cx| this.connect_ssh_project(cx)))));
-        let weak = cx.entity().downgrade();
-        Dialog::new("ssh-project-dialog", content)
+        let weak_cancel = cx.entity().downgrade();
+        let weak_submit = cx.entity().downgrade();
+        let busy = self.ssh_ui.task.is_some();
+        gpui_glint::components::FormDialog::new("ssh-project-dialog", "打开 SSH 项目")
             .width(520.)
             .theme(self.theme)
+            .child(
+                InputField::new("SSH 连接")
+                    .label("SSH 连接")
+                    .control(self.ssh_ui.host.clone())
+                    .theme(self.theme)
+                    .render(),
+            )
+            .child(
+                InputField::new("远程项目目录")
+                    .label("远程项目目录")
+                    .control(self.ssh_ui.directory.clone())
+                    .theme(self.theme)
+                    .render(),
+            )
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(rgb(self.theme.palette().text_muted))
+                    .child("使用系统 SSH 密钥、ssh-agent 和 ~/.ssh/config。远端需要 python3；留空目录或填写 ~ 将打开远程主目录。"),
+            )
+            .error(self.ssh_ui.error.clone())
+            .submit_label(if busy { "连接中…" } else { "连接并打开" })
+            .submit_disabled(busy)
+            .cancel_debug_selector("cancel-ssh-project")
+            .submit_debug_selector("connect-ssh-project")
             .focus_handles([
                 self.ssh_ui.host.focus_handle(cx),
                 self.ssh_ui.directory.focus_handle(cx),
             ])
-            .on_close(move |_, window, cx| {
-                let _ = weak.update(cx, |this, cx| this.close_ssh_project(window, cx));
+            .on_cancel(move |window, cx| {
+                let _ = weak_cancel.update(cx, |this, cx| this.close_ssh_project(window, cx));
+            })
+            .on_submit(move |_, cx| {
+                let _ = weak_submit.update(cx, |this, cx| this.connect_ssh_project(cx));
             })
             .render()
     }

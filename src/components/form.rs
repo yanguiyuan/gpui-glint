@@ -222,6 +222,154 @@ impl ParentElement for FormSection {
     }
 }
 
+/// Lightweight vertical label + control wrapper for modal forms and inspectors,
+/// without adding an extra outer input frame around controls like `TextEntry` or `Select`.
+pub struct FieldRow {
+    label: SharedString,
+    control: AnyElement,
+    hint: Option<SharedString>,
+    error: Option<SharedString>,
+    theme: ThemePreset,
+}
+
+impl FieldRow {
+    pub fn new(label: impl Into<SharedString>, control: impl IntoElement) -> Self {
+        Self {
+            label: label.into(),
+            control: control.into_any_element(),
+            hint: None,
+            error: None,
+            theme: ThemePreset::default(),
+        }
+    }
+
+    pub fn hint(mut self, hint: impl Into<SharedString>) -> Self {
+        self.hint = Some(hint.into());
+        self
+    }
+
+    pub fn error(mut self, error: Option<impl Into<SharedString>>) -> Self {
+        self.error = error.map(Into::into);
+        self
+    }
+
+    pub fn theme(mut self, theme: ThemePreset) -> Self {
+        self.theme = theme;
+        self
+    }
+
+    pub fn render(self) -> gpui::Div {
+        let t = self.theme.tokens();
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(rgb(t.text_muted))
+                    .child(self.label),
+            )
+            .child(self.control)
+            .when_some(self.hint, |col, hint| {
+                col.child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(rgb(t.text_muted))
+                        .child(hint),
+                )
+            })
+            .when_some(self.error, |col, err| {
+                col.child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(rgb(t.danger))
+                        .child(err),
+                )
+            })
+    }
+}
+
+impl IntoElement for FieldRow {
+    type Element = gpui::Div;
+
+    fn into_element(self) -> Self::Element {
+        self.render()
+    }
+}
+
+/// Horizontal setting row with title + optional muted description on the left
+/// and an arbitrary control (`Switch`, `Select`, `Button`, value label) on the right.
+pub struct SettingRow {
+    title: SharedString,
+    description: Option<SharedString>,
+    control: AnyElement,
+    theme: ThemePreset,
+}
+
+impl SettingRow {
+    pub fn new(title: impl Into<SharedString>, control: impl IntoElement) -> Self {
+        Self {
+            title: title.into(),
+            description: None,
+            control: control.into_any_element(),
+            theme: ThemePreset::default(),
+        }
+    }
+
+    pub fn description(mut self, description: impl Into<SharedString>) -> Self {
+        self.description = Some(description.into());
+        self
+    }
+
+    pub fn theme(mut self, theme: ThemePreset) -> Self {
+        self.theme = theme;
+        self
+    }
+
+    pub fn render(self) -> gpui::Div {
+        let t = self.theme.tokens();
+        div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .text_color(rgb(t.text))
+                            .child(self.title),
+                    )
+                    .when_some(self.description, |col, desc| {
+                        col.child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(rgb(t.text_muted))
+                                .child(desc),
+                        )
+                    }),
+            )
+            .child(div().flex_shrink_0().child(self.control))
+    }
+}
+
+impl IntoElement for SettingRow {
+    type Element = gpui::Div;
+
+    fn into_element(self) -> Self::Element {
+        self.render()
+    }
+}
+
 /// A submit action and optional secondary control. Busy/disabled actions never
 /// invoke the handler, even if a click is delivered programmatically.
 pub struct FormActions {

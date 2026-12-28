@@ -2,7 +2,7 @@ use crate::model::{PluginDescriptor, PluginSettingField, SourceConfig, SourceKin
 use crate::runner;
 use gpui::{AppContext, Context, Entity, Window, div, prelude::*, px, rgb};
 use gpui_glint::components::{
-    Button, ButtonKind, ButtonSize, SegmentOption, SegmentedControl, TextEntry,
+    Button, ButtonKind, ButtonSize, FieldRow, SegmentOption, SegmentedControl, TextEntry,
 };
 use gpui_glint::theme::ThemePreset;
 use std::collections::BTreeMap;
@@ -207,37 +207,29 @@ impl SourceForm {
                         }),
                     ),
             )
-            .child(field_row("数据源名称", self.name.clone(), tokens.text_muted));
+            .child(FieldRow::new("数据源名称", self.name.clone()).theme(theme));
 
         if self.kind == SourceKind::Plugin {
             body = body.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(rgb(tokens.text_muted))
-                            .child("插件目录（含 glint-plugin.json）"),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(div().flex_1().min_w_0().child(self.plugin_dir.clone()))
-                            .child(
-                                Button::new("加载配置项")
-                                    .kind(ButtonKind::Glass)
-                                    .size(ButtonSize::Small)
-                                    .theme(theme)
-                                    .render()
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        on_inspect(this, window, cx);
-                                    })),
-                            ),
-                    ),
+                FieldRow::new(
+                    "插件目录（含 glint-plugin.json）",
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(div().flex_1().min_w_0().child(self.plugin_dir.clone()))
+                        .child(
+                            Button::new("加载配置项")
+                                .kind(ButtonKind::Glass)
+                                .size(ButtonSize::Small)
+                                .theme(theme)
+                                .render()
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    on_inspect(this, window, cx);
+                                })),
+                        ),
+                )
+                .theme(theme),
             );
 
             if let Some(desc) = &self.descriptor {
@@ -259,26 +251,12 @@ impl SourceForm {
             if !self.setting_entries.is_empty() {
                 let mut settings_box = div().flex().flex_col().gap_2p5();
                 for entry in &self.setting_entries {
-                    let mut col = div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(rgb(tokens.text_muted))
-                                .child(entry.field.title.clone()),
-                        )
-                        .child(entry.input.clone());
+                    let mut field = FieldRow::new(entry.field.title.clone(), entry.input.clone())
+                        .theme(theme);
                     if let Some(desc) = &entry.field.description {
-                        col = col.child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(rgb(tokens.text_muted))
-                                .child(desc.clone()),
-                        );
+                        field = field.hint(desc.clone());
                     }
-                    settings_box = settings_box.child(col);
+                    settings_box = settings_box.child(field);
                 }
                 body = body.child(settings_box);
             }
@@ -324,18 +302,4 @@ impl SourceForm {
         }
         dialog.render()
     }
-}
-
-fn field_row(label: &str, input: Entity<TextEntry>, muted_color: u32) -> impl IntoElement {
-    div()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .child(
-            div()
-                .text_size(px(12.))
-                .text_color(rgb(muted_color))
-                .child(label.to_owned()),
-        )
-        .child(input)
 }

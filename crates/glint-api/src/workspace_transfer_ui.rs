@@ -471,26 +471,10 @@ impl Workbench {
         let p = self.theme.palette();
         let mut form = div()
             .id("workspace-transfer-dialog")
-            .debug_selector(|| "workspace-transfer-dialog".into())
             .flex()
             .flex_col()
             .gap_3()
-            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
-                div()
-                    .text_size(px(16.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(if importing {
-                        "导入工作区"
-                    } else {
-                        "导出工作区"
-                    }),
-            )
-            .child(div().text_color(rgb(p.text_muted)).child(if importing {
-                "导入为新的工作区，保留现有工作区；完成后自动切换。".to_owned()
-            } else {
-                format!("导出当前工作区：{}", self.workspace_label())
-            }));
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation());
         if importing {
             form = form.child(
                 Button::new(if busy {
@@ -581,75 +565,65 @@ impl Workbench {
                 }))))
             .child(options)
             .child(div().text_size(px(11.)).text_color(rgb(p.text_muted)).child("文件保留请求与环境中的 Token、密钥原值。OAuth 系统凭据、已安装插件和本机 CA 证书不随工作区迁移；集合设置与变量会保留必要的目录结构。"));
-        if let Some(error) = &dialog.error {
-            form = form.child(
-                div()
-                    .text_color(rgb(self.theme.color(0xd9342b)))
-                    .child(error.clone()),
-            );
-        }
-        form = form.child(
-            div()
-                .flex()
-                .justify_end()
-                .gap_2()
-                .child(
-                    Button::new("取消")
-                        .kind(ButtonKind::Plain)
-                        .theme(self.theme)
-                        .render()
-                        .debug_selector(|| "cancel-workspace-transfer".into())
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            if this.workspaces.transfer_task.is_none() {
-                                this.workspaces.transfer = None;
-                                window.focus(&this.focus, cx);
-                                cx.notify();
-                            }
-                        })),
-                )
-                .child(
-                    Button::new(if busy {
-                        "处理中…"
-                    } else if importing {
-                        "导入并切换"
-                    } else {
-                        "导出文件…"
-                    })
-                    .theme(self.theme)
-                    .when(
-                        busy || effective.0.is_empty() || (importing && dialog.archive.is_none()),
-                        |button| button.disabled(),
-                    )
-                    .render()
-                    .debug_selector(|| "submit-workspace-transfer".into())
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if importing {
-                            this.import_workspace_archive(window, cx);
-                        } else {
-                            this.export_workspace_archive(cx);
-                        }
-                    })),
-                ),
-        );
+        let weak_cancel = cx.entity().downgrade();
+        let weak_submit = cx.entity().downgrade();
         Some(
-            Dialog::new("workspace-transfer-modal", form)
-                .theme(self.theme)
-                .width(640.)
-                .priority(130)
-                .dismissible(!busy)
-                .focus_handles(if importing && dialog.archive.is_some() {
-                    vec![self.workspaces.transfer_name.read(cx).focus_handle(cx)]
+            gpui_glint::components::FormDialog::new(
+                "workspace-transfer-modal",
+                if importing {
+                    "导入工作区"
                 } else {
-                    vec![]
-                })
-                .on_close(cx.listener(|this, _, window, cx| {
+                    "导出工作区"
+                },
+            )
+            .subtitle(if importing {
+                "导入为新的工作区，保留现有工作区；完成后自动切换。".to_owned()
+            } else {
+                format!("导出当前工作区：{}", self.workspace_label())
+            })
+            .content_debug_selector("workspace-transfer-dialog")
+            .theme(self.theme)
+            .width(640.)
+            .priority(130)
+            .dismissible(!busy)
+            .focus_handles(if importing && dialog.archive.is_some() {
+                vec![self.workspaces.transfer_name.read(cx).focus_handle(cx)]
+            } else {
+                vec![]
+            })
+            .child(form)
+            .error(dialog.error.clone())
+            .submit_label(if busy {
+                "处理中…"
+            } else if importing {
+                "导入并切换"
+            } else {
+                "导出文件…"
+            })
+            .submit_disabled(
+                busy || effective.0.is_empty() || (importing && dialog.archive.is_none()),
+            )
+            .cancel_debug_selector("cancel-workspace-transfer")
+            .submit_debug_selector("submit-workspace-transfer")
+            .on_cancel(move |window, cx| {
+                let _ = weak_cancel.update(cx, |this, cx| {
                     if this.workspaces.transfer_task.is_none() {
                         this.workspaces.transfer = None;
                         window.focus(&this.focus, cx);
                         cx.notify();
                     }
-                }))
-                .render(),
+                });
+            })
+            .on_submit(move |window, cx| {
+                let _ = weak_submit.update(cx, |this, cx| {
+                    if importing {
+                        this.import_workspace_archive(window, cx);
+                    } else {
+                        this.export_workspace_archive(cx);
+                    }
+                });
+            })
+            .render(),
         )
     }
 }

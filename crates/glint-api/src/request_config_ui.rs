@@ -96,43 +96,23 @@ impl Workbench {
         control: impl IntoElement,
     ) -> gpui::Div {
         let p = self.theme.palette();
-        div()
-            .w_full()
-            .flex()
-            .items_center()
-            .gap_5()
-            .py_3()
-            .border_b_1()
-            .border_color(rgb(p.border))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(rgb(p.text_muted))
-                            .child(description),
-                    ),
-            )
-            .child(
-                div()
-                    .w(px(180.))
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .child(control),
-            )
+        gpui_glint::components::SettingRow::new(
+            title,
+            div()
+                .w(px(180.))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_end()
+                .child(control),
+        )
+        .description(description)
+        .theme(self.theme)
+        .render()
+        .gap_5()
+        .py_3()
+        .border_b_1()
+        .border_color(rgb(p.border))
     }
 
     pub(super) fn body_configuration(&self, cx: &mut Context<Self>) -> gpui::Div {

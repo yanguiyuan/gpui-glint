@@ -481,34 +481,25 @@ impl ConnectionForm {
 fn field_row(
     label: &'static str,
     input: gpui::AnyElement,
-    p: gpui_glint::theme::ThemePalette,
+    theme: ThemePreset,
 ) -> gpui::Div {
-    div()
-        .w_full()
-        .min_w_0()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .child(
-            div()
-                .text_size(px(11.))
-                .font_weight(gpui::FontWeight::MEDIUM)
-                .text_color(rgb(p.text_muted))
-                .child(label),
-        )
-        .child(
-            div()
-                .w_full()
-                .h(px(32.))
-                .px_2p5()
-                .rounded(px(7.))
-                .border_1()
-                .border_color(rgb(p.border))
-                .bg(rgb(p.workspace))
-                .flex()
-                .items_center()
-                .child(div().w_full().min_w_0().child(input)),
-        )
+    let p = theme.palette();
+    gpui_glint::components::FieldRow::new(
+        label,
+        div()
+            .w_full()
+            .h(px(32.))
+            .px_2p5()
+            .rounded(px(7.))
+            .border_1()
+            .border_color(rgb(p.border))
+            .bg(rgb(p.workspace))
+            .flex()
+            .items_center()
+            .child(div().w_full().min_w_0().child(input)),
+    )
+    .theme(theme)
+    .render()
 }
 
 /// Renders the connection editor as a non-modal right-side drawer so users can
@@ -651,14 +642,14 @@ pub fn render_connection_drawer<V: 'static>(
         .child(field_row(
             "连接名称",
             form.name.clone().into_any_element(),
-            p,
+            theme,
         ));
 
     if form.kind.is_file_based() {
         fields = fields.child(field_row(
             "SQLite 文件路径",
             form.file_path.clone().into_any_element(),
-            p,
+            theme,
         ));
     } else {
         fields = fields
@@ -670,18 +661,18 @@ pub fn render_connection_drawer<V: 'static>(
                     .child(div().flex_1().min_w_0().child(field_row(
                         "主机",
                         form.host.clone().into_any_element(),
-                        p,
+                        theme,
                     )))
                     .child(div().w(px(108.)).flex_shrink_0().child(field_row(
                         "端口",
                         form.port.clone().into_any_element(),
-                        p,
+                        theme,
                     ))),
             )
             .child(field_row(
                 "默认数据库",
                 form.database.clone().into_any_element(),
-                p,
+                theme,
             ))
             .child(
                 div()
@@ -691,12 +682,12 @@ pub fn render_connection_drawer<V: 'static>(
                     .child(div().flex_1().min_w_0().child(field_row(
                         "用户名",
                         form.username.clone().into_any_element(),
-                        p,
+                        theme,
                     )))
                     .child(div().flex_1().min_w_0().child(field_row(
                         "密码",
                         form.password.clone().into_any_element(),
-                        p,
+                        theme,
                     ))),
             );
     }

@@ -1685,7 +1685,6 @@ impl WebWorkspace {
 
     fn render_add_dialog(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let form = self.add_dialog.as_ref()?;
-        let tokens = self.theme.tokens();
         let weak_close = cx.entity().downgrade();
         let weak_toggle = cx.entity().downgrade();
         let weak_submit = cx.entity().downgrade();
@@ -1698,80 +1697,35 @@ impl WebWorkspace {
                 .submit_label("添加")
                 .error(form.error.clone())
                 .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(rgb(tokens.text_muted))
-                                .child("名称"),
-                        )
-                        .child(form.name.clone()),
+                    gpui_glint::components::FieldRow::new("名称", form.name.clone())
+                        .theme(self.theme),
                 )
                 .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(rgb(tokens.text_muted))
-                                .child("网址"),
-                        )
-                        .child(form.url.clone()),
+                    gpui_glint::components::FieldRow::new("网址", form.url.clone())
+                        .theme(self.theme),
                 )
                 .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(rgb(tokens.text_muted))
-                                .child("代理（可选）"),
-                        )
-                        .child(form.proxy.clone()),
+                    gpui_glint::components::FieldRow::new("代理（可选）", form.proxy.clone())
+                        .theme(self.theme),
                 )
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .child(
-                                    div()
-                                        .text_size(px(12.5))
-                                        .text_color(rgb(tokens.text))
-                                        .child("独立登录配置目录"),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(11.))
-                                        .text_color(rgb(tokens.text_muted))
-                                        .child("开启后 Cookie 与默认站点隔离，适合多账号场景"),
-                                ),
-                        )
-                        .child(
-                            Switch::new("")
-                                .checked(isolated)
-                                .theme(self.theme)
-                                .on_change(move |checked, _, cx| {
-                                    let _ = weak_toggle.update(cx, |this, cx| {
-                                        if let Some(f) = this.add_dialog.as_mut() {
-                                            f.isolated_profile = checked;
-                                        }
-                                        cx.notify();
-                                    });
-                                })
-                                .render(),
-                        ),
+                    gpui_glint::components::SettingRow::new(
+                        "独立登录配置目录",
+                        Switch::new("")
+                            .checked(isolated)
+                            .theme(self.theme)
+                            .on_change(move |checked, _, cx| {
+                                let _ = weak_toggle.update(cx, |this, cx| {
+                                    if let Some(f) = this.add_dialog.as_mut() {
+                                        f.isolated_profile = checked;
+                                    }
+                                    cx.notify();
+                                });
+                            })
+                            .render(),
+                    )
+                    .description("开启后 Cookie 与默认站点隔离，适合多账号场景")
+                    .theme(self.theme),
                 )
                 .on_cancel(move |_, cx| {
                     let _ = weak_close.update(cx, |this, cx| {

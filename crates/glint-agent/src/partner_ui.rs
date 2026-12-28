@@ -574,18 +574,17 @@ impl AgentWorkspace {
             })
     }
     fn partner_badge(&self, text: impl Into<SharedString>, accent: bool) -> gpui::Div {
-        let p = self.theme.palette();
+        let tone = if accent {
+            gpui_glint::components::BadgeTone::Accent
+        } else {
+            gpui_glint::components::BadgeTone::Neutral
+        };
         // The outer row can stretch; the colored label must keep its text width.
         div().flex().items_center().flex_shrink_0().child(
-            div()
-                .px_2()
-                .py(px(2.))
-                .rounded(px(4.))
-                .text_size(px(10.))
-                .flex_shrink_0()
-                .bg(rgb(if accent { p.accent_tint } else { p.panel }))
-                .text_color(rgb(if accent { p.accent } else { p.text_muted }))
-                .child(text.into()),
+            gpui_glint::components::ToneBadge::new(text)
+                .tone(tone)
+                .theme(self.theme)
+                .render(),
         )
     }
     fn partner_section(&self, label: &'static str) -> gpui::Div {
@@ -1081,15 +1080,10 @@ impl AgentWorkspace {
             })
     }
     fn partner_notice(&self, text: String) -> gpui::Div {
-        div()
+        gpui_glint::components::InlineBanner::new(text)
+            .theme(self.theme)
+            .render()
             .mb_4()
-            .px_3()
-            .py_2()
-            .rounded(px(7.))
-            .bg(rgb(self.theme.palette().panel))
-            .text_color(rgb(self.theme.palette().text_muted))
-            .text_size(px(11.))
-            .child(text)
     }
 }
 

@@ -415,3 +415,92 @@ impl IntoElement for StatusBadge {
         self.render()
     }
 }
+
+/// Semantic tone for compact inline badges (status pills, HTTP methods, metadata tags).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BadgeTone {
+    #[default]
+    Neutral,
+    Accent,
+    Success,
+    Warning,
+    Danger,
+}
+
+/// Compact 11px tinted inline badge driven by theme semantic tokens.
+pub struct ToneBadge {
+    label: SharedString,
+    tone: BadgeTone,
+    theme: ThemePreset,
+    mono: bool,
+    bold: bool,
+}
+
+impl ToneBadge {
+    pub fn new(label: impl Into<SharedString>) -> Self {
+        Self {
+            label: label.into(),
+            tone: BadgeTone::Neutral,
+            theme: ThemePreset::default(),
+            mono: false,
+            bold: false,
+        }
+    }
+
+    pub fn tone(mut self, tone: BadgeTone) -> Self {
+        self.tone = tone;
+        self
+    }
+
+    pub fn theme(mut self, theme: ThemePreset) -> Self {
+        self.theme = theme;
+        self
+    }
+
+    pub fn mono(mut self, mono: bool) -> Self {
+        self.mono = mono;
+        self
+    }
+
+    pub fn bold(mut self, bold: bool) -> Self {
+        self.bold = bold;
+        self
+    }
+
+    pub fn render(self) -> gpui::Div {
+        let p = self.theme.palette();
+        let t = self.theme.tokens();
+        let (bg, fg) = match self.tone {
+            BadgeTone::Neutral => (p.surface_subtle, p.text_muted),
+            BadgeTone::Accent => (p.accent_tint, p.accent),
+            BadgeTone::Success => (t.success_tint, t.success),
+            BadgeTone::Warning => (t.warning_tint, t.warning),
+            BadgeTone::Danger => (t.danger_tint, t.danger),
+        };
+        let mut el = div()
+            .px(px(6.))
+            .py(px(1.))
+            .rounded(px(4.))
+            .bg(rgb(bg))
+            .text_size(px(11.))
+            .line_height(px(16.))
+            .text_color(rgb(fg))
+            .flex_shrink_0()
+            .child(self.label);
+        if self.mono {
+            el = el.font_family("monospace");
+        }
+        if self.bold {
+            el = el.font_weight(gpui::FontWeight::SEMIBOLD);
+        }
+        el
+    }
+}
+
+impl IntoElement for ToneBadge {
+    type Element = gpui::Div;
+
+    fn into_element(self) -> Self::Element {
+        self.render()
+    }
+}

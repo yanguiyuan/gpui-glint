@@ -31,6 +31,8 @@ mod change_navigation;
 mod dialog;
 mod empty_state;
 pub use empty_state::EmptyState;
+mod inline_banner;
+pub use inline_banner::{BannerTone, InlineBanner};
 mod file_fallback;
 pub use file_fallback::FileFallback;
 mod file_preview;
@@ -131,8 +133,8 @@ mod tree_list_item;
 mod wallpaper;
 
 pub use badge::{
-    ContentBadge, ContentType, CountBadge, CountBadgeKind, OverlayBadge, OverlayBadgeKind,
-    ReadStatus, StatusBadge, TagBadge, TagBadgeKind,
+    BadgeTone, ContentBadge, ContentType, CountBadge, CountBadgeKind, OverlayBadge,
+    OverlayBadgeKind, ReadStatus, StatusBadge, TagBadge, TagBadgeKind, ToneBadge,
 };
 pub use button::{Button, ButtonKind, ButtonShadow, ButtonSize};
 pub use closable_tabs::{ClosableTab, ClosableTabs, ClosableTabsVariant};
@@ -305,7 +307,7 @@ mod navigation_rail;
 pub use navigation_rail::{NavigationGroup, NavigationItem, NavigationRail};
 
 mod form;
-pub use form::{Form, FormActions, FormField, FormSection, FormSubmit};
+pub use form::{FieldRow, Form, FormActions, FormField, FormSection, FormSubmit, SettingRow};
 
 mod surface;
 pub use surface::{

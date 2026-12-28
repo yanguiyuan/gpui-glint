@@ -4,7 +4,7 @@ use gpui::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, ScrollHandle,
     SharedString, StatefulInteractiveElement, Styled, div, px, rgb,
 };
-use gpui_glint::components::{Icon, Scrollbar, ScrollbarState};
+use gpui_glint::components::{BadgeTone, Icon, Scrollbar, ScrollbarState, ToneBadge};
 use gpui_glint::theme::ThemePreset;
 
 pub(crate) fn badge(
@@ -25,28 +25,38 @@ pub(crate) fn badge(
 }
 
 pub(crate) fn subtle_badge(label: impl Into<SharedString>, theme: ThemePreset) -> gpui::Div {
-    let p = theme.palette();
-    badge(label, p.surface_subtle, p.text_muted)
+    ToneBadge::new(label)
+        .tone(BadgeTone::Neutral)
+        .theme(theme)
+        .render()
 }
 
 pub(crate) fn accent_badge(label: impl Into<SharedString>, theme: ThemePreset) -> gpui::Div {
-    let p = theme.palette();
-    badge(label, p.accent_tint, p.accent)
+    ToneBadge::new(label)
+        .tone(BadgeTone::Accent)
+        .theme(theme)
+        .render()
 }
 
 pub(crate) fn success_badge(label: impl Into<SharedString>, theme: ThemePreset) -> gpui::Div {
-    let t = theme.tokens();
-    badge(label, t.success_tint, t.success)
+    ToneBadge::new(label)
+        .tone(BadgeTone::Success)
+        .theme(theme)
+        .render()
 }
 
 pub(crate) fn warning_badge(label: impl Into<SharedString>, theme: ThemePreset) -> gpui::Div {
-    let t = theme.tokens();
-    badge(label, t.warning_tint, t.warning)
+    ToneBadge::new(label)
+        .tone(BadgeTone::Warning)
+        .theme(theme)
+        .render()
 }
 
 pub(crate) fn danger_badge(label: impl Into<SharedString>, theme: ThemePreset) -> gpui::Div {
-    let t = theme.tokens();
-    badge(label, t.danger_tint, t.danger)
+    ToneBadge::new(label)
+        .tone(BadgeTone::Danger)
+        .theme(theme)
+        .render()
 }
 
 pub(crate) fn meta_header(

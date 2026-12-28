@@ -746,14 +746,9 @@ impl ConflictView {
 
     /// Styled single-line status message.
     fn notice_banner(&self, notice: String) -> gpui::AnyElement {
-        let p = self.theme.palette();
-        div()
-            .px_2()
-            .py_1()
-            .rounded(px(6.))
-            .bg(rgb(p.surface_subtle))
-            .text_size(px(12.))
-            .child(notice)
+        gpui_glint::components::InlineBanner::new(notice)
+            .theme(self.theme)
+            .render()
             .into_any_element()
     }
 }

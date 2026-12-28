@@ -570,81 +570,6 @@ impl Workbench {
         cx.notify();
     }
 
-    pub(super) fn group_editor(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let p = self.theme.palette();
-        div()
-            .debug_selector(|| "group-name-editor".into())
-            .flex()
-            .flex_col()
-            .gap_2()
-            .text_size(px(11.))
-            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-                match event.keystroke.key.as_str() {
-                    "enter" => this.save_group(cx),
-                    "escape" => {
-                        this.group_edit = None;
-                        this.group_error = None;
-                        cx.notify();
-                    }
-                    _ => return,
-                }
-                cx.stop_propagation();
-                if this.group_edit.is_none() {
-                    window.focus(&this.focus, cx);
-                }
-            }))
-            .child(match self.group_edit {
-                Some(GroupEdit::CreateCollection) => "创建集合",
-                Some(GroupEdit::RenameCollection(_)) => "重命名集合",
-                Some(GroupEdit::CreateEnvironment) => "创建环境",
-                Some(GroupEdit::Create(_)) => "新建目录",
-                _ => "重命名目录",
-            })
-            .child(
-                div()
-                    .h(px(30.))
-                    .px_2()
-                    .border_1()
-                    .border_color(rgb(p.border))
-                    .rounded_md()
-                    .child(self.group_name.clone()),
-            )
-            .when_some(self.group_error.clone(), |editor, error| {
-                editor.child(
-                    div()
-                        .text_color(rgb(self.theme.color(0xd9342b)))
-                        .child(error),
-                )
-            })
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap_2()
-                    .child(
-                        Button::new("取消")
-                            .kind(ButtonKind::Gray)
-                            .size(ButtonSize::Mini)
-                            .theme(self.theme)
-                            .render()
-                            .debug_selector(|| "group-name-cancel".into())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.group_edit = None;
-                                this.group_error = None;
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new("确定")
-                            .size(ButtonSize::Mini)
-                            .theme(self.theme)
-                            .render()
-                            .debug_selector(|| "group-name-save".into())
-                            .on_click(cx.listener(|this, _, _, cx| this.save_group(cx))),
-                    ),
-            )
-    }
-
     pub(super) fn collapse_all_directories(&mut self, cx: &mut Context<Self>) {
         for (collection, group) in self.workspace.collections.iter().enumerate() {
             self.collapsed_directories
@@ -842,18 +767,69 @@ impl Workbench {
     }
 
     pub(super) fn group_dialog(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        self.group_edit.as_ref()?;
+        let edit = self.group_edit.as_ref()?;
+        let p = self.theme.palette();
+        let title = match edit {
+            GroupEdit::CreateCollection => "创建集合",
+            GroupEdit::RenameCollection(_) => "重命名集合",
+            GroupEdit::CreateEnvironment => "创建环境",
+            GroupEdit::Create(_) => "新建目录",
+            _ => "重命名目录",
+        };
+        let weak_cancel = cx.entity().downgrade();
+        let weak_submit = cx.entity().downgrade();
         Some(
-            Dialog::new("group-dialog", self.group_editor(cx))
-                .focus_handles([self.group_name.read(cx).focus_handle(cx)])
-                .theme(self.theme)
+            gpui_glint::components::FormDialog::new("group-dialog", title)
+                .content_debug_selector("group-name-editor")
                 .width(360.)
-                .on_close(cx.listener(|this, _, window, cx| {
-                    this.group_edit = None;
-                    this.group_error = None;
-                    window.focus(&this.focus, cx);
-                    cx.notify();
-                }))
+                .theme(self.theme)
+                .cancel_kind(ButtonKind::Gray)
+                .button_size(ButtonSize::Mini)
+                .submit_label("确定")
+                .cancel_debug_selector("group-name-cancel")
+                .submit_debug_selector("group-name-save")
+                .focus_handles([self.group_name.read(cx).focus_handle(cx)])
+                .child(
+                    div()
+                        .h(px(30.))
+                        .px_2()
+                        .border_1()
+                        .border_color(rgb(p.border))
+                        .rounded_md()
+                        .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                            match event.keystroke.key.as_str() {
+                                "enter" => this.save_group(cx),
+                                "escape" => {
+                                    this.group_edit = None;
+                                    this.group_error = None;
+                                    cx.notify();
+                                }
+                                _ => return,
+                            }
+                            cx.stop_propagation();
+                            if this.group_edit.is_none() {
+                                window.focus(&this.focus, cx);
+                            }
+                        }))
+                        .child(self.group_name.clone()),
+                )
+                .error(self.group_error.clone())
+                .on_cancel(move |window, cx| {
+                    let _ = weak_cancel.update(cx, |this, cx| {
+                        this.group_edit = None;
+                        this.group_error = None;
+                        window.focus(&this.focus, cx);
+                        cx.notify();
+                    });
+                })
+                .on_submit(move |window, cx| {
+                    let _ = weak_submit.update(cx, |this, cx| {
+                        this.save_group(cx);
+                        if this.group_edit.is_none() {
+                            window.focus(&this.focus, cx);
+                        }
+                    });
+                })
                 .render(),
         )
     }
