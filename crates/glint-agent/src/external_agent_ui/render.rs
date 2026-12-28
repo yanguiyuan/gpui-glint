@@ -4,9 +4,9 @@ impl gpui::Render for ExternalAgentView {
     fn render(&mut self, _window: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
         use gpui::ColorExt as _;
         use gpui_glint::components::Switch;
-        let p = self.theme.palette();
-        let dark = self.theme.is_dark();
-        let theme = self.theme;
+        let p = self.theme(cx).palette();
+        let dark = self.theme(cx).is_dark();
+        let theme = self.theme(cx);
         let state = &*self;
         let agents = &state.catalog.agents;
         let count = agents.len();

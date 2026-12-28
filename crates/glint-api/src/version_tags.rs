@@ -27,7 +27,7 @@ impl Workbench {
     ) -> gpui::AnyElement {
         let target = (self.active, record.label.clone());
         let open = self.version_tag_edit.as_ref() == Some(&target);
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let hover_group = gpui::SharedString::from(format!("version-record-{index}"));
         let trigger = div()
             .debug_selector(move || format!("version-tag-{index}").into())
@@ -103,7 +103,7 @@ impl Workbench {
                         Button::new("取消")
                             .kind(ButtonKind::Plain)
                             .size(ButtonSize::Mini)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .debug_selector(|| "cancel-version-tag".into())
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -115,7 +115,7 @@ impl Workbench {
                     .child(
                         Button::new("保存")
                             .size(ButtonSize::Mini)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .debug_selector(|| "save-version-tag".into())
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -126,7 +126,7 @@ impl Workbench {
             );
         let owner = cx.entity().downgrade();
         Popover::new(format!("version-tag-{}", record.label), trigger, content)
-            .theme(self.theme)
+            .theme(self.theme(cx))
             .width(280.)
             .trigger_height(22.)
             .open(open)

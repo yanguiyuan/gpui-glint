@@ -19,7 +19,6 @@ pub(crate) struct FileDiff {
     pub(crate) undo_visible: bool,
     pub(crate) undo_enabled: bool,
     pub(crate) file: Change,
-    pub(crate) theme: ThemePreset,
     pub(crate) expanded: bool,
     pub(crate) expand_generation: u64,
     pub(crate) side_by_side: bool,
@@ -29,7 +28,11 @@ pub(crate) struct FileDiff {
 }
 
 impl FileDiff {
-    pub(crate) fn new(file: Change, theme: ThemePreset) -> Self {
+    fn theme(&self, cx: &App) -> ThemePreset {
+        gpui_glint::theme::active_theme(cx)
+    }
+
+    pub(crate) fn new(file: Change) -> Self {
         Self {
             detail: false,
             status: None,
@@ -46,7 +49,6 @@ impl FileDiff {
             undo_visible: false,
             undo_enabled: false,
             file,
-            theme,
             expanded: false,
             expand_generation: 0,
             side_by_side: false,
@@ -56,7 +58,7 @@ impl FileDiff {
         }
     }
 
-    pub(crate) fn set_file(&mut self, file: &Change, theme: ThemePreset, cx: &mut Context<Self>) {
+    pub(crate) fn set_file(&mut self, file: &Change, cx: &mut Context<Self>) {
         if self.file.id != file.id {
             self.file = file.clone();
             self.card = None;
@@ -69,16 +71,6 @@ impl FileDiff {
         } else if self.file.added != file.added || self.file.removed != file.removed {
             self.file.added = file.added;
             self.file.removed = file.removed;
-            cx.notify();
-        }
-        if self.theme != theme {
-            self.theme = theme;
-            if let Some(view) = &self.fallback {
-                view.update(cx, |view, cx| view.set_theme(theme, cx));
-            }
-            if let Some(card) = &self.card {
-                card.update(cx, |card, cx| card.set_theme(theme, cx));
-            }
             cx.notify();
         }
     }
@@ -198,11 +190,7 @@ impl FileDiff {
                                 return;
                             }
                         };
-                        this.fallback = Some(cx.new(|cx| {
-                            let mut view = fallback;
-                            view.set_theme(this.theme, cx);
-                            view
-                        }));
+                        this.fallback = Some(cx.new(|_| fallback));
                     }
                 }
                 cx.notify();
@@ -213,7 +201,7 @@ impl FileDiff {
 
 impl Render for FileDiff {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let expanded = self.expanded || self.detail;
         if expanded
             && self.source.is_some()
@@ -255,7 +243,6 @@ impl Render for FileDiff {
                                 .right_title(right_title)
                                 .fill_height(self.detail)
                                 .header_visible(false)
-                                .theme(self.theme)
                         })
                     })
                     .clone(),
@@ -279,7 +266,7 @@ impl Render for FileDiff {
         let whitespace_selector = format!("whitespace-toggle:{}", self.file.label);
         let status = self
             .status
-            .map(|status| file_status_style(status, self.theme));
+            .map(|status| file_status_style(status, self.theme(cx)));
         let mut row = div()
             .w_full()
             .flex_shrink_0()
@@ -349,7 +336,7 @@ impl Render for FileDiff {
                         header.child(div().text_size(px(11.)).text_color(rgb(color)).child(label))
                     })
                     .child(if let Some(loaded) = &self.loaded {
-                        counts(loaded.added, loaded.removed, self.theme)
+                        counts(loaded.added, loaded.removed, self.theme(cx))
                     } else if self
                         .source
                         .as_ref()
@@ -360,7 +347,7 @@ impl Render for FileDiff {
                             .text_color(rgb(p.text_muted))
                             .child("按需预览")
                     } else {
-                        counts(self.file.added, self.file.removed, self.theme)
+                        counts(self.file.added, self.file.removed, self.theme(cx))
                     })
                     .when_some(whitespace, |header, (count, hidden)| {
                         header.child(
@@ -417,7 +404,7 @@ impl Render for FileDiff {
                             Button::new("撤销")
                                 .kind(ButtonKind::Plain)
                                 .when(!self.undo_enabled, |button| button.disabled())
-                                .theme(self.theme)
+                                .theme(self.theme(cx))
                                 .render()
                                 .debug_selector(move || undo_selector)
                                 .on_click(move |_, _, cx| {
@@ -487,14 +474,14 @@ impl Render for FileDiff {
                             Skeleton::new((id, 0usize))
                                 .width(72.)
                                 .height(10.)
-                                .theme(self.theme),
+                                .theme(self.theme(cx)),
                         )
                         .child(
                             Skeleton::new((id, 1usize))
                                 .lines(12)
                                 .height(12.)
                                 .gap(14.)
-                                .theme(self.theme),
+                                .theme(self.theme(cx)),
                         )
                 };
                 return row.child(animate_body(
@@ -553,7 +540,7 @@ impl Render for FileDiff {
                         .child(
                             Button::new("重试")
                                 .kind(ButtonKind::Primary)
-                                .theme(self.theme)
+                                .theme(self.theme(cx))
                                 .render()
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.load_diff(false, cx);
@@ -591,13 +578,18 @@ pub(crate) struct Summary {
     pub(crate) key: String,
     pub(crate) files: Rc<Vec<Change>>,
     pub(crate) workspace: gpui::WeakEntity<AgentWorkspace>,
-    pub(crate) theme: ThemePreset,
     pub(crate) expanded: bool,
     pub(crate) expand_generation: u64,
 }
+impl Summary {
+    fn theme(&self, cx: &App) -> ThemePreset {
+        gpui_glint::theme::active_theme(cx)
+    }
+}
+
 impl Render for Summary {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.theme.palette();
+        let p = gpui_glint::theme::active_theme(cx).palette();
         let weak = self.workspace.clone();
         let files = self.files.clone();
         let total_add = self.files.iter().map(|file| file.added).sum();
@@ -643,7 +635,7 @@ impl Render for Summary {
                                     .child(format!("已编辑 {} 个文件", self.files.len())),
                             )
                             .child(
-                                counts(total_add, total_remove, self.theme)
+                                counts(total_add, total_remove, self.theme(cx))
                                     .flex_shrink_0()
                                     .debug_selector(|| "edit-summary-totals".into()),
                             )
@@ -658,7 +650,7 @@ impl Render for Summary {
                             .kind(ButtonKind::Glass)
                             .size(ButtonSize::Small)
                             .pill()
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .debug_selector({
                                 let key = self.key.clone();
@@ -709,7 +701,7 @@ impl Render for Summary {
                                 .text_color(rgb(p.text))
                                 .child(file.label.clone()),
                         )
-                        .child(counts(file.added, file.removed, self.theme))
+                        .child(counts(file.added, file.removed, self.theme(cx)))
                         .on_click(move |_, _, cx| {
                             let _ = weak.update(cx, |this, cx| {
                                 this.review_turn_files(files.clone(), Some(path.clone()), cx)

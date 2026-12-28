@@ -7,7 +7,7 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let trigger = IconButton::new(Icon::More, "请求操作")
-            .theme(self.theme)
+            .theme(self.theme(cx))
             .render()
             .size(px(20.))
             .debug_selector(move || format!("request-more:{index}").into());
@@ -19,7 +19,7 @@ impl Workbench {
             .child(
                 MenuItem::new(format!("copy-request:{index}"), "复制请求")
                     .icon(Icon::Copy)
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .debug_selector(move || format!("copy-request:{index}").into())
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -31,9 +31,9 @@ impl Workbench {
             .child(
                 MenuItem::new(format!("delete-request:{index}"), "删除请求")
                     .icon(Icon::Trash)
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
-                    .text_color(rgb(self.theme.tokens().danger))
+                    .text_color(rgb(self.theme(cx).tokens().danger))
                     .debug_selector(move || format!("delete-request:{index}").into())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
@@ -46,7 +46,7 @@ impl Workbench {
         DropdownMenu::new(format!("request-actions:{index}"), trigger, menu)
             .open(self.request_menu == Some(index))
             .width(150.)
-            .theme(self.theme)
+            .theme(self.theme(cx))
             .on_open_change(move |open, window, cx| {
                 let _ = owner.update(cx, |this, cx| {
                     this.request_menu = open.then_some(index);
@@ -147,7 +147,7 @@ impl Workbench {
         .description(description)
         .cancel_debug_selector("cancel-tree-delete")
         .confirm_debug_selector("confirm-tree-delete")
-        .theme(self.theme)
+        .theme(self.theme(cx))
         .width(280.)
         .trigger_height(22.)
         .open(open)

@@ -34,7 +34,6 @@ pub(super) enum IndicatorEvent {
 }
 
 pub(super) struct RouteIndicator {
-    theme: ThemePreset,
     can_back: bool,
     can_forward: bool,
     split_active: bool,
@@ -43,9 +42,8 @@ pub(super) struct RouteIndicator {
 impl EventEmitter<IndicatorEvent> for RouteIndicator {}
 
 impl RouteIndicator {
-    pub(super) fn new(theme: ThemePreset) -> Self {
+    pub(super) fn new() -> Self {
         Self {
-            theme,
             can_back: false,
             can_forward: false,
             split_active: false,
@@ -54,18 +52,15 @@ impl RouteIndicator {
 
     pub(super) fn set_state(
         &mut self,
-        theme: ThemePreset,
         can_back: bool,
         can_forward: bool,
         split_active: bool,
         cx: &mut Context<Self>,
     ) {
-        if self.theme != theme
-            || self.can_back != can_back
+        if self.can_back != can_back
             || self.can_forward != can_forward
             || self.split_active != split_active
         {
-            self.theme = theme;
             self.can_back = can_back;
             self.can_forward = can_forward;
             self.split_active = split_active;
@@ -76,7 +71,7 @@ impl RouteIndicator {
 
 impl Render for RouteIndicator {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.theme.palette();
+        let p = gpui_glint::theme::active_theme(cx).palette();
         let can_back = self.can_back;
         let can_forward = self.can_forward;
         let split_active = self.split_active;

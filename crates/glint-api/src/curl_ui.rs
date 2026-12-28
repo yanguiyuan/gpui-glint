@@ -16,7 +16,6 @@ pub(crate) enum CurlImportEvent {
 
 pub(crate) struct CurlImportDialog {
     pub(crate) input: Entity<CodeCard>,
-    theme: ThemePreset,
     open: bool,
     needs_focus: bool,
     destination: String,
@@ -26,10 +25,13 @@ pub(crate) struct CurlImportDialog {
 impl EventEmitter<CurlImportEvent> for CurlImportDialog {}
 
 impl CurlImportDialog {
-    pub(crate) fn new(theme: ThemePreset, cx: &mut Context<Self>) -> Self {
+    fn theme(&self, cx: &gpui::App) -> ThemePreset {
+        gpui_glint::theme::active_theme(cx)
+    }
+
+    pub(crate) fn new(cx: &mut Context<Self>) -> Self {
         Self {
             input: cx.new(|cx| CodeCard::new(cx, "bash", "").show_header(false)),
-            theme,
             open: false,
             needs_focus: false,
             destination: String::new(),
@@ -52,13 +54,6 @@ impl CurlImportDialog {
     pub(crate) fn close(&mut self, cx: &mut Context<Self>) {
         self.open = false;
         self.needs_focus = false;
-        cx.notify();
-    }
-
-    pub(crate) fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        self.theme = theme;
-        self.input
-            .update(cx, |editor, cx| editor.set_theme(theme, cx));
         cx.notify();
     }
 
@@ -89,7 +84,8 @@ impl Render for CurlImportDialog {
             window.focus(&self.input.read(cx).focus_handle(cx), cx);
             self.needs_focus = false;
         }
-        let p = self.theme.palette();
+        let theme = self.theme(cx);
+        let p = theme.palette();
         let weak_cancel = cx.entity().downgrade();
         let weak_submit = cx.entity().downgrade();
         FormDialog::new("curl_ui-modal", "从 cURL 导入请求")
@@ -97,7 +93,7 @@ impl Render for CurlImportDialog {
             .content_debug_selector("curl-import-dialog")
             .width(680.)
             .priority(110)
-            .theme(self.theme)
+            .theme(theme)
             .focus_handles([self.input.read(cx).focus_handle(cx)])
             .submit_label("导入请求")
             .cancel_debug_selector("cancel-curl-import")

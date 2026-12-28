@@ -51,12 +51,11 @@ pub enum WorktreeDialog {
 pub(super) use glint_ide::commit_diff::CommitDiff;
 
 impl State {
-    pub fn new(theme: ThemePreset, cx: &mut Context<AgentWorkspace>) -> Self {
+    pub fn new(cx: &mut Context<AgentWorkspace>) -> Self {
         let graph = cx.new(GitGraph::new);
-        graph.update(cx, |g, cx| g.set_theme(theme, cx));
-        let toasts = cx.new(|_| ToastHost::new().theme(theme));
-        let branch_name = cx.new(|cx| TextEntry::new(cx, "例如 feat/abc-ef", "").theme(theme));
-        let branch_filter = cx.new(|cx| TextEntry::new(cx, "搜索或新建分支…", "").theme(theme));
+        let toasts = cx.new(|_| ToastHost::new());
+        let branch_name = cx.new(|cx| TextEntry::new(cx, "例如 feat/abc-ef", ""));
+        let branch_filter = cx.new(|cx| TextEntry::new(cx, "搜索或新建分支…", ""));
         let branch_observer = cx.observe(&branch_name, |_, _, cx| cx.notify());
         let filter_observer = cx.observe(&branch_filter, |_, _, cx| cx.notify());
         let subscription = cx.subscribe(&graph, |this, _, event: &GitGraphEvent, cx| {
@@ -235,7 +234,7 @@ impl AgentWorkspace {
             return None;
         }
         let repo = self.git_ui.repository.as_ref()?;
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let in_topbar = self.page == crate::Page::Projects;
         let trigger = div()
             .when(in_topbar, |trigger| {
@@ -300,7 +299,7 @@ impl AgentWorkspace {
                 SearchInput::new("")
                     .control(self.git_ui.branch_filter.clone())
                     .pill()
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .full_width()
                     .render(),
             );
@@ -312,7 +311,7 @@ impl AgentWorkspace {
         let create_prefill = filter_query.clone();
         let create = MenuItem::new("create-worktree-branch", create_label)
             .icon(Icon::Plus)
-            .theme(self.theme)
+            .theme(self.theme(cx))
             .render()
             .debug_selector(|| "create-worktree-branch".into())
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -335,7 +334,7 @@ impl AgentWorkspace {
             }));
         let sync_action = MenuItem::new("sync-branch-from-picker", "同步当前分支")
             .icon(Icon::Refresh)
-            .theme(self.theme)
+            .theme(self.theme(cx))
             .render()
             .debug_selector(|| "sync-branch-from-picker".into())
             .on_click(cx.listener(|this, _, _, cx| {
@@ -446,7 +445,7 @@ impl AgentWorkspace {
                             .child(compact_worktree_path(&full_path)),
                         full_path,
                     )
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render(cx)
                     .min_w_0()
                     .w_full(),
@@ -476,14 +475,14 @@ impl AgentWorkspace {
                 let delete_tree = tree.clone();
                 let trigger = IconButton::new(Icon::More, "工作目录操作")
                     .plain()
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .size(px(24.))
                     .debug_selector(|| "worktree-more".into())
                     .when(actions_open, |button| button.bg(rgb(p.border)));
                 let menu = MenuItem::new("delete-worktree", "删除 worktree…")
                     .icon(Icon::Trash)
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .debug_selector(|| "delete-worktree".into())
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -514,7 +513,7 @@ impl AgentWorkspace {
                     .trigger_height(24.)
                     .gap(4.)
                     .padding(4.)
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .on_open_change(move |open, _, cx| {
                         let _ = weak.update(cx, |this, cx| {
                             if this.git_ui.switching {
@@ -599,7 +598,7 @@ impl AgentWorkspace {
                             branch.clone(),
                         )
                         .icon(Icon::GitBranch)
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .min_w_0()
                         .overflow_hidden()
@@ -627,7 +626,7 @@ impl AgentWorkspace {
                     .child(
                         MenuItem::new("open-git-graph", "查看 GitGraph")
                             .icon(Icon::Workflow)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .debug_selector(|| "open-git-graph".into())
                             .on_click(cx.listener(|this, _, _, cx| this.open_git_graph(cx))),
@@ -654,7 +653,7 @@ impl AgentWorkspace {
                 .trigger_height(28.)
                 .width(340.)
                 .padding(6.)
-                .theme(self.theme)
+                .theme(self.theme(cx))
                 .on_open_change(move |open, _, cx| {
                     let _ = weak.update(cx, |this, cx| {
                         if this.git_ui.switching {
@@ -733,7 +732,7 @@ impl AgentWorkspace {
         let Some(dialog) = &self.git_ui.dialog else {
             return div().into_any_element();
         };
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let mut body = div().flex().flex_col().gap_3();
         let (confirm_label, confirm_kind, has_text_input) = match dialog {
             WorktreeDialog::Create { repo, .. } => {
@@ -754,7 +753,7 @@ impl AgentWorkspace {
                         InputField::new("分支名")
                             .label("分支名")
                             .control(self.git_ui.branch_name.clone())
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render(),
                     )
                     .child(format!(
@@ -814,7 +813,7 @@ impl AgentWorkspace {
                 .child(
                     Button::new("取消")
                         .kind(ButtonKind::Plain)
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .debug_selector(|| "cancel-worktree-dialog".into())
                         .track_focus(&self.git_ui.dialog_focus[0])
@@ -835,7 +834,7 @@ impl AgentWorkspace {
                 .child(
                     Button::new(confirm_label)
                         .kind(confirm_kind)
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .debug_selector(|| "confirm-worktree-dialog".into())
                         .track_focus(&self.git_ui.dialog_focus[1])
@@ -865,7 +864,7 @@ impl AgentWorkspace {
         let weak = cx.entity().downgrade();
         Dialog::new("git-worktree-dialog", body)
             .width(560.)
-            .theme(self.theme)
+            .theme(self.theme(cx))
             .focus_handles(if has_text_input {
                 vec![
                     self.git_ui.branch_name.focus_handle(cx),
@@ -1260,24 +1259,6 @@ impl AgentWorkspace {
         })
         .detach();
     }
-    pub(crate) fn set_git_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        self.git_ui
-            .branch_name
-            .update(cx, |input, cx| input.set_theme(theme, cx));
-        self.git_ui
-            .branch_filter
-            .update(cx, |input, cx| input.set_theme(theme, cx));
-        self.git_ui.graph.update(cx, |g, cx| g.set_theme(theme, cx));
-        self.git_ui
-            .toasts
-            .update(cx, |t, cx| t.set_theme(theme, cx));
-        if let Some(view) = self.git_ui.diff.as_ref().and_then(|d| d.fallback.as_ref()) {
-            view.update(cx, |view, cx| view.set_theme(theme, cx));
-        }
-        if let Some(card) = self.git_ui.diff.as_ref().and_then(|d| d.card.as_ref()) {
-            card.update(cx, |card, cx| card.set_theme(theme, cx));
-        }
-    }
     fn back_from_git_diff(&mut self, cx: &mut Context<Self>) {
         self.git_ui.diff = None;
         self.git_ui.diff_revision += 1;
@@ -1328,7 +1309,7 @@ impl AgentWorkspace {
                 .child(self.git_ui.graph.clone())
                 .into_any_element();
         };
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         div()
             .id("git-commit-diff")
             .debug_selector(|| "git-commit-diff".into())
@@ -1349,7 +1330,7 @@ impl AgentWorkspace {
                     .border_color(rgb(p.border))
                     .child(
                         IconButton::new(Icon::ArrowLeft, "返回提交详情")
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .id("back-to-git-graph")
                             .debug_selector(|| "back-to-git-graph".into())
@@ -1383,7 +1364,7 @@ impl AgentWorkspace {
                     )
                     .child(
                         IconButton::new(Icon::Close, "关闭侧栏")
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.git_ui.open = false;
@@ -1425,14 +1406,14 @@ impl AgentWorkspace {
                                                 ))
                                                 .width(72.)
                                                 .height(10.)
-                                                .theme(self.theme),
+                                                .theme(self.theme(cx)),
                                             )
                                             .child(
                                                 Skeleton::new(("commit-diff-code-loading", index))
                                                     .lines(12)
                                                     .height(12.)
                                                     .gap(14.)
-                                                    .theme(self.theme),
+                                                    .theme(self.theme(cx)),
                                             )
                                     })),
                             )

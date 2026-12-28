@@ -6,7 +6,7 @@ impl AgentWorkspace {
         mut page: gpui::Div,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let modifier = if cfg!(target_os = "macos") {
             "⌘"
         } else {
@@ -173,7 +173,7 @@ impl AgentWorkspace {
                                 Button::new("恢复默认")
                                     .kind(ButtonKind::Plain)
                                     .size(ButtonSize::Small)
-                                    .theme(self.theme)
+                                    .theme(self.theme(cx))
                                     .render()
                                     .id(SharedString::from(format!(
                                         "reset-{}-shortcut",
@@ -222,7 +222,7 @@ impl AgentWorkspace {
                         ))
                     }))
                     .id("go-definition-modifier")
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .selected(
                         DefinitionModifier::ALL
                             .iter()
@@ -244,7 +244,7 @@ impl AgentWorkspace {
                     Button::new("恢复默认")
                         .kind(ButtonKind::Plain)
                         .size(ButtonSize::Small)
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .id("reset-go-definition-shortcut")
                         .debug_selector(|| "reset-go-definition-shortcut".into())
@@ -275,7 +275,7 @@ impl AgentWorkspace {
                         div()
                             .pb_3()
                             .text_size(px(11.))
-                            .text_color(rgb(self.theme.tokens().danger))
+                            .text_color(rgb(self.theme(cx).tokens().danger))
                             .child(message),
                     )
                 },

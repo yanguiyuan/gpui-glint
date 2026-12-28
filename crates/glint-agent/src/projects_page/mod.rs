@@ -151,12 +151,7 @@ impl AgentWorkspace {
                     .clone()
                     .filter(|selected| options.iter().any(|(_, path)| path == selected))
                     .unwrap_or_else(|| root.clone());
-                let select = cx.new(|cx| {
-                    Select::new([], cx)
-                        .searchable(true)
-                        .width(200.)
-                        .theme(this.theme)
-                });
+                let select = cx.new(|cx| Select::new([], cx).searchable(true).width(200.));
                 cx.subscribe(&select, |this, _, event: &SelectEvent, cx| {
                     let SelectEvent::Changed(value) = event;
                     if let Some((_, root)) = this
@@ -503,13 +498,13 @@ impl AgentWorkspace {
         }));
     }
 
-    fn system_metrics_color(&self, percent: f32) -> u32 {
+    fn system_metrics_color(&self, percent: f32, cx: &App) -> u32 {
         if percent >= 90.0 {
-            self.theme.tokens().danger
+            self.theme(cx).tokens().danger
         } else if percent >= 75.0 {
-            self.theme.color(0xd97706)
+            self.theme(cx).color(0xd97706)
         } else {
-            self.theme.palette().text
+            self.theme(cx).palette().text
         }
     }
 
@@ -531,7 +526,7 @@ impl AgentWorkspace {
         let value = |percent, rounded: u8| {
             div()
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(self.system_metrics_color(percent)))
+                .text_color(rgb(self.system_metrics_color(percent, cx)))
                 .child(format!("{rounded}%"))
         };
         let usage = div()
@@ -549,7 +544,7 @@ impl AgentWorkspace {
             .child(value(metrics.memory_percent, metrics.rounded_memory()));
         Some(
             gpui_glint::components::Tooltip::new(usage, metrics.format_tooltip())
-                .theme(self.theme)
+                .theme(self.theme(cx))
                 .render(cx)
                 .into_any_element(),
         )

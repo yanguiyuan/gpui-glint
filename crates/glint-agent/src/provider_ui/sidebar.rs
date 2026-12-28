@@ -2,7 +2,7 @@ use super::*;
 
 impl AgentWorkspace {
     pub fn settings_sidebar(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let query = self
             .provider_settings
             .search
@@ -206,7 +206,7 @@ impl AgentWorkspace {
                     ),
             );
         }
-        self.sidebar_column()
+        self.sidebar_column(cx)
             .child(
                 div()
                     .px_5()
@@ -220,7 +220,7 @@ impl AgentWorkspace {
                 div().px_3().pb_4().child(
                     SearchInput::new("搜索设置或供应商…")
                         .control(self.provider_settings.search.clone())
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .w_full(),
                 ),

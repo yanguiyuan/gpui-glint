@@ -55,7 +55,7 @@ impl AgentWorkspace {
             cache.remove(&key);
         }
         let fallback_roots = self.link_fallback_roots_for(root.as_deref());
-        let theme = self.theme;
+        let theme = self.theme(cx);
         let prev_len = cache.get(&key).map(|v| v.source.len());
         let is_new = prev_len.is_none();
         let prev_bytes = prev_len.unwrap_or(0);
@@ -64,7 +64,6 @@ impl AgentWorkspace {
             let composer = self.composer.clone();
             let editor = cx.new(|cx| {
                 let editor = gpui_glint::components::DocumentEditor::new(cx, text)
-                    .theme(theme)
                     .link_root(root.clone())
                     .link_fallback_roots(fallback_roots.clone())
                     .activate_preview_links(true)
@@ -139,13 +138,10 @@ impl AgentWorkspace {
         }
         if view.source.as_ref() != text || view.theme != theme {
             let changed = view.source.as_ref() != text;
-            view.editor.update(cx, |editor, cx| {
-                editor.set_theme(theme, cx);
-                if changed {
-                    editor.sync_preview_markdown(text, cx);
-                }
-            });
             if changed {
+                view.editor.update(cx, |editor, cx| {
+                    editor.sync_preview_markdown(text, cx);
+                });
                 view.source = SharedString::from(text.to_owned());
             }
             view.theme = theme;
@@ -330,7 +326,7 @@ impl AgentWorkspace {
         cx: &mut Context<Self>,
     ) -> Entity<gpui_glint::components::CollapsePanel> {
         use gpui_glint::components::CollapsePanel;
-        let theme = self.theme;
+        let theme = self.theme(cx);
         let p = theme.palette();
         let panel_key = format!("{key}:todo_group:{group_idx}");
         let meta = format_todo_group_meta(group, complete);
@@ -357,12 +353,7 @@ impl AgentWorkspace {
             signature: String::new(),
             theme,
             last_used: std::time::Instant::now(),
-            panel: cx.new(|_| {
-                CollapsePanel::new("")
-                    .compact()
-                    .expanded(group.active)
-                    .theme(theme)
-            }),
+            panel: cx.new(|_| CollapsePanel::new("").compact().expanded(group.active)),
         });
         entry.last_used = std::time::Instant::now();
         let panel = entry.panel.clone();
@@ -403,7 +394,6 @@ impl AgentWorkspace {
             };
 
             panel.update(cx, |panel, cx| {
-                panel.set_theme(theme, cx);
                 if active_changed {
                     panel.set_expanded(is_active, cx);
                 }
@@ -508,7 +498,7 @@ impl AgentWorkspace {
     ) -> Vec<gpui::AnyView> {
         use generation::ContentBlock;
         use gpui_glint::components::CollapsePanel;
-        let theme = self.theme;
+        let theme = self.theme(cx);
         let mut rows = Vec::with_capacity(indices.len());
         for &index in indices {
             let block = &blocks[index];
@@ -558,7 +548,6 @@ impl AgentWorkspace {
                         // reopened history panel keeps its own scroll position.
                         let streaming = active;
                         entry.panel.update(cx, |panel, cx| {
-                            panel.set_theme(theme, cx);
                             if active {
                                 panel.set_streaming_summary(summary, cx);
                             } else {
@@ -671,7 +660,7 @@ impl AgentWorkspace {
         if split == 0 {
             return self.transcript_view(key, blocks, thinking_ms, complete, cx);
         }
-        let theme = self.theme;
+        let theme = self.theme(cx);
         let mut cache = self.process_panels.borrow_mut();
         let summary = if !complete {
             self.active_run()
@@ -718,7 +707,6 @@ impl AgentWorkspace {
                     gpui_glint::components::CollapsePanel::new("")
                         .compact()
                         .expanded(!complete)
-                        .theme(theme)
                 });
                 cx.subscribe(
                     &panel,
@@ -749,7 +737,6 @@ impl AgentWorkspace {
             let content_key = key.to_owned();
             let shimmer_id = SharedString::from(format!("process-working:{key}"));
             entry.panel.update(cx, |panel, cx| {
-                panel.set_theme(theme, cx);
                 if complete {
                     panel.set_summary(summary, cx);
                 } else {

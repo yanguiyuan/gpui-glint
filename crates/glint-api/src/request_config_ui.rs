@@ -94,8 +94,9 @@ impl Workbench {
         title: &'static str,
         description: &'static str,
         control: impl IntoElement,
+        cx: &App,
     ) -> gpui::Div {
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         gpui_glint::components::SettingRow::new(
             title,
             div()
@@ -107,7 +108,7 @@ impl Workbench {
                 .child(control),
         )
         .description(description)
-        .theme(self.theme)
+        .theme(self.theme(cx))
         .render()
         .gap_5()
         .py_3()
@@ -145,7 +146,7 @@ impl Workbench {
             ])
             .id("request-body-format")
             .selected(self.body_format.index())
-            .theme(self.theme)
+            .theme(self.theme(cx))
             .on_change(move |index, _, cx| {
                 let _ = owner.update(cx, |this, cx| {
                     this.body_format = BodyFormat::from_index(index);
@@ -172,7 +173,7 @@ impl Workbench {
                     .icon(Icon::Upload)
                     .kind(ButtonKind::Plain)
                     .size(ButtonSize::Mini)
-                    .theme(self.theme);
+                    .theme(self.theme(cx));
                 if busy {
                     button = button.disabled();
                 }
@@ -184,7 +185,7 @@ impl Workbench {
                 Button::new("格式化 JSON")
                     .kind(ButtonKind::Plain)
                     .size(ButtonSize::Mini)
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .on_click(cx.listener(|this, _, _, cx| {
                         let valid = this.body.update(cx, |editor, cx| editor.format_json(cx));
@@ -213,7 +214,7 @@ impl Workbench {
             }
         }
         if self.body_format == BodyFormat::UrlEncoded {
-            content.child(self.form_table.clone()).child(div().text_size(px(10.)).text_color(rgb(self.theme.palette().text_muted))
+            content.child(self.form_table.clone()).child(div().text_size(px(10.)).text_color(rgb(self.theme(cx).palette().text_muted))
                 .child("仅发送已启用字段，支持同名字段和模板变量；无需手动编码。自动使用 application/x-www-form-urlencoded，显式 Content-Type 优先。"))
         } else if self.body_format == BodyFormat::Binary {
             let request = &self.workspace.entries[self.active].request;
@@ -236,7 +237,7 @@ impl Workbench {
                                 ButtonKind::Gray
                             })
                             .size(ButtonSize::Mini)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.binary_file_variable = Some(name.clone());
@@ -262,7 +263,7 @@ impl Workbench {
                         .child(
                             Button::new("解除绑定")
                                 .kind(ButtonKind::Plain)
-                                .theme(self.theme)
+                                .theme(self.theme(cx))
                                 .render()
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.binary_file_variable = None;
@@ -273,7 +274,7 @@ impl Workbench {
             }
             body.child(binary_body_editor(
                 self.binary_body.as_ref(),
-                self.theme,
+                self.theme(cx),
                 move |this: &mut Self, body, cx| {
                     if this.workspace.entries[this.active].request.id == request_id {
                         match body {
@@ -294,7 +295,7 @@ impl Workbench {
             .child(
                 div()
                     .text_size(px(10.))
-                    .text_color(rgb(self.theme.palette().text_muted))
+                    .text_color(rgb(self.theme(cx).palette().text_muted))
                     .child("直接发送文件字节，最大 16 MiB。默认使用 application/octet-stream。"),
             )
         } else {
@@ -357,7 +358,7 @@ impl Workbench {
                 ),
             )
             .tone(gpui_glint::components::BannerTone::Neutral)
-            .theme(self.theme),
+            .theme(self.theme(cx)),
             presigned_upload::UploadPhase::Succeeded {
                 status,
                 result_label,
@@ -375,7 +376,7 @@ impl Workbench {
                 };
                 let mut b = gpui_glint::components::InlineBanner::new(summary)
                     .tone(gpui_glint::components::BannerTone::Success)
-                    .theme(self.theme);
+                    .theme(self.theme(cx));
                 if let Some(value) = result_value.clone() {
                     let label = result_label.clone();
                     b = b.trailing(
@@ -383,7 +384,7 @@ impl Workbench {
                             .icon(Icon::Copy)
                             .kind(ButtonKind::Plain)
                             .size(ButtonSize::Mini)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
@@ -405,7 +406,7 @@ impl Workbench {
                     upload.file_name
                 ))
                 .tone(gpui_glint::components::BannerTone::Danger)
-                .theme(self.theme)
+                .theme(self.theme(cx))
                 .on_dismiss("dismiss-presigned-upload-error", move |_, cx| {
                     let _ = weak_dismiss.update(cx, |this, cx| {
                         this.presigned_upload_status = None;
@@ -418,7 +419,7 @@ impl Workbench {
     }
 
     fn post_action_configuration(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let mut panel = div()
             .flex()
             .flex_col()
@@ -449,7 +450,7 @@ impl Workbench {
                                 .child("?"),
                             "响应后写入所属集合在发送时环境下的变量，不修改全局变量；集合内同名变量覆盖。例：api_token → $.data.token。多个匹配保存为 JSON 数组；任一规则失败则不写入。有效期填响应中的 JSONPath（如 $.expires_in），单位秒，留空表示不过期。",
                         )
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render(cx)
                         .debug_selector(|| "extractors-help".into()),
                     ),
@@ -557,7 +558,7 @@ impl Workbench {
                         .icon(Icon::Upload)
                         .kind(ButtonKind::Plain)
                         .size(ButtonSize::Mini)
-                        .theme(self.theme);
+                        .theme(self.theme(cx));
                     if busy {
                         upload_btn = upload_btn.disabled();
                     }
@@ -570,7 +571,7 @@ impl Workbench {
                 row = row.child(
                     Switch::new("")
                         .checked(active)
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .on_change(move |checked, _, cx| {
                             let _ = owner.update(cx, |this, cx| {
                                 this.presigned_upload_overrides
@@ -606,12 +607,12 @@ impl Workbench {
     }
 
     pub(super) fn configuration(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let owner = cx.entity().downgrade();
         let view=match self.config {
-            0=>self.pair_table(false),
+            0=>self.pair_table(false, cx),
             2=>div().flex().flex_col().gap_3()
-                .child(self.pair_table(true))
+                .child(self.pair_table(true, cx))
                 .child(div().text_size(px(11.)).font_weight(FontWeight::MEDIUM).child("Cookie 覆盖"))
                 .child(self.cookies_table.clone())
                 .child(div().text_size(px(10.)).text_color(rgb(p.text_muted)).child("将启用的 Cookie 键值合并到请求头 Cookie；同名键以此表为准，其余原始 Cookie 保留。禁用条目不参与覆盖。")),
@@ -623,7 +624,7 @@ impl Workbench {
                 .child(self.request_setting_row("跳过 TLS 证书校验",
                     "允许自签名、过期或域名不匹配的证书，仅作用于当前请求。",
                     Switch::new("")
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .checked(self.skip_tls_verification)
                     .on_change(move |checked, _, cx| {
                         let _ = owner.update(cx, |this, cx| {
@@ -631,12 +632,12 @@ impl Workbench {
                             cx.notify();
                         });
                     })
-                    .render().debug_selector(|| "skip-tls-verification".into())))
+                    .render().debug_selector(|| "skip-tls-verification".into()), cx))
                 .when(self.workspace.request(self.active).is_some_and(|request| request.draft.method == "WS"), |settings| settings
                     .child(self.request_setting_row("事件解密插件", "用于解密当前请求接收的 WebSocket 事件，配置随请求保存。",
-                        div().id("websocket-event-decoder").debug_selector(|| "websocket-event-decoder".into()).child(self.ws.decoder_select.clone())))
+                        div().id("websocket-event-decoder").debug_selector(|| "websocket-event-decoder".into()).child(self.ws.decoder_select.clone()), cx))
                     .child(self.request_setting_row("跟随最新事件", "收到新事件时自动选中并滚动到最新一条；手动查看历史事件时临时暂停。",
-                        Switch::new("").checked(self.ws.follow_latest).theme(self.theme)
+                        Switch::new("").checked(self.ws.follow_latest).theme(self.theme(cx))
                             .on_change({ let owner = cx.entity().downgrade(); move |follow, _, cx| { let _ = owner.update(cx, |this, cx| {
                                 this.ws.follow_latest = follow;
                                 this.ws.follow = follow;
@@ -647,13 +648,13 @@ impl Workbench {
                                 }
                                 this.capture_draft(cx);
                                 cx.notify();
-                            }); } }).render().id("websocket-follow-setting").debug_selector(|| "websocket-follow-setting".into())))
+                            }); } }).render().id("websocket-follow-setting").debug_selector(|| "websocket-follow-setting".into()), cx))
                     .child(self.request_setting_row("事件显示格式", "选择事件体的默认显示格式，原始事件和解密结果共用此设置。",
-                        div().id("websocket-body-format").debug_selector(|| "websocket-body-format".into()).child(self.ws.format_select.clone()))))
-                .child(self.request_setting_row("连接超时", "建立连接时的最长等待时间。", div().text_size(px(12.)).child("10 秒")))
-                .child(self.request_setting_row("请求超时", "包含连接和接收响应的总等待时间。", div().text_size(px(12.)).child("30 秒")))
-                .child(self.request_setting_row("重定向", "保留服务器返回的原始 3xx 响应。", div().text_size(px(12.)).child("不自动跟随")))
-                .child(self.request_setting_row("响应大小上限", "接收响应内容的最大大小。", div().text_size(px(12.)).child("16 MiB"))),
+                        div().id("websocket-body-format").debug_selector(|| "websocket-body-format".into()).child(self.ws.format_select.clone()), cx)))
+                .child(self.request_setting_row("连接超时", "建立连接时的最长等待时间。", div().text_size(px(12.)).child("10 秒"), cx))
+                .child(self.request_setting_row("请求超时", "包含连接和接收响应的总等待时间。", div().text_size(px(12.)).child("30 秒"), cx))
+                .child(self.request_setting_row("重定向", "保留服务器返回的原始 3xx 响应。", div().text_size(px(12.)).child("不自动跟随"), cx))
+                .child(self.request_setting_row("响应大小上限", "接收响应内容的最大大小。", div().text_size(px(12.)).child("16 MiB"), cx)),
         };
         div()
             .id("configuration")

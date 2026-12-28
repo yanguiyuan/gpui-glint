@@ -5,7 +5,6 @@ pub(super) struct RequestPreview {
     name: String,
     endpoint: Entity<TextEntry>,
     configuration_lines: Vec<Entity<TextEntry>>,
-    theme: ThemePreset,
     request_tab: usize,
     response_tab: usize,
     request_cards: Vec<Entity<CodeCard>>,
@@ -67,11 +66,14 @@ fn configuration_text(draft: &Draft) -> String {
 }
 
 impl RequestPreview {
-    pub(super) fn new(snapshot: Snapshot, theme: ThemePreset, cx: &mut Context<Self>) -> Self {
+    fn theme(&self, cx: &App) -> ThemePreset {
+        gpui_glint::theme::active_theme(cx)
+    }
+
+    pub(super) fn new(snapshot: Snapshot, cx: &mut Context<Self>) -> Self {
         let card = |language, content: String, cx: &mut Context<Self>| {
             cx.new(|cx| {
                 CodeCard::new(cx, language, content)
-                    .theme(theme)
                     .read_only(true)
                     .show_header(false)
                     .viewport()
@@ -80,7 +82,6 @@ impl RequestPreview {
         let entry = |content: String, cx: &mut Context<Self>| {
             cx.new(|cx| {
                 let mut entry = TextEntry::new(cx, "", content)
-                    .theme(theme)
                     .font_size(12.)
                     .read_only(true);
                 entry.set_reference_resolver(Some(snapshot.resolver.clone()), cx);
@@ -196,7 +197,6 @@ impl RequestPreview {
             name: snapshot.name,
             endpoint,
             configuration_lines,
-            theme,
             request_tab: 0,
             response_tab: 0,
             request_cards,
@@ -210,7 +210,7 @@ impl RequestPreview {
     }
 
     fn panel(&self, response: bool, cx: &mut Context<Self>) -> gpui::Div {
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let (labels, selected, cards) = if response {
             (
                 ["响应体", "原始响应", "响应头"],
@@ -235,7 +235,7 @@ impl RequestPreview {
             .border_color(rgb(p.border));
         for (index, label) in labels.into_iter().enumerate() {
             tabs = tabs.child(
-                tab_button(label, selected == index, self.theme)
+                tab_button(label, selected == index, self.theme(cx))
                     .id((
                         if response {
                             "preview-response-tab"
@@ -303,7 +303,7 @@ impl RequestPreview {
 
 impl Render for RequestPreview {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         div()
             .size_full()
             .flex()
@@ -376,8 +376,7 @@ mod tests {
             events: None,
             error: None,
         };
-        let (preview, window) =
-            cx.add_window_view(|_, cx| RequestPreview::new(snapshot, ThemePreset::default(), cx));
+        let (preview, window) = cx.add_window_view(|_, cx| RequestPreview::new(snapshot, cx));
         assert!(
             window.debug_bounds("json-fold-3").is_some(),
             "nested object has a fold toggle"
@@ -484,8 +483,7 @@ mod tests {
                 )])
                 .unwrap();
         });
-        let (preview, window) =
-            cx.add_window_view(|_, cx| RequestPreview::new(snapshot, ThemePreset::default(), cx));
+        let (preview, window) = cx.add_window_view(|_, cx| RequestPreview::new(snapshot, cx));
         window.run_until_parked();
         let endpoint = preview.read_with(window, |preview, cx| {
             assert_eq!(

@@ -123,9 +123,9 @@ impl AgentWorkspace {
         cx.notify();
     }
 
-    fn system_heading(&self, kind: Kind<'_>, title: &str, time: Option<String>) -> gpui::Div {
-        let p = self.theme.palette();
-        let tokens = self.theme.tokens();
+    fn system_heading(&self, kind: Kind<'_>, title: &str, time: Option<String>, cx: &App) -> gpui::Div {
+        let p = self.theme(cx).palette();
+        let tokens = self.theme(cx).tokens();
         let (icon, color) = match kind {
             Kind::Model(_) => (Icon::Shuffle, p.accent),
             Kind::Compact => (Icon::Collapse, p.text_muted),
@@ -220,7 +220,7 @@ impl AgentWorkspace {
             .py_1()
     }
 
-    pub(super) fn system_events(&self, boundary: usize, legacy: bool) -> Vec<gpui::Div> {
+    pub(super) fn system_events(&self, boundary: usize, legacy: bool, cx: &App) -> Vec<gpui::Div> {
         let session = self.history.active();
         let compacted = boundary
             .checked_sub(1)
@@ -240,6 +240,7 @@ impl AgentWorkspace {
                             Kind::Model(change),
                             "已切换模型",
                             Some(change.at.format("%H:%M").to_string()),
+                            cx,
                         )),
                 );
             }
@@ -263,6 +264,7 @@ impl AgentWorkspace {
                         Kind::Compact,
                         &title,
                         compacted.map(|time| time.format("%H:%M").to_string()),
+                        cx,
                     )),
             );
         }
@@ -292,7 +294,7 @@ impl AgentWorkspace {
         };
         self.system_row()
             .debug_selector(|| "system-notice".into())
-            .child(self.system_heading(kind, title, Some(message.time.format("%H:%M").to_string())))
+            .child(self.system_heading(kind, title, Some(message.time.format("%H:%M").to_string()), cx))
             .when_some(detail, |row, detail| {
                 row.child(
                     div()
@@ -343,6 +345,7 @@ impl AgentWorkspace {
                                 Kind::Error(None),
                                 title,
                                 None,
+                                cx,
                             )))
                             .when(!dismiss && self.storage_readable, |row| {
                                 row.child(
@@ -350,7 +353,7 @@ impl AgentWorkspace {
                                         .icon(Icon::Refresh)
                                         .kind(ButtonKind::Ghost)
                                         .size(ButtonSize::Small)
-                                        .theme(self.theme)
+                                        .theme(self.theme(cx))
                                         .render()
                                         .id("retry-session-save")
                                         .debug_selector(|| "retry-session-save".into())
@@ -361,7 +364,7 @@ impl AgentWorkspace {
                                 row.child(
                                     IconButton::new(Icon::Close, "关闭提示")
                                         .plain()
-                                        .theme(self.theme)
+                                        .theme(self.theme(cx))
                                         .render()
                                         .id("dismiss-system-error")
                                         .debug_selector(|| "dismiss-system-error".into())
@@ -380,7 +383,7 @@ impl AgentWorkspace {
                             .whitespace_normal()
                             .text_size(px(12.5))
                             .line_height(px(19.))
-                            .text_color(rgb(self.theme.palette().text))
+                            .text_color(rgb(self.theme(cx).palette().text))
                             .child(detail.to_owned()),
                     ),
             );

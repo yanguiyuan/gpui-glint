@@ -11,7 +11,7 @@ impl ProxyView {
         let index = self.editing;
         let profile = &self.profiles[index];
         let input = &self.profile_inputs[index];
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let bound = self
             .bound_environments
             .get(&profile.id)
@@ -55,7 +55,7 @@ impl ProxyView {
                             .child(
                                 Switch::new("")
                                     .checked(input.enabled)
-                                    .theme(self.theme)
+                                    .theme(self.theme(cx))
                                     .on_change(move |enabled, _, cx| {
                                         let _ = owner.update(cx, |this, cx| {
                                             this.profile_inputs[index].enabled = enabled;
@@ -91,7 +91,7 @@ impl ProxyView {
                                 gpui_glint::components::InputField::new("代理名称")
                                     .control(self.profile_names[index].clone())
                                     .width(260.)
-                                    .theme(self.theme)
+                                    .theme(self.theme(cx))
                                     .render(),
                             ),
                     )
@@ -114,7 +114,7 @@ impl ProxyView {
                                 .id("environment-proxy-built-in")
                                 .compact()
                                 .selected(usize::from(!input.built_in))
-                                .theme(self.theme)
+                                .theme(self.theme(cx))
                                 .on_change(move |mode, _, cx| {
                                     let _ = type_owner.update(cx, |this, cx| {
                                         this.profile_inputs[index].built_in = mode == 0;
@@ -175,7 +175,7 @@ impl ProxyView {
                         body.child(
                             div()
                                 .text_size(px(11.))
-                                .text_color(rgb(self.theme.tokens().danger))
+                                .text_color(rgb(self.theme(cx).tokens().danger))
                                 .child(error),
                         )
                     })
@@ -188,7 +188,7 @@ impl ProxyView {
                                 Button::new("保存代理")
                                     .size(ButtonSize::Small)
                                     .when(!dirty, |button| button.disabled())
-                                    .theme(self.theme)
+                                    .theme(self.theme(cx))
                                     .render()
                                     .debug_selector(|| "proxy-save".into())
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -200,7 +200,7 @@ impl ProxyView {
                                     .kind(ButtonKind::Ghost)
                                     .size(ButtonSize::Small)
                                     .when(!dirty, |button| button.disabled())
-                                    .theme(self.theme)
+                                    .theme(self.theme(cx))
                                     .render()
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         let profile = this.profiles[index].clone();
@@ -268,7 +268,7 @@ impl ProxyView {
     pub(super) fn proxy_profile_settings(&self, cx: &mut Context<Self>) -> gpui::Div {
         let index = self.editing;
         let input = &self.profile_inputs[index];
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let tls_owner = cx.entity().downgrade();
         let table = div()
             .id("proxy-mapping-table")
@@ -309,7 +309,7 @@ impl ProxyView {
                     .child(
                         Switch::new("")
                             .checked(input.skip_tls_verification)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .on_change(move |skip, _, cx| {
                                 let _ = tls_owner.update(cx, |this, cx| {
                                     this.profile_inputs[index].skip_tls_verification = skip;
@@ -362,7 +362,7 @@ impl ProxyView {
                                 .child(
                                     SearchInput::new("搜索域名或 IP")
                                         .control(input.search.clone())
-                                        .theme(self.theme)
+                                        .theme(self.theme(cx))
                                         .render()
                                         .w_full(),
                                 ),
@@ -386,7 +386,7 @@ impl ProxyView {
                             gpui_glint::components::InputField::new("http://127.0.0.1:7890")
                                 .control(input.url.clone())
                                 .width(360.)
-                                .theme(self.theme)
+                                .theme(self.theme(cx))
                                 .render(),
                         ),
                 )

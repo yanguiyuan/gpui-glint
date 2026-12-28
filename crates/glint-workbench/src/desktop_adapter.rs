@@ -261,7 +261,7 @@ impl Panel {
 
 impl Render for Panel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.agent.read(cx).host_theme();
+        let theme = gpui_glint::theme::active_theme(cx);
         let badges = (!self.version.is_empty())
             .then(|| [self.version.clone().into(), "桌面适配".into()])
             .into_iter()

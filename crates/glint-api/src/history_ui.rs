@@ -66,7 +66,7 @@ impl Workbench {
         let open = self.history_delete == Some(target);
         let group = gpui::SharedString::from(format!("history-record-{index}"));
         let trigger = IconButton::new(Icon::Trash, "删除此条请求历史")
-            .theme(self.theme)
+            .theme(self.theme(cx))
             .render()
             .size(px(20.))
             .debug_selector(move || format!("delete-history-{index}").into())
@@ -84,7 +84,7 @@ impl Workbench {
         .description("该次请求的响应与执行记录将一并删除。")
         .cancel_debug_selector("cancel-history-delete")
         .confirm_debug_selector("confirm-history-delete")
-        .theme(self.theme)
+        .theme(self.theme(cx))
         .width(280.)
         .trigger_height(20.)
         .open(open)

@@ -153,14 +153,12 @@ pub(super) struct EnvironmentSettings {
 
 pub(crate) fn environment_settings_panel<V: 'static>(
     fields: Vec<(String, Entity<TextEntry>)>,
-    theme: ThemePreset,
     cx: &mut Context<V>,
 ) -> Entity<gpui_glint::components::CollapsePanel> {
     cx.new(|_| {
         gpui_glint::components::CollapsePanel::new("更多设置")
             .compact()
             .guard_line(true)
-            .theme(theme)
             .content(move |_, _| {
                 div()
                     .w_full()

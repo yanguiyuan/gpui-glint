@@ -26,7 +26,6 @@ pub(crate) enum ProxyEvent {
 }
 
 pub(crate) struct ProxyView {
-    pub(super) theme: ThemePreset,
     pub(super) directory: PathBuf,
     pub(super) profiles: Vec<environment::ProxyProfile>,
     pub(super) bound_environments: HashMap<String, Vec<String>>,
@@ -44,6 +43,7 @@ pub(crate) struct ProxyView {
     pub(super) certificate_task: Option<Task<()>>,
     pub(super) next_row: u64,
     pub(super) error: Option<String>,
+    _theme_sub: Subscription,
 }
 
 impl EventEmitter<ProxyEvent> for ProxyView {}
@@ -115,15 +115,20 @@ fn entry(value: &str, placeholder: &str, cx: &mut Context<ProxyView>) -> Entity<
 }
 
 impl ProxyView {
-    pub(crate) fn new(
-        storage: &storage::Store,
-        theme: ThemePreset,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub(super) fn theme(&self, cx: &App) -> ThemePreset {
+        gpui_glint::theme::active_theme(cx)
+    }
+
+    pub(crate) fn new(storage: &storage::Store, cx: &mut Context<Self>) -> Self {
         let directory = listener::proxy_directory_for(storage);
         let certificate_status = listener::certificate_status_in(&directory.join("ca"));
+        let _theme_sub = cx.observe_global::<gpui_glint::theme::ActiveTheme>(|this, cx| {
+            for index in 0..this.profile_inputs.len() {
+                this.sync_proxy_table(index, cx);
+            }
+            cx.notify();
+        });
         Self {
-            theme,
             directory,
             profiles: vec![],
             bound_environments: HashMap::new(),
@@ -141,36 +146,8 @@ impl ProxyView {
             certificate_task: None,
             next_row: 0,
             error: None,
+            _theme_sub,
         }
-    }
-
-    pub(crate) fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        self.theme = theme;
-        for proxy in &self.profile_inputs {
-            proxy
-                .table
-                .update(cx, |table, cx| table.set_theme(theme, cx));
-            proxy.url.update(cx, |entry, cx| entry.set_theme(theme, cx));
-            proxy
-                .listener_port
-                .update(cx, |entry, cx| entry.set_theme(theme, cx));
-            proxy
-                .search
-                .update(cx, |entry, cx| entry.set_theme(theme, cx));
-            for row in &proxy.mappings {
-                row.name.update(cx, |entry, cx| entry.set_theme(theme, cx));
-                row.value.update(cx, |entry, cx| entry.set_theme(theme, cx));
-            }
-        }
-        for index in 0..self.profile_inputs.len() {
-            self.sync_proxy_table(index, cx);
-        }
-        for name in &self.profile_names {
-            name.update(cx, |entry, cx| entry.set_theme(theme, cx));
-        }
-        self.capture_panel
-            .update(cx, |panel, cx| panel.set_theme(theme, cx));
-        cx.notify();
     }
 
     pub(crate) fn reset_profiles(
@@ -187,7 +164,6 @@ impl ProxyView {
             let input = self.new_proxy_input(&profile.settings, cx);
             self.profile_inputs.push(input);
             let name = entry(&profile.name, "代理名称", cx);
-            name.update(cx, |entry, cx| entry.set_theme(self.theme, cx));
             self.profile_names.push(name);
         }
         self.editing = self.editing.min(self.profiles.len().saturating_sub(1));
@@ -234,7 +210,6 @@ impl ProxyView {
         let value = entry(ip, "127.0.0.1 或 ::1", cx);
         let mut subscriptions = vec![];
         for field in [&name, &value] {
-            field.update(cx, |entry, cx| entry.set_theme(self.theme, cx));
             let mut previous = field.read(cx).value().to_owned();
             subscriptions.push(cx.observe(field, move |this, field, cx| {
                 let value = field.read(cx).value();
@@ -271,7 +246,6 @@ impl ProxyView {
         cx: &mut Context<Self>,
     ) -> ProxyInput {
         let url = entry(&saved.url, "http://127.0.0.1:7890", cx);
-        url.update(cx, |entry, cx| entry.set_theme(self.theme, cx));
         let subscription = cx.observe(&url, |this, _, cx| {
             this.error = None;
             cx.notify();
@@ -281,7 +255,6 @@ impl ProxyView {
             .iter()
             .map(|m| self.mapping_input(&m.domain, &m.ip, cx))
             .collect::<Vec<_>>();
-        let theme = self.theme;
         let table = cx.new(|cx| {
             DataTable::new(
                 cx,
@@ -295,14 +268,12 @@ impl ProxyView {
             .document()
             .compact()
             .max_height(420.)
-            .theme(theme)
             .empty_row("暂无映射，添加一行或导入 Hosts 文本。")
             .add_row("添加映射")
         });
         let rows = self.proxy_table_rows(&mappings, table.entity_id(), None, cx);
         table.update(cx, |table, cx| table.set_rows(rows, cx));
         let search = entry("", "搜索域名或 IP", cx);
-        search.update(cx, |entry, cx| entry.set_theme(theme, cx));
         let search_table = table.clone();
         let mut previous_query = String::new();
         let search_subscription = cx.observe(&search, move |this, search, cx| {
@@ -337,7 +308,6 @@ impl ProxyView {
             saved.listener.port.to_string()
         };
         let listener_port = entry(&configured_port, "自动分配", cx);
-        listener_port.update(cx, |entry, cx| entry.set_theme(theme, cx));
         let listener_subscription = cx.observe(&listener_port, |this, _, cx| {
             this.error = None;
             cx.notify();
@@ -369,7 +339,7 @@ impl ProxyView {
         delete_mapping: Option<u64>,
         cx: &Context<Self>,
     ) -> Vec<TableRow> {
-        let theme = self.theme;
+        let theme = self.theme(cx);
         mappings
             .iter()
             .map(|row| {

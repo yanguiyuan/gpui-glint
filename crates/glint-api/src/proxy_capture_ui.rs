@@ -11,12 +11,14 @@ pub(super) struct CapturePanel {
     selected: Option<u64>,
     detail: Entity<CodeCard>,
     detail_tab: usize,
-    theme: ThemePreset,
     profile: String,
     _subscriptions: Vec<Subscription>,
     _poll: Task<()>,
 }
 impl CapturePanel {
+    fn theme(&self, cx: &App) -> ThemePreset {
+        gpui_glint::theme::active_theme(cx)
+    }
     pub fn new(cx: &mut Context<Self>) -> Self {
         let table = cx.new(|cx| {
             DataTable::new(
@@ -75,7 +77,6 @@ impl CapturePanel {
             selected: None,
             detail,
             detail_tab: 0,
-            theme: ThemePreset::Moonstone,
             profile: String::new(),
             _subscriptions: subscriptions,
             _poll: poll,
@@ -104,18 +105,6 @@ impl CapturePanel {
         self.revision = u64::MAX;
         self.selected = None;
         self.refresh(cx);
-    }
-    pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        if self.theme == theme {
-            return;
-        }
-        self.theme = theme;
-        self.table
-            .update(cx, |table, cx| table.set_theme(theme, cx));
-        self.search
-            .update(cx, |entry, cx| entry.set_theme(theme, cx));
-        self.detail.update(cx, |card, cx| card.set_theme(theme, cx));
-        cx.notify();
     }
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let revision = self.store.revision();
@@ -197,7 +186,7 @@ impl CapturePanel {
 }
 impl Render for CapturePanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = self.theme(cx);
         div().id("proxy-capture-page").debug_selector(|| "proxy-capture-page".into())
             .size_full().min_h_0().overflow_y_scroll().flex().flex_col().gap_3()
             .child(div().flex().items_center().gap_3()

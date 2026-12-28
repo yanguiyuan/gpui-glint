@@ -3,7 +3,7 @@ use crate::*;
 
 impl AgentWorkspace {
     pub(crate) fn projects_topbar(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let explorer_visible = self.project_files.read(cx).is_explorer_visible();
         let branch_selector = self.git_branch_selector(cx);
         div()
@@ -25,7 +25,7 @@ impl AgentWorkspace {
             .child(
                 IconButton::new(Icon::Sidebar, "展开或收起文件目录")
                     .plain()
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .debug_selector(|| "project-topbar-sidebar".into())
                     .when(explorer_visible, |button| button.text_color(rgb(p.text)))
@@ -36,9 +36,6 @@ impl AgentWorkspace {
             )
             .child(self.project_selector_at(project_ui::WorkspacePicker::BrowserProject, cx))
             .when_some(self.browser_repositories.select.clone(), |bar, select| {
-                if select.read(cx).theme_preset() != self.theme {
-                    select.update(cx, |select, cx| select.set_theme(self.theme, cx));
-                }
                 bar.child(div().text_color(rgb(p.text_muted)).child("关联项目"))
                     .child(
                         div()
@@ -89,7 +86,7 @@ impl AgentWorkspace {
                                     ),
                                 "向左滚动项目标签",
                             )
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render(cx),
                         )
                     })
@@ -236,7 +233,7 @@ impl AgentWorkspace {
                                                 .rounded(px(6.))
                                                 .border_1()
                                                 .border_color(if is_active {
-                                                    if self.theme == ThemePreset::JetBrainsDark {
+                                                    if self.theme(cx) == ThemePreset::JetBrainsDark {
                                                         gpui::rgba(0xffffff14)
                                                     } else {
                                                         rgb(p.border).into()
@@ -245,7 +242,7 @@ impl AgentWorkspace {
                                                     gpui::rgba(0x00000000)
                                                 })
                                                 .bg(if is_active {
-                                                    if self.theme == ThemePreset::JetBrainsDark {
+                                                    if self.theme(cx) == ThemePreset::JetBrainsDark {
                                                         gpui::rgba(0xffffff0c)
                                                     } else {
                                                         rgb(p.surface_subtle).into()
@@ -347,7 +344,7 @@ impl AgentWorkspace {
                                                                         .rounded_full()
                                                                         .flex_shrink_0()
                                                                         .bg(rgb(if unsaved {
-                                                                            self.theme
+                                                                            self.theme(cx)
                                                                                 .color(0xd97706)
                                                                         } else {
                                                                             p.accent
@@ -355,7 +352,7 @@ impl AgentWorkspace {
                                                                 ),
                                                             tip,
                                                         )
-                                                        .theme(self.theme)
+                                                        .theme(self.theme(cx))
                                                         .render(cx),
                                                     )
                                                 })
@@ -420,7 +417,7 @@ impl AgentWorkspace {
                                     .child(Icon::ChevronRight.render(13.)),
                                 "向右滚动项目标签",
                             )
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render(cx),
                         )
                     })
@@ -472,7 +469,7 @@ impl AgentWorkspace {
                                     .child(Icon::ChevronDown.render(12.)),
                                 "查看全部已打开项目",
                             )
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render(cx),
                         )
                     })
@@ -486,17 +483,17 @@ impl AgentWorkspace {
                             .flex_shrink_0()
                             .rounded_full()
                             .border_1()
-                            .border_color(rgb(self.theme.color(0xd97706)))
+                            .border_color(rgb(self.theme(cx).color(0xd97706)))
                             .text_size(px(10.5))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(self.theme.color(0xd97706)))
+                            .text_color(rgb(self.theme(cx).color(0xd97706)))
                             .flex()
                             .items_center()
                             .justify_center()
                             .child("!"),
                         error,
                     )
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render(cx),
                 )
             })
@@ -509,7 +506,7 @@ impl AgentWorkspace {
             .child(
                 IconButton::new(Icon::Refresh, "刷新项目")
                     .plain()
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.open_browser_project(cx);
@@ -528,7 +525,7 @@ impl AgentWorkspace {
                 };
                 let btn = IconButton::new(Icon::MessageCircle, tip)
                     .plain()
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .id("project-agent-sidebar-toggle")
                     .debug_selector(|| "project-agent-sidebar-toggle".into())
@@ -539,7 +536,7 @@ impl AgentWorkspace {
                         this.toggle_project_agent_sidebar(Some(window), cx);
                     }));
                 gpui_glint::components::Tooltip::new(btn, tip)
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render(cx)
             })
             .when(!self.background_tasks.host, |bar| {

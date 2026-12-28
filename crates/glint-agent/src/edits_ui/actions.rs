@@ -122,7 +122,7 @@ impl AgentWorkspace {
             let items = self.diff_file_menu_entries(path, label, *directory, cx);
             overlays = overlays.child(render_change_context_menu(
                 ChangeMenuIds::DIFF.menu,
-                self.theme,
+                self.theme(cx),
                 *position,
                 self.edits_ui.file_menu_focus.as_ref().unwrap(),
                 items,
@@ -133,7 +133,7 @@ impl AgentWorkspace {
         if let Some(action) = &self.edits_ui.file_action {
             overlays = overlays.child(render_change_action_dialog(
                 ChangeMenuIds::DIFF,
-                self.theme,
+                self.theme(cx),
                 action,
                 &self.edits_ui.file_action_focus,
                 |this: &mut Self, window, cx| {
@@ -269,7 +269,7 @@ impl AgentWorkspace {
             *depth,
             *count,
             *collapsed,
-            self.theme,
+            self.theme(cx),
         )
         .on_click(cx.listener(move |this, _, _, cx| {
             let collapsed = this
@@ -723,7 +723,6 @@ impl AgentWorkspace {
                 DiffCard::from_lines(cx, edits::language(&change.path), change.lines())
                     .name(change.label.clone())
                     .title_clickable(true)
-                    .theme(self.theme)
             });
             let path = change.path.clone();
             cx.subscribe(&card, move |this, _, _: &DiffCardEvent, cx| {
@@ -739,7 +738,6 @@ impl AgentWorkspace {
             entry.0 = change.id;
         }
         let card = &entry.1;
-        card.update(cx, |card, cx| card.set_theme(self.theme, cx));
         card.clone()
     }
 
@@ -764,16 +762,14 @@ impl AgentWorkspace {
                     key: key.to_owned(),
                     files: Rc::new(Vec::new()),
                     workspace,
-                    theme: self.theme,
                     expanded: false,
                     expand_generation: 0,
                 }),
             )
         });
-        if entry.0 != ids || entry.1.read(cx).theme != self.theme {
+        if entry.0 != ids {
             entry.1.update(cx, |summary, cx| {
                 summary.files = files;
-                summary.theme = self.theme;
                 cx.notify();
             });
             entry.0 = ids;
@@ -783,7 +779,7 @@ impl AgentWorkspace {
 
     pub fn edits_button(&self, cx: &mut Context<Self>) -> gpui::Div {
         let files = self.session_edits();
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         // Quiet unless there is something to look at; hover carries the accent.
         let foreground = if files.is_empty() {
             p.text_muted
@@ -796,7 +792,7 @@ impl AgentWorkspace {
                 .kind(ButtonKind::Ghost)
                 .size(ButtonSize::Compact)
                 .foreground(foreground)
-                .theme(self.theme)
+                .theme(self.theme(cx))
                 .render()
                 .on_click(cx.listener(|this, _, _, cx| {
                     if this.edits_ui.open {

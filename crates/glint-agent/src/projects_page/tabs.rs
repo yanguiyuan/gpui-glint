@@ -225,7 +225,7 @@ impl AgentWorkspace {
         let weak_action = cx.entity().downgrade();
         Some(
             gpui_glint::components::TabContextMenu::new("project-tab-menu", state.position)
-                .theme(self.theme)
+                .theme(self.theme(cx))
                 .availability(has_left, has_right, has_others)
                 .debug_selector("project-tab-menu")
                 .item_prefix("project-tab-menu")
@@ -275,7 +275,7 @@ impl AgentWorkspace {
         )
         .width(224.)
         .max_height(320.)
-        .theme(self.theme)
+        .theme(self.theme(cx))
         .priority(80)
         .debug_selector("project-tabs-overflow-menu")
         .focus_handle(state.focus.clone())
@@ -298,7 +298,7 @@ impl AgentWorkspace {
             menu = menu.child(
                 MenuItem::new(("project-tabs-overflow-item", idx), label)
                     .icon(icon)
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .debug_selector(move || format!("project-tabs-overflow-item:{idx}"))
                     .on_click(cx.listener(move |this, _, _, cx| {

@@ -547,7 +547,7 @@ impl AgentWorkspace {
         let owner = cx.entity().downgrade();
         let toggle = owner.clone();
         BackgroundTasksMenu::new(self.background_tasks(cx))
-            .theme(self.theme)
+            .theme(self.theme(cx))
             .open(self.background_tasks.show)
             .on_select(move |id, window, cx| {
                 let _ = owner.update(cx, |this, cx| this.focus_background_task(id, window, cx));

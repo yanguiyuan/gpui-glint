@@ -441,7 +441,7 @@ impl Workbench {
         SegmentedControl::new([SegmentOption::new("原始事件"), SegmentOption::new("解密后")])
             .id("websocket-detail-tab")
             .selected(self.ws.detail_tab)
-            .theme(self.theme)
+            .theme(self.theme(cx))
             .on_change(move |tab, _, cx| {
                 let _ = owner.update(cx, |this, cx| {
                     this.ws.menu = None;
@@ -456,7 +456,7 @@ impl Workbench {
     }
 
     fn ws_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let item = |label: &str, selector: &'static str| {
             let disabled = selector == "websocket-copy-payload"
                 && (self.ws.selected.is_none()
@@ -469,7 +469,7 @@ impl Workbench {
             MenuItem::new(selector, label.to_owned())
                 .icon(icon)
                 .disabled(disabled)
-                .theme(self.theme)
+                .theme(self.theme(cx))
                 .render()
                 .debug_selector(move || selector.into())
         };
@@ -547,14 +547,14 @@ impl Workbench {
                 .disclosure(open)
                 .kind(ButtonKind::Plain)
                 .size(ButtonSize::Mini)
-                .theme(self.theme)
+                .theme(self.theme(cx))
                 .render()
                 .debug_selector(|| "websocket-content-trigger".into()),
             content.occlude(),
         )
         .open(open)
         .width(180.)
-        .theme(self.theme)
+        .theme(self.theme(cx))
         .on_open_change(move |open, _, cx| {
             let _ = owner.update(cx, |this, cx| {
                 // An outside click from the other menu must not close the newly opened one.
@@ -1011,7 +1011,7 @@ impl Workbench {
         }
     }
     pub(super) fn websocket_panel(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let code_view = !self.ws.raw && self.ws.output.read(cx).json_valid() == Some(true);
         let selected = self
             .ws
@@ -1121,7 +1121,7 @@ impl Workbench {
                         Button::new("独立窗口")
                             .kind(ButtonKind::Plain)
                             .size(ButtonSize::Mini)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .debug_selector(|| "websocket-open-window".into())
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -1132,7 +1132,7 @@ impl Workbench {
                         Button::new("发送消息")
                             .when(!self.ws.connected, |button| button.disabled())
                             .size(ButtonSize::Mini)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .debug_selector(|| "websocket-send-message".into())
                             .on_click(

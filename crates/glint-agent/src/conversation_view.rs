@@ -5,7 +5,7 @@ impl AgentWorkspace {
     /// One outline entry per user turn: the message index (which matches the
     /// scroll container's child index), the question preview, and the agent's
     /// reply preview shown on hover.
-    pub(crate) fn outline_entries_if_changed(&self) -> (usize, Option<Vec<(usize, String, String)>>) {
+    pub(crate) fn outline_entries_if_changed(&self, cx: &App) -> (usize, Option<Vec<(usize, String, String)>>) {
         use std::hash::{Hash, Hasher};
         let session = self.history.active();
         let mut hasher = std::hash::DefaultHasher::new();
@@ -26,7 +26,7 @@ impl AgentWorkspace {
         let key = (session.id, session.messages.len(), hasher.finish());
         if let Some((cached_key, cached_len, cached_theme)) = self.outline_cache.borrow().as_ref()
             && *cached_key == key
-            && *cached_theme == self.theme
+            && *cached_theme == self.theme(cx)
         {
             return (*cached_len, None);
         }
@@ -47,7 +47,7 @@ impl AgentWorkspace {
             entries.push((index, question, reply));
         }
         let len = entries.len();
-        *self.outline_cache.borrow_mut() = Some((key, len, self.theme));
+        *self.outline_cache.borrow_mut() = Some((key, len, self.theme(cx)));
         (len, Some(entries))
     }
 
@@ -170,8 +170,8 @@ impl AgentWorkspace {
         .detach();
     }
 
-    pub(crate) fn welcome(&self) -> gpui::Div {
-        let p = self.theme.palette();
+    pub(crate) fn welcome(&self, cx: &App) -> gpui::Div {
+        let p = self.theme(cx).palette();
         div()
             .w_full()
             .flex()
@@ -194,7 +194,7 @@ impl AgentWorkspace {
     }
 
     pub(crate) fn starter_suggestions(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let mut welcome = div().w_full().flex().flex_wrap().justify_center().gap_3();
         for (index, (icon, title, prompt)) in [
             (
@@ -249,7 +249,7 @@ impl AgentWorkspace {
             return self.subagent_page(&trace, cx);
         }
         self.sync_context_usage(cx);
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let active_provider_enabled =
             self.session_model_enabled(self.history.active, &self.provider);
         let right_sidebar_open = self.file_preview.open
@@ -264,13 +264,13 @@ impl AgentWorkspace {
             self.trajectory_page(cx)
         } else {
             let viewport = self.layout.scroll.bounds();
-            let (outline_len, outline_entries) = self.outline_entries_if_changed();
+            let (outline_len, outline_entries) = self.outline_entries_if_changed(cx);
             let show_outline = outline_len >= 2
                 && (viewport.size.width == px(0.) || viewport.size.width >= px(680.));
             let top_item = self.layout.scroll.top_item();
             if let Some(outline_entries) = outline_entries {
                 self.outline.update(cx, |outline, cx| {
-                    outline.set(session.id, outline_entries, top_item, self.theme, cx)
+                    outline.set(session.id, outline_entries, top_item, self.theme(cx), cx)
                 });
             } else {
                 self.outline
@@ -289,14 +289,14 @@ impl AgentWorkspace {
                         .all(|message| message.compacted_at.is_none())
                 })
                 .map(|summary| summary.through);
-            let layout_context = (session.id, self.theme, session.messages.len());
+            let layout_context = (session.id, self.theme(cx), session.messages.len());
             let offset = self.layout.scroll.offset();
             let resizing_sidebar = self.layout.right_sidebar_resize.is_some();
             let same_session_theme = self
                 .layout
                 .message_layout
                 .context
-                .is_some_and(|(id, theme, _)| id == session.id && theme == self.theme);
+                .is_some_and(|(id, theme, _)| id == session.id && theme == self.theme(cx));
             let can_clip = same_session_theme
                 && (self.layout.message_layout.width == viewport.size.width || resizing_sidebar)
                 && self.layout.message_layout.measure_passes == 0
@@ -492,9 +492,10 @@ impl AgentWorkspace {
                     let events = self.system_events(
                         index + 1,
                         legacy_compaction_boundary == Some(index + 1),
+                        cx,
                     );
                     let time_label = message.time.format("%H:%M").to_string();
-                    let bubble_bg = if self.theme.is_dark() {
+                    let bubble_bg = if self.theme(cx).is_dark() {
                         p.surface
                     } else {
                         p.surface_subtle
@@ -524,7 +525,7 @@ impl AgentWorkspace {
                                         .flex_col()
                                         .items_end()
                                         .gap_2()
-                                .when(index == 0, |col| col.children(self.system_events(0, false)))
+                                .when(index == 0, |col| col.children(self.system_events(0, false, cx)))
                                 .when(
                                     !self.is_editing_message(index) && !message.images.is_empty(),
                                     |col| {
@@ -713,7 +714,7 @@ impl AgentWorkspace {
                                         .flex_col()
                                         .items_start()
                                         .gap_2()
-                                    .when(index == 0, |col| col.children(self.system_events(0, false)))
+                                    .when(index == 0, |col| col.children(self.system_events(0, false, cx)))
                                     .children(self.message_retry_editor(index, cx))
                                     .when(!self.is_editing_message(index), |body| {
                                         let notice = message.role == Role::Notice;
@@ -939,7 +940,7 @@ impl AgentWorkspace {
                                 .child(
                                     div()
                                         .text_size(px(12.))
-                                        .text_color(rgb(self.theme.tokens().text_secondary))
+                                        .text_color(rgb(self.theme(cx).tokens().text_secondary))
                                         .child(run.activity_label()),
                                 ),
                         ),
@@ -974,7 +975,7 @@ impl AgentWorkspace {
             .when(session.messages.is_empty() || self.trajectory.open, |panel| {
                 panel
                     .when(session.messages.is_empty(), |panel| {
-                        panel.children(self.system_events(0, false))
+                        panel.children(self.system_events(0, false, cx))
                     })
                     .children(self.current_system_errors(cx))
             })
@@ -1064,7 +1065,7 @@ impl AgentWorkspace {
                 .flex()
                 .flex_col()
                 .child(new_session_layout(
-                    self.welcome(),
+                    self.welcome(cx),
                     composer,
                     self.starter_suggestions(cx),
                 ));

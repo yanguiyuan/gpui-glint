@@ -16,16 +16,18 @@ pub(super) struct VersionDiff {
     target_select: Entity<Select>,
     cards: Vec<(bool, Entity<DiffCard>)>,
     show_unchanged: bool,
-    theme: ThemePreset,
     _subscriptions: Vec<Subscription>,
 }
 
 impl VersionDiff {
+    fn theme(&self, cx: &App) -> ThemePreset {
+        gpui_glint::theme::active_theme(cx)
+    }
+
     pub(super) fn new(
         name: String,
         versions: Vec<VersionSnapshot>,
         base: usize,
-        theme: ThemePreset,
         cx: &mut Context<Self>,
     ) -> Self {
         let options = || {
@@ -40,14 +42,12 @@ impl VersionDiff {
                 .selected(base.to_string())
                 .searchable(true)
                 .width(260.)
-                .theme(theme)
         });
         let target_select = cx.new(|cx| {
             Select::new(options(), cx)
                 .selected("0")
                 .searchable(true)
                 .width(260.)
-                .theme(theme)
         });
         let mut subscriptions = Vec::new();
         for (is_base, select) in [(true, &base_select), (false, &target_select)] {
@@ -69,7 +69,6 @@ impl VersionDiff {
             target_select,
             cards: vec![],
             show_unchanged: false,
-            theme,
             _subscriptions: subscriptions,
         };
         this.rebuild(cx);
@@ -161,7 +160,6 @@ impl VersionDiff {
                     DiffCard::new(cx, language, before, after)
                         .name(field_label(&key))
                         .path(key)
-                        .theme(self.theme)
                 });
                 (changed, card)
             })
@@ -296,7 +294,7 @@ mod tests {
 
 impl Render for VersionDiff {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let changed = self.cards.iter().filter(|(changed, _)| *changed).count();
         let before = request_fingerprint::Fingerprint::new(&self.versions[self.base].draft);
         let after = request_fingerprint::Fingerprint::new(&self.versions[self.target].draft);
@@ -336,7 +334,7 @@ impl Render for VersionDiff {
                                 })
                                 .kind(ButtonKind::Plain)
                                 .size(ButtonSize::Mini)
-                                .theme(self.theme)
+                                .theme(self.theme(cx))
                                 .render()
                                 .flex_shrink_0()
                                 .debug_selector(|| "diff-toggle-unchanged".into())

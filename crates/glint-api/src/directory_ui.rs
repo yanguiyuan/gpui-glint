@@ -14,7 +14,6 @@ pub(super) struct DirectorySettings {
     pub(super) collection: usize,
     path: String,
     title: String,
-    theme: ThemePreset,
     sections: BTreeSet<Section>,
     inherited: Draft,
     sources: BTreeMap<Section, String>,
@@ -49,13 +48,13 @@ pub(super) struct SaveDefaults {
 }
 impl gpui::EventEmitter<SaveDefaults> for DirectorySettings {}
 impl DirectorySettings {
-    fn row(pair: &Pair, theme: ThemePreset, cx: &mut Context<Self>) -> PairInput {
+    pub(super) fn theme(&self, cx: &App) -> ThemePreset {
+        gpui_glint::theme::active_theme(cx)
+    }
+
+    fn row(pair: &Pair, cx: &mut Context<Self>) -> PairInput {
         let mut entry = |value: &str, hint: &str| {
-            cx.new(|cx| {
-                TextEntry::new(cx, hint.to_owned(), value.to_owned())
-                    .font_size(12.)
-                    .theme(theme)
-            })
+            cx.new(|cx| TextEntry::new(cx, hint.to_owned(), value.to_owned()).font_size(12.))
         };
         PairInput {
             enabled: pair.enabled,
@@ -70,7 +69,6 @@ impl DirectorySettings {
         path: String,
         groups: &RequestGroups,
         catalog: &[gpui_glint::plugins::Plugin],
-        theme: ThemePreset,
         completions: Vec<TextCompletion>,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -110,7 +108,7 @@ impl DirectorySettings {
             .iter()
             .enumerate()
             .map(|(index, p)| {
-                let mut profile = ProfileInput::new(p, theme, &completions, cx);
+                let mut profile = ProfileInput::new(p, &completions, cx);
                 profile.expanded = index == 0;
                 profile
             })
@@ -135,7 +133,6 @@ impl DirectorySettings {
             );
             field.set_selected(Some(draft.method.clone().into()), cx);
             field.set_text(draft.url.clone(), cx);
-            field.set_theme(theme, cx);
             field.set_completions(completions.clone(), cx);
             field
         });
@@ -177,12 +174,11 @@ impl DirectorySettings {
                 cx,
             );
             field.set_text(draft.token.clone(), cx);
-            field.set_theme(theme, cx);
             field.set_completions(completions.clone(), cx);
             field
         });
         let body = cx.new(|cx| {
-            let mut card = CodeCard::new(cx, "json", draft.body.clone()).theme(theme);
+            let mut card = CodeCard::new(cx, "json", draft.body.clone());
             card.set_completions(completions.clone(), cx);
             card
         });
@@ -193,10 +189,10 @@ impl DirectorySettings {
             (Section::Cookies, &draft.cookies),
             (Section::Extractors, &draft.extractors),
         ] {
-            let inputs: Vec<_> = pairs.iter().map(|p| Self::row(p, theme, cx)).collect();
+            let inputs: Vec<_> = pairs.iter().map(|p| Self::row(p, cx)).collect();
             rows.insert(section, inputs);
         }
-        let form: Vec<_> = draft.form.iter().map(|p| Self::row(p, theme, cx)).collect();
+        let form: Vec<_> = draft.form.iter().map(|p| Self::row(p, cx)).collect();
         for row in rows.values().flatten().chain(form.iter()) {
             if !rows
                 .get(&Section::Extractors)
@@ -281,15 +277,13 @@ impl DirectorySettings {
                         .cloned()
                         .unwrap_or_default();
                     let entry = cx.new(|cx| {
-                        TextEntry::new(cx, name.to_owned(), value)
-                            .font_size(12.)
-                            .theme(theme)
+                        TextEntry::new(cx, name.to_owned(), value).font_size(12.)
                     });
                     (name.to_owned(), entry)
                 })
                 .collect();
             if !fields.is_empty() {
-                let panel = super::plugin_ui::environment_settings_panel(fields.clone(), theme, cx);
+                let panel = super::plugin_ui::environment_settings_panel(fields.clone(), cx);
                 action_settings.insert(
                     (binding.id.clone(), binding.action_id.clone()),
                     ActionEnvironmentSettings { fields, panel },
@@ -307,7 +301,6 @@ impl DirectorySettings {
             .placeholder("添加方案…")
             .searchable(true)
             .width(220.)
-            .theme(theme)
         });
         cx.subscribe(&auth_add, |this, _, event: &SelectEvent, cx| {
             let SelectEvent::Changed(choice) = event;
@@ -322,7 +315,6 @@ impl DirectorySettings {
             } else {
                 format!("{} / {path}", groups.collection)
             },
-            theme,
             sections: own.sections,
             inherited,
             sources,
@@ -353,28 +345,20 @@ impl DirectorySettings {
     }
     pub(super) fn set_context(
         &mut self,
-        theme: ThemePreset,
         completions: Vec<TextCompletion>,
         cx: &mut Context<Self>,
     ) {
-        self.theme = theme;
-        self.auth_add
-            .update(cx, |select, cx| select.set_theme(theme, cx));
         for profile in &self.auth_profiles {
-            profile.set_context(theme, &completions, cx);
+            profile.set_context(&completions, cx);
         }
         self.completions = completions.clone();
         for settings in self.action_settings.values() {
             for (_, entry) in &settings.fields {
-                entry.update(cx, |entry, cx| entry.set_theme(theme, cx));
+                entry.update(cx, |_, cx| cx.notify());
             }
-            settings
-                .panel
-                .update(cx, |panel, cx| panel.set_theme(theme, cx));
         }
         for field in [&self.endpoint, &self.authentication] {
             field.update(cx, |field, cx| {
-                field.set_theme(theme, cx);
                 field.set_completions(completions.clone(), cx);
             });
         }
@@ -382,7 +366,6 @@ impl DirectorySettings {
             for row in rows {
                 for entry in [&row.key, &row.value, &row.note, &row.expires_in] {
                     entry.update(cx, |e, cx| {
-                        e.set_theme(theme, cx);
                         if *section != Section::Extractors && entry != &row.note {
                             e.set_completions(completions.clone(), cx);
                         }
@@ -393,7 +376,6 @@ impl DirectorySettings {
         for row in &self.form {
             for entry in [&row.key, &row.value, &row.note, &row.expires_in] {
                 entry.update(cx, |e, cx| {
-                    e.set_theme(theme, cx);
                     if entry != &row.note {
                         e.set_completions(completions.clone(), cx);
                     }
@@ -401,7 +383,6 @@ impl DirectorySettings {
             }
         }
         self.body.update(cx, |card, cx| {
-            card.set_theme(theme, cx);
             card.set_completions(completions, cx);
         });
         cx.notify();
@@ -523,7 +504,7 @@ impl DirectorySettings {
                 .gap_2()
                 .pl(px(30.))
                 .pr(px(34.))
-                .text_color(rgb(self.theme.palette().text_muted))
+                .text_color(rgb(self.theme(cx).palette().text_muted))
                 .children(
                     labels
                         .into_iter()
@@ -541,7 +522,7 @@ impl DirectorySettings {
                     .child(
                         Checkbox::new("")
                             .checked(row.enabled)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .on_change(move |checked, _, cx| {
                                 owner.update(cx, |this, cx| {
                                     let rows = if form {
@@ -577,7 +558,7 @@ impl DirectorySettings {
                             format!("directory-delete-{section:?}-{form}-{i}"),
                             row.key.read(cx).value().to_owned(),
                             self.pair_delete == Some(target),
-                            self.theme,
+                            self.theme(cx),
                             move |open, window, cx| {
                                 let _ = toggle_owner.update(cx, |this, cx| {
                                     this.pair_delete = open.then_some(target);
@@ -611,10 +592,10 @@ impl DirectorySettings {
         view.child(
             Button::new("添加一行")
                 .kind(ButtonKind::Plain)
-                .theme(self.theme)
+                .theme(self.theme(cx))
                 .render()
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    let row = Self::row(&Pair::new("", "", ""), this.theme, cx);
+                    let row = Self::row(&Pair::new("", "", ""), cx);
                     if section != Section::Extractors {
                         for e in [&row.key, &row.value] {
                             e.update(cx, |e, cx| e.set_completions(this.completions.clone(), cx));
@@ -689,14 +670,14 @@ impl DirectorySettings {
 }
 impl Render for DirectorySettings {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let section = self.selected;
         let overridden = self.sections.contains(&section);
         let owner = cx.entity();
         let mut tabs = div().flex().flex_wrap().gap_3();
         for s in Section::ALL {
             tabs = tabs.child(
-                tab_button(s.label(), s == section, self.theme)
+                tab_button(s.label(), s == section, self.theme(cx))
                     .debug_selector(move || format!("directory-section-{s:?}").into())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.selected = s;
@@ -731,7 +712,7 @@ impl Render for DirectorySettings {
                 .child(
                     Switch::new("覆盖父目录")
                         .checked(overridden)
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .on_change(move |checked, _, cx| {
                             owner.update(cx, |this, cx| {
                                 if checked {
@@ -778,7 +759,7 @@ impl Render for DirectorySettings {
                             view.child(
                                 Button::new("添加当前请求的 OAuth 为授权方案")
                                     .kind(ButtonKind::Plain)
-                                    .theme(self.theme)
+                                    .theme(self.theme(cx))
                                     .render()
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         let profile = model::AuthProfile {
@@ -793,7 +774,6 @@ impl Render for DirectorySettings {
                                         let id = profile.id.clone();
                                         this.auth_profiles.push(ProfileInput::new(
                                             &profile,
-                                            this.theme,
                                             &this.completions,
                                             cx,
                                         ));
@@ -826,7 +806,7 @@ impl Render for DirectorySettings {
                             ])
                             .id("directory-body-format")
                             .selected(self.body_format.index())
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .on_change(move |value, _, cx| {
                                 owner.update(cx, |this, cx| {
                                     this.body_format = BodyFormat::from_index(value);
@@ -840,7 +820,7 @@ impl Render for DirectorySettings {
                         } else if self.body_format == BodyFormat::Binary {
                             request_config_ui::binary_body_editor(
                                 self.binary_body.as_ref(),
-                                self.theme,
+                                self.theme(cx),
                                 |this: &mut Self, body, cx| {
                                     this.binary_body_error = match body {
                                         Ok(body) => {
@@ -868,7 +848,7 @@ impl Render for DirectorySettings {
                     let owner = cx.entity();
                     div().child(
                         Switch::new("跳过 TLS 证书校验")
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .checked(self.tls)
                             .on_change(move |checked, _, cx| {
                                 owner.update(cx, |this, cx| {
@@ -899,7 +879,7 @@ impl Render for DirectorySettings {
                             .child(
                                 Button::new("↑")
                                     .kind(ButtonKind::Plain)
-                                    .theme(self.theme)
+                                    .theme(self.theme(cx))
                                     .render()
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         if i > 0 {
@@ -911,7 +891,7 @@ impl Render for DirectorySettings {
                             .child(
                                 Button::new("↓")
                                     .kind(ButtonKind::Plain)
-                                    .theme(self.theme)
+                                    .theme(self.theme(cx))
                                     .render()
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         if i + 1 < this.actions.len() {
@@ -923,7 +903,7 @@ impl Render for DirectorySettings {
                             .child(
                                 Switch::new("")
                                     .checked(binding.enabled)
-                                    .theme(self.theme)
+                                    .theme(self.theme(cx))
                                     .on_change(move |checked, _, cx| {
                                         owner.update(cx, |this, cx| {
                                             this.actions[i].1.enabled = checked;
@@ -997,7 +977,7 @@ impl Render for DirectorySettings {
                     )
                     .child(
                         Button::new("保存配置")
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .debug_selector(|| "save-directory-defaults".into())
                             .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
@@ -1485,8 +1465,8 @@ mod row_delete_tests {
         editor.update(window, |editor, cx| {
             editor.selected = Section::Params;
             editor.sections.insert(Section::Params);
-            let one = DirectorySettings::row(&Pair::new("one", "1", ""), editor.theme, cx);
-            let two = DirectorySettings::row(&Pair::new("two", "2", ""), editor.theme, cx);
+            let one = DirectorySettings::row(&Pair::new("one", "1", ""), cx);
+            let two = DirectorySettings::row(&Pair::new("two", "2", ""), cx);
             editor.rows.insert(Section::Params, vec![one, two]);
             cx.notify();
         });

@@ -46,7 +46,6 @@ pub struct Workbench {
     pub(super) pending_focus_root: bool,
     pub(super) autosave_task: Option<Task<()>>,
     pub(super) focus: FocusHandle,
-    pub(super) theme: ThemePreset,
     pub(super) preferred_light_theme: ThemePreset,
     pub(super) preferred_dark_theme: ThemePreset,
 
@@ -347,9 +346,7 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> Self {
         let migrated_proxies = data.migrate_proxies();
-        let update = cx.new(|cx| {
-            update_ui::UpdatePanel::new(data.update_source.as_ref(), ThemePreset::Moonstone, cx)
-        });
+        let update = cx.new(|cx| update_ui::UpdatePanel::new(data.update_source.as_ref(), cx));
         let selected_environment = data.selected_environment;
         let group_name = Self::entry("", "名称", cx);
         let request_name = Self::entry("", "请求名称", cx);
@@ -684,9 +681,7 @@ impl Workbench {
             glint_plugin_host::PluginWorkspace::new(plugin_host.clone(), extensions, cx)
         });
         let plugins = plugin_ui::State::default();
-        let proxy = cx.new(|cx| {
-            proxy_ui::ProxyView::new(&workspace.storage, ThemePreset::Moonstone, cx)
-        });
+        let proxy = cx.new(|cx| proxy_ui::ProxyView::new(&workspace.storage, cx));
         let proxy_sidebar = cx.new(|cx| proxy_ui::ProxySidebar::new(proxy.clone(), cx));
         let initial_env_snapshot = environment_ui::EnvironmentSnapshot {
             workspace_id: workspace.storage.workspace_id.clone(),
@@ -695,13 +690,7 @@ impl Workbench {
             collections: workspace.collections.clone(),
             proxies: workspace.proxies.clone(),
         };
-        let variables = cx.new(|cx| {
-            environment_ui::EnvironmentView::new(
-                initial_env_snapshot,
-                ThemePreset::Moonstone,
-                cx,
-            )
-        });
+        let variables = cx.new(|cx| environment_ui::EnvironmentView::new(initial_env_snapshot, cx));
         let environment_sidebar =
             cx.new(|cx| environment_ui::EnvironmentSidebar::new(variables.clone(), cx));
         let host_owns_vault = vault.is_some();
@@ -724,24 +713,15 @@ impl Workbench {
                     .read_with(cx, |this, _| this.page == crate::Page::Mcp)
                     .unwrap_or(false)
             });
-            cx.new(|cx| {
-                mcp_history_ui::McpHistoryView::new(ThemePreset::Moonstone, store, is_active, cx)
-            })
+            cx.new(|cx| mcp_history_ui::McpHistoryView::new(store, is_active, cx))
         };
         let mcp_history_sidebar =
             cx.new(|cx| mcp_history_ui::McpHistorySidebar::new(mcp_history.clone(), cx));
         let current_workspace_id = workspace.storage.workspace_id.clone();
         let workspaces = cx.new(|cx| {
-            workspace_ui::WorkspaceDialog::new(
-                current_workspace_id,
-                workspace_list,
-                ThemePreset::Moonstone,
-                cx,
-            )
+            workspace_ui::WorkspaceDialog::new(current_workspace_id, workspace_list, cx)
         });
-        let workspace_transfer = cx.new(|cx| {
-            workspace_transfer_ui::WorkspaceTransferDialog::new(ThemePreset::Moonstone, cx)
-        });
+        let workspace_transfer = cx.new(workspace_transfer_ui::WorkspaceTransferDialog::new);
         let mut this = Self {
             workspace,
             request_editors: Default::default(),
@@ -758,7 +738,6 @@ impl Workbench {
             pending_focus_root: false,
             autosave_task: None,
             focus: cx.focus_handle(),
-            theme: ThemePreset::Moonstone,
             preferred_light_theme: ThemePreset::DEFAULT_LIGHT,
             preferred_dark_theme: ThemePreset::DEFAULT_DARK,
 
@@ -795,7 +774,7 @@ impl Workbench {
             config: 0,
             plugins,
             response_tab: 0,
-            curl: cx.new(|cx| curl_ui::CurlImportDialog::new(ThemePreset::Moonstone, cx)),
+            curl: cx.new(curl_ui::CurlImportDialog::new),
             request_preview,
             trace_started: None,
             activity: 0,
@@ -1097,7 +1076,11 @@ impl Workbench {
             this.persist(cx);
             std::future::ready(())
         }));
-        this.set_theme(ThemePreset::Moonstone, cx);
+        this.sync_theme_state(cx);
+        this.subscriptions
+            .push(cx.observe_global::<gpui_glint::theme::ActiveTheme>(|this, cx| {
+                this.sync_theme_state(cx);
+            }));
         this.subscriptions.push(cx.observe_self(|this, cx| {
             if !this.host_owns_vault {
                 this.vault.update(cx, |vault, cx| {

@@ -380,7 +380,6 @@ impl AgentWorkspace {
             self.file_preview.loading_hint = None;
             self.file_preview.target = None;
             self.file_preview.view.update(cx, |view, cx| {
-                view.set_theme(self.theme, cx);
                 view.set_file(reference.path, None, "text".into(), content, cx);
             });
             cx.notify();
@@ -548,7 +547,6 @@ impl AgentWorkspace {
         self.file_preview.navigation_task = None;
         self.file_preview.target = Some(target.clone());
         let held = self.file_preview.view.update(cx, |view, cx| {
-            view.set_theme(self.theme, cx);
             view.begin_loading(target.path.clone(), cx)
         });
         self.file_preview.loading_hint = held.then(|| {
@@ -700,7 +698,6 @@ impl AgentWorkspace {
         self.file_preview.view.update(cx, |view, cx| {
             view.set_standalone(false, cx);
             view.set_header_accessory(accessory, cx);
-            view.set_theme(self.theme, cx);
             view.set_expanded(self.file_preview.expanded, cx);
         });
         div()
@@ -712,7 +709,7 @@ impl AgentWorkspace {
             .h_full()
             .min_h_0()
             .border_l_1()
-            .border_color(rgb(self.theme.palette().border))
+            .border_color(rgb(self.theme(cx).palette().border))
             .child(self.file_preview.view.clone())
     }
 }

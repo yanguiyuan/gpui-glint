@@ -17,7 +17,7 @@ fn git_log_switches_to_new_and_existing_terminal_without_reentering_files(
     });
     window.simulate_resize(size(px(1440.), px(900.)));
     host.update_in(window, |host, window, cx| {
-        host.set_host_theme(ThemePreset::JetBrainsLight, cx);
+        gpui_glint::theme::set_active_theme(cx, ThemePreset::JetBrainsLight);
         host.navigate(crate::Page::Projects, window, cx);
         host.choose_project(root.clone(), cx);
         host.toggle_project_git_log(window, cx);
@@ -554,7 +554,7 @@ fn completed_terminal_task_restores_original_output_view(cx: &mut gpui::TestAppC
         AgentWorkspace::with_path(dir.path().join("sessions.json"), cx)
     });
     host.update(window, |host, cx| {
-        let terminal = cx.new(|cx| TerminalView::new(dir.path().into(), host.theme, cx));
+        let terminal = cx.new(|cx| TerminalView::new(dir.path().into(), cx));
         let original = terminal.entity_id();
         terminal.update(cx, |terminal, cx| terminal.stop(cx));
         host.terminal_ui
@@ -868,14 +868,13 @@ fn terminal_command_reuses_project_shell_and_accepts_keyboard_paste(
     let term = view.read_with(window, |view, _| {
         view.session.as_ref().unwrap().term.clone()
     });
-    let original_theme = host.read_with(window, |host, _| host.theme);
+    let original_theme = host.read_with(window, |host, cx| host.theme(cx));
     for theme in [ThemePreset::DarkObsidian, original_theme] {
-        host.update(window, |host, cx| {
-            host.theme = theme;
-            cx.notify();
+        host.update(window, |_, cx| {
+            gpui_glint::theme::set_active_theme(cx, theme);
         });
         window.run_until_parked();
-        view.read_with(window, |view, _| {
+        view.read_with(window, |view, cx| {
             let session = view.session.as_ref().unwrap();
             assert!(
                 Arc::ptr_eq(&term, &session.term),
@@ -885,7 +884,7 @@ fn terminal_command_reuses_project_shell_and_accepts_keyboard_paste(
                 *session.listener.colors.lock().unwrap(),
                 TerminalColors::for_theme(theme)
             );
-            assert_eq!(view.theme, theme);
+            assert_eq!(view.theme(cx), theme);
         });
     }
     if label == "Git Bash" {

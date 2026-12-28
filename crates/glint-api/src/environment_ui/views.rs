@@ -7,8 +7,9 @@ impl EnvironmentView {
         title: &'static str,
         description: &'static str,
         control: impl IntoElement,
+        cx: &App,
     ) -> gpui::Div {
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         gpui_glint::components::SettingRow::new(
             title,
             div()
@@ -20,7 +21,7 @@ impl EnvironmentView {
                 .child(control),
         )
         .description(description)
-        .theme(self.theme)
+        .theme(self.theme(cx))
         .render()
         .gap_5()
         .py_3()
@@ -28,7 +29,7 @@ impl EnvironmentView {
         .border_color(rgb(p.border))
     }
 
-    fn environment_proxy_binding(&self) -> gpui::Div {
+    fn environment_proxy_binding(&self, cx: &App) -> gpui::Div {
         self.setting_row(
             "绑定代理",
             "代理在左侧代理管理中配置，可由多个环境共用；保存环境后生效。",
@@ -36,10 +37,11 @@ impl EnvironmentView {
                 .id("environment-proxy-binding")
                 .debug_selector(|| "environment-proxy-binding".into())
                 .child(self.proxy_inputs[self.editing_environment].select.clone()),
+            cx,
         )
     }
 
-    fn environment_parent_binding(&self, index: usize) -> Option<gpui::Div> {
+    fn environment_parent_binding(&self, index: usize, cx: &App) -> Option<gpui::Div> {
         let input = self.parent_inputs.get(index)?;
         Some(self.setting_row(
             "父环境",
@@ -48,18 +50,19 @@ impl EnvironmentView {
                 .id("environment-parent-binding")
                 .debug_selector(|| "environment-parent-binding".into())
                 .child(input.select.clone()),
+            cx,
         ))
     }
 
     pub(super) fn render_workspace(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         if self.snapshot.environments.len() <= 1 && self.snapshot.collections.is_empty() {
             return gpui_glint::components::EmptyState::new("暂无环境")
                 .debug_selector("environment-empty")
-                .theme(self.theme)
+                .theme(self.theme(cx))
                 .action(
                     Button::new("创建环境")
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .debug_selector(|| "empty-create-environment".into())
                         .on_click(cx.listener(|_, _, _, cx| {
@@ -76,7 +79,7 @@ impl EnvironmentView {
                     "请选择环境来管理全局变量；集合变量可单独设置。"
                 },
             )
-            .theme(self.theme)
+            .theme(self.theme(cx))
             .render_div();
         }
         let index = self.editing_environment;
@@ -110,7 +113,7 @@ impl EnvironmentView {
                         el.child(
                             div()
                                 .text_size(px(10.))
-                                .text_color(rgb(self.theme.color(0x278258)))
+                                .text_color(rgb(self.theme(cx).color(0x278258)))
                                 .child("全局使用中"),
                         )
                     })
@@ -119,7 +122,7 @@ impl EnvironmentView {
                             Button::new("设为全局环境")
                                 .kind(ButtonKind::Gray)
                                 .size(ButtonSize::Mini)
-                                .theme(self.theme)
+                                .theme(self.theme(cx))
                                 .render()
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.snapshot.selected_environment = index;
@@ -151,7 +154,7 @@ impl EnvironmentView {
                         SearchInput::new("搜索变量名称…")
                             .control(self.search.clone())
                             .width(190.)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render(),
                     ),
             )
@@ -194,7 +197,7 @@ impl EnvironmentView {
                             Button::new(*label)
                                 .kind(ButtonKind::Gray)
                                 .size(ButtonSize::Mini)
-                                .theme(self.theme)
+                                .theme(self.theme(cx))
                                 .render()
                                 .on_click(move |_, _, cx| {
                                     cx.write_to_clipboard(ClipboardItem::new_string(
@@ -211,16 +214,16 @@ impl EnvironmentView {
                     ),
             )
             .when(self.editing_collection.is_none() && index != 0, |body| {
-                body.when_some(self.environment_parent_binding(index), |body, row| {
+                body.when_some(self.environment_parent_binding(index, cx), |body, row| {
                     body.child(row)
                 })
-                .child(self.environment_proxy_binding())
+                .child(self.environment_proxy_binding(cx))
             })
             .when_some(self.error.clone(), |el, error| {
                 el.child(
                     div()
                         .text_size(px(11.))
-                        .text_color(rgb(self.theme.color(0xd34545)))
+                        .text_color(rgb(self.theme(cx).color(0xd34545)))
                         .child(error),
                 )
             })
@@ -245,7 +248,7 @@ impl EnvironmentView {
                             Button::new("放弃更改")
                                 .kind(ButtonKind::Gray)
                                 .size(ButtonSize::Mini)
-                                .theme(self.theme)
+                                .theme(self.theme(cx))
                                 .render()
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     let snapshot = this.snapshot.clone();
@@ -256,7 +259,7 @@ impl EnvironmentView {
                     .child(
                         Button::new("保存更改")
                             .size(ButtonSize::Mini)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .opacity(if dirty { 1. } else { 0.45 })
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -293,7 +296,7 @@ impl EnvironmentView {
                             .icon(Icon::ArrowLeft)
                             .kind(ButtonKind::Plain)
                             .size(ButtonSize::Mini)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.revealed.clear();
@@ -337,7 +340,7 @@ impl EnvironmentView {
         if inherited.is_empty() {
             return None;
         }
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let own_names: HashSet<String> = self.rows[index]
             .iter()
             .map(|row| row.name.read(cx).value().trim().to_owned())
@@ -348,7 +351,7 @@ impl EnvironmentView {
             .filter(|(_, var)| filter.is_empty() || var.name.to_lowercase().contains(&filter))
             .collect();
         let count = items.len();
-        let theme = self.theme;
+        let theme = self.theme(cx);
         Some(
             div()
                 .debug_selector(|| "environment-inherited-variables".into())
@@ -479,7 +482,7 @@ impl EnvironmentView {
     }
 
     pub(super) fn render_sidebar(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let applied = self.snapshot.selected_environment;
         let env_count = self.snapshot.environments.len().saturating_sub(1);
         let mut list = div().flex().flex_col().gap_2().px_2().pb_3();
@@ -648,7 +651,7 @@ impl EnvironmentView {
                         |header| {
                             header.child(
                                 IconButton::new(Icon::Plus, "创建环境")
-                                    .theme(self.theme)
+                                    .theme(self.theme(cx))
                                     .render()
                                     .debug_selector(|| "sidebar-create-environment".into())
                                     .on_click(cx.listener(|_, _, _, cx| {

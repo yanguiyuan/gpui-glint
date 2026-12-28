@@ -16,7 +16,7 @@ impl AgentWorkspace {
         entries: &[partners::Entry],
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let id = partner.id;
         let filters = [
             MemoryFilter::All,
@@ -38,7 +38,7 @@ impl AgentWorkspace {
             ])
             .id("partner-memory-filter")
             .selected(selected)
-            .theme(self.theme)
+            .theme(self.theme(cx))
             .on_change(move |index, _, cx| {
                 let _ = weak.update(cx, |this, cx| {
                     this.partners_ui.filter = filters[index];
@@ -66,7 +66,7 @@ impl AgentWorkspace {
                             InputField::new("搜索记忆，包括沉睡的经历")
                                 .width(300.)
                                 .control(self.partners_ui.search.clone())
-                                .theme(self.theme)
+                                .theme(self.theme(cx))
                                 .render(),
                         ),
                     ),
@@ -91,7 +91,7 @@ impl AgentWorkspace {
             )
         };
         match found {
-            Err(error) => body = body.child(self.partner_notice(error)),
+            Err(error) => body = body.child(self.partner_notice(error, cx)),
             Ok(found) => {
                 let mut visible: Vec<_> = found
                     .into_iter()
@@ -124,7 +124,7 @@ impl AgentWorkspace {
         entry: &partners::Entry,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let mid = entry.id;
         let expanded = self.partners_ui.expanded == Some(mid);
         let pinned = entry.pinned;
@@ -187,6 +187,7 @@ impl AgentWorkspace {
                         .child(self.partner_badge(
                             entry_status(entry),
                             pinned || entry.kind == "goal_running",
+                            cx,
                         ))
                         .child(
                             div()
@@ -226,7 +227,7 @@ impl AgentWorkspace {
                     ButtonKind::Plain
                 })
                 .size(ButtonSize::Small)
-                .theme(self.theme)
+                .theme(self.theme(cx))
                 .render()
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.partners_ui.notice = this
@@ -242,7 +243,7 @@ impl AgentWorkspace {
                     Button::new("采用这个名字")
                         .kind(ButtonKind::Tinted)
                         .size(ButtonSize::Small)
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let repo = this.partner_repo();
@@ -268,7 +269,7 @@ impl AgentWorkspace {
                     Button::new("开始推进")
                         .kind(ButtonKind::Tinted)
                         .size(ButtonSize::Small)
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.partners_ui.notice = this
@@ -289,7 +290,7 @@ impl AgentWorkspace {
                     Button::new("结束目标")
                         .kind(ButtonKind::Plain)
                         .size(ButtonSize::Small)
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.partners_ui.notice = this
@@ -314,7 +315,7 @@ impl AgentWorkspace {
                     Button::new("查看来源会话")
                         .kind(ButtonKind::Plain)
                         .size(ButtonSize::Small)
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .on_click(cx.listener(move |this, _, _, cx| this.switch(source, cx))),
                 );
@@ -328,7 +329,7 @@ impl AgentWorkspace {
                     })
                     .kind(ButtonKind::Plain)
                     .size(ButtonSize::Small)
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.partners_ui.notice = this
@@ -350,7 +351,7 @@ impl AgentWorkspace {
                         Button::new("取消")
                             .kind(ButtonKind::Plain)
                             .size(ButtonSize::Small)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.partners_ui.confirming_delete = None;
@@ -361,7 +362,7 @@ impl AgentWorkspace {
                         Button::new("删除本段经历及关联记忆")
                             .kind(ButtonKind::DangerTinted)
                             .size(ButtonSize::Small)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.partners_ui.notice = this
@@ -377,7 +378,7 @@ impl AgentWorkspace {
                     Button::new("删除")
                         .kind(ButtonKind::Plain)
                         .size(ButtonSize::Small)
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.partners_ui.confirming_delete = Some(mid);

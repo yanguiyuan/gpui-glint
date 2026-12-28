@@ -68,12 +68,10 @@ impl EnvironmentView {
             .get(index)
             .and_then(|env| env.variables.parent.clone());
         let options = self.parent_binding_options(index);
-        let theme = self.theme;
         let select = cx.new(|cx| {
             Select::new(options, cx)
                 .selected(parent.clone().unwrap_or_default())
                 .width(180.)
-                .theme(theme)
         });
         let subscription = cx.subscribe(&select, |this, select, event: &SelectEvent, cx| {
             let SelectEvent::Changed(value) = event;
@@ -164,12 +162,10 @@ impl EnvironmentView {
             .proxy_id
             .clone();
         let options = self.proxy_binding_options();
-        let theme = self.theme;
         let select = cx.new(|cx| {
             Select::new(options, cx)
                 .selected(binding.clone().unwrap_or_default())
                 .width(180.)
-                .theme(theme)
         });
         let subscription = cx.subscribe(&select, |this, select, event: &SelectEvent, cx| {
             let SelectEvent::Changed(value) = event;
@@ -218,10 +214,6 @@ impl EnvironmentView {
         self.next_row += 1;
         let name = entry(name, "变量名称", cx);
         let value = entry(value, "变量值", cx);
-        let theme = self.theme;
-        for field in [&name, &value] {
-            field.update(cx, |entry, cx| entry.set_theme(theme, cx));
-        }
         let kind = cx.new(|cx| {
             Select::new(
                 [
@@ -234,7 +226,6 @@ impl EnvironmentView {
             .searchable(false)
             .width(78.)
             .min_width(60.)
-            .theme(theme)
         });
         let mut subscriptions = vec![];
         for field in [&name, &value] {

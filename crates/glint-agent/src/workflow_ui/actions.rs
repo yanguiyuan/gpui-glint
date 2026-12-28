@@ -224,11 +224,10 @@ impl WorkflowView {
         cx: &mut Context<Self>,
     ) {
         self.start_position = start_position;
-        let theme = self.theme;
         let mut drafts = Vec::with_capacity(stages.len());
         for stage in stages {
             let key = self.alloc_draft_key();
-            let draft = StageDraft::from_stage(stage, key, theme, cx);
+            let draft = StageDraft::from_stage(stage, key, cx);
             self.observe_draft(&draft, cx);
             drafts.push(draft);
         }
@@ -319,7 +318,7 @@ impl WorkflowView {
     ) {
         let next_idx = self.stage_drafts.len() + 1;
         let key = self.alloc_draft_key();
-        let draft = StageDraft::new_blank(stage_type, next_idx, key.clone(), position, self.theme, cx);
+        let draft = StageDraft::new_blank(stage_type, next_idx, key.clone(), position, cx);
         self.observe_draft(&draft, cx);
         self.stage_drafts.push(draft);
         self.selected_node_id = Some(key);

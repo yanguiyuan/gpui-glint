@@ -274,7 +274,7 @@ impl Workbench {
             )
             .content_debug_selector("duplicate-version-dialog")
             .width(440.)
-            .theme(self.theme)
+            .theme(self.theme(cx))
             .focus_handles([pending.focus.clone()])
             .submit_label("切换到历史版本")
             .cancel_debug_selector("cancel-duplicate-version")
@@ -290,7 +290,7 @@ impl Workbench {
             .child(
                 div()
                     .font_family("Menlo")
-                    .text_color(rgb(self.theme.palette().text_muted))
+                    .text_color(rgb(self.theme(cx).palette().text_muted))
                     .child(format!(
                         "{} · #{} · {}",
                         record.label, pending.fingerprint.hash, record.time
@@ -341,7 +341,6 @@ impl Workbench {
             }
         }));
         let title = format!("{name} · 版本对比 — Glint API");
-        let theme = self.theme;
         let display_id = window.display(cx).map(|display| display.id());
         let bounds = Bounds::centered(display_id, size(px(1040.), px(800.)), cx);
         if let Err(error) = cx.open_window(
@@ -356,7 +355,7 @@ impl Workbench {
                 ..Default::default()
             },
             move |_, cx| {
-                cx.new(|cx| version_diff::VersionDiff::new(name, versions, index + 1, theme, cx))
+                cx.new(|cx| version_diff::VersionDiff::new(name, versions, index + 1, cx))
             },
         ) {
             self.notice = format!("无法打开版本对比窗口：{error}");

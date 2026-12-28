@@ -223,14 +223,13 @@ pub(super) struct ProfileInput {
 impl ProfileInput {
     pub(super) fn new(
         profile: &model::AuthProfile,
-        theme: ThemePreset,
         completions: &[TextCompletion],
         cx: &mut Context<DirectorySettings>,
     ) -> Self {
         let config = profile.oauth.clone().unwrap_or_default();
         let mut entry = |value: &str, hint: &str| {
             cx.new(|cx| {
-                let mut entry = TextEntry::new(cx, hint.to_owned(), value.to_owned()).theme(theme);
+                let mut entry = TextEntry::new(cx, hint.to_owned(), value.to_owned());
                 entry.set_completions(completions.to_vec(), cx);
                 entry
             })
@@ -266,7 +265,6 @@ impl ProfileInput {
                 cx,
             );
             field.set_text(profile.token.clone(), cx);
-            field.set_theme(theme, cx);
             field.set_completions(completions.to_vec(), cx);
             field
         });
@@ -301,7 +299,6 @@ impl ProfileInput {
     }
     pub(super) fn set_context(
         &self,
-        theme: ThemePreset,
         completions: &[TextCompletion],
         cx: &mut Context<DirectorySettings>,
     ) {
@@ -310,23 +307,21 @@ impl ProfileInput {
             .chain(self.fields.iter())
         {
             field.update(cx, |e, cx| {
-                e.set_theme(theme, cx);
                 e.set_completions(completions.to_vec(), cx);
             });
         }
         self.mode.update(cx, |f, cx| {
-            f.set_theme(theme, cx);
             f.set_completions(completions.to_vec(), cx);
         });
     }
 }
 impl DirectorySettings {
-    fn auth_profile_input(&self, entry: &Entity<TextEntry>) -> gpui::Div {
+    fn auth_profile_input(&self, entry: &Entity<TextEntry>, cx: &App) -> gpui::Div {
         div()
             .h(px(32.))
             .px_3()
             .border_1()
-            .border_color(rgb(self.theme.palette().border))
+            .border_color(rgb(self.theme(cx).palette().border))
             .rounded_md()
             .child(entry.clone())
     }
@@ -417,7 +412,6 @@ impl DirectorySettings {
         };
         self.auth_profiles.push(ProfileInput::new(
             &profile,
-            self.theme,
             &self.completions,
             cx,
         ));
@@ -425,7 +419,7 @@ impl DirectorySettings {
         self.sync_auth_options(cx);
         cx.notify();
     }
-    fn auth_profile_field(&self, label: &str, entry: &Entity<TextEntry>) -> gpui::Div {
+    fn auth_profile_field(&self, label: &str, entry: &Entity<TextEntry>, cx: &App) -> gpui::Div {
         div()
             .flex_1()
             .min_w_0()
@@ -435,10 +429,10 @@ impl DirectorySettings {
             .child(
                 div()
                     .text_size(px(11.))
-                    .text_color(rgb(self.theme.palette().text_muted))
+                    .text_color(rgb(self.theme(cx).palette().text_muted))
                     .child(label.to_owned()),
             )
-            .child(self.auth_profile_input(entry))
+            .child(self.auth_profile_input(entry, cx))
     }
     fn set_auth_default(&mut self, value: String, cx: &mut Context<Self>) {
         self.sync_auth_options(cx);
@@ -448,7 +442,7 @@ impl DirectorySettings {
         cx.notify();
     }
     pub(super) fn auth_default_view(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let selected = self
             .authentication
             .read(cx)
@@ -496,7 +490,7 @@ impl DirectorySettings {
                         Button::new("不使用授权")
                             .kind(ButtonKind::Plain)
                             .size(ButtonSize::Mini)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .when(selected == "none", |b| b.disabled())
                             .render()
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -512,7 +506,7 @@ impl DirectorySettings {
             );
         if selected == "bearer" {
             view = view.child(
-                self.auth_profile_field("Token", &self.authentication.read(cx).text_input()),
+                self.auth_profile_field("Token", &self.authentication.read(cx).text_input(), cx),
             );
         }
         for profile in &self.inherited_profiles {
@@ -521,7 +515,7 @@ impl DirectorySettings {
                 Button::new(format!("使用父目录方案 · {}", profile.name))
                     .kind(ButtonKind::Plain)
                     .size(ButtonSize::Mini)
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.set_auth_default(format!("profile:{id}"), cx)
@@ -531,7 +525,7 @@ impl DirectorySettings {
         view
     }
     pub(super) fn auth_profiles_view(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let selected = self.authentication.read(cx).value().selected.clone();
         let mut view = div()
             .flex()
@@ -661,7 +655,7 @@ impl DirectorySettings {
                                 Button::new("设为默认")
                                     .kind(ButtonKind::Plain)
                                     .size(ButtonSize::Mini)
-                                    .theme(self.theme)
+                                    .theme(self.theme(cx))
                                     .render()
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         let id = this.auth_profiles[index].id.clone();
@@ -672,7 +666,7 @@ impl DirectorySettings {
                         .child(
                             IconButton::new(Icon::Trash, "删除授权方案")
                                 .plain()
-                                .theme(self.theme)
+                                .theme(self.theme(cx))
                                 .render()
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.auth_profiles.remove(index);
@@ -695,7 +689,7 @@ impl DirectorySettings {
                             .flex()
                             .items_end()
                             .gap_4()
-                            .child(self.auth_profile_field("方案名称", &profile.name))
+                            .child(self.auth_profile_field("方案名称", &profile.name, cx))
                             .child(
                                 SegmentedControl::new([
                                     SegmentOption::new("Bearer"),
@@ -703,7 +697,7 @@ impl DirectorySettings {
                                 ])
                                 .id(format!("auth-profile-mode-{index}"))
                                 .selected(usize::from(oauth))
-                                .theme(self.theme)
+                                .theme(self.theme(cx))
                                 .on_change(move |mode, _, cx| {
                                     owner.update(cx, |this, cx| {
                                         this.auth_profiles[index].mode.update(cx, |field, cx| {
@@ -730,11 +724,11 @@ impl DirectorySettings {
                             .flex()
                             .gap_4()
                             .child(
-                                self.auth_profile_field("Client ID", &profile.fields[2])
+                                self.auth_profile_field("Client ID", &profile.fields[2], cx)
                                     .debug_selector(move || format!("auth-profile-client-{index}")),
                             )
                             .child(
-                                self.auth_profile_field("Client Secret · 选填", &profile.secret)
+                                self.auth_profile_field("Client Secret · 选填", &profile.secret, cx)
                                     .debug_selector(move || format!("auth-profile-secret-{index}")),
                             ),
                     );
@@ -756,7 +750,7 @@ impl DirectorySettings {
                                     div()
                                         .flex_1()
                                         .min_w_0()
-                                        .child(self.auth_profile_input(&profile.fields[i])),
+                                        .child(self.auth_profile_input(&profile.fields[i], cx)),
                                 ),
                         );
                     }
@@ -764,8 +758,8 @@ impl DirectorySettings {
                         div()
                             .flex()
                             .gap_4()
-                            .child(self.auth_profile_field("回调地址", &profile.fields[3]))
-                            .child(self.auth_profile_field("Scope", &profile.fields[4])),
+                            .child(self.auth_profile_field("回调地址", &profile.fields[3], cx))
+                            .child(self.auth_profile_field("Scope", &profile.fields[4], cx)),
                     );
                     let summary = format!(
                         "{} · {} · {}",
@@ -795,7 +789,7 @@ impl DirectorySettings {
                                     .disclosure(profile.advanced)
                                     .kind(ButtonKind::Plain)
                                     .size(ButtonSize::Mini)
-                                    .theme(self.theme)
+                                    .theme(self.theme(cx))
                                     .render()
                                     .debug_selector(move || {
                                         format!("auth-profile-advanced-{index}")
@@ -832,7 +826,7 @@ impl DirectorySettings {
                             options = options.child(
                                 Checkbox::new(label)
                                     .checked(checked)
-                                    .theme(self.theme)
+                                    .theme(self.theme(cx))
                                     .on_change(move |value, _, cx| {
                                         owner.update(cx, |this, cx| {
                                             let config = &mut this.auth_profiles[index].config;
@@ -857,6 +851,7 @@ impl DirectorySettings {
                                 .child(self.auth_profile_field(
                                     "Token",
                                     &profile.mode.read(cx).text_input(),
+                                    cx,
                                 )),
                         );
                 }

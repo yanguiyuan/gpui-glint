@@ -122,7 +122,6 @@ pub(crate) struct Workbench {
     route_forward: Vec<Route>,
     rail_menu: Option<(Route, gpui::Point<gpui::Pixels>)>,
     secondary_picker: Option<gpui::Point<gpui::Pixels>>,
-    theme: ThemePreset,
     light_theme: ThemePreset,
     dark_theme: ThemePreset,
     toc_style: gpui_glint::components::DocumentTocStyle,
@@ -186,7 +185,6 @@ impl Workbench {
             )
         };
 
-        gpui_glint::desktop::set_active_theme(cx, ThemePreset::Moonstone);
         let vault = cx.new(|cx| {
             glint_vault::VaultPage::new(glint_vault::default_path(), cx)
         });
@@ -219,23 +217,20 @@ impl Workbench {
             }));
             agent
         });
-        let (initial_theme, initial_light, initial_dark, toc_style, content_width) = {
+        let (initial_light, initial_dark, toc_style, content_width) = {
             let agent = agent.read(cx);
             (
-                agent.host_theme(),
                 agent.host_light_theme(),
                 agent.host_dark_theme(),
                 agent.host_toc_style(),
                 agent.host_content_width(),
             )
         };
-        let route_indicator = cx.new(|_| RouteIndicator::new(initial_theme));
+        let route_indicator = cx.new(|_| RouteIndicator::new());
         route_slot.set(route_indicator.clone());
-        let switcher = switcher::create_palette(initial_theme, cx);
-        gpui_glint::desktop::set_active_theme(cx, initial_theme);
-        api.update(cx, |api, cx| {
+        let switcher = switcher::create_palette(cx);
+        api.update(cx, |api, _| {
             api.set_host_theme_preferences(initial_light, initial_dark);
-            api.set_host_theme(initial_theme, cx);
             api.set_host_background_tasks(true);
         });
         agent.update(cx, |agent, _| agent.set_host_background_tasks(true));
@@ -315,18 +310,16 @@ impl Workbench {
                 }
             }),
             cx.observe(&api, |this, _, cx| {
-                let (route, theme) = {
+                let route = {
                     let api_ref = this.api.read(cx);
-                    let route = if matches!(this.route, Route::Api(_)) {
+                    if matches!(this.route, Route::Api(_)) {
                         Route::Api(api_ref.page())
                     } else {
                         this.route
-                    };
-                    (route, api_ref.host_theme())
+                    }
                 };
-                if route != this.route || theme != this.theme {
+                if route != this.route {
                     this.set_route_and_persist(route, false, cx);
-                    this.sync_theme(theme, cx);
                     this.sync_navigation(cx);
                     cx.notify();
                 }
@@ -338,7 +331,6 @@ impl Workbench {
                     this.route
                 };
                     let (
-                        theme,
                         light_theme,
                         dark_theme,
                         toc_style,
@@ -350,7 +342,6 @@ impl Workbench {
                     ) = {
                         let agent = this.agent.read(cx);
                         (
-                            agent.host_theme(),
                             agent.host_light_theme(),
                             agent.host_dark_theme(),
                             agent.host_toc_style(),
@@ -372,7 +363,6 @@ impl Workbench {
                     });
                 }
                 if route != this.route
-                    || theme != this.theme
                     || toc_style != this.toc_style
                     || content_width != this.content_width
                     || git_log_open != this.git_log_open
@@ -396,7 +386,6 @@ impl Workbench {
                                 .update(cx, |md, cx| md.set_host_content_width(content_width, cx));
                         }
                     }
-                    this.sync_theme(theme, cx);
                     this.sync_navigation(cx);
                     cx.notify();
                 }
@@ -431,7 +420,6 @@ impl Workbench {
             route_forward: Vec::new(),
             rail_menu: None,
             secondary_picker: None,
-            theme: initial_theme,
             light_theme: initial_light,
             dark_theme: initial_dark,
             toc_style,
@@ -497,13 +485,14 @@ impl Render for Workbench {
             .then(|| self.switcher.update(cx, |p, cx| p.overlay(cx)))
             .flatten();
 
+        let theme = self.theme(cx);
         let customizer_overlay = self
             .customizer_open
-            .then(|| switcher::render_rail_customizer(&self.hidden_nav_ids, self.theme, cx));
+            .then(|| switcher::render_rail_customizer(&self.hidden_nav_ids, theme, cx));
 
         let rail_menu_overlay = self.rail_menu.map(|(route, position)| {
             let is_popped = self.popouts.contains_key(&route.module());
-            switcher::render_rail_context_menu(route, position, is_popped, self.theme, cx)
+            switcher::render_rail_context_menu(route, position, is_popped, theme, cx)
         });
 
         let secondary_picker_overlay = self.secondary_picker.zip(self.secondary_route).map(
@@ -512,7 +501,7 @@ impl Render for Workbench {
                     self.route,
                     current_sec,
                     position,
-                    self.theme,
+                    theme,
                     cx,
                 )
             },

@@ -901,7 +901,7 @@ impl Workbench {
         if presets.is_empty() {
             return None;
         }
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let owner = cx.entity().downgrade();
         let mut menu = div()
             .id("oauth-preset-options")
@@ -932,12 +932,12 @@ impl Workbench {
             .disclosure(self.oauth.show_presets)
             .kind(ButtonKind::Plain)
             .size(ButtonSize::Mini)
-            .theme(self.theme)
+            .theme(self.theme(cx))
             .render()
             .debug_selector(|| "oauth-preset-trigger".into());
         Some(
             Popover::new("oauth-presets-popover", trigger, menu)
-                .theme(self.theme)
+                .theme(self.theme(cx))
                 .width(180.)
                 .padding(4.)
                 .trigger_height(21.)
@@ -956,8 +956,9 @@ impl Workbench {
         &self,
         entry: &Entity<TextEntry>,
         selector: &'static str,
+        cx: &App,
     ) -> gpui::Stateful<gpui::Div> {
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         div()
             .id(selector)
             .debug_selector(move || selector.into())
@@ -978,6 +979,7 @@ impl Workbench {
         label: &'static str,
         entry: &Entity<TextEntry>,
         selector: &'static str,
+        cx: &App,
     ) -> gpui::Div {
         div()
             .flex_shrink_0()
@@ -991,13 +993,14 @@ impl Workbench {
                     .font_weight(FontWeight::MEDIUM)
                     .child(label),
             )
-            .child(self.oauth_input(entry, selector))
+            .child(self.oauth_input(entry, selector, cx))
     }
     fn oauth_field_row(
         &self,
         label: &'static str,
         index: usize,
         selector: &'static str,
+        cx: &App,
     ) -> gpui::Div {
         div()
             .flex()
@@ -1008,13 +1011,13 @@ impl Workbench {
                     .w(px(76.))
                     .flex_shrink_0()
                     .text_size(px(11.))
-                    .text_color(rgb(self.theme.palette().text_muted))
+                    .text_color(rgb(self.theme(cx).palette().text_muted))
                     .child(label),
             )
-            .child(self.oauth_input(&self.oauth.fields[index], selector))
+            .child(self.oauth_input(&self.oauth.fields[index], selector, cx))
     }
     pub(super) fn authentication_configuration(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let selected = self.authentication.read(cx).value().selected.as_deref();
         let inherited = selected.is_some_and(|s| s.starts_with("profile:"));
         let mode = if inherited {
@@ -1047,7 +1050,7 @@ impl Workbench {
                         ])
                         .id("oauth-auth-mode")
                         .selected(mode)
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .on_change(move |index, _, cx| {
                             let _ = owner.update(cx, |this, cx| {
                                 this.change_auth_mode(index, inherited && index != 0, cx)
@@ -1058,7 +1061,7 @@ impl Workbench {
                     .child(
                         Switch::new("继承")
                             .checked(inherited)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .on_change(move |value, _, cx| {
                                 let _ = switch_owner
                                     .update(cx, |this, cx| this.change_auth_mode(mode, value, cx));
@@ -1144,6 +1147,7 @@ impl Workbench {
                             "Client ID",
                             &self.oauth.fields[2],
                             "oauth-client-id",
+                            cx,
                         )
                         .flex_1(),
                     )
@@ -1152,14 +1156,15 @@ impl Workbench {
                             "Client Secret（选填）",
                             &self.oauth.secret,
                             "oauth-client-secret",
+                            cx,
                         )
                         .flex_1(),
                     ),
             )
-            .child(self.oauth_field_row("授权地址", 0, "oauth-authorization-url"))
-            .child(self.oauth_field_row("Token 地址", 1, "oauth-token-url"))
-            .child(self.oauth_field_row("回调地址", 3, "oauth-redirect-uri"))
-            .child(self.oauth_labeled_input("Scope", &self.oauth.fields[4], "oauth-scope"));
+            .child(self.oauth_field_row("授权地址", 0, "oauth-authorization-url", cx))
+            .child(self.oauth_field_row("Token 地址", 1, "oauth-token-url", cx))
+            .child(self.oauth_field_row("回调地址", 3, "oauth-redirect-uri", cx))
+            .child(self.oauth_labeled_input("Scope", &self.oauth.fields[4], "oauth-scope", cx));
         let protocol = format!(
             "{}{} · {}",
             if self.oauth.config.pkce {
@@ -1189,7 +1194,7 @@ impl Workbench {
                         .disclosure(self.oauth.show_advanced)
                         .kind(ButtonKind::Plain)
                         .size(ButtonSize::Mini)
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .debug_selector(|| "oauth-advanced-toggle".into())
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -1230,7 +1235,7 @@ impl Workbench {
                 .child(
                     Checkbox::new("使用 PKCE S256")
                         .checked(self.oauth.config.pkce)
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .on_change(move |value, _, cx| {
                             let _ = pkce_owner.update(cx, |this, cx| {
                                 this.oauth.cancel();
@@ -1245,7 +1250,7 @@ impl Workbench {
                 .child(
                     Checkbox::new("使用 Basic 发送客户端凭据")
                         .checked(self.oauth.config.basic_auth)
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .on_change(move |value, _, cx| {
                             let _ = basic_owner.update(cx, |this, cx| {
                                 this.oauth.cancel();
@@ -1260,7 +1265,7 @@ impl Workbench {
                 .child(
                     Checkbox::new("手动粘贴回调地址")
                         .checked(self.oauth.config.manual_callback)
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .on_change(move |value, _, cx| {
                             let _ = callback_owner.update(cx, |this, cx| {
                                 this.oauth.cancel();
@@ -1285,7 +1290,7 @@ impl Workbench {
                         Button::new("清除本地授权")
                             .kind(ButtonKind::Plain)
                             .size(ButtonSize::Mini)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .on_click(cx.listener(|this, _, _, cx| this.oauth_manage(true, cx))),
                     ),
@@ -1310,6 +1315,7 @@ impl Workbench {
                                 "Client ID",
                                 &self.oauth.inherited_fields[0],
                                 "oauth-client-id",
+                                cx,
                             )
                             .flex_1(),
                         )
@@ -1318,6 +1324,7 @@ impl Workbench {
                                 "Client Secret（选填）",
                                 &self.oauth.secret,
                                 "oauth-client-secret",
+                                cx,
                             )
                             .flex_1(),
                         ),
@@ -1326,6 +1333,7 @@ impl Workbench {
                     "Scope",
                     &self.oauth.inherited_fields[1],
                     "oauth-scope",
+                    cx,
                 ));
         }
         let pending = self.oauth.pending.is_some();
@@ -1334,7 +1342,7 @@ impl Workbench {
             form = form.child(
                 div()
                     .text_size(px(11.))
-                    .text_color(rgb(self.theme.tokens().danger))
+                    .text_color(rgb(self.theme(cx).tokens().danger))
                     .child(error.clone()),
             );
         }
@@ -1345,11 +1353,11 @@ impl Workbench {
                     .is_ok_and(|config| *key == self.oauth_key(&config, cx))
         });
         let (status, color) = if self.oauth.error.is_some() {
-            ("需要处理", self.theme.tokens().danger)
+            ("需要处理", self.theme(cx).tokens().danger)
         } else if pending || busy {
             ("授权进行中", p.accent)
         } else if connected {
-            ("已授权", self.theme.color(0x25845b))
+            ("已授权", self.theme(cx).color(0x25845b))
         } else {
             ("授权待检查", p.text_muted)
         };
@@ -1409,7 +1417,7 @@ impl Workbench {
                 row.child(
                     IconButton::new(Icon::Refresh, "刷新 OAuth Token")
                         .plain()
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .debug_selector(|| "oauth-refresh".into())
                         .on_click(cx.listener(|this, _, _, cx| this.oauth_manage(false, cx))),
@@ -1420,7 +1428,7 @@ impl Workbench {
                     Button::new("取消")
                         .kind(ButtonKind::Plain)
                         .size(ButtonSize::Small)
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .debug_selector(|| "oauth-cancel".into())
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -1446,7 +1454,7 @@ impl Workbench {
                     |button| button.disabled(),
                 )
                 .size(ButtonSize::Small)
-                .theme(self.theme)
+                .theme(self.theme(cx))
                 .render()
                 .debug_selector(|| "oauth-authorize".into())
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -1479,7 +1487,7 @@ impl Workbench {
                                 .text_size(px(11.))
                                 .child("粘贴浏览器跳转后的完整回调地址"),
                         )
-                        .child(self.oauth_input(&self.oauth.callback, "oauth-callback-input")),
+                        .child(self.oauth_input(&self.oauth.callback, "oauth-callback-input", cx)),
                 )
             })
             .child(footer)
@@ -1699,8 +1707,8 @@ mod tests {
         window.simulate_click(toggle.center(), gpui::Modifiers::default());
         assert!(window.debug_bounds("oauth-advanced-panel").is_some());
         assert_eq!(window.debug_bounds("oauth-action-bar").unwrap(), actions);
-        host.update(window, |host, cx| {
-            host.set_theme(ThemePreset::DarkObsidian, cx)
+        host.update(window, |_, cx| {
+            gpui_glint::theme::set_active_theme(cx, ThemePreset::DarkObsidian);
         });
         let dark_actions = window.debug_bounds("oauth-action-bar").unwrap();
         assert_eq!(dark_actions.size.height, actions.size.height);

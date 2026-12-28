@@ -3,14 +3,14 @@ use super::*;
 impl AgentWorkspace {
     /// The "+" menu above the provider list: an API provider or a ChatGPT subscription.
     pub(crate) fn add_provider_menu(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let content = div()
             .flex()
             .flex_col()
             .child(
                 MenuItem::new("add-api-provider", "添加 API 供应商")
                     .icon(Icon::Globe)
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .debug_selector(|| "add-api-provider".into())
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -21,7 +21,7 @@ impl AgentWorkspace {
             .child(
                 MenuItem::new("add-chatgpt-provider", "连接 ChatGPT 订阅")
                     .icon(Icon::User)
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .debug_selector(|| "add-chatgpt-provider".into())
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -39,7 +39,7 @@ impl AgentWorkspace {
             );
         let trigger = IconButton::new(Icon::Plus, "添加供应商")
             .plain()
-            .theme(self.theme)
+            .theme(self.theme(cx))
             .render()
             .debug_selector(|| "add-provider-trigger".into());
         let weak = cx.entity().downgrade();
@@ -48,7 +48,7 @@ impl AgentWorkspace {
                 .open(self.provider_settings.add_menu_open)
                 .width(196.)
                 .padding(4.)
-                .theme(self.theme)
+                .theme(self.theme(cx))
                 .on_open_change(move |open, _, cx| {
                     let _ = weak.update(cx, |this, cx| {
                         this.provider_settings.add_menu_open = open;
@@ -480,7 +480,7 @@ impl AgentWorkspace {
         .cancel_debug_selector("cancel-remove-provider")
         .confirm_debug_selector("confirm-remove-provider")
         .width(460.)
-        .theme(self.theme)
+        .theme(self.theme(cx))
         .on_cancel(move |_, cx| {
             let _ = weak_cancel.update(cx, |this, cx| this.dismiss_remove_provider(cx));
         })
@@ -564,7 +564,7 @@ impl AgentWorkspace {
             self.provider_settings.models.push(model.clone());
             self.provider_settings.window_inputs.insert(
                 model.clone(),
-                cx.new(|cx| TextEntry::new(cx, "自动获取", "").theme(self.theme)),
+                cx.new(|cx| TextEntry::new(cx, "自动获取", "")),
             );
         }
         if self.provider_settings.default_model.is_empty() {
@@ -787,7 +787,7 @@ impl AgentWorkspace {
     }
 
     pub(crate) fn tools_page(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let query = self
             .provider_settings
             .search
@@ -846,7 +846,7 @@ impl AgentWorkspace {
                                 Button::new("全部启用")
                                     .kind(ButtonKind::Glass)
                                     .size(ButtonSize::Small)
-                                    .theme(self.theme)
+                                    .theme(self.theme(cx))
                                     .render()
                                     .debug_selector(|| "settings-tools-enable-all".into())
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -859,7 +859,7 @@ impl AgentWorkspace {
                                 Button::new("全部停用")
                                     .kind(ButtonKind::Gray)
                                     .size(ButtonSize::Small)
-                                    .theme(self.theme)
+                                    .theme(self.theme(cx))
                                     .render()
                                     .debug_selector(|| "settings-tools-disable-all".into())
                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -948,7 +948,7 @@ impl AgentWorkspace {
                     .child(
                         Switch::new("")
                             .checked(enabled)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .on_change(move |next, _, cx| {
                                 let _ = weak.update(cx, |this, cx| {
                                     if next {

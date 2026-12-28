@@ -58,10 +58,7 @@ pub fn split_shortcut_hint() -> &'static str {
     }
 }
 
-pub fn create_palette(
-    theme: ThemePreset,
-    cx: &mut Context<super::Workbench>,
-) -> Entity<CommandPalette> {
+pub fn create_palette(cx: &mut Context<super::Workbench>) -> Entity<CommandPalette> {
     let mut items = Vec::with_capacity(NAV_ENTRIES.len() + 11);
     for entry in NAV_ENTRIES {
         let (group_label, category) = match entry.group {
@@ -152,8 +149,7 @@ pub fn create_palette(
 
     cx.new(|cx| {
         let mut palette =
-            CommandPalette::with_placeholder(items, "跳转工作区或执行工作台命令…", cx)
-                .theme(theme);
+            CommandPalette::with_placeholder(items, "跳转工作区或执行工作台命令…", cx);
         palette.set_categories(["全部", "导航", "工具", "操作"].map(Into::into), cx);
         palette
     })

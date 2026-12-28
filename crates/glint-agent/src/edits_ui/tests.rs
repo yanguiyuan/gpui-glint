@@ -414,7 +414,6 @@ use glint_ide::conflict_view::conflict_submission;
                             Some(crate::project_files::bridge_adapter::WorkspaceAgentBridge::new(
                                 weak.clone(),
                             )),
-                            host.theme,
                             cx,
                         )
                     })
@@ -687,7 +686,7 @@ use glint_ide::conflict_view::conflict_submission;
         .unwrap();
         let (stack, window) = cx.add_window_view(|_, cx| {
             FileStack(vec![
-                cx.new(|_| FileDiff::new(change, ThemePreset::default())),
+                cx.new(|_| FileDiff::new(change)),
             ])
         });
         window.simulate_resize(size(px(1440.), px(900.)));
@@ -776,7 +775,6 @@ use glint_ide::conflict_view::conflict_submission;
                 Some(crate::project_files::bridge_adapter::WorkspaceAgentBridge::new(
                     host.downgrade(),
                 )),
-                ThemePreset::default(),
                 cx,
             )
         });
@@ -1424,7 +1422,6 @@ use glint_ide::conflict_view::conflict_submission;
                 Some(crate::project_files::bridge_adapter::WorkspaceAgentBridge::new(
                     host.downgrade(),
                 )),
-                ThemePreset::default(),
                 cx,
             )
         });
@@ -1496,7 +1493,6 @@ use glint_ide::conflict_view::conflict_submission;
                 Some(crate::project_files::bridge_adapter::WorkspaceAgentBridge::new(
                     host.downgrade(),
                 )),
-                ThemePreset::default(),
                 cx,
             )
             .standalone(true)
@@ -1667,7 +1663,7 @@ use glint_ide::conflict_view::conflict_submission;
         let file = inventory.files[0].clone();
         let source = inventory.sources[&file.path].for_layer(false);
         let (view, window) = cx.add_window_view(|_, _| {
-            let mut view = FileDiff::new(file, ThemePreset::default());
+            let mut view = FileDiff::new(file);
             view.source = Some(source);
             view.expanded = true;
             view.side_by_side = true;
@@ -1690,7 +1686,7 @@ use glint_ide::conflict_view::conflict_submission;
         view.update(window, |view, cx| {
             let mut next = view.file.clone();
             next.id = Uuid::new_v4();
-            view.set_file(&next, view.theme, cx);
+            view.set_file(&next, cx);
         });
         window.run_until_parked();
         view.read_with(window, |view, _| {
@@ -1703,8 +1699,8 @@ use glint_ide::conflict_view::conflict_submission;
     fn files_expand_independently_and_closed_diffs_are_lazy(cx: &mut gpui::TestAppContext) {
         let (stack, window) = cx.add_window_view(|_, cx| {
             FileStack(vec![
-                cx.new(|_| FileDiff::new(change("first.rs", "first\n"), ThemePreset::default())),
-                cx.new(|_| FileDiff::new(change("second.rs", "second\n"), ThemePreset::default())),
+                cx.new(|_| FileDiff::new(change("first.rs", "first\n"))),
+                cx.new(|_| FileDiff::new(change("second.rs", "second\n"))),
             ])
         });
         window.run_until_parked();
@@ -1735,7 +1731,7 @@ use glint_ide::conflict_view::conflict_submission;
         window.run_until_parked();
         files[0].update(window, |file, cx| {
             assert!(!file.expanded);
-            file.set_file(&change("first.rs", "new contents\n"), file.theme, cx);
+            file.set_file(&change("first.rs", "new contents\n"), cx);
             assert!(
                 file.card.is_none(),
                 "closed files must not rebuild hidden diff content"
@@ -1828,7 +1824,6 @@ use glint_ide::conflict_view::conflict_submission;
             key: "test".into(),
             files: Rc::new(vec![first, second]),
             workspace: gpui::WeakEntity::new_invalid(),
-            theme: ThemePreset::default(),
             expanded: false,
             expand_generation: 0,
         });

@@ -76,17 +76,12 @@ pub(super) struct PreviewState {
 }
 
 impl PreviewState {
-    pub(super) fn from_record(
-        record: &mcp_history::Record,
-        theme: ThemePreset,
-        cx: &mut App,
-    ) -> Option<Self> {
+    pub(super) fn from_record(record: &mcp_history::Record, cx: &mut App) -> Option<Self> {
         let presented = present_result(record)?;
         let body = match presented.body {
             PresentedBody::Terminal { stdout, stderr } => {
                 let stdout_card = cx.new(|cx| {
                     CodeCard::new(cx, "text", stdout)
-                        .theme(theme)
                         .read_only(true)
                         .show_header(false)
                         .soft_wrap(true)
@@ -95,7 +90,6 @@ impl PreviewState {
                 let stderr_card = (!stderr.trim().is_empty()).then(|| {
                     cx.new(|cx| {
                         CodeCard::new(cx, "text", stderr)
-                            .theme(theme)
                             .read_only(true)
                             .show_header(false)
                             .soft_wrap(true)
@@ -110,7 +104,6 @@ impl PreviewState {
             PresentedBody::Code { language, content } => {
                 let card = cx.new(|cx| {
                     CodeCard::new(cx, language, content)
-                        .theme(theme)
                         .read_only(true)
                         .show_header(false)
                         .soft_wrap(true)
@@ -127,7 +120,6 @@ impl PreviewState {
                 let card = cx.new(|cx| {
                     DiffCard::new(cx, language, old_text, new_text)
                         .name(title)
-                        .theme(theme)
                         .fill_height(true)
                 });
                 PreviewBody::Diff(card)
@@ -155,8 +147,7 @@ impl PreviewState {
                         )
                     })
                     .collect();
-                let table =
-                    cx.new(|cx| DataTable::new(cx, table_columns, table_rows).theme(theme));
+                let table = cx.new(|cx| DataTable::new(cx, table_columns, table_rows));
                 PreviewBody::Table(table)
             }
             PresentedBody::KeyValue { headline, entries } => {
@@ -167,21 +158,6 @@ impl PreviewState {
             banner: presented.banner,
             body,
         })
-    }
-
-    pub(super) fn set_theme(&mut self, theme: ThemePreset, cx: &mut App) {
-        match &self.body {
-            PreviewBody::Terminal { stdout, stderr } => {
-                stdout.update(cx, |card, cx| card.set_theme(theme, cx));
-                if let Some(stderr) = stderr {
-                    stderr.update(cx, |card, cx| card.set_theme(theme, cx));
-                }
-            }
-            PreviewBody::Code(card) => card.update(cx, |card, cx| card.set_theme(theme, cx)),
-            PreviewBody::Diff(card) => card.update(cx, |card, cx| card.set_theme(theme, cx)),
-            PreviewBody::Table(table) => table.update(cx, |table, cx| table.set_theme(theme, cx)),
-            PreviewBody::KeyValue { .. } => {}
-        }
     }
 
     pub(super) fn copy_text(&self) -> Option<&str> {

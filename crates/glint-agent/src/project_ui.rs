@@ -27,7 +27,7 @@ fn project_menu_action(
 impl AgentWorkspace {
     pub(super) fn remove_project_dialog(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let path = self.project_grouping.removing.as_ref().unwrap();
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let detail = div()
             .p_3()
             .rounded(px(8.))
@@ -54,7 +54,7 @@ impl AgentWorkspace {
             .cancel_debug_selector("cancel-remove-project")
             .confirm_debug_selector("confirm-remove-project")
             .width(480.)
-            .theme(self.theme)
+            .theme(self.theme(cx))
             .on_cancel(move |_, cx| {
                 let _ = weak_cancel.update(cx, |this, cx| {
                     this.project_grouping.removing = None;
@@ -350,7 +350,7 @@ impl AgentWorkspace {
         } else {
             "未找到匹配项目"
         };
-        let popover = ProjectSelector::new(id, trigger_selector, label, icon, projects, self.theme)
+        let popover = ProjectSelector::new(id, trigger_selector, label, icon, projects, self.theme(cx))
             .open(self.workspace_picker == Some(picker))
             .search(self.project_picker_search.clone())
             .empty_label(empty_label)
@@ -456,7 +456,7 @@ impl AgentWorkspace {
     }
 
     pub(super) fn session_selector(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let active = self.history.active();
         let open = self.workspace_picker == Some(WorkspacePicker::ChatSession);
         let trigger = div()
@@ -495,7 +495,7 @@ impl AgentWorkspace {
                     } else {
                         Icon::MessageCircle
                     })
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .debug_selector(move || selector.clone())
                     .when(id == active.id, |row| row.bg(rgb(p.accent_tint)))
@@ -517,7 +517,7 @@ impl AgentWorkspace {
             .trigger_height(28.)
             .width(316.)
             .padding(6.)
-            .theme(self.theme);
+            .theme(self.theme(cx));
         self.picker_popover(WorkspacePicker::ChatSession, popover, cx)
     }
 
@@ -728,10 +728,10 @@ fn session_row(session: &model::Session, running: bool, theme: ThemePreset) -> G
 }
 
 impl AgentWorkspace {
-    pub(super) fn mark_session_attention(&self, groups: &mut [GroupListGroup]) {
-        let tokens = self.theme.tokens();
+    pub(super) fn mark_session_attention(&self, groups: &mut [GroupListGroup], cx: &App) {
+        let tokens = self.theme(cx).tokens();
         for group in groups {
-            self.mark_session_attention(&mut group.children);
+            self.mark_session_attention(&mut group.children, cx);
             for item in &mut group.items {
                 if !matches!(item.icon, Some(Icon::Spinner)) {
                     continue;
@@ -1211,7 +1211,7 @@ impl AgentWorkspace {
         Some(
             gpui_glint::components::ContextMenu::new("session-list-context-menu", state.position)
                 .width(196.)
-                .theme(self.theme)
+                .theme(self.theme(cx))
                 .priority(80)
                 .focus_handle(state.focus.clone())
                 .on_dismiss(move |_, cx| {
@@ -1220,7 +1220,7 @@ impl AgentWorkspace {
                         cx.notify();
                     });
                 })
-                .children(entries.into_iter().map(|entry| entry.render(self.theme)))
+                .children(entries.into_iter().map(|entry| entry.render(self.theme(cx))))
                 .render(cx),
         )
     }
@@ -1636,7 +1636,7 @@ mod tests {
                 },
             });
             let mut groups = vec![parent.clone()];
-            host.mark_session_attention(&mut groups);
+            host.mark_session_attention(&mut groups, cx);
             assert_eq!(
                 groups[0].children[0].items[0].meta.as_deref(),
                 Some("待批准")
@@ -1646,7 +1646,7 @@ mod tests {
             assert!(!host.trajectory.open);
             drop(receiver);
             let mut groups = vec![parent];
-            host.mark_session_attention(&mut groups);
+            host.mark_session_attention(&mut groups, cx);
             assert_eq!(
                 groups[0].children[0].items[0].meta.as_deref(),
                 Some("重试中")

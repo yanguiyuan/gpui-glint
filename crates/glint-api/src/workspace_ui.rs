@@ -17,7 +17,6 @@ pub(crate) enum WorkspaceDialogEvent {
 }
 
 pub(crate) struct WorkspaceDialog {
-    theme: ThemePreset,
     current_id: String,
     pub(crate) list: Vec<storage::WorkspaceInfo>,
     pub(crate) show: bool,
@@ -31,19 +30,19 @@ pub(crate) struct WorkspaceDialog {
 impl EventEmitter<WorkspaceDialogEvent> for WorkspaceDialog {}
 
 impl WorkspaceDialog {
+    pub(super) fn theme(&self, cx: &App) -> ThemePreset {
+        gpui_glint::theme::active_theme(cx)
+    }
+
     pub(crate) fn new(
         current_id: String,
         list: Vec<storage::WorkspaceInfo>,
-        theme: ThemePreset,
         cx: &mut Context<Self>,
     ) -> Self {
         let name_input = cx.new(|cx| {
-            TextEntry::new(cx, "工作区名称".to_owned(), String::new())
-                .font_size(12.)
-                .theme(theme)
+            TextEntry::new(cx, "工作区名称".to_owned(), String::new()).font_size(12.)
         });
         Self {
-            theme,
             current_id,
             list,
             show: false,
@@ -53,13 +52,6 @@ impl WorkspaceDialog {
             error: None,
             pending_focus_input: false,
         }
-    }
-
-    pub(crate) fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        self.theme = theme;
-        self.name_input
-            .update(cx, |entry, cx| entry.set_theme(theme, cx));
-        cx.notify();
     }
 
     pub(crate) fn is_open(&self) -> bool {
@@ -152,7 +144,7 @@ impl Render for WorkspaceDialog {
             self.pending_focus_input = false;
             window.focus(&self.name_input.read(cx).focus_handle(cx), cx);
         }
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let mut list = div()
             .id("workspace-list")
             .max_h(px(260.))
@@ -207,7 +199,7 @@ impl Render for WorkspaceDialog {
                     Button::new("重命名")
                         .kind(ButtonKind::Plain)
                         .size(ButtonSize::Small)
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .debug_selector({
                             let id = edit_id.clone();
@@ -227,7 +219,7 @@ impl Render for WorkspaceDialog {
                 Button::new("删除")
                     .kind(ButtonKind::Plain)
                     .size(ButtonSize::Small)
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .when(self.list.len() <= 1, |button| button.disabled())
                     .render()
                     .debug_selector({
@@ -267,7 +259,7 @@ impl Render for WorkspaceDialog {
                         Button::new("关闭")
                             .kind(ButtonKind::Plain)
                             .size(ButtonSize::Small)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.show = false;
@@ -291,7 +283,7 @@ impl Render for WorkspaceDialog {
                     Button::new("导入工作区")
                         .kind(ButtonKind::Plain)
                         .size(ButtonSize::Small)
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .debug_selector(|| "open-workspace-import".into())
                         .on_click(cx.listener(|_, _, _, cx| {
@@ -304,7 +296,7 @@ impl Render for WorkspaceDialog {
                     Button::new("导出当前工作区")
                         .kind(ButtonKind::Plain)
                         .size(ButtonSize::Small)
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .debug_selector(|| "open-workspace-export".into())
                         .on_click(cx.listener(|_, _, _, cx| {
@@ -339,7 +331,7 @@ impl Render for WorkspaceDialog {
                             .child(
                                 Button::new("确认删除")
                                     .size(ButtonSize::Small)
-                                    .theme(self.theme)
+                                    .theme(self.theme(cx))
                                     .render()
                                     .debug_selector(|| "confirm-delete-workspace".into())
                                     .on_click(cx.listener(move |_, _, _, cx| {
@@ -350,7 +342,7 @@ impl Render for WorkspaceDialog {
                                 Button::new("取消")
                                     .kind(ButtonKind::Plain)
                                     .size(ButtonSize::Small)
-                                    .theme(self.theme)
+                                    .theme(self.theme(cx))
                                     .render()
                                     .debug_selector(|| "cancel-delete-workspace".into())
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -390,7 +382,7 @@ impl Render for WorkspaceDialog {
                         Button::new("取消重命名")
                             .kind(ButtonKind::Plain)
                             .size(ButtonSize::Small)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.edit = None;
@@ -407,7 +399,7 @@ impl Render for WorkspaceDialog {
                         "创建并切换"
                     })
                     .size(ButtonSize::Small)
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .debug_selector(|| "submit-workspace".into())
                     .on_click(cx.listener(|this, _, _, cx| this.trigger_submit(cx))),
@@ -415,7 +407,7 @@ impl Render for WorkspaceDialog {
         );
         Dialog::new("workspace_ui-modal", form)
             .focus_handles([self.name_input.read(cx).focus_handle(cx)])
-            .theme(self.theme)
+            .theme(self.theme(cx))
             .width(520.)
             .priority(120)
             .on_close(cx.listener(|this, _, _, cx| {

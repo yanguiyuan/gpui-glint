@@ -1,5 +1,5 @@
 use gpui::{Context, EventEmitter, ScrollHandle, Window, prelude::*};
-use gpui_glint::{components::Icon, theme::ThemePreset};
+use gpui_glint::components::Icon;
 use std::collections::HashSet;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -324,7 +324,6 @@ pub struct Navigation {
     route: Route,
     secondary_route: Option<Route>,
     popped_modules: HashSet<ModuleKind>,
-    theme: ThemePreset,
     git_log_open: bool,
     terminal_open: bool,
     terminal_running: bool,
@@ -339,7 +338,6 @@ impl Default for Navigation {
             route: Route::Agent(glint_agent::Page::Chat),
             secondary_route: None,
             popped_modules: HashSet::new(),
-            theme: ThemePreset::Moonstone,
             git_log_open: false,
             terminal_open: false,
             terminal_running: false,
@@ -353,10 +351,9 @@ impl Default for Navigation {
 impl EventEmitter<Action> for Navigation {}
 
 impl Navigation {
-    pub fn set_state(&mut self, route: Route, theme: ThemePreset, cx: &mut Context<Self>) {
-        if self.route != route || self.theme != theme {
+    pub fn set_state(&mut self, route: Route, cx: &mut Context<Self>) {
+        if self.route != route {
             self.route = route;
-            self.theme = theme;
             cx.notify();
         }
     }
@@ -412,9 +409,10 @@ impl Render for Navigation {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         use gpui_glint::components::{NavigationGroup, NavigationItem, NavigationRail};
 
+        let theme = gpui_glint::theme::active_theme(cx);
         let secondary_id = self.secondary_route.map(|r| entry_for_route(r).id);
-        let accent_dot = self.theme.palette().accent;
-        let warning_dot = self.theme.tokens().warning;
+        let accent_dot = theme.palette().accent;
+        let warning_dot = theme.tokens().warning;
         let to_item = |entry: &NavEntry| {
             let is_secondary = secondary_id == Some(entry.id);
             let is_popped = self.popped_modules.contains(&entry.route.module());
@@ -445,7 +443,7 @@ impl Render for Navigation {
             .active(self.git_log_open);
         let terminal_item = NavigationItem::new("nav-terminal", "项目终端", Icon::Shell)
             .active(self.terminal_open)
-            .status_dot(self.terminal_running.then_some(self.theme.tokens().success));
+            .status_dot(self.terminal_running.then_some(theme.tokens().success));
         let mut footer = vec![git_log_item, terminal_item];
         footer.extend(group_items(NavGroup::Footer));
         footer.push(
@@ -467,7 +465,7 @@ impl Render for Navigation {
             ])
             .footer_group(NavigationGroup::new("nav-common", footer))
             .selected(selected)
-            .theme(self.theme)
+            .theme(theme)
             .compact(true)
             .scroll_handle(self.scroll.clone())
             .on_select(

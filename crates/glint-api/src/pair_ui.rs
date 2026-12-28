@@ -47,7 +47,6 @@ impl Workbench {
         let note = Self::entry(&pair.note, "说明", cx);
         let expires_in = Self::entry(&pair.expires_in, "留空表示不过期，例如 $.expires_in", cx);
         for entry in [&key, &value, &note, &expires_in] {
-            entry.update(cx, |entry, cx| entry.set_theme(self.theme, cx));
             let mut previous = entry.read(cx).value().to_string();
             self.row_subscriptions
                 .push(cx.observe(entry, move |this, entry, cx| {
@@ -104,7 +103,7 @@ impl Workbench {
                 5 => &self.trigger_rows,
                 _ => &self.params,
             };
-            let theme = self.theme;
+            let theme = self.theme(cx);
             let rows: Vec<_> = rows
                 .iter()
                 .enumerate()
@@ -167,7 +166,7 @@ impl Workbench {
                             .collect();
                         let selected = row.value.read(cx).value().to_owned();
                         let select =
-                            cx.new(|cx| Select::new(options, cx).selected(selected).theme(theme));
+                            cx.new(|cx| Select::new(options, cx).selected(selected));
                         let target = row.value.clone();
                         self.row_subscriptions.push(cx.subscribe(
                             &select,
@@ -283,15 +282,14 @@ impl Workbench {
                 _ => &self.params_table,
             };
             table.update(cx, |table, cx| {
-                table.set_theme(theme, cx);
                 table.set_rows(rows, cx);
             });
         }
         self.sync_reference_inputs(cx);
     }
 
-    pub(super) fn pair_table(&self, headers: bool) -> gpui::Div {
-        let p = self.theme.palette();
+    pub(super) fn pair_table(&self, headers: bool, cx: &App) -> gpui::Div {
+        let p = self.theme(cx).palette();
         let table = div().child(if headers {
             self.headers_table.clone()
         } else {

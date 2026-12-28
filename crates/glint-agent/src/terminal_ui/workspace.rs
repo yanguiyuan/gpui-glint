@@ -122,17 +122,7 @@ impl AgentWorkspace {
             .any(|terminal| terminal.read(cx).busy())
     }
 
-    pub(crate) fn sync_terminal_theme(&self, cx: &mut Context<Self>) {
-        for terminal in self.terminal_ui.terminals.values().chain(
-            self.terminal_ui
-                .extra
-                .values()
-                .flatten()
-                .map(|(_, terminal)| terminal),
-        ) {
-            terminal.update(cx, |terminal, cx| terminal.set_theme(self.theme, cx));
-        }
-    }
+    pub(crate) fn sync_terminal_theme(&self, _cx: &mut Context<Self>) {}
     pub(crate) fn open_terminal_output(
         &mut self,
         root: &Path,
@@ -177,7 +167,7 @@ impl AgentWorkspace {
             }
             let owner = cx.entity().downgrade();
         let terminal = cx.new(|cx| {
-            let mut view = TerminalView::new(root.clone(), self.theme, cx);
+            let mut view = TerminalView::new(root.clone(), cx);
             view.set_owner(owner);
             view
         });
@@ -289,7 +279,7 @@ impl AgentWorkspace {
         }
         let owner = cx.entity().downgrade();
         let terminal = cx.new(|cx| {
-            let mut view = TerminalView::new(root.clone(), self.theme, cx);
+            let mut view = TerminalView::new(root.clone(), cx);
             view.set_owner(owner);
             view
         });
@@ -430,7 +420,7 @@ impl AgentWorkspace {
             }))
             .selected(terminal.as_ref().map(|view| view.entity_id().as_u64()))
             .pills(true)
-            .theme(self.theme)
+            .theme(self.theme(cx))
             .fill_height()
             .content_padding(0.)
             .on_select(move |id, window, app| {
@@ -480,7 +470,7 @@ impl AgentWorkspace {
             .child(
                 IconButton::new(Icon::Copy, "复制输出")
                     .plain()
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .on_click(cx.listener(move |_, _, _, cx| {
                         if let Some(terminal) = &copy_terminal {
@@ -495,7 +485,7 @@ impl AgentWorkspace {
                         gpui_glint::components::Tooltip::new(
                             IconButton::new(Icon::Workflow, "切换到 Git 日志")
                                 .plain()
-                                .theme(self.theme)
+                                .theme(self.theme(cx))
                                 .render()
                                 .debug_selector(|| "project-terminal-switch-git-log".into())
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -511,7 +501,7 @@ impl AgentWorkspace {
                                 })),
                             "切换到 Git 日志",
                         )
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render(cx),
                     )
                 },
@@ -527,7 +517,7 @@ impl AgentWorkspace {
                         "切换终端位置",
                     )
                     .plain()
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .debug_selector(|| "project-terminal-dock".into())
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -543,7 +533,7 @@ impl AgentWorkspace {
             .child(
                 IconButton::new(Icon::Close, "隐藏终端（继续运行）")
                     .plain()
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .debug_selector(|| "project-terminal-hide".into())
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -559,9 +549,9 @@ impl AgentWorkspace {
         let bottom = action_panel || self.terminal_ui.bottom;
         let height = self.terminal_ui.bottom_height();
         let dragging = self.terminal_ui.bottom_resize.is_some();
-        let islands = self.theme.uses_floating_islands();
+        let islands = self.theme(cx).uses_floating_islands();
         let resize_handle = bottom.then(|| {
-            let p = self.theme.palette();
+            let p = self.theme(cx).palette();
             div()
                 .id("project-terminal-resize")
                 .debug_selector(|| "project-terminal-resize".into())
@@ -595,7 +585,7 @@ impl AgentWorkspace {
         });
         terminal_panel(
             tab_bar.trailing(controls).render(),
-            self.theme,
+            self.theme(cx),
             bottom,
             self.layout.right_sidebar_width,
             height,

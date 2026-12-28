@@ -88,14 +88,6 @@ pub struct State {
     expanded: Option<Uuid>,
 }
 impl State {
-    pub fn set_theme(&self, theme: ThemePreset, cx: &mut Context<AgentWorkspace>) {
-        for entry in [&self.name, &self.avatar, &self.search, &self.partner_search] {
-            entry.update(cx, |e, cx| e.set_theme(theme, cx));
-        }
-        self.description.update(cx, |e, cx| e.set_theme(theme, cx));
-        self.model.update(cx, |e, cx| e.set_theme(theme, cx));
-        self.thinking.update(cx, |e, cx| e.set_theme(theme, cx));
-    }
     pub fn new(cx: &mut Context<AgentWorkspace>) -> Self {
         let search = cx.new(|cx| TextEntry::new(cx, "搜索历史，包括沉睡记忆…", ""));
         cx.observe(&search, |_, _, cx| cx.notify()).detach();
@@ -389,7 +381,7 @@ impl AgentWorkspace {
                 .find(|partner| partner.id == target)
                 .cloned()
         });
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let name = partner
             .as_ref()
             .map(|p| p.name.clone())
@@ -413,7 +405,7 @@ impl AgentWorkspace {
             }))
             .hover(|style| style.bg(rgb(p.surface_subtle)))
             .child(if let Some(partner) = partner.as_ref() {
-                self.partner_avatar(partner, 18.)
+                self.partner_avatar(partner, 18., cx)
                     .debug_selector(|| "chat-partner-avatar".into())
                     .into_any_element()
             } else {
@@ -488,7 +480,7 @@ impl AgentWorkspace {
             Icon::Text
         })
         .size(ButtonSize::Regular)
-        .theme(self.theme)
+        .theme(self.theme(cx))
         .render()
         .id("chat-with-partner")
         .debug_selector(|| "chat-with-partner".into())
@@ -511,8 +503,8 @@ impl AgentWorkspace {
         avatar
     }
 
-    pub(super) fn partner_avatar(&self, p: &partners::Partner, size: f32) -> gpui::Div {
-        let palette = self.theme.palette();
+    pub(super) fn partner_avatar(&self, p: &partners::Partner, size: f32, cx: &App) -> gpui::Div {
+        let palette = self.theme(cx).palette();
         if let Some(path) = self.cached_avatar_path(&p.avatar) {
             return div()
                 .w(px(size))
@@ -539,7 +531,7 @@ impl AgentWorkspace {
             .rounded(px(size * 0.3))
             .bg(rgb(palette.accent_tint))
             .border_1()
-            .border_color(rgb(self.theme.color(0xdfe8f8)))
+            .border_color(rgb(self.theme(cx).color(0xdfe8f8)))
             .text_color(rgb(palette.accent))
             .text_size(px(size * 0.38))
             .when(p.avatar == "◌" || p.avatar.trim().is_empty(), |d| {
@@ -550,7 +542,7 @@ impl AgentWorkspace {
                         .h(px(size * 0.56))
                         .rounded_full()
                         .border_1()
-                        .border_color(rgb(self.theme.color(0xa4bde8))),
+                        .border_color(rgb(self.theme(cx).color(0xa4bde8))),
                 )
                 .child(
                     div()
@@ -559,7 +551,7 @@ impl AgentWorkspace {
                         .h(px(size * 0.44))
                         .rounded_full()
                         .border_1()
-                        .border_color(rgb(self.theme.color(0xa4bde8))),
+                        .border_color(rgb(self.theme(cx).color(0xa4bde8))),
                 )
                 .child(
                     div()
@@ -573,7 +565,7 @@ impl AgentWorkspace {
                 d.child(p.avatar.clone())
             })
     }
-    fn partner_badge(&self, text: impl Into<SharedString>, accent: bool) -> gpui::Div {
+    fn partner_badge(&self, text: impl Into<SharedString>, accent: bool, cx: &App) -> gpui::Div {
         let tone = if accent {
             gpui_glint::components::BadgeTone::Accent
         } else {
@@ -583,7 +575,7 @@ impl AgentWorkspace {
         div().flex().items_center().flex_shrink_0().child(
             gpui_glint::components::ToneBadge::new(text)
                 .tone(tone)
-                .theme(self.theme)
+                .theme(self.theme(cx))
                 .render(),
         )
     }
@@ -607,8 +599,8 @@ impl AgentWorkspace {
             .self_start()
             .cursor_pointer()
             .text_size(px(11.))
-            .text_color(rgb(self.theme.palette().text_muted))
-            .hover(|s| s.text_color(rgb(self.theme.palette().accent)))
+            .text_color(rgb(self.theme(cx).palette().text_muted))
+            .hover(|s| s.text_color(rgb(self.theme(cx).palette().accent)))
             .child(label)
             .on_click(cx.listener(move |this, _, _, cx| this.partner_tab(tab, cx)))
             .into_any_element()
@@ -619,7 +611,7 @@ impl AgentWorkspace {
         compact: bool,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let mut side = div()
             .w(px(if compact { 76. } else { 230. }))
             .h_full()
@@ -641,12 +633,12 @@ impl AgentWorkspace {
                     .when(compact, |d| d.flex_col())
                     .when(!compact, |d| {
                         d.child(self.partner_section("伙伴"))
-                            .child(self.partner_badge(partners.len().to_string(), false))
+                            .child(self.partner_badge(partners.len().to_string(), false, cx))
                             .child(div().flex_1())
                     })
                     .child(
                         IconButton::new(Icon::Upload, "导入伙伴")
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .id("import-partner")
                             .debug_selector(|| "import-partner".into())
@@ -657,7 +649,7 @@ impl AgentWorkspace {
                     )
                     .child(
                         IconButton::new(Icon::Plus, "创建空白伙伴")
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .id("create-partner")
                             .debug_selector(|| "create-partner".into())
@@ -671,7 +663,7 @@ impl AgentWorkspace {
                         InputField::new("查找伙伴")
                             .width(190.)
                             .control(self.partners_ui.partner_search.clone())
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render(),
                     ),
                 )
@@ -719,7 +711,7 @@ impl AgentWorkspace {
                         d.bg(rgb(p.accent_tint))
                     })
                     .hover(|d| d.bg(rgb(p.accent_tint)))
-                    .child(self.partner_avatar(&partner, 36.))
+                    .child(self.partner_avatar(&partner, 36., cx))
                     .when(!compact, |d| {
                         d.child(
                             div()
@@ -777,7 +769,7 @@ impl AgentWorkspace {
                     })
                     .kind(ButtonKind::Plain)
                     .size(ButtonSize::Small)
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .on_click(cx.listener(|this, _, _, cx| this.create_partner(cx))),
                 ),
@@ -791,7 +783,7 @@ impl AgentWorkspace {
         padding: f32,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let id = partner.id;
         let blank = entries.is_empty();
         let days = ((chrono::Utc::now().timestamp() - partner.created_at).max(0) / 86400) + 1;
@@ -863,7 +855,7 @@ impl AgentWorkspace {
                     .items_center()
                     .gap_4()
                     .mt_5()
-                    .child(self.partner_avatar(partner, 60.))
+                    .child(self.partner_avatar(partner, 60., cx))
                     .child(
                         div()
                             .min_w_0()
@@ -890,6 +882,7 @@ impl AgentWorkspace {
                                             "在相处中成长"
                                         },
                                         false,
+                                        cx,
                                     )),
                             )
                             .child(
@@ -907,7 +900,7 @@ impl AgentWorkspace {
                     )
                     .child(
                         IconButton::new(Icon::Download, "导出伙伴与头像")
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .id("export-partner")
                             .debug_selector(|| "export-partner".into())
@@ -920,7 +913,7 @@ impl AgentWorkspace {
                     )
                     .child(
                         IconButton::new(Icon::Settings, "编辑伙伴设定")
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .on_click(
                                 cx.listener(|this, _, _, cx| this.partner_tab(Tab::Settings, cx)),
@@ -928,7 +921,7 @@ impl AgentWorkspace {
                     )
                     .child(
                         IconButton::new(Icon::Trash, "删除伙伴")
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .id("delete-partner")
                             .debug_selector(|| "delete-partner".into())
@@ -941,7 +934,7 @@ impl AgentWorkspace {
             .child(tabs)
     }
     pub(crate) fn partners_page(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let repo = self.partner_repo();
         let list = repo.list();
         let mut error = list.as_ref().err().cloned();
@@ -986,10 +979,10 @@ impl AgentWorkspace {
                 .px(px(padding))
                 .py_6();
             if let Some(e) = error {
-                body = body.child(self.partner_notice(e));
+                body = body.child(self.partner_notice(e, cx));
             }
             if let Some(notice) = &self.partners_ui.notice {
-                body = body.child(self.partner_notice(notice.clone()));
+                body = body.child(self.partner_notice(notice.clone(), cx));
             }
             body = body.child(match self.partners_ui.tab {
                 Tab::Overview => {
@@ -1027,7 +1020,7 @@ impl AgentWorkspace {
                         div()
                             .px(px(padding))
                             .pt_3()
-                            .child(self.partner_notice(notice.clone())),
+                            .child(self.partner_notice(notice.clone(), cx)),
                     )
                 })
                 .child(
@@ -1060,11 +1053,11 @@ impl AgentWorkspace {
                         .child(
                             Button::new("创建空白伙伴")
                                 .icon(Icon::Plus)
-                                .theme(self.theme)
+                                .theme(self.theme(cx))
                                 .render()
                                 .on_click(cx.listener(|this, _, _, cx| this.create_partner(cx))),
                         )
-                        .when_some(error, |d, e| d.child(self.partner_notice(e))),
+                        .when_some(error, |d, e| d.child(self.partner_notice(e, cx))),
                 );
         }
         div()
@@ -1079,9 +1072,9 @@ impl AgentWorkspace {
                 root.child(self.partner_delete_dialog(id, cx))
             })
     }
-    fn partner_notice(&self, text: String) -> gpui::Div {
+    fn partner_notice(&self, text: String, cx: &App) -> gpui::Div {
         gpui_glint::components::InlineBanner::new(text)
-            .theme(self.theme)
+            .theme(self.theme(cx))
             .render()
             .mb_4()
     }

@@ -216,12 +216,9 @@ impl AgentWorkspace {
     }
 
     pub(super) fn code_font_settings(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let busy = self.code_fonts.task.is_some() || !self.code_fonts.readable;
         let current_family = gpui_glint::code_font::family();
-        self.code_fonts
-            .input
-            .update(cx, |input, cx| input.set_theme(self.theme, cx));
 
         let mut fonts = div().flex().flex_col().gap_2();
         for (id, family, label) in
@@ -244,7 +241,7 @@ impl AgentWorkspace {
                     } else {
                         ButtonKind::Plain
                     })
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .when(busy, |b| b.disabled())
                     .render()
                     .id(SharedString::from(selector.clone()))
@@ -408,7 +405,7 @@ impl AgentWorkspace {
                             "选择并导入…"
                         })
                         .icon(Icon::Plus)
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .when(busy, |b| b.disabled())
                         .render()
                         .debug_selector(|| "pick-code-font".into())
@@ -480,7 +477,7 @@ impl AgentWorkspace {
                             .child(
                                 Button::new("导入并使用")
                                     .kind(ButtonKind::Glass)
-                                    .theme(self.theme)
+                                    .theme(self.theme(cx))
                                     .when(busy, |b| b.disabled())
                                     .render()
                                     .debug_selector(|| "import-code-font".into())

@@ -255,7 +255,7 @@ impl Render for ExtractorCell {
                         .any(|v| v.secret && v.name == name)
                 });
         let description = preview(host.response_json.as_ref(), path, sensitive);
-        let theme = host.theme;
+        let theme = host.theme(cx);
         let row_index = self.row;
         let owner = self.owner.clone();
         div()
@@ -451,10 +451,10 @@ impl Workbench {
             );
         if let Some((node, position)) = &self.json_menu {
             let node = node.clone();
-            let p = self.theme.palette();
+            let p = self.theme(cx).palette();
             let menu = gpui_glint::components::context_menu_surface_with_preferences(
                 "json-path-context-menu",
-                self.theme,
+                self.theme(cx),
                 260.,
                 cx,
             )
@@ -474,7 +474,7 @@ impl Workbench {
                 Button::new("添加为提取规则")
                     .kind(ButtonKind::Plain)
                     .size(ButtonSize::Small)
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .debug_selector(|| "add-json-extractor".into())
                     .on_click(cx.listener(move |host, _, window, cx| {

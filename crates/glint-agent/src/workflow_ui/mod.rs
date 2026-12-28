@@ -87,7 +87,6 @@ impl StageDraft {
     fn from_stage(
         stage: &WorkflowStage,
         key: String,
-        theme: ThemePreset,
         cx: &mut Context<WorkflowView>,
     ) -> Self {
         let (stage_type, body_text, ext_agent, model, cwd, timeout) = match &stage.kind {
@@ -136,21 +135,19 @@ impl StageDraft {
                 timeout_seconds.unwrap_or(120).to_string(),
             ),
         };
-        let id = cx.new(|cx| TextEntry::new(cx, "stage_id", stage.id.clone()).theme(theme));
-        let name = cx.new(|cx| TextEntry::new(cx, "阶段名称", stage.name.clone()).theme(theme));
+        let id = cx.new(|cx| TextEntry::new(cx, "stage_id", stage.id.clone()));
+        let name = cx.new(|cx| TextEntry::new(cx, "阶段名称", stage.name.clone()));
         let body = cx.new(|cx| {
-            let mut editor = PromptEditor::new(cx, stage_type.body_placeholder())
-                .min_rows(4)
-                .theme(theme);
+            let mut editor = PromptEditor::new(cx, stage_type.body_placeholder()).min_rows(4);
             editor.set_value(body_text, cx);
             editor
         });
         let external_agent = cx.new(|cx| {
-            TextEntry::new(cx, "留空用内置模型，如 claude-code / codex", ext_agent).theme(theme)
+            TextEntry::new(cx, "留空用内置模型，如 claude-code / codex", ext_agent)
         });
-        let model = cx.new(|cx| TextEntry::new(cx, "可选：覆盖模型名", model).theme(theme));
-        let cwd = cx.new(|cx| TextEntry::new(cx, "留空为项目根目录", cwd).theme(theme));
-        let timeout = cx.new(|cx| TextEntry::new(cx, "秒", timeout).theme(theme));
+        let model = cx.new(|cx| TextEntry::new(cx, "可选：覆盖模型名", model));
+        let cwd = cx.new(|cx| TextEntry::new(cx, "留空为项目根目录", cwd));
+        let timeout = cx.new(|cx| TextEntry::new(cx, "秒", timeout));
         Self {
             key,
             position: stage.position,
@@ -170,7 +167,6 @@ impl StageDraft {
         index: usize,
         key: String,
         position: Option<(f32, f32)>,
-        theme: ThemePreset,
         cx: &mut Context<WorkflowView>,
     ) -> Self {
         let stage = match stage_type {
@@ -213,18 +209,7 @@ impl StageDraft {
                 position,
             },
         };
-        Self::from_stage(&stage, key, theme, cx)
-    }
-
-    fn set_theme(&self, theme: ThemePreset, cx: &mut Context<WorkflowView>) {
-        self.id.update(cx, |e, cx| e.set_theme(theme, cx));
-        self.name.update(cx, |e, cx| e.set_theme(theme, cx));
-        self.body.update(cx, |e, cx| e.set_theme(theme, cx));
-        self.external_agent
-            .update(cx, |e, cx| e.set_theme(theme, cx));
-        self.model.update(cx, |e, cx| e.set_theme(theme, cx));
-        self.cwd.update(cx, |e, cx| e.set_theme(theme, cx));
-        self.timeout.update(cx, |e, cx| e.set_theme(theme, cx));
+        Self::from_stage(&stage, key, cx)
     }
 
     fn to_stage(&self, cx: &App) -> Result<WorkflowStage, String> {
@@ -283,7 +268,6 @@ pub enum WorkflowViewEvent {
 
 pub struct WorkflowView {
     pub(super) anchor: PathBuf,
-    pub(super) theme: ThemePreset,
     pub(super) active_project: Option<PathBuf>,
     pub workflows: Vec<WorkflowSpec>,
     pub runs: Vec<WorkflowRun>,
@@ -317,11 +301,11 @@ pub struct WorkflowView {
 impl gpui::EventEmitter<WorkflowViewEvent> for WorkflowView {}
 
 impl WorkflowView {
-    pub fn new(
-        path: &std::path::Path,
-        theme: ThemePreset,
-        cx: &mut Context<WorkflowView>,
-    ) -> Self {
+    pub(super) fn theme(&self, cx: &App) -> ThemePreset {
+        gpui_glint::theme::active_theme(cx)
+    }
+
+    pub fn new(path: &std::path::Path, cx: &mut Context<WorkflowView>) -> Self {
         let repo = Repository::new(path.to_path_buf());
         let recovered = repo.recover_interrupted_runs().unwrap_or(0);
         let workflows = repo.list_workflows().unwrap_or_default();
@@ -346,7 +330,7 @@ impl WorkflowView {
             .map(|s| {
                 let key = format!("stage_node_{next_draft_seq}");
                 next_draft_seq += 1;
-                StageDraft::from_stage(s, key, theme, cx)
+                StageDraft::from_stage(s, key, cx)
             })
             .collect();
         let initial_selected_node = stage_drafts
@@ -354,34 +338,27 @@ impl WorkflowView {
             .map(|d| d.key.clone())
             .or_else(|| Some(blueprint_bridge::START_NODE_ID.to_owned()));
 
-        let name = cx.new(|cx| TextEntry::new(cx, "工作流名称", init_name.clone()).theme(theme));
-        let description =
-            cx.new(|cx| TextEntry::new(cx, "简短描述流水线用途", init_desc).theme(theme));
+        let name = cx.new(|cx| TextEntry::new(cx, "工作流名称", init_name.clone()));
+        let description = cx.new(|cx| TextEntry::new(cx, "简短描述流水线用途", init_desc));
         let stages_json = cx.new(|cx| {
-            let mut editor = PromptEditor::new(cx, "JSON 阶段数组…")
-                .min_rows(16)
-                .theme(theme);
+            let mut editor = PromptEditor::new(cx, "JSON 阶段数组…").min_rows(16);
             editor.set_value(init_stages_json, cx);
             editor
         });
         let run_input = cx.new(|cx| {
-            PromptEditor::new(cx, "输入本次运行任务说明（将注入 {{input}}）…")
-                .min_rows(3)
-                .theme(theme)
+            PromptEditor::new(cx, "输入本次运行任务说明（将注入 {{input}}）…").min_rows(3)
         });
         let approval_comment = cx.new(|cx| {
-            TextEntry::new(cx, "可选：填写审批意见（注入 {{approval_comment}}）", "").theme(theme)
+            TextEntry::new(cx, "可选：填写审批意见（注入 {{approval_comment}}）", "")
         });
 
         let blueprint = cx.new(|cx| {
             let mut graph = BlueprintGraph::new(cx);
-            graph.set_theme(theme, cx);
             graph.set_templates(blueprint_bridge::node_templates(), cx);
             graph
         });
         let run_blueprint = cx.new(|cx| {
             let mut graph = BlueprintGraph::new(cx);
-            graph.set_theme(theme, cx);
             graph.set_read_only(true, cx);
             graph
         });
@@ -419,7 +396,6 @@ impl WorkflowView {
         });
         let mut view = Self {
             anchor: path.to_path_buf(),
-            theme,
             active_project: None,
             workflows,
             runs,
@@ -455,23 +431,6 @@ impl WorkflowView {
 
     pub fn set_active_project(&mut self, project: Option<PathBuf>) {
         self.active_project = project;
-    }
-
-    pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<WorkflowView>) {
-        self.theme = theme;
-        self.name.update(cx, |e, cx| e.set_theme(theme, cx));
-        self.description.update(cx, |e, cx| e.set_theme(theme, cx));
-        for draft in &self.stage_drafts {
-            draft.set_theme(theme, cx);
-        }
-        self.stages_json.update(cx, |e, cx| e.set_theme(theme, cx));
-        self.run_input.update(cx, |e, cx| e.set_theme(theme, cx));
-        self.approval_comment
-            .update(cx, |e, cx| e.set_theme(theme, cx));
-        self.blueprint.update(cx, |g, cx| g.set_theme(theme, cx));
-        self.run_blueprint
-            .update(cx, |g, cx| g.set_theme(theme, cx));
-        cx.notify();
     }
 
     pub fn status_bar(&self) -> gpui_glint::components::WorkspaceStatusBar {

@@ -8,7 +8,7 @@ impl McpHistoryView {
         if !self.show_sources_dialog {
             return None;
         }
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let editing = self.editing_source_id.is_some();
         let selected_driver = self
             .source_driver
@@ -172,7 +172,7 @@ impl McpHistoryView {
                                 div()
                                     .text_size(px(10.))
                                     .text_color(rgb(if has_err {
-                                        self.theme.tokens().danger
+                                        self.theme(cx).tokens().danger
                                     } else {
                                         p.text_muted
                                     }))
@@ -183,7 +183,7 @@ impl McpHistoryView {
                     .child(
                         Switch::new("")
                             .checked(source.enabled)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .on_change(move |enabled, _, cx| {
                                 let _ = owner.update(cx, |this, cx| {
                                     this.toggle_tool_source(&toggle_id, enabled, cx);
@@ -194,7 +194,7 @@ impl McpHistoryView {
                     .child(
                         IconButton::new(Icon::Refresh, "立即同步")
                             .plain()
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .size(px(24.))
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -204,7 +204,7 @@ impl McpHistoryView {
                     .child(
                         IconButton::new(Icon::Pencil, "编辑数据源")
                             .plain()
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .size(px(24.))
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -214,7 +214,7 @@ impl McpHistoryView {
                     .child(
                         IconButton::new(Icon::Trash, "删除数据源")
                             .plain()
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .size(px(24.))
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -288,7 +288,7 @@ impl McpHistoryView {
                                     Button::new("取消编辑")
                                         .kind(ButtonKind::Plain)
                                         .size(ButtonSize::Mini)
-                                        .theme(self.theme)
+                                        .theme(self.theme(cx))
                                         .render()
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.reset_tool_source_form(cx);
@@ -357,7 +357,7 @@ impl McpHistoryView {
                                             Button::new("填入默认路径")
                                                 .kind(ButtonKind::Plain)
                                                 .size(ButtonSize::Mini)
-                                                .theme(self.theme)
+                                                .theme(self.theme(cx))
                                                 .render()
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     let default_path =
@@ -402,7 +402,7 @@ impl McpHistoryView {
                                 Button::new("测试连接")
                                     .kind(ButtonKind::Gray)
                                     .size(ButtonSize::Mini)
-                                    .theme(self.theme)
+                                    .theme(self.theme(cx))
                                     .render()
                                     .debug_selector(|| "tool-source-test".into())
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -412,7 +412,7 @@ impl McpHistoryView {
                             .child(
                                 Button::new(if editing { "保存修改" } else { "添加并同步" })
                                     .size(ButtonSize::Mini)
-                                    .theme(self.theme)
+                                    .theme(self.theme(cx))
                                     .render()
                                     .debug_selector(|| "tool-source-save".into())
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -424,7 +424,7 @@ impl McpHistoryView {
                         form.child(
                             div()
                                 .text_size(px(11.))
-                                .text_color(rgb(self.theme.color(if ok {
+                                .text_color(rgb(self.theme(cx).color(if ok {
                                     0x24864c
                                 } else {
                                     0xd9342b
@@ -441,7 +441,7 @@ impl McpHistoryView {
                     self.source_path.read(cx).focus_handle(cx),
                     self.source_interval.read(cx).focus_handle(cx),
                 ])
-                .theme(self.theme)
+                .theme(self.theme(cx))
                 .width(560.)
                 .on_close(cx.listener(|this, _, _window, cx| {
                     this.show_sources_dialog = false;

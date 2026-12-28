@@ -5,7 +5,7 @@ use gpui_glint::components::{Button, ButtonKind, ButtonSize, Icon, IconButton, S
 
 impl McpHistoryView {
     pub(crate) fn render_sidebar(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let show_source_badge =
             self.selected_source.is_none() && !self.sources.is_empty();
         let mut list = div()
@@ -47,9 +47,7 @@ impl McpHistoryView {
                 .as_ref()
                 .is_some_and(|record| record.summary.id == row.id);
             let id = row.id;
-            let color = self
-                .theme
-                .color(if row.success { 0x24864c } else { 0xd9342b });
+            let color = self.theme(cx).color(if row.success { 0x24864c } else { 0xd9342b });
             let source_badge = show_source_badge.then(|| self.source_display_name(&row.source_id));
             list = list.child(
                 div()
@@ -181,7 +179,7 @@ impl McpHistoryView {
                             .child(
                                 IconButton::new(Icon::Database, "管理数据源")
                                     .plain()
-                                    .theme(self.theme)
+                                    .theme(self.theme(cx))
                                     .render()
                                     .size(px(24.))
                                     .debug_selector(|| "mcp-history-manage-sources".into())
@@ -205,7 +203,7 @@ impl McpHistoryView {
                         ])
                         .id("mcp-history-outcome")
                         .selected(self.filter)
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .on_change(move |index, _, cx| {
                             let _ = owner.update(cx, |this, cx| {
                                 this.filter = index;
@@ -231,7 +229,7 @@ impl McpHistoryView {
                         Button::new("上一页")
                             .kind(ButtonKind::Plain)
                             .size(ButtonSize::Mini)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .when(self.pages.is_empty(), |b| b.disabled())
                             .render()
                             .debug_selector(|| "mcp-history-previous".into())
@@ -254,7 +252,7 @@ impl McpHistoryView {
                         Button::new("下一页")
                             .kind(ButtonKind::Plain)
                             .size(ButtonSize::Mini)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .when(!self.has_more, |b| b.disabled())
                             .render()
                             .debug_selector(|| "mcp-history-next".into())
@@ -271,7 +269,7 @@ impl McpHistoryView {
     }
 
     pub(crate) fn render_workspace(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let connected = self.host_status.connected;
         let enabled_external = self
             .sources
@@ -335,7 +333,7 @@ impl McpHistoryView {
                             .icon(Icon::Database)
                             .kind(ButtonKind::Plain)
                             .size(ButtonSize::Mini)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .debug_selector(|| "mcp-history-sources-button".into())
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -347,7 +345,7 @@ impl McpHistoryView {
                             .icon(Icon::Refresh)
                             .kind(ButtonKind::Plain)
                             .size(ButtonSize::Mini)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.sync_enabled_tool_sources(cx);
@@ -359,7 +357,7 @@ impl McpHistoryView {
                             .icon(Icon::Copy)
                             .kind(ButtonKind::Tinted)
                             .size(ButtonSize::Regular)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .debug_selector(|| "mcp-history-copy-config".into())
                             .on_click(cx.listener(|_this, _, _, cx| {
@@ -388,7 +386,7 @@ impl McpHistoryView {
                             .px_5()
                             .py_2()
                             .text_size(px(11.))
-                            .text_color(rgb(self.theme.tokens().danger))
+                            .text_color(rgb(self.theme(cx).tokens().danger))
                             .child(format!("数据源提示：{error}")),
                     )
                 },
@@ -437,7 +435,7 @@ impl McpHistoryView {
                                 .child(
                                     div()
                                         .text_size(px(11.))
-                                        .text_color(rgb(self.theme.color(if summary.success {
+                                        .text_color(rgb(self.theme(cx).color(if summary.success {
                                             0x24864c
                                         } else {
                                             0xd9342b
@@ -476,7 +474,7 @@ impl McpHistoryView {
                         .items_center()
                         .gap_5()
                         .child(
-                            tab_button("参数", self.tab == 0, self.theme)
+                            tab_button("参数", self.tab == 0, self.theme(cx))
                                 .debug_selector(|| "mcp-history-arguments-tab".into())
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.tab = 0;
@@ -485,7 +483,7 @@ impl McpHistoryView {
                                 })),
                         )
                         .child(
-                            tab_button("结果", self.tab == 1, self.theme)
+                            tab_button("结果", self.tab == 1, self.theme(cx))
                                 .debug_selector(|| "mcp-history-result-tab".into())
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.tab = 1;
@@ -495,7 +493,7 @@ impl McpHistoryView {
                         )
                         .when(has_error, |tabs| {
                             tabs.child(
-                                tab_button("错误", self.tab == 2, self.theme)
+                                tab_button("错误", self.tab == 2, self.theme(cx))
                                     .debug_selector(|| "mcp-history-error-tab".into())
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.tab = 2;
@@ -506,7 +504,7 @@ impl McpHistoryView {
                         })
                         .when(has_meta, |tabs| {
                             tabs.child(
-                                tab_button("元信息", self.tab == 3, self.theme)
+                                tab_button("元信息", self.tab == 3, self.theme(cx))
                                     .debug_selector(|| "mcp-history-meta-tab".into())
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.tab = 3;
@@ -531,7 +529,7 @@ impl McpHistoryView {
                                         .icon(Icon::Copy)
                                         .kind(ButtonKind::Plain)
                                         .size(ButtonSize::Mini)
-                                        .theme(self.theme)
+                                        .theme(self.theme(cx))
                                         .render()
                                         .debug_selector(|| "mcp-history-copy-preview-text".into())
                                         .on_click(cx.listener(move |_this, _, _, cx| {
@@ -556,7 +554,7 @@ impl McpHistoryView {
                                     .id("mcp-history-result-mode")
                                     .compact()
                                     .selected(if self.preview_mode { 0 } else { 1 })
-                                    .theme(self.theme)
+                                    .theme(self.theme(cx))
                                     .on_change(move |index, _, cx| {
                                         let _ = owner.update(cx, |this, cx| {
                                             this.preview_mode = index == 0;
@@ -589,7 +587,7 @@ impl McpHistoryView {
                                 {
                                     let weak = cx.entity().downgrade();
                                     preview
-                                        .render_with_copy(self.theme, move |value, _, cx| {
+                                        .render_with_copy(self.theme(cx), move |value, _, cx| {
                                             cx.write_to_clipboard(ClipboardItem::new_string(value));
                                             let _ = weak.update(cx, |_, cx| {
                                                 cx.emit(McpHistoryEvent::Notice("已复制字段值".into()));

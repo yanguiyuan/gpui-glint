@@ -202,7 +202,7 @@ impl Workbench {
             .filter(|_| cx.has_active_drag());
         TreeListItem::new(Self::node_key(&node), label)
             .depth(depth)
-            .theme(self.theme)
+            .theme(self.theme(cx))
             .draggable(cx.entity_id())
             .drop_indicator(indicator)
             .on_drag_over(move |event: &TreeDrop, _, cx| {
@@ -341,9 +341,7 @@ impl Workbench {
                                 .flex_shrink_0()
                                 .text_size(px(9.))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(self
-                                    .theme
-                                    .color(method_color(&request.draft.method))))
+                                .text_color(rgb(self.theme(cx).color(method_color(&request.draft.method))))
                                 .child(request.draft.method.clone()),
                         )
                         .child(
@@ -452,21 +450,21 @@ impl Workbench {
                 self.tree_delete_popover(
                     target,
                     IconButton::new(Icon::More, "目录操作")
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .size(px(22.)),
                     cx,
                 ),
             );
         }
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let key = (collection, path.clone());
         let open = self.tree_menu.as_ref() == Some(&key);
         let toggle_key = key.clone();
         let debug_key = format!("directory-menu:{collection}:{path}");
         let mut trigger = div().relative().flex_shrink_0().child(
             IconButton::new(Icon::More, "目录操作")
-                .theme(self.theme)
+                .theme(self.theme(cx))
                 .render()
                 .id(format!("directory-menu:{collection}:{path}"))
                 .debug_selector(move || debug_key.clone())
@@ -528,7 +526,7 @@ impl Workbench {
                         .rounded(px(5.))
                         .cursor_pointer()
                         .when(action == 3, |item| {
-                            item.text_color(rgb(self.theme.tokens().danger))
+                            item.text_color(rgb(self.theme(cx).tokens().danger))
                         })
                         .hover(|style| style.bg(rgb(p.surface_subtle)))
                         .child(icon.render(14.).flex_shrink_0())

@@ -268,35 +268,15 @@ impl AgentWorkspace {
         self.project_files.read(cx).is_git_log_bottom_open()
     }
 
-    pub(crate) fn apply_theme_to_children(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        self.theme = theme;
-        gpui_glint::theme::set_active_theme(cx, theme);
-        self.set_git_theme(theme, cx);
-        self.composer
-            .update(cx, |editor, cx| editor.set_theme(theme, cx));
-        self.search
-            .update(cx, |editor, cx| editor.set_theme(theme, cx));
-        self.project_picker_search
-            .update(cx, |entry, cx| entry.set_theme(theme, cx));
-        self.provider_settings.set_theme(theme, cx);
-        self.partners_ui.set_theme(theme, cx);
-        self.channels.set_theme(theme, cx);
-        self.skills_ui
-            .update(cx, |view, cx| view.set_theme(theme, cx));
-        self.memory_ui
-            .update(cx, |view, cx| view.set_theme(theme, cx));
-        self.mcp_ui
-            .update(cx, |view, cx| view.set_theme(theme, cx));
-        self.external_agent_ui
-            .update(cx, |view, cx| view.set_theme(theme, cx));
-        self.workflow_ui
-            .update(cx, |view, cx| view.set_theme(theme, cx));
-        self.sync_skill_context(cx);
+    pub(crate) fn theme(&self, cx: &App) -> ThemePreset {
+        gpui_glint::theme::active_theme(cx)
     }
 
-    pub fn set_host_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
+    pub(crate) fn sync_theme_state(&mut self, cx: &mut Context<Self>) {
+        let theme = self.theme(cx);
         let changed = self.history.theme_preferences.select_theme(theme);
-        self.apply_theme_to_children(theme, cx);
+        self.provider_settings.sync_theme_controls(theme, cx);
+        self.sync_skill_context(cx);
         if changed {
             self.save(cx);
         }
@@ -305,18 +285,14 @@ impl AgentWorkspace {
 
     pub fn set_host_dark_mode(&mut self, dark: bool, cx: &mut Context<Self>) -> ThemePreset {
         let next = self.history.theme_preferences.set_dark_mode(dark);
-        self.apply_theme_to_children(next, cx);
+        gpui_glint::theme::set_active_theme(cx, next);
         self.save(cx);
         cx.notify();
         next
     }
 
     pub fn toggle_host_theme(&mut self, cx: &mut Context<Self>) -> ThemePreset {
-        self.set_host_dark_mode(!self.theme.is_dark(), cx)
-    }
-
-    pub fn host_theme(&self) -> ThemePreset {
-        self.theme
+        self.set_host_dark_mode(!self.theme(cx).is_dark(), cx)
     }
 
     pub fn host_light_theme(&self) -> ThemePreset {

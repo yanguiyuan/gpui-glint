@@ -144,7 +144,7 @@ impl ProxyView {
             let browser = browser.clone();
             content = content.child(
                 MenuItem::new(("proxy-browser", index), browser.name.clone())
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .debug_selector(move || format!("proxy-browser-{index}"))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -162,13 +162,13 @@ impl ProxyView {
                 .disclosure(self.app_menu)
                 .kind(ButtonKind::Gray)
                 .size(ButtonSize::Small)
-                .theme(self.theme)
+                .theme(self.theme(cx))
                 .render()
                 .debug_selector(|| "proxy-open-application".into()),
             content,
         )
         .width(240.)
-        .theme(self.theme)
+        .theme(self.theme(cx))
         .open(self.app_menu)
         .on_open_change(move |open, _, cx| {
             let _ = owner.update(cx, |this, cx| {
@@ -200,10 +200,9 @@ impl ProxyView {
         let profile_id = profile.id.clone();
         self.capture_panel.update(cx, |panel, cx| {
             panel.bind_profile(&profile.id, self.captures.get(&profile.id).cloned(), cx);
-            panel.set_theme(self.theme, cx);
         });
         let owner = cx.entity().downgrade();
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let active_service = self.services.get(&profile.id);
         let running = active_service.is_some();
         div()
@@ -231,7 +230,7 @@ impl ProxyView {
                         .id("proxy-workspace-tabs")
                         .compact()
                         .selected(self.tab)
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .on_change(move |tab, _, cx| {
                             let _ = owner.update(cx, |this, cx| {
                                 this.tab = tab;
@@ -250,7 +249,7 @@ impl ProxyView {
                             .gap_1p5()
                             .text_size(px(11.5))
                             .text_color(rgb(if running {
-                                self.theme.color(0x16833a)
+                                self.theme(cx).color(0x16833a)
                             } else {
                                 p.text_muted
                             }))
@@ -274,7 +273,7 @@ impl ProxyView {
                             })
                             .icon(if running { Icon::Close } else { Icon::Play })
                             .size(ButtonSize::Mini)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .debug_selector(|| "proxy-topbar-listener-toggle".into())
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -290,7 +289,7 @@ impl ProxyView {
                             .px_6()
                             .pb_2()
                             .flex_shrink_0()
-                            .text_color(rgb(self.theme.tokens().danger))
+                            .text_color(rgb(self.theme(cx).tokens().danger))
                             .child(error),
                     )
                 })
@@ -312,7 +311,7 @@ impl ProxyView {
         let input = &self.profile_inputs[index];
         let id = self.profiles[index].id.clone();
         let running = self.services.get(&id);
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let owner = cx.entity().downgrade();
         let mut actions = div()
             .flex()
@@ -334,7 +333,7 @@ impl ProxyView {
                         gpui_glint::components::InputField::new("自动分配")
                             .control(input.listener_port.clone())
                             .width(120.)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render(),
                     ),
             )
@@ -355,7 +354,7 @@ impl ProxyView {
                     Icon::Play
                 })
                 .size(ButtonSize::Small)
-                .theme(self.theme)
+                .theme(self.theme(cx))
                 .render()
                 .debug_selector(|| "proxy-listener-toggle".into())
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -368,7 +367,7 @@ impl ProxyView {
                 Button::new("复制代理地址")
                     .kind(ButtonKind::Gray)
                     .size(ButtonSize::Small)
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .on_click(move |_, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(endpoint.clone()))
@@ -395,7 +394,7 @@ impl ProxyView {
                     Button::new(label)
                         .kind(ButtonKind::Glass)
                         .size(ButtonSize::Small)
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .when(self.certificate_task.is_some(), |b| b.disabled())
                         .render()
                         .debug_selector(move || selector.into())
@@ -437,7 +436,7 @@ impl ProxyView {
                             }))
                             .text_size(px(11.))
                             .text_color(rgb(if running.is_some() {
-                                self.theme.color(0x16833a)
+                                self.theme(cx).color(0x16833a)
                             } else {
                                 p.text_muted
                             }))
@@ -469,7 +468,7 @@ impl ProxyView {
                     .child(
                         Switch::new("允许局域网访问")
                             .checked(input.allow_lan)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .on_change(move |allow, _, cx| {
                                 let _ = owner.update(cx, |this, cx| {
                                     this.profile_inputs[index].allow_lan = allow;

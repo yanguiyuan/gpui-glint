@@ -19,18 +19,12 @@ impl State {
             error: None,
         }
     }
-    pub fn set_theme(&self, theme: ThemePreset, cx: &mut Context<AgentWorkspace>) {
-        for input in [&self.host, &self.directory] {
-            input.update(cx, |input, cx| input.set_theme(theme, cx));
-        }
-    }
 }
 impl AgentWorkspace {
     pub(crate) fn open_ssh_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.workspace_picker = None;
         self.ssh_ui.open = true;
         self.ssh_ui.error = None;
-        self.ssh_ui.set_theme(self.theme, cx);
         window.focus(&self.ssh_ui.host.focus_handle(cx), cx);
         cx.notify();
     }
@@ -88,25 +82,25 @@ impl AgentWorkspace {
         let busy = self.ssh_ui.task.is_some();
         gpui_glint::components::FormDialog::new("ssh-project-dialog", "打开 SSH 项目")
             .width(520.)
-            .theme(self.theme)
+            .theme(self.theme(cx))
             .child(
                 InputField::new("SSH 连接")
                     .label("SSH 连接")
                     .control(self.ssh_ui.host.clone())
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render(),
             )
             .child(
                 InputField::new("远程项目目录")
                     .label("远程项目目录")
                     .control(self.ssh_ui.directory.clone())
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render(),
             )
             .child(
                 div()
                     .text_size(px(12.))
-                    .text_color(rgb(self.theme.palette().text_muted))
+                    .text_color(rgb(self.theme(cx).palette().text_muted))
                     .child("使用系统 SSH 密钥、ssh-agent 和 ~/.ssh/config。远端需要 python3；留空目录或填写 ~ 将打开远程主目录。"),
             )
             .error(self.ssh_ui.error.clone())

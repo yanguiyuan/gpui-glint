@@ -237,21 +237,18 @@ impl Settings {
                 "默认 180 秒",
                 config.response_timeout_seconds.to_string(),
             )
-            .theme(ThemePreset::Moonstone)
         });
-        let more_settings = cx.new(|_| {
+        let more_settings = cx.new(|cx| {
             CollapsePanel::new("更多设置")
                 .compact()
                 .guard_line(true)
-                .theme(ThemePreset::Moonstone)
                 .content(response_timeout_content(
                     response_timeout.clone(),
-                    ThemePreset::Moonstone,
+                    gpui_glint::theme::active_theme(cx),
                 ))
         });
         let commit_prompt = cx.new(|cx| {
             PromptEditor::new(cx, commit_message::DEFAULT_PROMPT)
-                .theme(ThemePreset::Moonstone)
                 .font_size(13.)
                 .min_rows(3)
         });
@@ -270,14 +267,13 @@ impl Settings {
         let theme_selector = cx.new(|cx| {
             ThemeSelector::new(cx)
                 .selected(ThemePreset::DEFAULT_LIGHT)
-                .theme(ThemePreset::DEFAULT_LIGHT)
                 .width(260.)
         });
         cx.subscribe(
             &theme_selector,
-            |this, _, event: &ThemeSelectorEvent, cx| {
+            |_, _, event: &ThemeSelectorEvent, cx| {
                 let ThemeSelectorEvent::Changed(theme) = *event;
-                this.set_host_theme(theme, cx);
+                gpui_glint::theme::set_active_theme(cx, theme);
             },
         )
         .detach();
@@ -287,7 +283,6 @@ impl Settings {
                 .placeholder("跟随当前对话模型")
                 .searchable(true)
                 .width(260.)
-                .theme(ThemePreset::DEFAULT_LIGHT)
         });
         cx.subscribe(
             &terminal_ai_select,
@@ -313,9 +308,7 @@ impl Settings {
         )
         .detach();
         let mut entry = |hint: &str, value: &str| {
-            cx.new(|cx| {
-                TextEntry::new(cx, hint.to_owned(), value.to_owned()).theme(ThemePreset::Moonstone)
-            })
+            cx.new(|cx| TextEntry::new(cx, hint.to_owned(), value.to_owned()))
         };
         Self {
             shortcut_recording: None,
@@ -459,40 +452,16 @@ impl Settings {
         });
     }
 
-    pub fn set_theme(&self, theme: ThemePreset, cx: &mut Context<AgentWorkspace>) {
+    pub fn sync_theme_controls(&self, theme: ThemePreset, cx: &mut Context<AgentWorkspace>) {
         self.theme_selector.update(cx, |selector, cx| {
             selector.set_selected(theme, cx);
-            selector.set_theme(theme, cx);
-        });
-        self.terminal_ai_select.update(cx, |select, cx| {
-            select.set_theme(theme, cx);
         });
         self.more_settings.update(cx, |panel, cx| {
-            panel.set_theme(theme, cx);
             panel.set_content(
                 response_timeout_content(self.response_timeout.clone(), theme),
                 cx,
             );
         });
-        for entry in self.window_inputs.values() {
-            entry.update(cx, |entry, cx| entry.set_theme(theme, cx));
-        }
-        self.commit_prompt.update(cx, |editor, cx| {
-            editor.set_theme(theme, cx);
-        });
-        for entry in [
-            &self.search,
-            &self.compaction_threshold,
-            &self.name,
-            &self.url,
-            &self.response_timeout,
-            &self.model,
-            &self.new_model_window,
-            &self.key,
-            &self.key_env,
-        ] {
-            entry.update(cx, |entry, cx| entry.set_theme(theme, cx));
-        }
     }
 }
 

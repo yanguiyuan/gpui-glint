@@ -10,7 +10,7 @@ impl AgentWorkspace {
         wide: bool,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let id = partner.id;
         let mut main = div()
             .flex_1()
@@ -124,7 +124,7 @@ impl AgentWorkspace {
                                             Button::new("查看相关记忆 ↗")
                                                 .kind(ButtonKind::Plain)
                                                 .size(ButtonSize::Mini)
-                                                .theme(self.theme)
+                                                .theme(self.theme(cx))
                                                 .render()
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     this.open_partner_memory(mid, cx);
@@ -145,7 +145,7 @@ impl AgentWorkspace {
                     .items_center()
                     .gap_2()
                     .child(self.partner_section("正在推进"))
-                    .child(self.partner_badge(goals.len().to_string(), false)),
+                    .child(self.partner_badge(goals.len().to_string(), false, cx)),
             );
             if goals.is_empty() {
                 goal_section = goal_section.child(
@@ -193,12 +193,12 @@ impl AgentWorkspace {
                                         .text_color(rgb(p.text_muted))
                                         .child(goal.summary.clone()),
                                 )
-                                .child(div().child(self.partner_badge(entry_status(goal), true))),
+                                .child(div().child(self.partner_badge(entry_status(goal), true, cx))),
                         )
                         .child(
                             IconButton::new(Icon::ChevronRight, "查看目标")
                                 .id(SharedString::from(format!("partner-goal-open-{mid}")))
-                                .theme(self.theme)
+                                .theme(self.theme(cx))
                                 .render()
                                 .debug_selector(move || format!("partner-goal-open-{mid}"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -282,7 +282,7 @@ impl AgentWorkspace {
                         .child(
                             IconButton::new(Icon::ChevronRight, "查看这段经历")
                                 .id(SharedString::from(format!("partner-experience-open-{mid}")))
-                                .theme(self.theme)
+                                .theme(self.theme(cx))
                                 .render()
                                 .debug_selector(move || format!("partner-experience-open-{mid}"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -310,7 +310,7 @@ impl AgentWorkspace {
         wide: bool,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let repo = self.partner_repo();
         let id = partner.id;
         let mut side = div()
@@ -399,7 +399,7 @@ impl AgentWorkspace {
                         .flex_col()
                         .items_center()
                         .gap_4()
-                        .child(self.partner_avatar(partner, 64.))
+                        .child(self.partner_avatar(partner, 64., cx))
                         .child(
                             div()
                                 .text_size(px(12.))
@@ -414,7 +414,7 @@ impl AgentWorkspace {
                         ),
                 )
             }
-            Err(error) => habits = habits.child(self.partner_notice(error)),
+            Err(error) => habits = habits.child(self.partner_notice(error, cx)),
         }
         side = side.child(habits);
         if !entries.is_empty() {
@@ -469,7 +469,7 @@ impl AgentWorkspace {
         tasks: &[schedules::Schedule],
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let id = partner.id;
         let proactive = self.partner_repo().proactive(id);
         let enabled = proactive.as_ref().copied().unwrap_or(false);
@@ -489,7 +489,7 @@ impl AgentWorkspace {
                 .child(
                     Switch::new("")
                         .checked(enabled)
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .on_change(move |on, _, cx| {
                             let _ = weak.update(cx, |this, cx| {
                                 this.partners_ui.notice = this
@@ -510,7 +510,7 @@ impl AgentWorkspace {
                 ),
         );
         if let Err(error) = proactive {
-            section = section.child(self.partner_notice(error));
+            section = section.child(self.partner_notice(error, cx));
         }
         let next = tasks.iter().find(|t| t.running || t.enabled);
         let mut next_card = div()

@@ -16,7 +16,7 @@ impl AgentWorkspace {
         let view = views
             .entry(key)
             .or_insert_with(|| {
-                let view = cx.new(|_| FileDiff::new(file.clone(), self.theme));
+                let view = cx.new(|_| FileDiff::new(file.clone()));
                 watch_row(&view, view.read(cx).list_link.clone(), cx);
                 view
             })
@@ -41,7 +41,7 @@ impl AgentWorkspace {
                     display_file.removed = r;
                 }
             }
-            view.set_file(&display_file, self.theme, cx);
+            view.set_file(&display_file, cx);
             view.set_diff_style(self.history.diff_style, cx);
             if view.detail != self.edits_ui.expanded {
                 view.detail = self.edits_ui.expanded;
@@ -269,7 +269,7 @@ impl AgentWorkspace {
                         let path = path.clone();
                         let directory_scope = scope.clone();
                         let selector = format!("workspace-directory:{path}");
-                        let p = this.theme.palette();
+                        let p = this.theme(cx).palette();
                         return div()
                             .id(SharedString::from(format!(
                                 "workspace-directory:{scope}:{path}"
@@ -345,7 +345,7 @@ impl AgentWorkspace {
                 div()
                     .px_3()
                     .text_size(px(11.))
-                    .text_color(rgb(this.theme.palette().text_muted))
+                    .text_color(rgb(this.theme(cx).palette().text_muted))
                     .child(
                         notes
                             .get(row_index.saturating_sub(row_count))
@@ -387,7 +387,7 @@ impl AgentWorkspace {
     }
 
     pub fn edits_sidebar(&self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let workspace_mode = self.edits_ui.workspace_mode;
         let root_matches = self.edits_ui.workspace_root == self.diff_repository_root();
         let files = if workspace_mode {
@@ -602,7 +602,7 @@ impl AgentWorkspace {
                                     .kind(ButtonKind::Ghost)
                                     .size(ButtonSize::Small)
                                     .when(!can_undo || files.is_empty(), |button| button.disabled())
-                                    .theme(self.theme)
+                                    .theme(self.theme(cx))
                                     .render()
                                     .debug_selector(|| "undo-session-changes".into())
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -625,7 +625,7 @@ impl AgentWorkspace {
                             },
                         )
                         .plain()
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .debug_selector(|| "edits-panel-expand".into())
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -636,7 +636,7 @@ impl AgentWorkspace {
                     .child(
                         IconButton::new(Icon::Close, "关闭面板")
                             .plain()
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.edits_ui.open = false;
@@ -674,7 +674,7 @@ impl AgentWorkspace {
                         } else {
                             1
                         })
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .on_change(move |index, _, cx| {
                             let _ = source_weak.update(cx, |this, cx| {
                                 match index {
@@ -725,7 +725,7 @@ impl AgentWorkspace {
                                     .child(div().truncate().child(branch.clone())),
                                 format!("当前分支：{branch}"),
                             )
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render(cx)
                         }))
                     })
@@ -743,7 +743,7 @@ impl AgentWorkspace {
                                         .child(status.clone()),
                                     status,
                                 )
-                                .theme(self.theme)
+                                .theme(self.theme(cx))
                                 .render(cx)
                                 .w_full()
                                 .min_w_0(),
@@ -755,14 +755,14 @@ impl AgentWorkspace {
                             Tooltip::new(
                                 IconButton::new(Icon::Refresh, "刷新 Git 工作区")
                                     .plain()
-                                    .theme(self.theme)
+                                    .theme(self.theme(cx))
                                     .render()
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.refresh_workspace_edits(cx)
                                     })),
                                 "刷新 Git 工作区",
                             )
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render(cx),
                         )
                     }),
@@ -849,7 +849,7 @@ impl AgentWorkspace {
                             .lines(8)
                             .height(12.)
                             .gap(20.)
-                            .theme(self.theme),
+                            .theme(self.theme(cx)),
                     ),
             );
         }
@@ -882,7 +882,7 @@ impl AgentWorkspace {
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         use crate::workspace_tree::Row;
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let tree = self.history.workspace_display == crate::workspace_tree::DisplayMode::Tree;
         let grouped = self.edits_ui.workspace_mode
             && root_matches
@@ -1065,7 +1065,7 @@ impl AgentWorkspace {
                     .clone();
                 detail_bar = Some(
                     Scrollbar::vertical(&scroll, &state)
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .debug_selector(|| "diff-detail-vertical-scrollbar".into())
                         .absolute()
@@ -1254,7 +1254,6 @@ impl AgentWorkspace {
             HashMap::new()
         };
         navigation.update(cx, |navigation, cx| {
-            navigation.set_theme(self.theme, cx);
             navigation.set_rows(rows, cx);
             navigation.set_selected(selected, cx);
             navigation.set_stage_availability(blocked, available, cx);

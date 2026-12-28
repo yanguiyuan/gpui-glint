@@ -34,7 +34,7 @@ pub(super) struct WsSessionState {
     pub(super) error: Option<String>,
 }
 impl WsSessionState {
-    pub(super) fn empty(theme: ThemePreset, cx: &mut Context<Workbench>) -> Self {
+    pub(super) fn empty(cx: &mut Context<Workbench>) -> Self {
         Self {
             sequence: 0,
             history: None,
@@ -56,7 +56,6 @@ impl WsSessionState {
             environment: None,
             output: cx.new(|cx| {
                 CodeCard::new(cx, "text", "")
-                    .theme(theme)
                     .read_only(true)
                     .show_header(false)
                     .prose(true)
@@ -105,7 +104,7 @@ impl Workbench {
         } else {
             None
         };
-        let mut state = WsSessionState::empty(self.theme, cx);
+        let mut state = WsSessionState::empty(cx);
         self.swap_ws_state(&mut state);
         state.menu = None;
         self.background_tasks.ws_background.insert(id, state);
@@ -117,9 +116,6 @@ impl Workbench {
         };
         if let Some(mut state) = self.background_tasks.ws_background.remove(&id) {
             self.swap_ws_state(&mut state);
-            self.ws
-                .output
-                .update(cx, |output, cx| output.set_theme(self.theme, cx));
             self.ws_refresh_decoder_select(cx);
             self.ws_sync_detail(cx);
         }
@@ -304,7 +300,7 @@ impl Workbench {
         let owner = cx.entity().downgrade();
         let toggle = owner.clone();
         gpui_glint::components::BackgroundTasksMenu::new(self.background_tasks(cx))
-            .theme(self.theme)
+            .theme(self.theme(cx))
             .open(self.background_tasks.show)
             .on_select(move |id, window, cx| {
                 let _ = owner.update(cx, |this, cx| this.focus_background_task(id, window, cx));

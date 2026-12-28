@@ -287,7 +287,6 @@ pub struct AgentWorkspace {
     storage_error: Option<String>,
     // Do not overwrite a file that failed to load.
     storage_readable: bool,
-    theme: ThemePreset,
     composer: Entity<Composer>,
     message_edit: Option<message_retry::Edit>,
     confirm_rollback: Option<(Uuid, usize)>,
@@ -548,18 +547,15 @@ impl AgentWorkspace {
             .commit_prompt
             .update(cx, |editor, cx| editor.set_value(commit_prompt, cx));
         let theme = history.theme_preferences.active_theme();
-        if cx.try_global::<gpui_glint::theme::ActiveTheme>().is_none() {
-            gpui_glint::theme::set_active_theme(cx, theme);
-        }
+        gpui_glint::theme::set_active_theme(cx, theme);
         let memory = memory::Repository::new(path.clone());
         let initial_memory_project = history.active().project.clone();
         let memory_ui = cx.new(|cx| {
-            memory_ui::MemoryView::new(memory.clone(), initial_memory_project, theme, cx)
+            memory_ui::MemoryView::new(memory.clone(), initial_memory_project, cx)
         });
-        let group_list =
-            cx.new(|_| GroupList::new(project_ui::session_groups(&history, "", None)).theme(theme));
-        let schedule = schedule_ui::State::new(&path, theme, cx);
-        let workflow_ui = cx.new(|cx| workflow_ui::WorkflowView::new(&path, theme, cx));
+        let group_list = cx.new(|_| GroupList::new(project_ui::session_groups(&history, "", None)));
+        let schedule = schedule_ui::State::new(&path, cx);
+        let workflow_ui = cx.new(|cx| workflow_ui::WorkflowView::new(&path, cx));
         let draft = history.active().draft.clone();
         let initial_external = history
             .active()
@@ -616,11 +612,10 @@ impl AgentWorkspace {
                 ))
                 .menu_chip(thinking_chip())
                 .disabled(initial_disabled)
-                .theme(theme)
         });
         composer.update(cx, |editor, cx| editor.set_value(draft, cx));
-        let search = cx.new(|cx| TextEntry::new(cx, "搜索会话…", "").theme(theme));
-        let project_picker_search = cx.new(|cx| TextEntry::new(cx, "搜索项目…", "").theme(theme));
+        let search = cx.new(|cx| TextEntry::new(cx, "搜索会话…", ""));
+        let project_picker_search = cx.new(|cx| TextEntry::new(cx, "搜索项目…", ""));
         let outline = cx.new(|_| outline::ConversationOutline::new(theme));
         let titles = cx.new(|_| titles::TitleGenerator::new());
         let recall_runner = cx.new(|_| memory_recall::RecallRunner::default());
@@ -1071,7 +1066,6 @@ impl AgentWorkspace {
             path: path.clone(),
             storage_error,
             storage_readable,
-            theme,
             composer,
             search,
             project_picker_search,
@@ -1080,7 +1074,7 @@ impl AgentWorkspace {
             browser_project: None,
             browser_repositories: Default::default(),
             project_grouping: project_grouping::State::new(cx),
-            git_ui: git_ui::State::new(theme, cx),
+            git_ui: git_ui::State::new(cx),
             outline,
             titles,
             quick_reply_jobs: Default::default(),
@@ -1095,22 +1089,20 @@ impl AgentWorkspace {
                 last_probe: None,
             },
             memory_ui,
-            skills_ui: cx.new(|cx| skills_ui::SkillsView::new(path.clone(), theme, cx)),
-            mcp_ui: cx.new(|cx| mcp_ui::McpView::new(path.clone(), theme, cx)),
+            skills_ui: cx.new(|cx| skills_ui::SkillsView::new(path.clone(), cx)),
+            mcp_ui: cx.new(|cx| mcp_ui::McpView::new(path.clone(), cx)),
             external_agent_ui: cx.new(|cx| {
-                external_agent_ui::ExternalAgentView::new(
-                    path.clone(),
-                    theme,
-                    external_agents,
-                    cx,
-                )
+                external_agent_ui::ExternalAgentView::new(path.clone(), external_agents, cx)
             }),
             project_context: Default::default(),
             system_metrics: Default::default(),
         };
-        if theme != ThemePreset::Moonstone {
-            workspace.apply_theme_to_children(theme, cx);
-        }
+        workspace.sync_theme_state(cx);
+        workspace._subscriptions.push(cx.observe_global::<gpui_glint::theme::ActiveTheme>(
+            |this, cx| {
+                this.sync_theme_state(cx);
+            },
+        ));
         if workspace.history.content_width != gpui_glint::components::DocumentContentWidth::default() {
             workspace.apply_content_width(cx);
         }

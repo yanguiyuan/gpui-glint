@@ -12,18 +12,19 @@
 - [x] **`gpui-glint` 全局 `ActiveTheme`**：新增 `src/theme/global.rs`（`ActiveTheme`、`active_theme`、`resolve_theme`、`set_active_theme`、`GlintThemeExt`），统一 `src/desktop.rs` 委托导出，升级全部 52 个有状态 `Entity` 组件及 `RoundedCard`、`PhotoPreview`/`PdfPreview` 为 `Option<ThemePreset>`（默认跟随全局，`.theme(...)` / `.set_theme(...)` 保留为显式局部覆盖，新增 `.clear_theme(cx)`）。
 - [x] **`glint-db` 全局 Theme 试点迁移**：移除 `DbWorkspace` 的 `theme` 字段、`host_theme()` 与 65 行手工瀑布式 `set_host_theme`，并清理 `crates/glint-workbench/src/modules.rs` 中的 `db` 主题同步分支与多余监听。
 - [x] **P1-1 / P1-2 七个轻中型 crate 全局 Theme 迁移**：完成 `glint-vault`、`glint-plugin-host`、`glint-app`、`glint-web`（保留 `observe_global::<ActiveTheme>` 同步原生 WebView JS `bridge::js_set_theme`）、`glint-req`、`glint-mdeditor`、`glint-ide`（含 `ConflictView`、`CommitDiff`、`GitCommitState` 及各子面板有状态控件去锁定），并在 `glint-agent` / `glint-api` 桥接 `set_active_theme`，清理 `glint-workbench/src/modules.rs` 对应分发。
+- [x] **P1-3 / P1-4 全工作区全局 Theme 收官**：完成 `glint-api`、`glint-agent`、`glint-workbench` 全局 `ActiveTheme` 迁移，彻底删除 `sync_theme` / `apply_theme_to_children` 与所有 `set_theme` / `set_host_theme` / `host_theme` 瀑布分发，仅保留 `glint-web` 原生 WebView JS 同步及 `set_host_theme_preferences`（明暗偏好对）。
 
 ### 各 Crate 现状快照（2026-12-28 实测）
 
 | Crate | 行数 | 文件数 | 剩余 `set_theme` / `host_theme` | 核心上帝结构体 & `impl` 分散 | 非 `_ui` 含 `gpui` 文件 | 改造优先级 |
 | --- | ---: | ---: | --- | --- | ---: | --- |
 | `gpui-glint` | 103,078 | 192 | 127（内部/覆盖）/ 0 | 5 个 >1,500 行大文件；14 个无状态 `IntoElement` | 0 | P0 / P1 / P4 |
-| `glint-agent` | 106,965 | 168 | 101 / 11 | `AgentWorkspace`（85 字段，64 个 `impl` 文件共 41,770 行） | 36 | P1 / P2 / P3 |
-| `glint-api` | 60,849 | 94 | 109 / 3 | `Workbench`（131 字段，29 个 `impl` 文件共 19,267 行） | 13 | P1 / P2 / P3 |
+| `glint-agent` | 106,965 | 168 | **0 / 0（已迁移）** | `AgentWorkspace`（85 字段，64 个 `impl` 文件共 41,770 行） | 36 | P2 / P3 |
+| `glint-api` | 60,849 | 94 | **0 / 0（已迁移）** | `Workbench`（131 字段，29 个 `impl` 文件共 19,267 行） | 13 | P2 / P3 |
 | `glint-ide` | 27,214 | 64 | **0 / 0（已迁移）** | `ProjectFiles`（92 字段，17 个 `impl` 文件共 10,465 行） | 23 | P2 / P3 |
 | `glint-app` | 11,647 | 21 | **0 / 0（已迁移）** | `Applications`（9 个 `impl` 文件） | 9 | P2 |
 | `glint-db` | 7,009 | 14 | **0 / 0（已迁移）** | `DbWorkspace`（58 字段，6 个 `impl` 文件，含 `park/restore`） | 5 | P2（标杆试点） |
-| `glint-workbench` | 6,896 | 15 | 5 / 14 | `Workbench`（硬编码 `sync_theme` / `api_tools` 前缀路由） | 0 | P1 / P4 |
+| `glint-workbench` | 6,896 | 15 | **0 / 0（已迁移）** | `Workbench`（硬编码 `api_tools` 前缀路由） | 0 | P4 |
 | `glint-mdeditor` | 4,919 | 11 | **0 / 0（已迁移）** | `MarkdownWorkspace`（48 字段，5 个 `impl` 文件） | 6 | P2 |
 | `glint-plugin-host` | 4,412 | 10 | **0 / 0（已迁移）** | `ui/manager.rs`（1,102 行） | 1 | P2 / P3 |
 | `glint-web` | 3,951 | 9 | **4（仅 WebView JS）/ 0（已迁移）** | `WebWorkspace`（34 字段，6 个 `impl` 文件） | 5 | P2 |
@@ -67,11 +68,11 @@
   - `glint-req`（0 处 `set_theme` / `host_theme`）
   - `glint-mdeditor`（0 处 `set_theme` / `host_theme`）
   - `glint-ide`（0 处 `set_theme` / `host_theme`）
-- [ ] **P1-3 大型工作台迁移**
-  - `glint-api`（110 处 `set_theme` + `crates/glint-api/src/hosting.rs` 中的 `host_theme`/`set_host_theme`）
-  - `glint-agent`（109 处 `set_theme` + `crates/glint-agent/src/hosting.rs` 中的 `host_theme`/`set_host_theme`）
-- [ ] **P1-4 `glint-workbench` 收口**
-  - 清理 `crates/glint-workbench/src/modules.rs` 中 `sync_theme`（第 708–751 行）的全部手动分发、`ensure_*` 中的 `cx.observe` 主题监听，以及 `switcher`/`popouts`/`apps`/`plugins_page`/`web_history_sidebars` 的手动 `set_theme`，统一收敛为单一 `gpui_glint::theme::set_active_theme(cx, theme)`。
+- [x] **P1-3 大型工作台迁移**
+  - `glint-api`（0 处 `set_theme` / `host_theme`，保留 `set_host_theme_preferences`）
+  - `glint-agent`（0 处 `set_theme` / `host_theme`，保留 `toggle_host_theme` / `set_host_dark_mode` / `host_light_theme` / `host_dark_theme`）
+- [x] **P1-4 `glint-workbench` 收口**
+  - 已删除 `crates/glint-workbench/src/modules.rs` 中的 `sync_theme` 及全部手动分发，清理 `switcher`/`popouts`/`shell`/`navigation`/`background_tasks`/`desktop_adapter`/`web_history_sidebars` 的主题存储与 `set_theme`，统一收敛为单一 `gpui_glint::theme::set_active_theme(cx, theme)`。
 - [ ] **P1-5 L4 无状态组件升级评估**
   - 排查 `gpui-glint/src/components/` 中 14 个仍实现 `IntoElement` 且接受 `.theme(...)` 的无状态控件：`avatar.rs`、`button.rs`、`closable_tabs.rs`、`collapsible.rs`、`icon.rs`、`inline_confirm.rs`、`layout.rs`、`notice_toast.rs`、`operation_panel.rs`、`progress_bar.rs`、`shimmer_text.rs`、`side_tabs.rs`、`skeleton.rs`、`tabs.rs`。
   - 对不依赖返回裸 `Stateful<Div>` 的控件评估升级为 `RenderOnce` + `Option<ThemePreset>`，减少调用方每帧手动传 `.theme(theme)`。

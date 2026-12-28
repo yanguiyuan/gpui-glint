@@ -110,7 +110,7 @@ impl ProxyView {
             .child(
                 MenuItem::new("proxy-hosts-import-item", "从剪贴板导入")
                     .icon(Icon::Upload)
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .debug_selector(|| "proxy-hosts-import".into())
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -121,7 +121,7 @@ impl ProxyView {
             .child(
                 MenuItem::new("proxy-hosts-export-item", "导出 Hosts 文件…")
                     .icon(Icon::Download)
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .debug_selector(|| "proxy-hosts-export".into())
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -136,12 +136,12 @@ impl ProxyView {
                 .disclosure(self.profile_inputs[index].hosts_menu_open)
                 .kind(ButtonKind::Plain)
                 .size(ButtonSize::Mini)
-                .theme(self.theme)
+                .theme(self.theme(cx))
                 .render()
                 .debug_selector(|| "proxy-hosts-menu".into()),
             content,
         )
-        .theme(self.theme)
+        .theme(self.theme(cx))
         .open(self.profile_inputs[index].hosts_menu_open)
         .on_open_change(move |open, _, cx| {
             let _ = owner.update(cx, |this, cx| {
@@ -158,7 +158,7 @@ impl ProxyView {
         let index = self.editing;
         let id = self.profiles[index].id.clone();
         let confirm_id = id.clone();
-        let theme = self.theme;
+        let theme = self.theme(cx);
         let owner = cx.entity().downgrade();
         gpui_glint::components::ConfirmPopover::new(
             "proxy-delete-popover",
@@ -200,7 +200,7 @@ impl ProxyView {
     }
 
     pub(super) fn render_sidebar(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let mut list = div()
             .id("proxy-list")
             .flex_1()
@@ -320,7 +320,7 @@ impl ProxyView {
                                     }))
                                     .text_size(px(10.))
                                     .text_color(rgb(if enabled {
-                                        self.theme.color(0x16833a)
+                                        self.theme(cx).color(0x16833a)
                                     } else {
                                         p.text_muted
                                     }))
@@ -340,7 +340,7 @@ impl ProxyView {
                             .font_family("Menlo")
                             .text_size(px(10.))
                             .text_color(rgb(if running.is_some() {
-                                self.theme.color(0x16833a)
+                                self.theme(cx).color(0x16833a)
                             } else {
                                 p.text_muted
                             }))
@@ -380,7 +380,7 @@ impl ProxyView {
                     .child(
                         IconButton::new(Icon::Plus, "新建代理")
                             .plain()
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .debug_selector(|| "proxy-create".into())
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -396,7 +396,6 @@ impl ProxyView {
                                 let name = format!("代理 {n}");
                                 this.profile_inputs.push(input);
                                 let name_entry = entry(&name, "代理名称", cx);
-                                name_entry.update(cx, |entry, cx| entry.set_theme(this.theme, cx));
                                 this.profile_names.push(name_entry);
                                 this.editing = this.profiles.len();
                                 this.profiles.push(environment::ProxyProfile {

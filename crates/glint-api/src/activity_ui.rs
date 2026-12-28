@@ -4,7 +4,7 @@ use super::*;
 
 impl Workbench {
     pub(super) fn activity_panel(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let Some(request) = self.workspace.request(self.active) else {
             return div();
         };
@@ -79,9 +79,7 @@ impl Workbench {
                     .next()
                     .and_then(|s| s.parse::<u16>().ok())
                     .unwrap_or(0);
-                let color = self
-                    .theme
-                    .color(if r.is_success() || (200..400).contains(&status) {
+                let color = self.theme(cx).color(if r.is_success() || (200..400).contains(&status) {
                         0x24864c
                     } else if (400..500).contains(&status) {
                         0xb87508
@@ -140,9 +138,7 @@ impl Workbench {
                                         .font_family("Menlo")
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_size(px(10.))
-                                        .text_color(rgb(self
-                                            .theme
-                                            .color(method_color(&r.draft.method))))
+                                        .text_color(rgb(self.theme(cx).color(method_color(&r.draft.method))))
                                         .child(r.draft.method.clone()),
                                 )
                                 .child(
@@ -301,7 +297,7 @@ impl Workbench {
                                             .py(px(2.))
                                             .rounded_full()
                                             .text_size(px(9.))
-                                            .text_color(rgb(self.theme.color(if current {
+                                            .text_color(rgb(self.theme(cx).color(if current {
                                                 0x24864c
                                             } else {
                                                 0x007aff
@@ -338,9 +334,7 @@ impl Workbench {
                                         div()
                                             .flex_shrink_0()
                                             .font_weight(FontWeight::MEDIUM)
-                                            .text_color(rgb(self
-                                                .theme
-                                                .color(method_color(&r.draft.method))))
+                                            .text_color(rgb(self.theme(cx).color(method_color(&r.draft.method))))
                                             .child(r.draft.method.clone()),
                                     )
                                     .child(
@@ -354,7 +348,7 @@ impl Workbench {
                                         Button::new("对比")
                                             .kind(ButtonKind::Plain)
                                             .size(ButtonSize::Mini)
-                                            .theme(self.theme)
+                                            .theme(self.theme(cx))
                                             .render()
                                             .debug_selector(move || {
                                                 format!("version-diff-{i}").into()
@@ -445,7 +439,7 @@ impl Workbench {
                         tab_button(
                             &format!("版本历史 {}", request.versions.len()),
                             self.activity == 0,
-                            self.theme,
+                            self.theme(cx),
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.page = crate::Page::Requests;
@@ -457,7 +451,7 @@ impl Workbench {
                         tab_button(
                             &format!("请求历史 {}", request.history.len()),
                             self.activity == 1,
-                            self.theme,
+                            self.theme(cx),
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.page = crate::Page::History;
@@ -468,7 +462,7 @@ impl Workbench {
                     .child(div().flex_1())
                     .child(
                         IconButton::new(Icon::Close, "收起记录")
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.page = crate::Page::Requests;
@@ -481,7 +475,7 @@ impl Workbench {
             let mut filters = div().flex().gap_3().pt_2();
             for (i, label) in ["全部", "成功", "失败"].iter().enumerate() {
                 filters = filters.child(
-                    tab_button(label, self.history_filter == i, self.theme).on_click(cx.listener(
+                    tab_button(label, self.history_filter == i, self.theme(cx)).on_click(cx.listener(
                         move |this, _, _, cx| {
                             this.history_filter = i;
                             cx.notify();
@@ -496,7 +490,7 @@ impl Workbench {
                         SearchInput::new("搜索历史路径…")
                             .width(240.)
                             .control(self.history_search.clone())
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render(),
                     )
                     .child(filters),

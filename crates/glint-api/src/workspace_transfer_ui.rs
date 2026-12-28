@@ -38,7 +38,6 @@ pub(crate) enum WorkspaceTransferEvent {
 }
 
 pub(crate) struct WorkspaceTransferDialog {
-    theme: ThemePreset,
     current_label: String,
     pub(crate) dialog: Option<TransferDialogState>,
     pub(crate) transfer_name: Entity<TextEntry>,
@@ -48,26 +47,20 @@ pub(crate) struct WorkspaceTransferDialog {
 impl EventEmitter<WorkspaceTransferEvent> for WorkspaceTransferDialog {}
 
 impl WorkspaceTransferDialog {
-    pub(crate) fn new(theme: ThemePreset, cx: &mut Context<Self>) -> Self {
+    pub(super) fn theme(&self, cx: &App) -> ThemePreset {
+        gpui_glint::theme::active_theme(cx)
+    }
+
+    pub(crate) fn new(cx: &mut Context<Self>) -> Self {
         let transfer_name = cx.new(|cx| {
-            TextEntry::new(cx, "导入后的工作区名称".to_owned(), String::new())
-                .font_size(12.)
-                .theme(theme)
+            TextEntry::new(cx, "导入后的工作区名称".to_owned(), String::new()).font_size(12.)
         });
         Self {
-            theme,
             current_label: "工作区".into(),
             dialog: None,
             transfer_name,
             busy: false,
         }
-    }
-
-    pub(crate) fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        self.theme = theme;
-        self.transfer_name
-            .update(cx, |entry, cx| entry.set_theme(theme, cx));
-        cx.notify();
     }
 
     pub(crate) fn is_open(&self) -> bool {
@@ -157,7 +150,7 @@ impl Render for WorkspaceTransferDialog {
             .map(|a| a.contents.clone())
             .unwrap_or_else(Contents::all);
         let effective = dialog.selected.effective();
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let mut form = div()
             .id("workspace-transfer-dialog")
             .flex()
@@ -172,7 +165,7 @@ impl Render for WorkspaceTransferDialog {
                     "选择迁移文件…"
                 })
                 .kind(ButtonKind::Plain)
-                .theme(self.theme)
+                .theme(self.theme(cx))
                 .render()
                 .debug_selector(|| "choose-workspace-archive".into())
                 .on_click(cx.listener(|_, _, _, cx| {
@@ -208,7 +201,7 @@ impl Render for WorkspaceTransferDialog {
             let owner = cx.weak_entity();
             let mut checkbox = Checkbox::new(section.label())
                 .checked(effective.has(section) && available.has(section))
-                .theme(self.theme);
+                .theme(self.theme(cx));
             if enabled {
                 checkbox = checkbox.on_change(move |checked, _, cx| {
                     let _ = owner.update(cx, |this, cx| {
@@ -256,7 +249,7 @@ impl Render for WorkspaceTransferDialog {
                         Button::new(if all { "取消全选" } else { "全选" })
                             .kind(ButtonKind::Plain)
                             .size(ButtonSize::Mini)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .debug_selector(|| "transfer-select-all".into())
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -298,7 +291,7 @@ impl Render for WorkspaceTransferDialog {
             format!("导出当前工作区：{}", self.current_label)
         })
         .content_debug_selector("workspace-transfer-dialog")
-        .theme(self.theme)
+        .theme(self.theme(cx))
         .width(640.)
         .priority(130)
         .dismissible(!busy)

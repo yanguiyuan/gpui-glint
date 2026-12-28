@@ -35,6 +35,10 @@ impl ConversationOutline {
         }
     }
 
+    fn theme(&self, cx: &App) -> ThemePreset {
+        gpui_glint::theme::active_theme(cx)
+    }
+
     pub fn set(
         &mut self,
         session: Uuid,
@@ -111,8 +115,8 @@ fn wave_width(position: usize, hover: Option<usize>, active: bool) -> f32 {
 
 impl Render for ConversationOutline {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.theme.palette();
-        let tokens = self.theme.tokens();
+        let p = self.theme(cx).palette();
+        let tokens = self.theme(cx).tokens();
         let targets = self.widths();
         let ticks = self
             .entries

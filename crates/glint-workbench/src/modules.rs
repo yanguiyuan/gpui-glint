@@ -283,7 +283,6 @@ impl Workbench {
         self.web_history_sidebars
             .retain(|k, _| active_keys.contains(k));
 
-        let theme = self.theme;
         let mut panels = Vec::with_capacity(specs.len());
         for spec in &specs {
             let key = spec.sidebar_key();
@@ -293,15 +292,12 @@ impl Workbench {
                         let existing = existing.clone();
                         let updated = spec.clone();
                         existing.update(cx, |s, cx| {
-                            s.set_theme(theme, cx);
                             s.update_config(updated, cx);
                         });
                         existing
                     } else {
                         let created_spec = spec.clone();
-                        let created = cx.new(|cx| {
-                            glint_api::ToolHistorySidebar::new(created_spec, theme, cx)
-                        });
+                        let created = cx.new(|cx| glint_api::ToolHistorySidebar::new(created_spec, cx));
                         self.web_history_sidebars
                             .insert(key.clone(), created.clone());
                         created
@@ -609,14 +605,18 @@ impl Workbench {
                 return;
             }
             Action::ToggleTheme => {
-                let next = self
-                    .agent
-                    .update(cx, |agent, cx| agent.toggle_host_theme(cx));
-                self.sync_theme(next, cx);
+                self.agent
+                    .update(cx, |agent, cx| {
+                        agent.toggle_host_theme(cx);
+                    });
             }
         }
         self.sync_navigation(cx);
         cx.notify();
+    }
+
+    pub(super) fn theme(&self, cx: &App) -> ThemePreset {
+        gpui_glint::theme::active_theme(cx)
     }
 
     pub(super) fn sync_navigation(&self, cx: &mut Context<Self>) {
@@ -635,7 +635,6 @@ impl Workbench {
         });
         self.route_indicator.update(cx, |indicator, cx| {
             indicator.set_state(
-                self.theme,
                 !self.route_back.is_empty(),
                 !self.route_forward.is_empty(),
                 self.secondary_route.is_some(),
@@ -647,39 +646,12 @@ impl Workbench {
         let terminal_open = self.agent.read(cx).project_terminal_open();
         let terminal_running = self.agent.read(cx).project_terminal_running(cx);
         self.navigation.update(cx, |navigation, cx| {
-            navigation.set_state(self.route, self.theme, cx);
+            navigation.set_state(self.route, cx);
             navigation.set_multi_context_state(self.secondary_route, &popped_modules, cx);
             navigation.set_git_log_open(git_log_open, cx);
             navigation.set_terminal_state(terminal_open, terminal_running, cx);
             navigation.set_customizer_open(self.customizer_open, cx);
             navigation.set_hidden_ids(&self.hidden_nav_ids, cx);
         });
-    }
-
-    pub(super) fn sync_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        if theme == self.theme {
-            return;
-        }
-        self.theme = theme;
-        gpui_glint::desktop::set_active_theme(cx, theme);
-        self.switcher.update(cx, |palette, cx| {
-            palette.set_theme(theme, cx);
-        });
-        for handle in self.popouts.values() {
-            handle.view.update(cx, |view, cx| view.set_theme(theme, cx));
-        }
-        self.api.update(cx, |api, cx| {
-            if api.host_theme() != theme {
-                api.set_host_theme(theme, cx);
-            }
-        });
-        self.agent.update(cx, |agent, cx| {
-            if agent.host_theme() != theme {
-                agent.set_host_theme(theme, cx);
-            }
-        });
-        for sidebar in self.web_history_sidebars.values() {
-            sidebar.update(cx, |s, cx| s.set_theme(theme, cx));
-        }
     }
 }

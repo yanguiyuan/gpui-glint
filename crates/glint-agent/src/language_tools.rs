@@ -61,17 +61,14 @@ impl State {
 
 impl AgentWorkspace {
     pub(super) fn language_tool_settings(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let palette = self.theme.palette();
-        self.language_tools
-            .editor
-            .update(cx, |editor, cx| editor.set_theme(self.theme, cx));
+        let palette = self.theme(cx).palette();
         div().flex().flex_col().gap_3()
             .child("按小写扩展名配置本地项目。server 用于跳转定义，formatter 从标准输入读取并向标准输出写回。")
             .child(div().text_color(rgb(palette.text_muted)).child("数组首项为程序，之后为参数。省略沿用默认值，[] 禁用。打开文件会启动对应服务，请只配置可信程序。"))
             .child(div().text_size(px(12.)).child(r#"示例："js": {"languageId":"javascript", "server":["typescript-language-server","--stdio"], "formatter":["prettier","--stdin-filepath","{file}"]}"#))
             .child(div().h(px(340.)).w_full().child(self.language_tools.editor.clone()))
             .child(div().flex().items_center().gap_2()
-                .child(Button::new("保存并应用").theme(self.theme).render().id("save-language-tools").debug_selector(|| "save-language-tools".into()).on_click(cx.listener(|this, _, _, cx| {
+                .child(Button::new("保存并应用").theme(self.theme(cx)).render().id("save-language-tools").debug_selector(|| "save-language-tools".into()).on_click(cx.listener(|this, _, _, cx| {
                     this.language_tools.notice = Some(match this.language_tools.save(&this.path, cx) {
                         Ok(tools) => {
                             this.for_each_project_files(|files, cx| {
@@ -83,7 +80,7 @@ impl AgentWorkspace {
                     });
                     cx.notify();
                 })))
-                .child(Button::new("恢复默认").kind(ButtonKind::Plain).theme(self.theme).render().id("reset-language-tools").on_click(cx.listener(|this, _, _, cx| {
+                .child(Button::new("恢复默认").kind(ButtonKind::Plain).theme(self.theme(cx)).render().id("reset-language-tools").on_click(cx.listener(|this, _, _, cx| {
                     this.language_tools.editor.update(cx, |editor, cx| editor.set_content(DEFAULTS, cx));
                     this.language_tools.notice = Some("保存后生效".into());
                     cx.notify();
@@ -95,6 +92,10 @@ impl AgentWorkspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use glint_ide::language_tools::format;
+    #[cfg(unix)]
+    use std::time::Duration;
 
     #[test]
     fn overrides_merge_with_defaults_and_allow_explicit_disable() {

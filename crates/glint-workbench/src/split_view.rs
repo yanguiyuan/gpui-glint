@@ -413,9 +413,7 @@ impl Workbench {
         let content = self.module_view(module, cx);
         popout::set_shell_mode(&self.shell_modes, module, ShellMode::PopoutWindow);
         let weak_self = cx.entity().downgrade();
-        if let Some(handle) =
-            popout::open_popout_window(module, content, self.theme, weak_self, cx)
-        {
+        if let Some(handle) = popout::open_popout_window(module, content, weak_self, cx) {
             #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
             if module == ModuleKind::Web
                 && let Some(raw_handle) = handle.raw_handle
@@ -497,7 +495,8 @@ impl Workbench {
     }
 
     pub(super) fn render_popped_placeholder(&self, module: ModuleKind, cx: &mut Context<Self>) -> AnyElement {
-        let p = self.theme.palette();
+        let theme = self.theme(cx);
+        let p = theme.palette();
         div()
             .size_full()
             .bg(rgb(p.workspace))
@@ -506,12 +505,12 @@ impl Workbench {
                     .icon(Icon::External)
                     .description("为保持状态同步与零冲突，同一模块不会在两个窗口重复挂载。")
                     .card(true)
-                    .theme(self.theme)
+                    .theme(theme)
                     .action(
                         Button::new("置前显示")
                             .kind(ButtonKind::Glass)
                             .size(ButtonSize::Small)
-                            .theme(self.theme)
+                            .theme(theme)
                             .render()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.focus_popout(module, cx);
@@ -521,7 +520,7 @@ impl Workbench {
                         Button::new("收回主窗口")
                             .kind(ButtonKind::Primary)
                             .size(ButtonSize::Small)
-                            .theme(self.theme)
+                            .theme(theme)
                             .render()
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.recall_popout(module, Some(window), cx);
@@ -541,8 +540,8 @@ impl Workbench {
     }
 
     pub(super) fn render_split_view(&mut self, sec_route: Route, cx: &mut Context<Self>) -> AnyElement {
-        let p = self.theme.palette();
-        let theme = self.theme;
+        let theme = self.theme(cx);
+        let p = theme.palette();
         let ratio = self.split_ratio.clamp(MIN_SPLIT_RATIO, MAX_SPLIT_RATIO);
         let split_bounds_w = self.split_bounds_width.clone();
         let has_wallpaper = theme.has_wallpaper();

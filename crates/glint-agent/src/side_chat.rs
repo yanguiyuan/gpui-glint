@@ -217,8 +217,8 @@ impl AgentWorkspace {
     pub(super) fn side_chat_panel(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let session = self.history.active;
         let state = self.side_chats.get(&session).filter(|s| s.visible())?;
-        let p = self.theme.palette();
-        let dark = self.theme.is_dark();
+        let p = self.theme(cx).palette();
+        let dark = self.theme(cx).is_dark();
         let active_id = state.active_id.unwrap_or(Uuid::nil());
         let scroll = state.scroll.clone();
 
@@ -310,14 +310,14 @@ impl AgentWorkspace {
                 .text_color(rgb(p.text_muted))
                 .child(
                     ShimmerText::new("side-chat-loading", "正在结合当前任务进展回答…")
-                        .theme(self.theme),
+                        .theme(self.theme(cx)),
                 )
                 .into_any_element()
         } else if let Some(error) = &state.error {
             div()
                 .py(px(2.))
                 .text_size(px(12.))
-                .text_color(rgb(self.theme.tokens().danger))
+                .text_color(rgb(self.theme(cx).tokens().danger))
                 .child(error.clone())
                 .into_any_element()
         } else if let Some(answer) = &state.answer {

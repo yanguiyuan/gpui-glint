@@ -66,15 +66,10 @@ pub enum MemoryViewEvent {
 
 pub struct MemoryView {
     repository: memory::Repository,
-    theme: ThemePreset,
     active_project: Option<PathBuf>,
     archiving: bool,
     preview: std::cell::RefCell<
-        Option<(
-            String,
-            ThemePreset,
-            Entity<gpui_glint::components::DocumentEditor>,
-        )>,
+        Option<(String, Entity<gpui_glint::components::DocumentEditor>)>,
     >,
     pub settings: memory::Settings,
     pub cards: Vec<memory::Card>,
@@ -91,10 +86,13 @@ pub struct MemoryView {
 impl gpui::EventEmitter<MemoryViewEvent> for MemoryView {}
 
 impl MemoryView {
+    fn theme(&self, cx: &App) -> ThemePreset {
+        gpui_glint::theme::active_theme(cx)
+    }
+
     pub fn new(
         repository: memory::Repository,
         project: Option<PathBuf>,
-        theme: ThemePreset,
         cx: &mut Context<Self>,
     ) -> Self {
         let result = repository.settings();
@@ -104,7 +102,6 @@ impl MemoryView {
         cx.observe(&search, |_, _, cx| cx.notify()).detach();
         Self {
             repository: repository.clone(),
-            theme,
             active_project: project.clone(),
             archiving: false,
             preview: std::cell::RefCell::new(None),
@@ -132,13 +129,6 @@ impl MemoryView {
         self.active_project = project;
     }
 
-    pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        self.theme = theme;
-        self.search.update(cx, |entry, cx| entry.set_theme(theme, cx));
-        self.time.update(cx, |entry, cx| entry.set_theme(theme, cx));
-        cx.notify();
-    }
-
     pub fn set_notice(&mut self, notice: Option<String>, cx: &mut Context<Self>) {
         self.notice = notice;
         cx.notify();
@@ -155,21 +145,18 @@ impl MemoryView {
         cx: &mut Context<Self>,
     ) -> Entity<gpui_glint::components::DocumentEditor> {
         let mut slot = self.preview.borrow_mut();
-        if let Some((cached, cached_theme, editor)) = slot.as_ref()
+        if let Some((cached, editor)) = slot.as_ref()
             && cached == content
-            && *cached_theme == self.theme
         {
             return editor.clone();
         }
-        let theme = self.theme;
         let root = self.active_project.clone();
         let editor = cx.new(|cx| {
             gpui_glint::components::DocumentEditor::new(cx, content)
-                .theme(theme)
                 .link_root(root)
                 .embedded_preview()
         });
-        *slot = Some((content.to_owned(), theme, editor.clone()));
+        *slot = Some((content.to_owned(), editor.clone()));
         editor
     }
 }
@@ -243,7 +230,7 @@ impl MemoryView {
     }
 
     fn memory_preferences(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let state = &*self;
         let recall_weak = cx.entity().downgrade();
         let nightly_weak = cx.entity().downgrade();
@@ -261,7 +248,7 @@ impl MemoryView {
             .child(
                 Switch::new("记忆主动匹配")
                     .checked(state.settings.automatic_recall)
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .on_change(move |checked, _, cx| {
                         let _ = recall_weak.update(cx, |this, cx| {
                             this.settings.automatic_recall = checked;
@@ -282,7 +269,7 @@ impl MemoryView {
             .child(
                 Switch::new("每天整理对话")
                     .checked(state.settings.nightly_enabled)
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .on_change(move |checked, _, cx| {
                         let _ = nightly_weak.update(cx, |this, cx| {
                             this.settings.nightly_enabled = checked;
@@ -293,10 +280,10 @@ impl MemoryView {
             )
             .child(memory_controls(
                 state.time.clone(),
-                self.theme,
+                self.theme(cx),
                 Button::new("保存记忆设置")
                     .kind(ButtonKind::Gray)
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .on_click(cx.listener(|this, _, _, cx| this.save_memory_settings(cx))),
                 Button::new(if self.archiving {
@@ -304,7 +291,7 @@ impl MemoryView {
                 } else {
                     "立即整理"
                 })
-                .theme(self.theme)
+                .theme(self.theme(cx))
                 .when(self.archiving, |button| button.disabled())
                 .render()
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(MemoryViewEvent::RunArchiveNow))),
@@ -336,15 +323,8 @@ impl MemoryView {
 
 impl gpui::Render for MemoryView {
     fn render(&mut self, _window: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let state = &*self;
-        // Both entries also follow the active theme when this settings page is opened.
-        state
-            .time
-            .update(cx, |entry, cx| entry.set_theme(self.theme, cx));
-        state
-            .search
-            .update(cx, |entry, cx| entry.set_theme(self.theme, cx));
         let query = state.search.read(cx).value().trim().to_lowercase();
         let filtered: Vec<_> = state
             .cards
@@ -390,7 +370,7 @@ impl gpui::Render for MemoryView {
                     .child(
                         Button::new("刷新记忆")
                             .kind(ButtonKind::Gray)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.notice = None;
@@ -404,7 +384,7 @@ impl gpui::Render for MemoryView {
                             "记忆设置"
                         })
                         .kind(ButtonKind::Gray)
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.show_settings = !this.show_settings;
@@ -531,7 +511,7 @@ impl gpui::Render for MemoryView {
                     .child(
                         SearchInput::new("搜索记忆")
                             .control(state.search.clone())
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .w_full(),
                     )
@@ -543,7 +523,7 @@ impl gpui::Render for MemoryView {
                         ])
                         .id("memory-scope")
                         .selected(state.scope)
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .on_change(move |index, _, cx| {
                             let _ = weak.update(cx, |this, cx| {
                                 this.scope = index;
@@ -573,7 +553,7 @@ impl gpui::Render for MemoryView {
                 .child(
                     Button::new("删除记忆")
                         .kind(ButtonKind::Danger)
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let result = this.repository
@@ -619,12 +599,12 @@ impl gpui::Render for MemoryView {
                                     SharedString::from(format!("delete-memory:{id}")),
                                     IconButton::new(Icon::Trash, "删除记忆")
                                         .plain()
-                                        .theme(self.theme)
+                                        .theme(self.theme(cx))
                                         .render(),
                                     confirm,
                                 )
                                 .open(state.confirming == Some(id))
-                                .theme(self.theme)
+                                .theme(self.theme(cx))
                                 .on_open_change(
                                     move |open, _, cx| {
                                         let _ = weak.update(cx, |this, cx| {
@@ -636,7 +616,7 @@ impl gpui::Render for MemoryView {
                             )
                             .child(
                                 IconButton::new(Icon::Close, "关闭记忆详情")
-                                    .theme(self.theme)
+                                    .theme(self.theme(cx))
                                     .render()
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.selected = None;

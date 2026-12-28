@@ -8,21 +8,21 @@ impl AgentWorkspace {
         selector: &'static str,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let p = self.theme.palette();
-        let liquid = self.theme.is_liquid_glass();
+        let p = self.theme(cx).palette();
+        let liquid = self.theme(cx).is_liquid_glass();
         let border_color = if liquid {
-            gpui::rgba(self.theme.glass_line())
-        } else if self.theme == ThemePreset::JetBrainsLight {
-            rgb(self.theme.tokens().border_strong).into()
-        } else if self.theme == ThemePreset::JetBrainsDark {
+            gpui::rgba(self.theme(cx).glass_line())
+        } else if self.theme(cx) == ThemePreset::JetBrainsLight {
+            rgb(self.theme(cx).tokens().border_strong).into()
+        } else if self.theme(cx) == ThemePreset::JetBrainsDark {
             gpui::rgba(0xffffff12)
         } else {
             rgb(p.border).into()
         };
         let bg_color = if liquid {
-            gpui::rgba(self.theme.panel_material())
+            gpui::rgba(self.theme(cx).panel_material())
         } else {
-            rgb(if self.theme.is_dark() {
+            rgb(if self.theme(cx).is_dark() {
                 p.panel
             } else {
                 p.surface
@@ -88,7 +88,7 @@ impl AgentWorkspace {
         if self.page == crate::Page::Projects {
             return self.projects_topbar(cx);
         }
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let show_project_tools = self.page != crate::Page::Calendar
             && self.page != crate::Page::Vault
             && self.page != crate::Page::Partners
@@ -113,7 +113,7 @@ impl AgentWorkspace {
                 |bar| {
                     let back = IconButton::new(Icon::ArrowLeft, "返回会话")
                         .plain()
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .on_click(cx.listener(|this, _, window, cx| {
                             if matches!(this.page, crate::Page::Vault | crate::Page::Settings) {
@@ -122,13 +122,13 @@ impl AgentWorkspace {
                             window.focus(&this.composer.focus_handle(cx), cx);
                             cx.notify();
                         }));
-                    bar.child(Tooltip::new(back, "返回会话").theme(self.theme).render(cx))
+                    bar.child(Tooltip::new(back, "返回会话").theme(self.theme(cx)).render(cx))
                 },
             )
             .child({
                 let sidebar_btn = IconButton::new(Icon::Sidebar, "展开或收起侧栏")
                     .plain()
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .on_click(cx.listener(|this, _, _, cx| {
                         if this.page == crate::Page::Settings || this.page == crate::Page::Calendar
@@ -144,7 +144,7 @@ impl AgentWorkspace {
                         cx.notify();
                     }));
                 Tooltip::new(sidebar_btn, "展开或收起侧栏")
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render(cx)
             })
             .when(self.page == crate::Page::Chat, |bar| {
@@ -185,7 +185,7 @@ impl AgentWorkspace {
             .when(self.page == crate::Page::Chat, |bar| {
                 let split_btn = IconButton::new(Icon::Box, "项目 + Agent 同屏")
                     .plain()
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .id("agent-open-projects-split")
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -194,7 +194,7 @@ impl AgentWorkspace {
                     }));
                 bar.child(
                     Tooltip::new(split_btn, "项目 + Agent 同屏")
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render(cx),
                 )
             })
@@ -204,7 +204,7 @@ impl AgentWorkspace {
     }
 
     pub(crate) fn rail(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let terminal_open = self.project_terminal_open();
         let terminal_running = self.project_terminal_running(cx);
         let git_log_open = self.project_git_log_open(cx);
@@ -218,14 +218,14 @@ impl AgentWorkspace {
             .child(
                 IconButton::new(Icon::Plus, "新建会话")
                     .plain()
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .on_click(cx.listener(|this, _, window, cx| this.new_session(window, cx))),
             )
             .child(
                 IconButton::new(Icon::Clock, "会话记录")
                     .plain()
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .when(self.layout.show_sessions, |s| {
                         s.bg(rgb(p.accent_tint)).text_color(rgb(p.accent))
@@ -241,14 +241,14 @@ impl AgentWorkspace {
             .child(
                 IconButton::new(Icon::Search, "搜索会话")
                     .plain()
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .on_click(cx.listener(|this, _, window, cx| this.open_commands(window, cx))),
             )
             .child(
                 IconButton::new(Icon::User, "伙伴")
                     .plain()
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.open_partners(cx);
@@ -257,14 +257,14 @@ impl AgentWorkspace {
             .child(
                 IconButton::new(Icon::Radio, "频道")
                     .plain()
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .on_click(cx.listener(|this, _, _, cx| this.open_channels(cx))),
             )
             .child(
                 IconButton::new(Icon::Calendar, "日程与定时任务")
                     .plain()
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .when(self.page == crate::Page::Calendar, |button| {
                         button.bg(rgb(p.accent_tint)).text_color(rgb(p.accent))
@@ -278,7 +278,7 @@ impl AgentWorkspace {
             .child(
                 IconButton::new(Icon::Play, "工作流")
                     .plain()
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .when(self.page == crate::Page::Workflows, |button| {
                         button.bg(rgb(p.accent_tint)).text_color(rgb(p.accent))
@@ -290,7 +290,7 @@ impl AgentWorkspace {
             .child(
                 IconButton::new(Icon::Key, "密码箱")
                     .plain()
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .when(self.page == crate::Page::Vault, |button| {
                         button.bg(rgb(p.accent_tint)).text_color(rgb(p.accent))
@@ -304,7 +304,7 @@ impl AgentWorkspace {
             .child(
                 IconButton::new(Icon::Workflow, "底部 Git 日志")
                     .plain()
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .debug_selector(|| "project-rail-git-log".into())
                     .when(git_log_open, |s| {
@@ -317,7 +317,7 @@ impl AgentWorkspace {
             .child(
                 IconButton::new(Icon::Shell, "项目终端")
                     .plain()
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .when(terminal_open, |s| {
                         s.bg(rgb(p.surface_subtle)).text_color(rgb(p.accent))
@@ -330,7 +330,7 @@ impl AgentWorkspace {
                                 .right(px(5.))
                                 .size(px(5.))
                                 .rounded_full()
-                                .bg(rgb(self.theme.tokens().success)),
+                                .bg(rgb(self.theme(cx).tokens().success)),
                         )
                     })
                     .on_click(
@@ -340,7 +340,7 @@ impl AgentWorkspace {
             .child(
                 IconButton::new(Icon::Settings, "设置 Provider")
                     .plain()
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .when(self.page == crate::Page::Settings, |s| {
                         s.bg(rgb(p.accent_tint)).text_color(rgb(p.accent))
@@ -350,7 +350,7 @@ impl AgentWorkspace {
             .child(
                 IconButton::new(Icon::HalfCircle, "切换明暗主题")
                     .plain()
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.toggle_host_theme(cx);
@@ -401,28 +401,28 @@ impl AgentWorkspace {
             Page::Workflows => self.workflow_ui.read(cx).status_bar(),
             Page::Settings => Bar::text(
                 format!("设置  ›  {}", self.provider_settings.section.title()),
-                self.theme.name(),
+                self.theme(cx).name(),
             ),
             Page::Vault => self.vault.read(cx).status_bar(),
         })
     }
 
-    pub(crate) fn sidebar_column(&self) -> gpui::Div {
+    pub(crate) fn sidebar_column(&self, cx: &App) -> gpui::Div {
         // AppLayout paints the rounded island. GPUI clips child backgrounds
         // to a rectangle, so a second fill would cover the transparent corners.
         div()
             .size_full()
             .flex()
             .flex_col()
-            .when(!self.theme.uses_floating_islands(), |column| {
+            .when(!self.theme(cx).uses_floating_islands(), |column| {
                 column
                     .when(self.page != Page::Calendar, |el| el.rounded_tl(px(15.)))
-                    .bg(rgb(self.theme.palette().panel))
+                    .bg(rgb(self.theme(cx).palette().panel))
             })
     }
 
     pub(crate) fn sidebar(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let partners = self.cached_partners(cx);
         let search_query = self.search.read(cx).value().trim().to_owned();
         let mut groups = project_ui::session_groups_with_partners_themed(
@@ -432,9 +432,9 @@ impl AgentWorkspace {
                 .iter()
                 .filter_map(|(id, run)| run.busy().then_some(*id)),
             &partners,
-            self.theme,
+            self.theme(cx),
         );
-        self.mark_session_attention(&mut groups);
+        self.mark_session_attention(&mut groups, cx);
         for group in &mut groups {
             if let Some(partner) = partners
                 .iter()
@@ -454,18 +454,17 @@ impl AgentWorkspace {
             list.set_groups(groups, cx);
             list.set_selected(Some(self.history.active.to_string().into()), cx);
             list.set_hide_single_group_header(self.history.group_by_project, cx);
-            list.set_theme(self.theme, cx);
         });
         let weak = cx.entity().downgrade();
         let empty_search = matched_count == Some(0);
         let open_project_btn = IconButton::new(Icon::Folder, "打开项目")
             .plain()
-            .theme(self.theme)
+            .theme(self.theme(cx))
             .render()
             .on_click(cx.listener(|this, _, _, cx| this.open_project(cx)));
         let open_ssh_btn = IconButton::new(Icon::Globe, "打开 SSH 项目")
             .plain()
-            .theme(self.theme)
+            .theme(self.theme(cx))
             .render()
             .debug_selector(|| "open-ssh-project".into())
             .on_click(cx.listener(|this, _, window, cx| this.open_ssh_project(window, cx)));
@@ -477,7 +476,7 @@ impl AgentWorkspace {
         };
         let toggle_groups_btn = IconButton::new(toggle_icon, toggle_label)
             .plain()
-            .theme(self.theme)
+            .theme(self.theme(cx))
             .render()
             .debug_selector(|| "toggle-all-session-groups".into())
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -489,10 +488,10 @@ impl AgentWorkspace {
             }));
         let new_session_btn = IconButton::new(Icon::Plus, "新建会话")
             .plain()
-            .theme(self.theme)
+            .theme(self.theme(cx))
             .render()
             .on_click(cx.listener(|this, _, window, cx| this.new_session(window, cx)));
-        self.sidebar_column()
+        self.sidebar_column(cx)
             .child(
                 div()
                     .h(px(44.))
@@ -526,22 +525,22 @@ impl AgentWorkspace {
                             .gap_1()
                             .child(
                                 Tooltip::new(open_project_btn, "打开项目")
-                                    .theme(self.theme)
+                                    .theme(self.theme(cx))
                                     .render(cx),
                             )
                             .child(
                                 Tooltip::new(open_ssh_btn, "打开 SSH 项目")
-                                    .theme(self.theme)
+                                    .theme(self.theme(cx))
                                     .render(cx),
                             )
                             .child(
                                 Tooltip::new(toggle_groups_btn, toggle_label)
-                                    .theme(self.theme)
+                                    .theme(self.theme(cx))
                                     .render(cx),
                             )
                             .child(
                                 Tooltip::new(new_session_btn, "新建会话")
-                                    .theme(self.theme)
+                                    .theme(self.theme(cx))
                                     .render(cx),
                             ),
                     ),
@@ -550,7 +549,7 @@ impl AgentWorkspace {
                 div().px_3().pt_2().pb_2().child(
                     SearchInput::new("搜索会话…")
                         .control(self.search.clone())
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .w_full(),
                 ),
@@ -572,7 +571,7 @@ impl AgentWorkspace {
                     } else {
                         2
                     })
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .on_change(move |index, _, cx| {
                         let _ = weak.update(cx, |this, cx| {
                             this.history.group_by_project = index == 0;
@@ -613,7 +612,7 @@ impl AgentWorkspace {
                                 Button::new("清空搜索")
                                     .kind(ButtonKind::Ghost)
                                     .size(ButtonSize::Small)
-                                    .theme(self.theme)
+                                    .theme(self.theme(cx))
                                     .render()
                                     .id("clear-session-search")
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -813,10 +812,10 @@ impl Render for AgentWorkspace {
                     && ((self.file_preview.open && self.file_preview.expanded)
                         || (self.edits_ui.open && self.edits_ui.expanded));
                 let chat_multi_island = self.page == crate::Page::Chat
-                    && self.theme.uses_floating_islands()
+                    && self.theme(cx).uses_floating_islands()
                     && !chat_expanded_panel
                     && (has_right_drawer || self.show_bottom_terminal());
-                let island_gap = self.theme.island_gap();
+                let island_gap = self.theme(cx).island_gap();
                 let slots = gpui_glint::components::WorkspaceSlots {
                     topbar: self.topbar(cx).into_any_element(),
                     sidebar: if !AppLayout::sidebar_needs_content(sidebar_visible) {
@@ -878,7 +877,7 @@ impl Render for AgentWorkspace {
                                             .when(chat_multi_island, |el| {
                                                 gpui_glint::components::ThemeSurfaceExt::island_surface(
                                                     el,
-                                                    self.theme,
+                                                    self.theme(cx),
                                                     gpui_glint::components::IslandSurface::Workspace,
                                                 )
                                             })
@@ -892,7 +891,7 @@ impl Render for AgentWorkspace {
                                             .when(self.project_actions.panel, |body| {
                                                 body.child(self.project_action_panel(cx))
                                             })
-                                            .when(chat_multi_island, |el| el.child(island_corners(self.theme))),
+                                            .when(chat_multi_island, |el| el.child(island_corners(self.theme(cx)))),
                                     )
                                     .when(
                                         self.show_bottom_terminal()
@@ -901,7 +900,7 @@ impl Render for AgentWorkspace {
                                     ),
                             )
                             .when(has_right_drawer, |body| {
-                                let p = self.theme.palette();
+                                let p = self.theme(cx).palette();
                                 let dragging = self.layout.right_sidebar_resize.is_some();
                                 body.child(
                                     div()
@@ -957,12 +956,12 @@ impl Render for AgentWorkspace {
                                         .when(chat_multi_island, |el| {
                                             gpui_glint::components::ThemeSurfaceExt::island_surface(
                                                 el,
-                                                self.theme,
+                                                self.theme(cx),
                                                 gpui_glint::components::IslandSurface::Panel,
                                             )
                                         })
                                         .child(self.file_preview_sidebar(cx))
-                                        .when(chat_multi_island, |el| el.child(island_corners(self.theme)))
+                                        .when(chat_multi_island, |el| el.child(island_corners(self.theme(cx))))
                                         .with_animation(
                                             "agent-file-preview-enter",
                                             gpui::Animation::new(
@@ -982,12 +981,12 @@ impl Render for AgentWorkspace {
                                         .when(chat_multi_island, |el| {
                                             gpui_glint::components::ThemeSurfaceExt::island_surface(
                                                 el,
-                                                self.theme,
+                                                self.theme(cx),
                                                 gpui_glint::components::IslandSurface::Panel,
                                             )
                                         })
                                         .child(self.edits_sidebar(window, cx))
-                                        .when(chat_multi_island, |el| el.child(island_corners(self.theme)))
+                                        .when(chat_multi_island, |el| el.child(island_corners(self.theme(cx))))
                                         .with_animation(
                                             "agent-edits-sidebar-enter",
                                             gpui::Animation::new(
@@ -1012,16 +1011,16 @@ impl Render for AgentWorkspace {
                                         .when(chat_multi_island, |el| {
                                             gpui_glint::components::ThemeSurfaceExt::island_surface(
                                                 el,
-                                                self.theme,
+                                                self.theme(cx),
                                                 gpui_glint::components::IslandSurface::Panel,
                                             )
                                         })
                                         .when(!chat_multi_island, |el| {
                                             el.border_l_1()
-                                                .border_color(rgb(self.theme.palette().border))
+                                                .border_color(rgb(self.theme(cx).palette().border))
                                         })
                                         .child(self.git_sidebar_content(cx))
-                                        .when(chat_multi_island, |el| el.child(island_corners(self.theme)))
+                                        .when(chat_multi_island, |el| el.child(island_corners(self.theme(cx))))
                                         .with_animation(
                                             "agent-git-sidebar-enter",
                                             gpui::Animation::new(
@@ -1040,7 +1039,7 @@ impl Render for AgentWorkspace {
                     sidebar_resize_handle: None,
                     content_manages_islands: self.page == crate::Page::Projects
                         || chat_multi_island,
-                    theme: self.theme,
+                    theme: self.theme(cx),
                 };
                 if let Some(shell) = &self.host_shell {
                     shell(slots)

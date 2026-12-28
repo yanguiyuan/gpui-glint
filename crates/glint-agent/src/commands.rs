@@ -112,7 +112,6 @@ impl AgentWorkspace {
         self.commands.search.key = None;
         self.commands.search.job = None;
         self.commands.palette.update(cx, |palette, cx| {
-            palette.set_theme(self.theme, cx);
             palette.set_categories(["全部", "操作", "聊天", "文件", "文本"].map(Into::into), cx);
             palette.set_items(items, cx);
             palette.open(window, cx);

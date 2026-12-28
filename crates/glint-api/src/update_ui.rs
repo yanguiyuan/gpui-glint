@@ -32,7 +32,6 @@ impl UpdateState {
 }
 
 pub(crate) struct UpdatePanel {
-    theme: ThemePreset,
     hosted: bool,
     source: Option<updater::UpdateSource>,
     pub(super) state: UpdateState,
@@ -57,25 +56,22 @@ fn entry(value: &str, placeholder: &str, cx: &mut Context<UpdatePanel>) -> Entit
 }
 
 impl UpdatePanel {
-    pub(crate) fn new(
-        source: Option<&updater::UpdateSource>,
-        theme: ThemePreset,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub(super) fn theme(&self, cx: &App) -> ThemePreset {
+        gpui_glint::theme::active_theme(cx)
+    }
+
+    pub(crate) fn new(source: Option<&updater::UpdateSource>, cx: &mut Context<Self>) -> Self {
         let source_url = entry(
             source.map(|s| s.url.as_str()).unwrap_or(""),
             "留空使用默认 GitHub 源",
             cx,
         );
-        source_url.update(cx, |e, cx| e.set_theme(theme, cx));
         let source_key = entry(
             source.map(|s| s.public_key.as_str()).unwrap_or(""),
             "分发服务的可信公钥",
             cx,
         );
-        source_key.update(cx, |e, cx| e.set_theme(theme, cx));
         Self {
-            theme,
             hosted: false,
             source: source.cloned(),
             state: UpdateState::Idle,
@@ -86,13 +82,6 @@ impl UpdatePanel {
             source_key,
             show_source_settings: false,
         }
-    }
-
-    pub(crate) fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        self.theme = theme;
-        self.source_url.update(cx, |e, cx| e.set_theme(theme, cx));
-        self.source_key.update(cx, |e, cx| e.set_theme(theme, cx));
-        cx.notify();
     }
 
     pub(crate) fn set_hosted(&mut self, hosted: bool, cx: &mut Context<Self>) {
@@ -377,12 +366,12 @@ impl UpdatePanel {
             },
             format!("Glint API {} · 软件更新", updater::VERSION),
         )
-        .theme(self.theme)
+        .theme(self.theme(cx))
         .render()
         .id("app-update-trigger")
         .debug_selector(|| "app-update-trigger".into());
         Popover::new("app-update-popover", trigger, self.render_details(cx))
-            .theme(self.theme)
+            .theme(self.theme(cx))
             .width(if self.show_source_settings {
                 420.
             } else {
@@ -401,7 +390,7 @@ impl UpdatePanel {
     }
 
     fn render_details(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let text = match &self.state {
             UpdateState::Idle => format!("Glint API {}", updater::VERSION),
             UpdateState::Checking => "正在检查更新…".into(),
@@ -444,7 +433,7 @@ impl UpdatePanel {
                     .child(
                         IconButton::new(Icon::Close, "收起更新信息")
                             .plain()
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .debug_selector(|| "dismiss-app-update".into())
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -468,7 +457,7 @@ impl UpdatePanel {
                     })
                     .kind(ButtonKind::Primary)
                     .size(ButtonSize::Mini)
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .on_click(cx.listener(move |_, _, _, cx| {
                         if !updater::can_install() {
@@ -484,7 +473,7 @@ impl UpdatePanel {
                     Button::new("安装并重启")
                         .kind(ButtonKind::Primary)
                         .size(ButtonSize::Mini)
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .on_click(cx.listener(|_, _, _, cx| {
                             cx.emit(UpdateEvent::RequestInstall);
@@ -496,7 +485,7 @@ impl UpdatePanel {
                 panel = panel.child(
                     Button::new("重试")
                         .size(ButtonSize::Mini)
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .on_click(cx.listener(|this, _, _, cx| this.check_for_updates(true, cx))),
                 );
@@ -505,7 +494,7 @@ impl UpdatePanel {
                 panel = panel.child(
                     Button::new("取消下载")
                         .size(ButtonSize::Mini)
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.cancel_download(true, cx);
@@ -516,7 +505,7 @@ impl UpdatePanel {
                 panel = panel.child(
                     Button::new("检查更新")
                         .size(ButtonSize::Mini)
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .debug_selector(|| "check-app-update".into())
                         .on_click(cx.listener(|this, _, _, cx| this.check_for_updates(true, cx))),
@@ -552,7 +541,7 @@ impl UpdatePanel {
                     })
                     .kind(ButtonKind::Plain)
                     .size(ButtonSize::Mini)
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .debug_selector(|| "update-source-settings".into())
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -581,7 +570,7 @@ impl UpdatePanel {
                         Button::new("填入 gateway 分发源")
                             .kind(ButtonKind::Plain)
                             .size(ButtonSize::Mini)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.source_url.update(cx, |e, cx| {
@@ -602,7 +591,7 @@ impl UpdatePanel {
                             .child(
                                 Button::new("保存并检查")
                                     .size(ButtonSize::Mini)
-                                    .theme(self.theme)
+                                    .theme(self.theme(cx))
                                     .render()
                                     .debug_selector(|| "save-update-source".into())
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -631,7 +620,7 @@ impl UpdatePanel {
                                 Button::new("恢复 GitHub")
                                     .kind(ButtonKind::Plain)
                                     .size(ButtonSize::Mini)
-                                    .theme(self.theme)
+                                    .theme(self.theme(cx))
                                     .render()
                                     .debug_selector(|| "reset-update-source".into())
                                     .on_click(cx.listener(|this, _, _, cx| {

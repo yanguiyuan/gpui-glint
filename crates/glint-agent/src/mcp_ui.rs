@@ -3,7 +3,6 @@ use serde_json::{Value, json};
 
 pub struct McpView {
     anchor: PathBuf,
-    theme: ThemePreset,
     active_project: Option<PathBuf>,
     config: Value,
     selected: Option<String>,
@@ -22,10 +21,13 @@ pub struct McpView {
     show_path: bool,
 }
 impl McpView {
-    pub fn new(anchor: PathBuf, theme: ThemePreset, cx: &mut Context<Self>) -> Self {
+    fn theme(&self, cx: &App) -> ThemePreset {
+        gpui_glint::theme::active_theme(cx)
+    }
+
+    pub fn new(anchor: PathBuf, cx: &mut Context<Self>) -> Self {
         let mut entry = |hint: &str, value: &str| {
-            let input =
-                cx.new(|cx| TextEntry::new(cx, hint.to_owned(), value.to_owned()).theme(theme));
+            let input = cx.new(|cx| TextEntry::new(cx, hint.to_owned(), value.to_owned()));
             cx.observe(&input, |this, _, cx| {
                 this.invalidate();
                 cx.notify();
@@ -35,7 +37,6 @@ impl McpView {
         };
         Self {
             anchor,
-            theme,
             active_project: None,
             config: json!({"mcpServers":{}}),
             selected: None,
@@ -58,12 +59,6 @@ impl McpView {
         self.active_project = project;
     }
 
-    pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        self.theme = theme;
-        for input in [&self.name, &self.endpoint, &self.args, &self.env] {
-            input.update(cx, |entry, cx| entry.set_theme(theme, cx));
-        }
-    }
     fn invalidate(&mut self) {
         self.generation += 1;
         self.testing = None;
@@ -246,8 +241,8 @@ impl McpView {
 impl gpui::Render for McpView {
     fn render(&mut self, _window: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
         use gpui_glint::components::{SegmentOption, SegmentedControl, Switch};
-        let p = self.theme.palette();
-        let theme = self.theme;
+        let p = self.theme(cx).palette();
+        let theme = self.theme(cx);
         let state = &*self;
         let servers = state.config["mcpServers"].as_object();
         let count = servers.map_or(0, |s| s.len());

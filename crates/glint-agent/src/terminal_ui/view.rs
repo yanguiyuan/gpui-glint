@@ -13,8 +13,8 @@ pub(crate) struct TerminalView {
     pub(super) font: gpui::Font,
     pub(super) configured_font: SharedString,
     pub(super) cell_width: f32,
-    pub(super) theme: ThemePreset,
     pub(super) session: Option<Session>,
+    pub(super) _theme_sub: Subscription,
     pub(super) focus: FocusHandle,
     pub(super) _task: Option<Task<()>>,
     pub(super) error: Option<String>,
@@ -35,23 +35,33 @@ pub(crate) struct TerminalView {
     pub(super) ai_command_task: Option<Task<()>>,
 }
 impl TerminalView {
-    pub(super) fn new(root: PathBuf, theme: ThemePreset, cx: &mut Context<Self>) -> Self {
-        Self::new_with_command(root, theme, None, cx)
+    pub(super) fn theme(&self, cx: &App) -> ThemePreset {
+        gpui_glint::theme::active_theme(cx)
+    }
+
+    pub(super) fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
+        Self::new_with_command(root, None, cx)
     }
     pub(crate) fn new_action(
         root: PathBuf,
         command: String,
-        theme: ThemePreset,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::new_with_command(root, theme, Some(command), cx)
+        Self::new_with_command(root, Some(command), cx)
     }
     pub(super) fn new_with_command(
         root: PathBuf,
-        theme: ThemePreset,
         command: Option<String>,
         cx: &mut Context<Self>,
     ) -> Self {
+        let theme = gpui_glint::theme::active_theme(cx);
+        let _theme_sub = cx.observe_global::<gpui_glint::theme::ActiveTheme>(|this, cx| {
+            let theme = gpui_glint::theme::active_theme(cx);
+            if let Some(session) = &this.session {
+                *session.listener.colors.lock().unwrap() = TerminalColors::for_theme(theme);
+            }
+            cx.notify();
+        });
         let configured_font = gpui_glint::code_font::family();
         let (font, cell_width) = terminal_font(cx.text_system(), &configured_font);
         let command_output = command.is_some();
@@ -65,7 +75,7 @@ impl TerminalView {
                     if weak
                         .update(cx, |this, cx| {
                             *session.listener.colors.lock().unwrap() =
-                                TerminalColors::for_theme(this.theme);
+                                TerminalColors::for_theme(this.theme(cx));
                             if this.stop_requested {
                                 let _ = session.sender.send(Msg::Shutdown);
                             }
@@ -117,8 +127,8 @@ impl TerminalView {
             font,
             configured_font,
             cell_width,
-            theme,
             session: None,
+            _theme_sub,
             focus: cx.focus_handle(),
             _task: Some(task),
             error: None,
@@ -240,15 +250,6 @@ impl TerminalView {
                 TermPoint::new(term.bottommost_line(), Column(term.columns() - 1)),
             );
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
-        }
-    }
-    pub(crate) fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        if self.theme != theme {
-            self.theme = theme;
-            if let Some(session) = &self.session {
-                *session.listener.colors.lock().unwrap() = TerminalColors::for_theme(theme);
-            }
-            cx.notify();
         }
     }
     pub(super) fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
@@ -829,7 +830,7 @@ impl TerminalView {
         Some(
             gpui_glint::components::ContextMenu::new("terminal-context-menu", state.position)
                 .width(240.)
-                .theme(self.theme)
+                .theme(self.theme(cx))
                 .priority(80)
                 .on_dismiss(move |_, cx| {
                     let _ = weak_dismiss.update(cx, |this, cx| {
@@ -837,7 +838,7 @@ impl TerminalView {
                         cx.notify();
                     });
                 })
-                .children(items.into_iter().map(|entry| entry.render(self.theme)))
+                .children(items.into_iter().map(|entry| entry.render(self.theme(cx))))
                 .render(cx),
         )
     }
@@ -922,7 +923,7 @@ impl TerminalView {
             self.clear_path_hover();
         }
         self.bounds = bounds;
-        let colors = TerminalColors::for_theme(self.theme);
+        let colors = TerminalColors::for_theme(self.theme(cx));
         let Some(session) = &self.session else {
             return;
         };

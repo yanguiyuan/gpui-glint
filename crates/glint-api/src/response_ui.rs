@@ -5,8 +5,8 @@ use gpui::{MouseButton, MouseDownEvent};
 use std::rc::Rc;
 
 impl Workbench {
-    pub(super) fn trace_view(&self) -> gpui::Stateful<gpui::Div> {
-        let p = self.theme.palette();
+    pub(super) fn trace_view(&self, cx: &App) -> gpui::Stateful<gpui::Div> {
+        let p = self.theme(cx).palette();
         let entries = &self.workspace.entries[self.active].traces;
         let mut body = div()
             .id("execution-trace-scroll")
@@ -141,7 +141,6 @@ impl Workbench {
                             .read_only(true)
                             .fit_content()
                             .font_size(11.)
-                            .theme(self.theme)
                     })
                 })
             })
@@ -231,14 +230,14 @@ impl Workbench {
     fn response_header_menu_view(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let (index, position) = self.response_header_menu?;
         let (name, value) = self.response_data.as_ref()?.headers.get(index)?.clone();
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let weak_dismiss = cx.entity().downgrade();
         let mut menu = gpui_glint::components::ContextMenu::new(
             "response-header-context-menu",
             position,
         )
         .width(300.)
-        .theme(self.theme)
+        .theme(self.theme(cx))
         .priority(40)
         .debug_selector("response-header-context-menu")
         .on_dismiss(move |_, cx| {
@@ -262,7 +261,7 @@ impl Workbench {
         {
             menu = menu.child(
                 MenuItem::new(("response-header-copy", row), label)
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .debug_selector(move || format!("response-header-copy-{row}"))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -286,7 +285,7 @@ impl Workbench {
             let title = entry.title.clone();
             menu = menu.child(
                 MenuItem::new(("response-header-action", row), title)
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .debug_selector(move || format!("response-header-action-{row}"))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -456,7 +455,7 @@ impl Workbench {
     }
 
     pub(super) fn request_view(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let content = self
             .workspace
             .record(self.active)
@@ -479,7 +478,7 @@ impl Workbench {
                             Button::new("复制请求")
                                 .kind(ButtonKind::Plain)
                                 .size(ButtonSize::Mini)
-                                .theme(self.theme)
+                                .theme(self.theme(cx))
                                 .render()
                                 .on_click(cx.listener(move |_, _, _, cx| {
                                     cx.write_to_clipboard(ClipboardItem::new_string(
@@ -510,7 +509,7 @@ impl Workbench {
         &self,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         div()
             .id("response-search-bar")
             .debug_selector(|| "response-search-bar".into())
@@ -552,7 +551,7 @@ impl Workbench {
             .child(
                 IconButton::new(Icon::ChevronUp, "上一处（Shift+Enter）")
                     .plain()
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .size(px(22.))
                     .on_click(cx.listener(|this, _, _, cx| this.step_response_search(true, cx))),
@@ -560,7 +559,7 @@ impl Workbench {
             .child(
                 IconButton::new(Icon::ChevronDown, "下一处（Enter）")
                     .plain()
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .size(px(22.))
                     .on_click(cx.listener(|this, _, _, cx| this.step_response_search(false, cx))),
@@ -568,7 +567,7 @@ impl Workbench {
             .child(
                 IconButton::new(Icon::Close, "关闭搜索（Esc）")
                     .plain()
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .size(px(22.))
                     .debug_selector(|| "response-search-close".into())
@@ -594,7 +593,7 @@ impl Workbench {
         if self.snapshot(cx).method == "WS" || self.ws.active {
             return self.websocket_panel(cx);
         }
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let mut head = div()
             .h(px(42.))
             .flex_shrink_0()
@@ -610,7 +609,7 @@ impl Workbench {
             .enumerate()
         {
             head = head.child(
-                tab_button(label, i == self.response_tab, self.theme).on_click(cx.listener(
+                tab_button(label, i == self.response_tab, self.theme(cx)).on_click(cx.listener(
                     move |this, _, _, cx| {
                         this.response_tab = i;
                         this.response_header_menu = None;
@@ -624,7 +623,7 @@ impl Workbench {
                 .icon(Icon::Copy)
                 .kind(ButtonKind::Plain)
                 .size(ButtonSize::Mini)
-                .theme(self.theme)
+                .theme(self.theme(cx))
                 .when(
                     self.workspace
                         .record(self.active)
@@ -645,7 +644,7 @@ impl Workbench {
                 div()
                     .font_family("Menlo")
                     .text_size(px(10.))
-                    .text_color(rgb(self.theme.color(if status < 400 {
+                    .text_color(rgb(self.theme(cx).color(if status < 400 {
                         0x24864c
                     } else {
                         0xd9342b
@@ -688,7 +687,7 @@ impl Workbench {
                 .min_h_0()
                 .flex()
                 .flex_col()
-                .child(self.trace_view())
+                .child(self.trace_view(cx))
         } else if self.response_data.is_none() {
             div()
                 .flex_1()
@@ -748,7 +747,7 @@ impl Workbench {
             div()
                 .p_5()
                 .text_size(px(12.))
-                .text_color(rgb(self.theme.color(if success {
+                .text_color(rgb(self.theme(cx).color(if success {
                     0x24864c
                 } else {
                     0xd9342b
@@ -804,7 +803,7 @@ impl Workbench {
                                 } else {
                                     1
                                 })
-                                .theme(self.theme)
+                                .theme(self.theme(cx))
                                 .on_change(move |selected, window, cx| {
                                     let _ = owner.update(cx, |this, cx| {
                                         if selected == 2 {
@@ -847,7 +846,7 @@ impl Workbench {
                                 Button::new("取消选取")
                                     .kind(ButtonKind::Plain)
                                     .size(ButtonSize::Mini)
-                                    .theme(self.theme)
+                                    .theme(self.theme(cx))
                                     .render()
                                     .debug_selector(|| "cancel-json-pick".into())
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -864,7 +863,7 @@ impl Workbench {
                             toolbar.child(
                                 IconButton::new(Icon::Search, "搜索响应体（⌘ / Ctrl + F）")
                                     .plain()
-                                    .theme(self.theme)
+                                    .theme(self.theme(cx))
                                     .render()
                                     .size(px(26.))
                                     .id("response-search-toggle")
@@ -877,7 +876,7 @@ impl Workbench {
                         .child(
                             IconButton::new(Icon::Copy, "复制响应")
                                 .plain()
-                                .theme(self.theme)
+                                .theme(self.theme(cx))
                                 .render()
                                 .size(px(26.))
                                 .on_click(cx.listener(|this, _, _, cx| {

@@ -55,7 +55,7 @@ impl AgentWorkspace {
             partner_chip = partner_chip
                 .option_avatar(partner.id.to_string(), self.partner_avatar_model(partner));
         }
-        let color = self.theme.palette().accent;
+        let color = self.theme(cx).palette().accent;
         let tokens: Vec<_> = catalog
             .as_ref()
             .into_iter()
@@ -107,7 +107,7 @@ impl AgentWorkspace {
             return;
         }
         let token = format!("${name}");
-        let color = self.theme.palette().accent;
+        let color = self.theme(cx).palette().accent;
         self.composer.update(cx, |composer, cx| {
             composer.add_context_token(token, color, cx)
         });

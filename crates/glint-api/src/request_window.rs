@@ -583,7 +583,7 @@ pub(super) struct RequestWindow {
 impl Render for RequestWindow {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let editor = self.editor.read(cx);
-        let theme = editor.theme;
+        let theme = editor.theme(cx);
         let p = theme.palette();
         div()
             .size_full()
@@ -722,7 +722,6 @@ impl Workbench {
             let id = record.request.id.clone();
             let namespace = self.oauth_namespace.clone();
             let owner = cx.entity();
-            let theme = self.theme;
             let config = if index == self.active {
                 self.config
             } else if matches!(
@@ -743,7 +742,7 @@ impl Workbench {
                 } else {
                     None
                 };
-                let mut state = background_tasks_ui::WsSessionState::empty(theme, cx);
+                let mut state = background_tasks_ui::WsSessionState::empty(cx);
                 self.swap_ws_state(&mut state);
                 self.sending = http;
                 ws = Some(state);
@@ -798,7 +797,6 @@ impl Workbench {
                 editor.trace_started = trace_started;
                 editor.error = error;
                 editor.sending = http;
-                editor.set_theme(theme, cx);
                 if let Some(mut ws) = ws {
                     editor.swap_ws_state(&mut ws);
                     editor.ws_sync_detail(cx);
@@ -1055,7 +1053,7 @@ impl Workbench {
                 || current_req.collection != request.collection
                 || current_req.group != request.group
                 || current_req.tree_order != request.tree_order;
-            if shared.context == context && current.theme == self.theme && !metadata_changed {
+            if shared.context == context && !metadata_changed {
                 continue;
             }
             shared.context = context.clone();
@@ -1078,9 +1076,6 @@ impl Workbench {
                 editor.workspace.proxies = self.workspace.proxies.clone();
                 if environment_changed {
                     editor.mcp_environment_options(selected, cx);
-                }
-                if editor.theme != self.theme {
-                    editor.set_theme(self.theme, cx);
                 }
                 editor.sync_reference_inputs(cx);
                 cx.notify();
@@ -1162,7 +1157,6 @@ impl Workbench {
         let Some(snapshot) = self.request_window_snapshot(index, cx) else {
             return;
         };
-        let theme = self.theme;
         let title = format!("{} · 只读预览 — Glint API", snapshot.name);
         let display_id = window.display(cx).map(|display| display.id());
         let bounds = Bounds::centered(display_id, size(px(960.), px(800.)), cx);
@@ -1177,7 +1171,7 @@ impl Workbench {
                 }),
                 ..Default::default()
             },
-            move |_, cx| cx.new(|cx| request_preview_ui::RequestPreview::new(snapshot, theme, cx)),
+            move |_, cx| cx.new(|cx| request_preview_ui::RequestPreview::new(snapshot, cx)),
         ) {
             self.notice = format!("无法打开请求预览窗口：{error}");
             cx.notify();

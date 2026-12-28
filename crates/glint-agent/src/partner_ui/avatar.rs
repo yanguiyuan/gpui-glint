@@ -46,7 +46,7 @@ impl AgentWorkspace {
         partner: &partners::Partner,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let id = partner.id;
         let mut draft = partner.clone();
         draft.avatar = self.partners_ui.avatar.read(cx).value().to_owned();
@@ -70,7 +70,7 @@ impl AgentWorkspace {
                     .child(
                         div()
                             .debug_selector(|| "partner-avatar-preview".into())
-                            .child(self.partner_avatar(&draft, 72.)),
+                            .child(self.partner_avatar(&draft, 72., cx)),
                     )
                     .child(
                         div()
@@ -91,7 +91,7 @@ impl AgentWorkspace {
                                         })
                                         .kind(ButtonKind::Gray)
                                         .size(ButtonSize::Small)
-                                        .theme(self.theme)
+                                        .theme(self.theme(cx))
                                         .when(self.partners_ui.avatar_task.is_some(), |b| {
                                             b.disabled()
                                         })
@@ -110,7 +110,7 @@ impl AgentWorkspace {
                                         Button::new("恢复默认")
                                             .kind(ButtonKind::Plain)
                                             .size(ButtonSize::Small)
-                                            .theme(self.theme)
+                                            .theme(self.theme(cx))
                                             .render()
                                             .id("reset-partner-avatar")
                                             .debug_selector(|| "reset-partner-avatar".into())
@@ -136,7 +136,7 @@ impl AgentWorkspace {
                         .label("也可以使用头像符号")
                         .width(160.)
                         .control(self.partners_ui.avatar.clone())
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .debug_selector(|| "partner-avatar-field".into()),
                 )

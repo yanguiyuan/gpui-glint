@@ -2,12 +2,12 @@ use super::*;
 
 impl AgentWorkspace {
     pub(crate) fn settings_overview(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let section = self.provider_settings.section;
         let row = |title: &str, description: String, value: String| {
-            self.overview_row(title, description, value)
+            self.overview_row(title, description, value, cx)
         };
-        let mut card = self.overview_card();
+        let mut card = self.overview_card(cx);
         let mut page = div().w_full().flex().flex_col().gap_6().child(
             div()
                 .text_size(px(28.))
@@ -49,7 +49,7 @@ impl AgentWorkspace {
                                 .child("回复结束后生成可点击发送的建议，也可忽略。会额外调用当前模型。")))
                         .child(Switch::new("启用")
                             .checked(self.history.quick_replies_enabled)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .on_change(move |enabled, _, cx| {
                                 let _ = quick_replies_weak.update(cx, |this, cx| this.set_quick_replies_enabled(enabled, cx));
                             })
@@ -62,7 +62,7 @@ impl AgentWorkspace {
                             .child(div().text_size(px(12.)).text_color(rgb(p.text_muted))
                                 .child("发送前检查上下文占用；达到阈值时摘要旧消息，保留最近两轮。")))
                         .child(Button::new(if self.history.compaction_settings.enabled { "已开启" } else { "已关闭" })
-                            .kind(ButtonKind::Plain).size(ButtonSize::Small).theme(self.theme).render()
+                            .kind(ButtonKind::Plain).size(ButtonSize::Small).theme(self.theme(cx)).render()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.history.compaction_settings.enabled = !this.history.compaction_settings.enabled;
                                 this.save(cx); cx.notify();
@@ -71,7 +71,7 @@ impl AgentWorkspace {
                         .child(div().flex_1().child("自动压缩阈值"))
                         .child(div().w(px(110.)).child(self.provider_settings.compaction_threshold.clone()))
                         .child("%")
-                        .child(Button::new("保存").size(ButtonSize::Small).theme(self.theme).render()
+                        .child(Button::new("保存").size(ButtonSize::Small).theme(self.theme(cx)).render()
                             .debug_selector(|| "save-compaction-settings".into())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 let value = this.provider_settings.compaction_threshold.read(cx).value().to_owned();
@@ -106,7 +106,7 @@ impl AgentWorkspace {
                         .child(div().w(px(110.)).child(self.provider_settings.max_rounds_per_turn.clone()))
                         .child("轮"))
                     .child(div().pb_4().flex().items_center().gap_2()
-                        .child(Button::new("保存额度").size(ButtonSize::Small).theme(self.theme).render()
+                        .child(Button::new("保存额度").size(ButtonSize::Small).theme(self.theme(cx)).render()
                             .debug_selector(|| "save-tool-budget-settings".into())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 let calls_raw = this.provider_settings.max_calls_per_turn.read(cx).value().to_owned();
@@ -129,7 +129,7 @@ impl AgentWorkspace {
                                 }
                                 cx.notify();
                             })))
-                        .child(Button::new("恢复默认").kind(ButtonKind::Plain).size(ButtonSize::Small).theme(self.theme).render()
+                        .child(Button::new("恢复默认").kind(ButtonKind::Plain).size(ButtonSize::Small).theme(self.theme(cx)).render()
                             .debug_selector(|| "reset-tool-budget-settings".into())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 let defaults = model::ToolBudgetSettings::default();
@@ -161,7 +161,7 @@ impl AgentWorkspace {
             Section::Appearance => {
                 let preferred_light = self.host_light_theme();
                 let preferred_dark = self.host_dark_theme();
-                let ui_tokens = self.theme.tokens();
+                let ui_tokens = self.theme(cx).tokens();
                 page = page.child(div().mt_4().font_weight(FontWeight::SEMIBOLD).child("主题"));
                 card = card.child(
                     div()
@@ -183,7 +183,7 @@ impl AgentWorkspace {
                                         .text_color(rgb(p.text_muted))
                                         .child(format!(
                                             "当前为{} · 浅色默认「{}」，深色默认「{}」，左下角明暗切换将在这两套主题间切换。",
-                                            self.theme.name(),
+                                            self.theme(cx).name(),
                                             preferred_light.name(),
                                             preferred_dark.name()
                                         )),
@@ -196,8 +196,8 @@ impl AgentWorkspace {
                                 SegmentOption::new("深色").debug_selector("theme-appearance-dark"),
                             ])
                             .id("theme-appearance")
-                            .selected(appearance_segment(self.theme))
-                            .theme(self.theme)
+                            .selected(appearance_segment(self.theme(cx)))
+                            .theme(self.theme(cx))
                             .on_change(move |index, _, cx| {
                                 let dark = index == 1;
                                 let _ = weak.update(cx, |this, cx| {
@@ -245,7 +245,7 @@ impl AgentWorkspace {
                             ])
                             .id("workspace-display-mode")
                             .selected(usize::from(self.history.workspace_display == crate::workspace_tree::DisplayMode::Tree))
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .on_change(move |index, _, cx| {
                                 let mode = if index == 1 {
                                     crate::workspace_tree::DisplayMode::Tree
@@ -280,7 +280,7 @@ impl AgentWorkspace {
                             ])
                             .id("diff-display-style")
                             .selected(selected)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .on_change(move |index, _, cx| {
                                 let style = match index {
                                     1 => gpui_glint::components::DiffStyle::Split,
@@ -315,7 +315,7 @@ impl AgentWorkspace {
                             ])
                             .id("document-content-width")
                             .selected(selected)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .on_change(move |index, _, cx| {
                                 let width = match index {
                                     1 => gpui_glint::components::DocumentContentWidth::Wide,
@@ -349,7 +349,7 @@ impl AgentWorkspace {
                             ])
                             .id("document-toc-style")
                             .selected(selected)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .on_change(move |index, _, cx| {
                                 let style = if index == 1 {
                                     gpui_glint::components::DocumentTocStyle::Floating
@@ -388,7 +388,7 @@ impl AgentWorkspace {
                             ])
                             .id("terminal-default-position")
                             .selected(usize::from(self.history.terminal_default_position == crate::terminal_ui::Position::Right))
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .on_change(move |index, _, cx| {
                                 let position = if index == 1 {
                                     crate::terminal_ui::Position::Right
@@ -464,7 +464,7 @@ impl AgentWorkspace {
                             .child(
                                 Switch::new("启用")
                                     .checked(checked)
-                                    .theme(self.theme)
+                                    .theme(self.theme(cx))
                                     .on_change(move |enabled, _, cx| {
                                         let _ = weak.update(cx, |this, cx| {
                                             apply(&mut this.history.workbench_settings, enabled);
@@ -692,7 +692,7 @@ impl AgentWorkspace {
                                 })
                                 .kind(ButtonKind::Plain)
                                 .size(ButtonSize::Small)
-                                .theme(self.theme)
+                                .theme(self.theme(cx))
                                 .render()
                                 .debug_selector(|| "settings-vault-action".into())
                                 .on_click(move |_, _, cx| {
@@ -733,7 +733,7 @@ impl AgentWorkspace {
                             .child(
                                 Switch::new("启用")
                                     .checked(no_master)
-                                    .theme(self.theme)
+                                    .theme(self.theme(cx))
                                     .on_change(move |enabled, _, cx| {
                                         let needs_vault_page = vault_toggle.update(cx, |vault, cx| {
                                             vault.set_no_master_password(enabled, cx);

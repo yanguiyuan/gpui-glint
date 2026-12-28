@@ -25,7 +25,7 @@ impl Workbench {
             .flex_shrink_0()
             .overflow_hidden()
             .cursor_pointer()
-            .hover(|s| s.bg(rgb(self.theme.palette().accent_tint)))
+            .hover(|s| s.bg(rgb(self.theme(cx).palette().accent_tint)))
             .child(div().min_w_0().truncate().child(label))
             .child(Icon::disclosure(12., show).flex_shrink_0())
             .on_click(cx.listener(|this, _, _, cx| {
@@ -130,7 +130,8 @@ impl Workbench {
         }
         next.sidebar_width = self.sidebar_width;
         next.show_activity = self.show_activity;
-        next.set_theme(self.theme, cx);
+        next.preferred_light_theme = self.preferred_light_theme;
+        next.preferred_dark_theme = self.preferred_dark_theme;
         next.workspace.storage_dirty = true;
         next.pending_focus_root = true;
         self.proxy.update(cx, |view, cx| view.stop_all_services(cx));

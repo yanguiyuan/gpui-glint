@@ -44,7 +44,6 @@ impl State {
 
     pub fn new(
         path: &std::path::Path,
-        theme: ThemePreset,
         cx: &mut Context<AgentWorkspace>,
     ) -> Self {
         let schedule_path = path.with_file_name("schedules.json");
@@ -53,7 +52,7 @@ impl State {
                 .unwrap_or_else(|_| schedules::ScheduleStore::unavailable(schedule_path)),
         ));
         Self {
-            calendar: cx.new(|cx| Calendar::new(cx).theme(theme)),
+            calendar: cx.new(Calendar::new),
             calendar_refresh: None,
             schedules,
             editor: ScheduleEditor::new(cx),
@@ -132,7 +131,6 @@ impl AgentWorkspace {
                         calendar.set_markers(Default::default(), cx);
                         calendar.set_task_titles(titles, cx);
                     }
-                    calendar.set_theme(this.theme, cx);
                 });
             });
         }));
@@ -295,7 +293,7 @@ impl AgentWorkspace {
     }
 
     pub fn calendar_sidebar(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let date = self.schedule.selected_date(cx);
         let mut list = div()
             .id("scheduled-tasks")
@@ -386,7 +384,7 @@ impl AgentWorkspace {
                     .on_click(cx.listener(move |this, _, _, cx| this.edit_schedule(id, cx))),
             );
         }
-        self.sidebar_column()
+        self.sidebar_column(cx)
             .child(
                 div()
                     .px_4()
@@ -401,7 +399,7 @@ impl AgentWorkspace {
                     )
                     .child(
                         IconButton::new(Icon::Plus, "新建定时任务")
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .on_click(cx.listener(|this, _, _, cx| this.new_schedule(cx))),
                     ),
@@ -410,7 +408,7 @@ impl AgentWorkspace {
     }
 
     pub fn calendar_page(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let mut page = div()
             .w_full()
             .max_w(px(980.))
@@ -435,7 +433,7 @@ impl AgentWorkspace {
                         } else {
                             "新建任务"
                         })
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .on_click(cx.listener(|this, _, _, cx| {
                             if this.schedule.editor.open {
@@ -449,26 +447,17 @@ impl AgentWorkspace {
             );
         if self.schedule.editor.open {
             let editor = &self.schedule.editor;
-            for entry in [&editor.title, &editor.time] {
-                entry.update(cx, |entry, cx| entry.set_theme(self.theme, cx));
-            }
-            editor
-                .prompt
-                .update(cx, |entry, cx| entry.set_theme(self.theme, cx));
-            editor
-                .date
-                .update(cx, |entry, cx| entry.set_theme(self.theme, cx));
             let weak = cx.entity().downgrade();
-            page=page.child(InputField::new("").label("任务名称").control(editor.title.clone()).theme(self.theme).render().w_full())
+            page=page.child(InputField::new("").label("任务名称").control(editor.title.clone()).theme(self.theme(cx)).render().w_full())
                 .child(div().rounded(px(8.)).border_1().border_color(rgb(p.border)).p_3().child(editor.prompt.clone()))
-                .child(div().flex().items_end().gap_3().child(editor.date.clone()).child(InputField::new("").label("本地时间").control(editor.time.clone()).theme(self.theme).render()))
-                .child(SegmentedControl::new([SegmentOption::new("执行任务"),SegmentOption::new("回顾整理")]).id("schedule-wake-mode").selected(editor.wake_mode).theme(self.theme).on_change({let weak=weak.clone(); move |index,_,cx|{let _=weak.update(cx,|this,cx|{this.schedule.editor.wake_mode=index;cx.notify();});}}).render())
-                .child(SegmentedControl::new([SegmentOption::new("一次"),SegmentOption::new("每天"),SegmentOption::new("每周")]).id("schedule-repeat").selected(editor.repeat).theme(self.theme)
+                .child(div().flex().items_end().gap_3().child(editor.date.clone()).child(InputField::new("").label("本地时间").control(editor.time.clone()).theme(self.theme(cx)).render()))
+                .child(SegmentedControl::new([SegmentOption::new("执行任务"),SegmentOption::new("回顾整理")]).id("schedule-wake-mode").selected(editor.wake_mode).theme(self.theme(cx)).on_change({let weak=weak.clone(); move |index,_,cx|{let _=weak.update(cx,|this,cx|{this.schedule.editor.wake_mode=index;cx.notify();});}}).render())
+                .child(SegmentedControl::new([SegmentOption::new("一次"),SegmentOption::new("每天"),SegmentOption::new("每周")]).id("schedule-repeat").selected(editor.repeat).theme(self.theme(cx))
                     .on_change(move |index,_,cx|{let _=weak.update(cx,|this,cx|{this.schedule.editor.repeat=index;cx.notify();});}).render())
-                .when_some(editor.notice.clone(),|page,message|page.child(div().text_color(rgb(self.theme.tokens().danger)).child(message)))
+                .when_some(editor.notice.clone(),|page,message|page.child(div().text_color(rgb(self.theme(cx).tokens().danger)).child(message)))
                 .child(div().text_size(px(11.)).text_color(rgb(p.text_muted)).child("使用创建时的项目、供应商与模型。应用关闭期间不会执行；重新打开后补执行到期任务一次。"))
-                .child(div().flex().gap_3().child(Button::new("保存任务").theme(self.theme).render().on_click(cx.listener(|this,_,_,cx|this.save_schedule(cx))))
-                    .when_some(editor.editing,|row,id|row.child(Button::new("删除任务").kind(ButtonKind::DangerTinted).theme(self.theme).render().on_click(cx.listener(move |this,_,_,cx|{
+                .child(div().flex().gap_3().child(Button::new("保存任务").theme(self.theme(cx)).render().on_click(cx.listener(|this,_,_,cx|this.save_schedule(cx))))
+                    .when_some(editor.editing,|row,id|row.child(Button::new("删除任务").kind(ButtonKind::DangerTinted).theme(self.theme(cx)).render().on_click(cx.listener(move |this,_,_,cx|{
                         let result=this.schedule.schedules.lock().map_err(|_|"日程存储不可用".to_owned()).and_then(|mut store|store.remove(id));
                         match result {Ok(())=>{this.schedule.editor.open=false;this.refresh_calendar(cx);},Err(error)=>this.schedule.editor.notice=Some(error)} cx.notify();
                     })))));

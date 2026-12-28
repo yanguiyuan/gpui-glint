@@ -448,7 +448,7 @@ impl AgentWorkspace {
             div().id(("turn-usage", index)).child(label),
             stats.caption(),
         )
-        .theme(self.theme)
+        .theme(self.theme(cx))
         .render(cx)
     }
 
@@ -483,7 +483,7 @@ impl AgentWorkspace {
         if counts.total == 0 {
             return None;
         }
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let button = |issues_only: bool, label: String| {
             let key = if issues_only {
                 "review-issues"
@@ -496,7 +496,7 @@ impl AgentWorkspace {
                 .cursor_pointer()
                 .whitespace_nowrap()
                 .text_color(rgb(if issues_only {
-                    status_tone("未执行").color(self.theme)
+                    status_tone("未执行").color(self.theme(cx))
                 } else {
                     p.text_muted
                 }))
@@ -547,7 +547,7 @@ impl AgentWorkspace {
                 .id("session-view-tabs")
                 .compact()
                 .selected(usize::from(self.trajectory.open))
-                .theme(self.theme)
+                .theme(self.theme(cx))
                 .on_change(move |index, _, cx| {
                     let _ = weak.update(cx, |this, cx| {
                         if index == 0 && this.trajectory.review.is_some() {
@@ -580,7 +580,7 @@ impl AgentWorkspace {
     }
 
     pub(super) fn trajectory_page(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let session = self.history.active();
         let review = self
             .trajectory
@@ -656,7 +656,7 @@ impl AgentWorkspace {
                         })
                         .kind(ButtonKind::Plain)
                         .size(ButtonSize::Small)
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .debug_selector(|| "review-toggle-issues".into())
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -668,7 +668,7 @@ impl AgentWorkspace {
                     Button::new("完整轨迹")
                         .kind(ButtonKind::Plain)
                         .size(ButtonSize::Small)
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .debug_selector(|| "review-show-all".into())
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -681,7 +681,7 @@ impl AgentWorkspace {
                 Button::new("复制全部轨迹")
                     .kind(ButtonKind::Plain)
                     .size(ButtonSize::Small)
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .debug_selector(|| "trajectory-copy-all".into())
                     .on_click(cx.listener(|this, _, _, cx| this.copy_trajectory(cx))),
@@ -691,7 +691,7 @@ impl AgentWorkspace {
             let mut editor = self.trajectory.editor.borrow_mut();
             let raw = editor.get_or_insert_with(|| RawEditor {
                 source: source.clone(),
-                theme: self.theme,
+                theme: self.theme(cx),
                 language,
                 view: cx.new(|cx| {
                     CodeCard::new(cx, language, source.clone())
@@ -699,19 +699,17 @@ impl AgentWorkspace {
                         .show_header(false)
                         .viewport()
                         .soft_wrap(true)
-                        .theme(self.theme)
                 }),
             });
-            if raw.source != source || raw.theme != self.theme || raw.language != language {
+            if raw.source != source || raw.language != language {
                 raw.view.update(cx, |card, cx| {
-                    card.set_theme(self.theme, cx);
                     card.set_language(language, cx);
                     if raw.source != source {
                         card.set_content(source.clone(), cx);
                     }
                 });
                 raw.source = source.clone();
-                raw.theme = self.theme;
+                raw.theme = self.theme(cx);
                 raw.language = language;
             }
             let tool = matches!(entry.payload, Payload::Tool { .. });
@@ -735,7 +733,7 @@ impl AgentWorkspace {
                                 ButtonKind::Plain
                             })
                             .size(ButtonSize::Small)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .debug_selector(move || format!("trajectory-detail-{label}"))
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -775,7 +773,7 @@ impl AgentWorkspace {
                                 Button::new("复制")
                                     .size(ButtonSize::Small)
                                     .kind(ButtonKind::Plain)
-                                    .theme(self.theme)
+                                    .theme(self.theme(cx))
                                     .render()
                                     .debug_selector(|| "trajectory-copy-detail".into())
                                     .on_click(move |_, _, cx| {
@@ -789,7 +787,7 @@ impl AgentWorkspace {
                                     .icon(Icon::Close)
                                     .kind(ButtonKind::Plain)
                                     .size(ButtonSize::Small)
-                                    .theme(self.theme)
+                                    .theme(self.theme(cx))
                                     .render()
                                     .debug_selector(|| "trajectory-close-detail".into())
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -810,7 +808,7 @@ impl AgentWorkspace {
         } else {
             None
         };
-        let theme = self.theme;
+        let theme = self.theme(cx);
         let session_id = session.id;
         let empty = rows.is_empty();
         let count = rows.len();

@@ -27,12 +27,12 @@ impl AgentWorkspace {
     }
 
     pub(super) fn project_agent_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.theme.palette();
-        let tokens = self.theme.tokens();
-        let islands = self.theme.uses_floating_islands();
+        let p = self.theme(cx).palette();
+        let tokens = self.theme(cx).tokens();
+        let islands = self.theme(cx).uses_floating_islands();
         let new_session = IconButton::new(Icon::Plus, "新建会话")
             .plain()
-            .theme(self.theme)
+            .theme(self.theme(cx))
             .render()
             .id("project-agent-new-session")
             .debug_selector(|| "project-agent-new-session".into())
@@ -46,7 +46,7 @@ impl AgentWorkspace {
             }));
         let expand = IconButton::new(Icon::Expand, "在 Agent 页中打开")
             .plain()
-            .theme(self.theme)
+            .theme(self.theme(cx))
             .render()
             .id("project-agent-expand")
             .debug_selector(|| "project-agent-expand".into())
@@ -55,7 +55,7 @@ impl AgentWorkspace {
             }));
         let close = IconButton::new(Icon::Close, "收起 Agent 侧栏")
             .plain()
-            .theme(self.theme)
+            .theme(self.theme(cx))
             .render()
             .id("project-agent-close")
             .debug_selector(|| "project-agent-close".into())
@@ -74,7 +74,7 @@ impl AgentWorkspace {
             .when(islands, |el| {
                 gpui_glint::components::ThemeSurfaceExt::island_surface(
                     el,
-                    self.theme,
+                    self.theme(cx),
                     gpui_glint::components::IslandSurface::Panel,
                 )
             })
@@ -103,23 +103,23 @@ impl AgentWorkspace {
                     .child(div().flex_1())
                     .child(
                         gpui_glint::components::Tooltip::new(new_session, "新建会话")
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render(cx),
                     )
                     .child(
                         gpui_glint::components::Tooltip::new(expand, "在 Agent 页中打开")
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render(cx),
                     )
                     .child(
                         gpui_glint::components::Tooltip::new(close, "收起 Agent 侧栏")
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render(cx),
                     ),
             )
             .child(div().flex_1().min_h_0().w_full().child(self.content(cx)))
             .when(islands, |el| {
-                el.child(gpui_glint::components::island_corners(self.theme))
+                el.child(gpui_glint::components::island_corners(self.theme(cx)))
             });
         div()
             .w(px(self.layout.right_sidebar_width))
@@ -144,8 +144,8 @@ impl AgentWorkspace {
             });
             main.child(self.project_files.clone())
         } else {
-            let p = self.theme.palette();
-            let islands = self.theme.uses_floating_islands();
+            let p = self.theme(cx).palette();
+            let islands = self.theme(cx).uses_floating_islands();
             let recent: Vec<PathBuf> = self.history.projects.iter().take(6).cloned().collect();
             let empty_panel = div()
                 .relative()
@@ -156,7 +156,7 @@ impl AgentWorkspace {
                 .when(islands, |el| {
                     gpui_glint::components::ThemeSurfaceExt::island_surface(
                         el,
-                        self.theme,
+                        self.theme(cx),
                         gpui_glint::components::IslandSurface::Workspace,
                     )
                 })
@@ -173,7 +173,7 @@ impl AgentWorkspace {
                 )
                 .child(
                     Button::new("打开项目目录…")
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .on_click(cx.listener(|this, _, _, cx| this.open_project(cx))),
                 )
@@ -249,7 +249,7 @@ impl AgentWorkspace {
                     )
                 })
                 .when(islands, |el| {
-                    el.child(gpui_glint::components::island_corners(self.theme))
+                    el.child(gpui_glint::components::island_corners(self.theme(cx)))
                 });
             main.flex().flex_col().child(empty_panel)
         };
@@ -260,9 +260,9 @@ impl AgentWorkspace {
             .flex()
             .child(main)
             .when(self.layout.project_agent_open, |row| {
-                let p = self.theme.palette();
-                let islands = self.theme.uses_floating_islands();
-                let island_gap = self.theme.island_gap();
+                let p = self.theme(cx).palette();
+                let islands = self.theme(cx).uses_floating_islands();
+                let island_gap = self.theme(cx).island_gap();
                 let dragging = self.layout.right_sidebar_resize.is_some();
                 row.child(
                     div()

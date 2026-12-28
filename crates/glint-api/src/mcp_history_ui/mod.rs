@@ -27,7 +27,6 @@ pub(crate) enum McpHistoryEvent {
 }
 
 pub(crate) struct McpHistoryView {
-    pub(super) theme: ThemePreset,
     store: StoreAccess,
     is_active: ActiveCheck,
     pub(super) host_status: HostStatus,
@@ -95,8 +94,11 @@ fn entry(value: &str, placeholder: &str, cx: &mut Context<McpHistoryView>) -> En
 }
 
 impl McpHistoryView {
+    pub(super) fn theme(&self, cx: &App) -> ThemePreset {
+        gpui_glint::theme::active_theme(cx)
+    }
+
     pub(crate) fn new(
-        theme: ThemePreset,
         store: StoreAccess,
         is_active: ActiveCheck,
         cx: &mut Context<Self>,
@@ -161,7 +163,6 @@ impl McpHistoryView {
             },
         );
         Self {
-            theme,
             store,
             is_active,
             host_status: HostStatus::default(),
@@ -232,24 +233,6 @@ impl McpHistoryView {
 
     pub(crate) fn set_host_status(&mut self, status: HostStatus, cx: &mut Context<Self>) {
         self.host_status = status;
-        cx.notify();
-    }
-
-    pub(crate) fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        self.theme = theme;
-        self.search.update(cx, |entry, cx| entry.set_theme(theme, cx));
-        self.detail
-            .update(cx, |editor, cx| editor.set_theme(theme, cx));
-        if let Some(preview) = self.preview.as_mut() {
-            preview.set_theme(theme, cx);
-        }
-        self.source_filter
-            .update(cx, |select, cx| select.set_theme(theme, cx));
-        self.source_driver
-            .update(cx, |select, cx| select.set_theme(theme, cx));
-        for field in [&self.source_name, &self.source_path, &self.source_interval] {
-            field.update(cx, |e, cx| e.set_theme(theme, cx));
-        }
         cx.notify();
     }
 
@@ -551,7 +534,7 @@ impl McpHistoryView {
         self.preview = if self.tab == 1 {
             self.selected
                 .as_ref()
-                .and_then(|record| mcp_result_view::PreviewState::from_record(record, self.theme, cx))
+                .and_then(|record| mcp_result_view::PreviewState::from_record(record, cx))
         } else {
             None
         };

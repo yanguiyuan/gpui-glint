@@ -324,7 +324,6 @@ impl AgentWorkspace {
         self.project_grouping.automatic = !self.history.project_group_overrides.contains_key(&path);
         let name = group_name(&self.history, &path).unwrap_or("").to_owned();
         self.project_grouping.name.update(cx, |field, cx| {
-            field.set_theme(self.theme, cx);
             field.set_value(name, cx);
         });
         self.project_grouping.editing = Some(path);
@@ -372,7 +371,7 @@ impl AgentWorkspace {
                         ButtonKind::Plain
                     })
                     .size(ButtonSize::Small)
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.project_grouping.automatic = false;
@@ -387,7 +386,7 @@ impl AgentWorkspace {
         let weak_submit = cx.entity().downgrade();
         let mut dialog = gpui_glint::components::FormDialog::new("project-group-dialog", "设置项目分组")
             .width(520.)
-            .theme(self.theme)
+            .theme(self.theme(cx))
             .footer_divider(true)
             .submit_debug_selector("save-project-group")
             .focus_handles(if automatic {
@@ -399,7 +398,7 @@ impl AgentWorkspace {
                 div()
                     .p_3()
                     .rounded(px(8.))
-                    .bg(rgb(self.theme.palette().surface_subtle))
+                    .bg(rgb(self.theme(cx).palette().surface_subtle))
                     .flex()
                     .flex_col()
                     .gap_1()
@@ -414,7 +413,7 @@ impl AgentWorkspace {
                     .child(
                         div()
                             .text_size(px(11.))
-                            .text_color(rgb(self.theme.palette().text_muted))
+                            .text_color(rgb(self.theme(cx).palette().text_muted))
                             .truncate()
                             .child(gpui_glint::paths::display_path(path)),
                     ),
@@ -430,7 +429,7 @@ impl AgentWorkspace {
                                 } else {
                                     ButtonKind::Plain
                                 })
-                                .theme(self.theme)
+                                .theme(self.theme(cx))
                                 .render()
                                 .debug_selector(move || {
                                     if mode {
@@ -458,7 +457,7 @@ impl AgentWorkspace {
             dialog = dialog.child(
                 div()
                     .text_size(px(12.))
-                    .text_color(rgb(self.theme.palette().text_muted))
+                    .text_color(rgb(self.theme(cx).palette().text_muted))
                     .child("根据 worktree 分支自动分组；普通项目保持不分组。分支变化后会自动更新。"),
             );
         } else {
@@ -466,7 +465,7 @@ impl AgentWorkspace {
                 InputField::new("组名")
                     .label("组名（留空不分组）")
                     .control(self.project_grouping.name.clone())
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .w_full(),
             );
@@ -475,7 +474,7 @@ impl AgentWorkspace {
                     .child(
                         div()
                             .text_size(px(11.))
-                            .text_color(rgb(self.theme.palette().text_muted))
+                            .text_color(rgb(self.theme(cx).palette().text_muted))
                             .child("已有分组 · 点击选择"),
                     )
                     .child(choices);

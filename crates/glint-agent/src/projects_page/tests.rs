@@ -319,7 +319,7 @@ fn project_agent_sidebar_adapts_to_jetbrains_islands(cx: &mut gpui::TestAppConte
         AgentWorkspace::with_path(dir.path().join("sessions.json"), cx)
     });
     host.update_in(window, |host, window, cx| {
-        host.set_host_theme(ThemePreset::JetBrainsLight, cx);
+        gpui_glint::theme::set_active_theme(cx, ThemePreset::JetBrainsLight);
         host.choose_project(project.clone(), cx);
         host.navigate(crate::Page::Projects, window, cx);
         host.toggle_project_agent_sidebar(Some(window), cx);

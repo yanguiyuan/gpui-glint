@@ -108,7 +108,7 @@ impl AgentWorkspace {
             self.partners_ui.confirm_focus.clone(),
         )
         .width(440.)
-        .theme(self.theme)
+        .theme(self.theme(cx))
         .on_cancel(move |window, cx| {
             let _ = weak_cancel.update(cx, |this, cx| this.dismiss_partner_delete(window, cx));
         })

@@ -451,13 +451,13 @@ impl Workbench {
             }
             "ui_set" => {
                 if let Some(theme) = args["theme"].as_str() {
-                    self.set_theme(
+                    gpui_glint::theme::set_active_theme(
+                        cx,
                         if theme == "dark" {
                             ThemePreset::DEFAULT_DARK
                         } else {
                             ThemePreset::Moonstone
                         },
-                        cx,
                     );
                 }
                 if let Some(section) = args["section"].as_str() {

@@ -54,7 +54,6 @@ impl HistoryGroup {
 
 pub struct ToolHistorySidebar {
     config: ResolvedWebSidebar,
-    theme: ThemePreset,
     active: bool,
     group_select: Entity<Select>,
     selected_group: Option<String>,
@@ -78,18 +77,20 @@ pub struct ToolHistorySidebar {
 }
 
 impl ToolHistorySidebar {
-    pub fn new(config: ResolvedWebSidebar, theme: ThemePreset, cx: &mut Context<Self>) -> Self {
+    fn theme(&self, cx: &gpui::App) -> ThemePreset {
+        gpui_glint::theme::active_theme(cx)
+    }
+
+    pub fn new(config: ResolvedWebSidebar, cx: &mut Context<Self>) -> Self {
         let group_select = cx.new(|cx| {
             Select::new([SelectOption::new(ALL_GROUPS_KEY, "全部会话")], cx)
                 .placeholder("选择项目 / 会话")
                 .searchable(true)
-                .theme(theme)
                 .selected(ALL_GROUPS_KEY)
         });
-        let search = cx.new(|cx| TextEntry::new(cx, "搜索工具、会话、目录或错误…", "").theme(theme));
+        let search = cx.new(|cx| TextEntry::new(cx, "搜索工具、会话、目录或错误…", ""));
         let detail_raw = cx.new(|cx| {
             CodeCard::new(cx, "json", "")
-                .theme(theme)
                 .read_only(true)
                 .show_header(false)
                 .soft_wrap(true)
@@ -114,7 +115,6 @@ impl ToolHistorySidebar {
         });
         Self {
             config,
-            theme,
             active: false,
             group_select,
             selected_group: None,
@@ -136,20 +136,6 @@ impl ToolHistorySidebar {
             poll_task: None,
             _subscriptions: vec![group_sub, search_sub],
         }
-    }
-
-    pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        if self.theme == theme {
-            return;
-        }
-        self.theme = theme;
-        self.group_select.update(cx, |s, cx| s.set_theme(theme, cx));
-        self.search.update(cx, |s, cx| s.set_theme(theme, cx));
-        self.detail_raw.update(cx, |c, cx| c.set_theme(theme, cx));
-        if let Some(preview) = &mut self.preview {
-            preview.set_theme(theme, cx);
-        }
-        cx.notify();
     }
 
     pub fn update_config(&mut self, config: ResolvedWebSidebar, cx: &mut Context<Self>) {
@@ -318,7 +304,7 @@ impl ToolHistorySidebar {
                 match result {
                     Ok(record) => {
                         this.preview =
-                            mcp_result_view::PreviewState::from_record(&record, this.theme, cx);
+                            mcp_result_view::PreviewState::from_record(&record, cx);
                         this.selected = Some(record);
                         this.sync_detail_raw(cx);
                     }
@@ -462,7 +448,7 @@ impl ToolHistorySidebar {
     }
 
     fn render_header(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let tokens = self.theme.tokens();
+        let tokens = self.theme(cx).tokens();
         let filters = [(0, "全部"), (1, "成功"), (2, "失败")];
         let show_group_select = self.config.group_by != WebSidebarGroupBy::None;
 
@@ -511,7 +497,7 @@ impl ToolHistorySidebar {
                     .child(
                         IconButton::new(Icon::Refresh, "立即同步并刷新")
                             .plain()
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.refresh(true, cx);
@@ -560,7 +546,7 @@ impl ToolHistorySidebar {
     }
 
     fn render_inline_detail(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let tokens = self.theme.tokens();
+        let tokens = self.theme(cx).tokens();
         let Some(record) = self.selected.as_ref() else {
             return div()
                 .px_3()
@@ -589,7 +575,7 @@ impl ToolHistorySidebar {
         let body = if self.detail_tab == 0
             && let Some(preview) = &self.preview
         {
-            preview.render_embedded(self.theme).into_any_element()
+            preview.render_embedded(self.theme(cx)).into_any_element()
         } else {
             div()
                 .size_full()
@@ -654,7 +640,7 @@ impl ToolHistorySidebar {
                     .child(
                         IconButton::new(Icon::Copy, "复制当前内容")
                             .plain()
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .on_click(cx.listener(move |_, _, _, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(
@@ -675,7 +661,7 @@ impl ToolHistorySidebar {
     }
 
     fn render_list(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let tokens = self.theme.tokens();
+        let tokens = self.theme(cx).tokens();
         if let Some(err) = &self.error {
             return div()
                 .flex_1()
@@ -811,7 +797,7 @@ impl ToolHistorySidebar {
                 });
 
             let mut card = RoundedCard::new()
-                .theme(self.theme)
+                .theme(self.theme(cx))
                 .radius(8.)
                 .bg(tokens.surface)
                 .outer_bg(tokens.canvas)
@@ -835,7 +821,7 @@ impl ToolHistorySidebar {
 
 impl Render for ToolHistorySidebar {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let tokens = self.theme.tokens();
+        let tokens = self.theme(cx).tokens();
         div()
             .size_full()
             .min_h_0()

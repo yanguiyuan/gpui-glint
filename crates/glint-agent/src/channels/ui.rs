@@ -68,11 +68,6 @@ impl State {
             running: None,
         }
     }
-    pub fn set_theme(&self, theme: ThemePreset, cx: &mut Context<AgentWorkspace>) {
-        for field in [&self.name, &self.app_id, &self.secret, &self.project] {
-            field.update(cx, |f, cx| f.set_theme(theme, cx));
-        }
-    }
     fn set_project(&mut self, path: Option<PathBuf>, cx: &mut Context<AgentWorkspace>) {
         let label = path
             .as_ref()
@@ -428,8 +423,8 @@ impl AgentWorkspace {
         .detach();
     }
     pub(crate) fn channels_page(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
-        let p = self.theme.palette();
-        let theme = self.theme;
+        let p = self.theme(cx).palette();
+        let theme = self.theme(cx);
         div()
             .id("channels-page")
             .debug_selector(|| "channels-page".into())
@@ -533,8 +528,8 @@ impl AgentWorkspace {
             )
     }
     fn channel_applications(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let p = self.theme.palette();
-        let theme = self.theme;
+        let p = self.theme(cx).palette();
+        let theme = self.theme(cx);
         let partners = partners::Repository::new(self.path.clone())
             .list()
             .unwrap_or_default();
@@ -573,8 +568,8 @@ impl AgentWorkspace {
             }))
     }
     fn channel_editor(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let p = self.theme.palette();
-        let theme = self.theme;
+        let p = self.theme(cx).palette();
+        let theme = self.theme(cx);
         let partners = partners::Repository::new(self.path.clone())
             .list()
             .unwrap_or_default();
@@ -633,10 +628,10 @@ impl AgentWorkspace {
                     .child(Button::new("保存应用").theme(theme).render().id("channel-save").debug_selector(||"channel-save".into()).on_click(cx.listener(|this,_,_,cx|this.save_channel(cx))))))
             .child(div().debug_selector(||"channel-editor-guide".into()).w(px(244.)).flex_shrink_0().flex().flex_col().gap_5().pt_2()
                 .child(section("连接之后","让应用、伙伴和你，保持同一条对话。"))
-                .child(self.channel_setup_step(Icon::Radio,"开启机器人","在 WPS 开放平台开启应用机器人、消息权限和消息事件。"))
-                .child(self.channel_setup_step(Icon::Shield,"认领主人","启用应用后，在机器人单聊中发送："))
+                .child(self.channel_setup_step(Icon::Radio,"开启机器人","在 WPS 开放平台开启应用机器人、消息权限和消息事件。", cx))
+                .child(self.channel_setup_step(Icon::Shield,"认领主人","启用应用后，在机器人单聊中发送：", cx))
                 .child(div().ml_6().px_3().py_2().rounded_lg().bg(rgb(p.accent_tint)).text_color(rgb(p.accent)).text_size(px(12.)).child("我是你的主人"))
-                .child(self.channel_setup_step(Icon::Calendar,"随时通知你","伙伴可以主动发消息，定时任务也能把进展通知给主人。"))
+                .child(self.channel_setup_step(Icon::Calendar,"随时通知你","伙伴可以主动发消息，定时任务也能把进展通知给主人。", cx))
                 .child(div().text_size(px(11.)).text_color(rgb(p.text_muted)).line_height(px(19.)).child("仅响应已认领主人的消息。应用运行时保持连接，退出后暂停收发。"))
                 .child(Button::new("查看接入文档").icon(Icon::External).kind(ButtonKind::Plain).size(ButtonSize::Small).theme(theme).render().on_click(cx.listener(|_,_,_,cx|cx.open_url("https://365.kdocs.cn/3rd/open/documents/app-integration-dev/wps365/server/event-subscription/event-websocket"))))
                 .when_some(self.channels.selected,|d,id|d.child(div().border_t_1().border_color(rgb(p.border)).pt_4().flex().flex_col().items_start().gap_3()
@@ -652,8 +647,8 @@ impl AgentWorkspace {
                     .child(Button::new("解除主人绑定").kind(ButtonKind::Plain).size(ButtonSize::Small).theme(theme).render().on_click(cx.listener(move|this,_,_,cx|{this.channels.notice=Some(match this.channels.repo.clear_owner(id).and_then(|_| this.channels.repo.applications()){Ok(apps)=>{this.channels.apps=apps;"已解除主人绑定，可在机器人单聊重新认领。".into()},Err(e)=>e});cx.notify();})))
                     .child(div().text_size(px(11.)).text_color(rgb(p.text_muted)).child("解除绑定前，请先停用应用。")))))
     }
-    fn channel_setup_step(&self, icon: Icon, title: &str, text: &str) -> gpui::Div {
-        let p = self.theme.palette();
+    fn channel_setup_step(&self, icon: Icon, title: &str, text: &str, cx: &App) -> gpui::Div {
+        let p = self.theme(cx).palette();
         div()
             .flex()
             .gap_3()

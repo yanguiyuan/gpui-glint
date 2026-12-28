@@ -202,7 +202,7 @@ mod context_tests {
         .unwrap();
         let (host, window) = cx.add_window_view(|_, cx| {
             let mut h = AgentWorkspace::with_path(directory.path().join("sessions.json"), cx);
-            h.theme = ThemePreset::Moonstone;
+            gpui_glint::theme::set_active_theme(cx, ThemePreset::Moonstone);
             h.page = crate::Page::Settings;
             h.provider_settings.section = Section::Appearance;
             h
@@ -212,16 +212,16 @@ mod context_tests {
         let dark = window.debug_bounds("theme-appearance-dark").unwrap();
         window.simulate_click(dark.center(), gpui::Modifiers::default());
         window.run_until_parked();
-        host.read_with(window, |h, _| {
-            assert_eq!(h.theme, ThemePreset::DarkMidnight);
-            assert!(h.theme.is_dark());
+        host.read_with(window, |h, cx| {
+            assert_eq!(h.theme(cx), ThemePreset::DarkMidnight);
+            assert!(h.theme(cx).is_dark());
         });
         let light = window.debug_bounds("theme-appearance-light").unwrap();
         window.simulate_click(light.center(), gpui::Modifiers::default());
         window.run_until_parked();
-        host.read_with(window, |h, _| {
-            assert!(h.theme == ThemePreset::Moonstone);
-            assert!(!h.theme.is_dark());
+        host.read_with(window, |h, cx| {
+            assert!(h.theme(cx) == ThemePreset::Moonstone);
+            assert!(!h.theme(cx).is_dark());
         });
     }
 
@@ -235,7 +235,7 @@ mod context_tests {
         .unwrap();
         let (host, window) = cx.add_window_view(|_, cx| {
             let mut h = AgentWorkspace::with_path(directory.path().join("sessions.json"), cx);
-            h.theme = ThemePreset::Moonstone;
+            gpui_glint::theme::set_active_theme(cx, ThemePreset::Moonstone);
             h.page = crate::Page::Settings;
             h.provider_settings.section = Section::Appearance;
             h
@@ -254,7 +254,7 @@ mod context_tests {
         });
         window.run_until_parked();
         host.read_with(window, |h, cx| {
-            assert_eq!(h.theme, ThemePreset::DarkIndigo);
+            assert_eq!(h.theme(cx), ThemePreset::DarkIndigo);
             assert_eq!(
                 h.provider_settings.theme_selector.read(cx).selected_theme(),
                 ThemePreset::DarkIndigo
@@ -286,8 +286,8 @@ mod context_tests {
         let light_card = window.debug_bounds("theme-card-jetbrains-light").unwrap();
         window.simulate_click(light_card.center(), gpui::Modifiers::default());
         window.run_until_parked();
-        host.read_with(window, |h, _| {
-            assert_eq!(h.theme, ThemePreset::JetBrainsLight);
+        host.read_with(window, |h, cx| {
+            assert_eq!(h.theme(cx), ThemePreset::JetBrainsLight);
             assert_eq!(h.host_light_theme(), ThemePreset::JetBrainsLight);
             assert_eq!(h.host_dark_theme(), ThemePreset::DEFAULT_DARK);
         });
@@ -296,8 +296,8 @@ mod context_tests {
         let dark_card = window.debug_bounds("theme-card-jetbrains-dark").unwrap();
         window.simulate_click(dark_card.center(), gpui::Modifiers::default());
         window.run_until_parked();
-        host.read_with(window, |h, _| {
-            assert_eq!(h.theme, ThemePreset::JetBrainsDark);
+        host.read_with(window, |h, cx| {
+            assert_eq!(h.theme(cx), ThemePreset::JetBrainsDark);
             assert_eq!(h.host_light_theme(), ThemePreset::JetBrainsLight);
             assert_eq!(h.host_dark_theme(), ThemePreset::JetBrainsDark);
         });
@@ -308,8 +308,8 @@ mod context_tests {
             assert_eq!(next, ThemePreset::JetBrainsLight);
         });
         window.run_until_parked();
-        host.read_with(window, |h, _| {
-            assert_eq!(h.theme, ThemePreset::JetBrainsLight);
+        host.read_with(window, |h, cx| {
+            assert_eq!(h.theme(cx), ThemePreset::JetBrainsLight);
         });
 
         host.update(window, |h, cx| {
@@ -322,15 +322,15 @@ mod context_tests {
         let light_seg = window.debug_bounds("theme-appearance-light").unwrap();
         window.simulate_click(light_seg.center(), gpui::Modifiers::default());
         window.run_until_parked();
-        host.read_with(window, |h, _| {
-            assert_eq!(h.theme, ThemePreset::JetBrainsLight);
+        host.read_with(window, |h, cx| {
+            assert_eq!(h.theme(cx), ThemePreset::JetBrainsLight);
         });
 
         let dark_seg = window.debug_bounds("theme-appearance-dark").unwrap();
         window.simulate_click(dark_seg.center(), gpui::Modifiers::default());
         window.run_until_parked();
-        host.read_with(window, |h, _| {
-            assert_eq!(h.theme, ThemePreset::JetBrainsDark);
+        host.read_with(window, |h, cx| {
+            assert_eq!(h.theme(cx), ThemePreset::JetBrainsDark);
         });
 
         // Persisted history restores both choices and the active mode across relaunch
@@ -365,8 +365,8 @@ mod context_tests {
 
         let (reloaded, reloaded_window) =
             cx.add_window_view(|_, cx| AgentWorkspace::with_path(path.clone(), cx));
-        reloaded.read_with(reloaded_window, |h, _| {
-            assert_eq!(h.host_theme(), ThemePreset::JetBrainsDark);
+        reloaded.read_with(reloaded_window, |h, cx| {
+            assert_eq!(h.theme(cx), ThemePreset::JetBrainsDark);
             assert_eq!(h.host_light_theme(), ThemePreset::JetBrainsLight);
             assert_eq!(h.host_dark_theme(), ThemePreset::JetBrainsDark);
         });

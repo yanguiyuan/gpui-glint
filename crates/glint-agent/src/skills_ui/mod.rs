@@ -31,32 +31,29 @@ pub enum SkillsViewEvent {
 
 pub struct SkillsView {
     anchor: PathBuf,
-    theme: ThemePreset,
     active_project: Option<PathBuf>,
     pub(crate) catalog: Option<Arc<skills::Catalog>>,
     task: Option<Task<()>>,
     search: Entity<TextEntry>,
     notice: Option<String>,
     pub(crate) selected: Option<(String, Result<String, String>)>,
-    preview: std::cell::RefCell<Option<(String, ThemePreset, Entity<gpui_glint::components::DocumentEditor>)>>,
+    preview: std::cell::RefCell<Option<(String, Entity<gpui_glint::components::DocumentEditor>)>>,
 }
 
 impl gpui::EventEmitter<SkillsViewEvent> for SkillsView {}
 
 impl SkillsView {
-    pub fn new(anchor: PathBuf, theme: ThemePreset, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| TextEntry::new(cx, "搜索技能名称或描述…", "").theme(theme));
+    pub(super) fn theme(&self, cx: &App) -> ThemePreset {
+        gpui_glint::theme::active_theme(cx)
+    }
+
+    pub fn new(anchor: PathBuf, cx: &mut Context<Self>) -> Self {
+        let search = cx.new(|cx| TextEntry::new(cx, "搜索技能名称或描述…", ""));
         cx.observe(&search, |_, _, cx| cx.notify()).detach();
-        Self { anchor, theme, active_project: None, catalog: None, task: None, search, notice: None, selected: None, preview: std::cell::RefCell::new(None) }
+        Self { anchor, active_project: None, catalog: None, task: None, search, notice: None, selected: None, preview: std::cell::RefCell::new(None) }
     }
 
     pub fn set_active_project(&mut self, project: Option<PathBuf>) { self.active_project = project; }
-
-    pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        self.theme = theme;
-        self.search.update(cx, |entry, cx| entry.set_theme(theme, cx));
-        cx.notify();
-    }
 
     pub fn clear_catalog(&mut self) {
         self.catalog = None;
@@ -66,13 +63,12 @@ impl SkillsView {
 
     pub(super) fn preview_editor(&self, content: &str, cx: &mut Context<Self>) -> Entity<gpui_glint::components::DocumentEditor> {
         let mut slot = self.preview.borrow_mut();
-        if let Some((cached, cached_theme, editor)) = slot.as_ref() && cached == content && *cached_theme == self.theme {
+        if let Some((cached, editor)) = slot.as_ref() && cached == content {
             return editor.clone();
         }
-        let theme = self.theme;
         let root = self.active_project.clone();
-        let editor = cx.new(|cx| gpui_glint::components::DocumentEditor::new(cx, content).theme(theme).link_root(root).scrollable_preview());
-        *slot = Some((content.to_owned(), theme, editor.clone()));
+        let editor = cx.new(|cx| gpui_glint::components::DocumentEditor::new(cx, content).link_root(root).scrollable_preview());
+        *slot = Some((content.to_owned(), editor.clone()));
         editor
     }
 
@@ -147,7 +143,7 @@ impl SkillsView {
 
 impl gpui::Render for SkillsView {
     fn render(&mut self, _window: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let state = &*self;
         let query = state.search.read(cx).value().trim().to_lowercase();
         let header = div()
@@ -188,7 +184,7 @@ impl gpui::Render for SkillsView {
                         })
                         .size(gpui_glint::components::ButtonSize::Small)
                         .kind(ButtonKind::Gray)
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .flex_shrink_0()
                         .on_click(cx.listener(|this, _, _, cx| this.reload_skills(cx))),
@@ -196,7 +192,7 @@ impl gpui::Render for SkillsView {
                     .child(
                         Button::new("添加技能目录")
                             .size(gpui_glint::components::ButtonSize::Small)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .flex_shrink_0()
                             .on_click(cx.listener(|this, _, _, cx| this.choose_skills_root(cx))),
@@ -347,7 +343,7 @@ impl gpui::Render for SkillsView {
                                 Button::new("移除目录")
                                     .kind(ButtonKind::Plain)
                                     .size(ButtonSize::Mini)
-                                    .theme(self.theme)
+                                    .theme(self.theme(cx))
                                     .render()
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         match skills::Manager::new(this.anchor.clone())
@@ -390,7 +386,7 @@ impl gpui::Render for SkillsView {
                                     Skeleton::new(("skill-icon-loading", index))
                                         .width(24.)
                                         .height(24.)
-                                        .theme(self.theme),
+                                        .theme(self.theme(cx)),
                                 )
                                 .child(
                                     div().flex_1().min_w_0().child(
@@ -398,7 +394,7 @@ impl gpui::Render for SkillsView {
                                             .lines(2)
                                             .height(12.)
                                             .gap(8.)
-                                            .theme(self.theme),
+                                            .theme(self.theme(cx)),
                                     ),
                                 )
                         })),
@@ -427,7 +423,7 @@ impl gpui::Render for SkillsView {
                 div().p_3().flex_shrink_0().child(
                     SearchInput::new("搜索技能")
                         .control(state.search.clone())
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .w_full(),
                 ),
@@ -478,7 +474,7 @@ impl gpui::Render for SkillsView {
                             .child(
                                 Switch::new("启用")
                                     .checked(skill.enabled)
-                                    .theme(self.theme)
+                                    .theme(self.theme(cx))
                                     .on_change(move |enabled, _, cx| {
                                         let _ =
                                             weak.update(cx, |this, cx| match skills::Manager::new(
@@ -497,7 +493,7 @@ impl gpui::Render for SkillsView {
                             )
                             .child(
                                 IconButton::new(Icon::Close, "关闭技能详情")
-                                    .theme(self.theme)
+                                    .theme(self.theme(cx))
                                     .render()
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.selected = None;
@@ -568,7 +564,7 @@ impl gpui::Render for SkillsView {
                     .icon_size(28.)
                     .icon_color(p.text_muted)
                     .description("在左侧选择技能，在这里查看完整指令和启用状态。")
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render(),
             );
         }

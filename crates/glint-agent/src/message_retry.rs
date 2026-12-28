@@ -58,7 +58,7 @@ impl AgentWorkspace {
             return None;
         }
         let (user, progress) = session.interrupted_turn()?;
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let id = session.id;
         let action = |key: &'static str, label: String, kind: ButtonKind, icon: Icon| {
             Button::new(label)
@@ -66,7 +66,7 @@ impl AgentWorkspace {
                 .kind(kind)
                 .size(ButtonSize::Small)
                 .truncate_label()
-                .theme(self.theme)
+                .theme(self.theme(cx))
                 .render()
                 .id((key, index))
                 .debug_selector(move || key.into())
@@ -183,9 +183,7 @@ impl AgentWorkspace {
         };
         let id = session.id;
         let composer = cx.new(|cx| {
-            let mut composer = Composer::new("编辑这条消息…", cx)
-                .theme(self.theme)
-                .clear_on_submit(false);
+            let mut composer = Composer::new("编辑这条消息…", cx).clear_on_submit(false);
             composer.set_draft(submission.text.to_string(), submission.images, cx);
             composer.set_references(submission.references, cx);
             composer
@@ -259,7 +257,7 @@ impl AgentWorkspace {
         let button = IconButton::new(Icon::Pencil, "编辑并重新发送")
             .id(("edit-failed-message", index))
             .plain()
-            .theme(self.theme)
+            .theme(self.theme(cx))
             .render()
             .debug_selector(move || format!("edit-failed-message-{index}"))
             .on_click(
@@ -277,7 +275,7 @@ impl AgentWorkspace {
                 )
                 .child(
                     Tooltip::new(button, "编辑并重新发送")
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render(cx),
                 ),
         )
@@ -301,14 +299,14 @@ impl AgentWorkspace {
         let button = IconButton::new(Icon::GitBranch, "从此处 Fork 新会话")
             .id(("fork-session-message", index))
             .plain()
-            .theme(self.theme)
+            .theme(self.theme(cx))
             .render()
             .debug_selector(move || format!("fork-session-message-{index}"))
             .on_click(cx.listener(move |this, _, _, cx| this.fork_session_at(index, cx)));
         Some(
             div().flex().items_center().h(px(24.)).child(
                 Tooltip::new(button, "从此处 Fork 新会话")
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render(cx),
             ),
         )
@@ -348,7 +346,7 @@ impl AgentWorkspace {
             return None;
         }
         let session_id = session.id;
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         if self.confirm_rollback == Some((session_id, index)) {
             let file_count = self.checkpoint_rollback_file_count(index);
             let label = if file_count > 0 {
@@ -402,7 +400,7 @@ impl AgentWorkspace {
         let button = IconButton::new(Icon::Clock, "回滚到此检查点")
             .id(("rollback-checkpoint-message", index))
             .plain()
-            .theme(self.theme)
+            .theme(self.theme(cx))
             .render()
             .debug_selector(move || format!("rollback-checkpoint-message-{index}"))
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -412,7 +410,7 @@ impl AgentWorkspace {
         Some(
             div().flex().items_center().h(px(24.)).child(
                 Tooltip::new(button, "回滚代码与对话到此节点")
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render(cx),
             ),
         )
@@ -437,7 +435,7 @@ impl AgentWorkspace {
         let button = IconButton::new(Icon::Copy, tooltip)
             .id(("copy-message", index))
             .plain()
-            .theme(self.theme)
+            .theme(self.theme(cx))
             .render()
             .debug_selector(move || format!("copy-message-{index}"))
             .on_click(cx.listener(move |this, _, _, cx| this.copy_message_markdown(index, cx)));
@@ -446,7 +444,7 @@ impl AgentWorkspace {
                 .flex()
                 .items_center()
                 .h(px(24.))
-                .child(Tooltip::new(button, tooltip).theme(self.theme).render(cx)),
+                .child(Tooltip::new(button, tooltip).theme(self.theme(cx)).render(cx)),
         )
     }
 
@@ -479,9 +477,8 @@ impl AgentWorkspace {
             .as_ref()
             .filter(|_| self.is_editing_message(index))?;
         let busy = self.session_busy(edit.session);
-        let tokens = self.theme.tokens();
+        let tokens = self.theme(cx).tokens();
         edit.composer.update(cx, |composer, cx| {
-            composer.set_theme(self.theme, cx);
             composer.set_disabled(busy, cx);
         });
         Some(
@@ -508,7 +505,7 @@ impl AgentWorkspace {
                                 Button::new("取消")
                                     .kind(ButtonKind::Ghost)
                                     .size(ButtonSize::Small)
-                                    .theme(self.theme)
+                                    .theme(self.theme(cx))
                                     .render()
                                     .id(("cancel-message-edit", index))
                                     .on_click(cx.listener(|this, _, _, cx| {

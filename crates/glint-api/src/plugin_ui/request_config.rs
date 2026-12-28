@@ -245,7 +245,7 @@ impl Workbench {
                 .collect();
             let content_fields = fields.clone();
             EnvironmentSettings {
-                panel: environment_settings_panel(content_fields, self.theme, cx),
+                panel: environment_settings_panel(content_fields, cx),
                 fields,
                 saved: binding.environment_bindings.clone(),
                 _subscriptions: subscriptions,
@@ -255,7 +255,6 @@ impl Workbench {
         let changed = settings.saved != binding.environment_bindings;
         for (name, entry) in &settings.fields {
             entry.update(cx, |entry, cx| {
-                entry.set_theme(self.theme, cx);
                 let value = binding
                     .environment_bindings
                     .get(name)
@@ -267,9 +266,6 @@ impl Workbench {
             });
         }
         settings.saved = binding.environment_bindings.clone();
-        settings
-            .panel
-            .update(cx, |panel, cx| panel.set_theme(self.theme, cx));
         settings.panel.clone()
     }
 
@@ -419,7 +415,7 @@ impl Workbench {
         cx.notify();
     }
     pub(crate) fn plugin_configuration(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let selected = self
             .workspace
             .request(self.active)
@@ -498,7 +494,7 @@ impl Workbench {
                     id: id.clone(),
                     action_id: action_id.clone(),
                     title: title.clone(),
-                    theme: self.theme,
+                    theme: self.theme(cx),
                 };
                 let target = (id.clone(), action_id.clone());
                 let drop_owner = cx.entity().downgrade();
@@ -540,7 +536,7 @@ impl Workbench {
                 let sort_action_id = action_id.clone();
                 let card_id = format!("before-action-{}-{action_id}", plugin.identity());
                 let switch = Switch::new("")
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .checked(enabled)
                     .on_change(move |checked, _, cx| {
                         let _ = owner.update(cx, |this, cx| {
@@ -640,7 +636,7 @@ impl Workbench {
                                     "未启用"
                                 },
                                 enabled,
-                                self.theme,
+                                self.theme(cx),
                             ))
                             .child(switch),
                     );
@@ -680,12 +676,12 @@ impl Workbench {
                     .items_center()
                     .gap_2()
                     .child(div().flex_1().child("动作不可用"))
-                    .child(metadata_badge("不可用", self.theme))
+                    .child(metadata_badge("不可用", self.theme(cx)))
                     .child(
                         Button::new("移除")
                             .kind(ButtonKind::Plain)
                             .size(ButtonSize::Mini)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if let Some(r) = this.workspace.request_mut(this.active) {

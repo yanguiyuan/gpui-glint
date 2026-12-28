@@ -23,7 +23,6 @@ pub enum ExternalAgentViewEvent {
 
 pub struct ExternalAgentView {
     pub(super) anchor: PathBuf,
-    pub(super) theme: ThemePreset,
     pub(super) active_project: Option<PathBuf>,
     pub(crate) catalog: ExternalAgentCatalog,
     pub(crate) selected: Option<String>,
@@ -58,15 +57,17 @@ pub struct ExternalAgentView {
 impl gpui::EventEmitter<ExternalAgentViewEvent> for ExternalAgentView {}
 
 impl ExternalAgentView {
+    pub(super) fn theme(&self, cx: &App) -> ThemePreset {
+        gpui_glint::theme::active_theme(cx)
+    }
+
     pub fn new(
         anchor: PathBuf,
-        theme: ThemePreset,
         catalog: ExternalAgentCatalog,
         cx: &mut Context<Self>,
     ) -> Self {
         let mut entry = |hint: &str, value: &str| {
-            let input =
-                cx.new(|cx| TextEntry::new(cx, hint.to_owned(), value.to_owned()).theme(theme));
+            let input = cx.new(|cx| TextEntry::new(cx, hint.to_owned(), value.to_owned()));
             cx.observe(&input, |this, _, cx| {
                 this.invalidate();
                 cx.notify();
@@ -76,7 +77,6 @@ impl ExternalAgentView {
         };
         Self {
             anchor,
-            theme,
             active_project: None,
             catalog,
             selected: None,
@@ -111,21 +111,6 @@ impl ExternalAgentView {
 
     pub fn set_active_project(&mut self, project: Option<PathBuf>) {
         self.active_project = project;
-    }
-
-    pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        self.theme = theme;
-        for input in [
-            &self.name,
-            &self.command,
-            &self.args,
-            &self.env,
-            &self.auth_method,
-            &self.description,
-            &self.timeout,
-        ] {
-            input.update(cx, |entry, cx| entry.set_theme(theme, cx));
-        }
     }
 
     fn invalidate(&mut self) {

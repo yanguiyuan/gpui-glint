@@ -3,7 +3,7 @@ use gpui::AnyElement;
 
 impl gpui::Render for WorkflowView {
     fn render(&mut self, _window: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = self.theme(cx);
         let p = theme.palette();
         let dark = theme.is_dark();
 

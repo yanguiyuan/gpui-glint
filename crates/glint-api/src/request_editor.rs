@@ -72,7 +72,7 @@ impl Workbench {
     }
 
     pub(super) fn request_name_view(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         if self.editing_request_name {
             return div()
                 .flex_1()
@@ -114,7 +114,7 @@ impl Workbench {
                         )
                         .child(
                             IconButton::new(Icon::CheckCircle, "保存请求名称")
-                                .theme(self.theme)
+                                .theme(self.theme(cx))
                                 .render()
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.save_request_name(cx);
@@ -125,7 +125,7 @@ impl Workbench {
                         )
                         .child(
                             IconButton::new(Icon::Close, "取消重命名")
-                                .theme(self.theme)
+                                .theme(self.theme(cx))
                                 .render()
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.cancel_request_name(cx);
@@ -137,7 +137,7 @@ impl Workbench {
                     view.child(
                         div()
                             .text_size(px(11.))
-                            .text_color(rgb(self.theme.tokens().danger))
+                            .text_color(rgb(self.theme(cx).tokens().danger))
                             .child(error),
                     )
                 })

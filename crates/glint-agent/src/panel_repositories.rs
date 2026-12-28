@@ -111,7 +111,7 @@ impl AgentWorkspace {
     pub(super) fn repository_select(
         &self,
         panel: Panel,
-        cx: &mut Context<Self>,
+        _cx: &mut Context<Self>,
     ) -> Option<Entity<Select>> {
         if self.page == crate::Page::Projects {
             return None;
@@ -122,9 +122,6 @@ impl AgentWorkspace {
             return None;
         }
         let select = self.panel_repositories.selects.get(&panel)?.clone();
-        if select.read(cx).theme_preset() != self.theme {
-            select.update(cx, |select, cx| select.set_theme(self.theme, cx));
-        }
         Some(select)
     }
 
@@ -180,12 +177,7 @@ impl AgentWorkspace {
         }
         for panel in [Panel::Diff, Panel::Preview, Panel::Terminal] {
             if !self.panel_repositories.selects.contains_key(&panel) {
-                let select = cx.new(|cx| {
-                    Select::new([], cx)
-                        .searchable(true)
-                        .width(180.)
-                        .theme(self.theme)
-                });
+                let select = cx.new(|cx| Select::new([], cx).searchable(true).width(180.));
                 cx.subscribe_in(
                     &select,
                     window,

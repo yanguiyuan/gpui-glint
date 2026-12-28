@@ -8,7 +8,7 @@ impl AgentWorkspace {
         cx: &mut Context<Self>,
     ) -> Entity<gpui_glint::components::CollapsePanel> {
         use gpui_glint::components::CollapsePanel;
-        let theme = self.theme;
+        let theme = self.theme(cx);
         let p = theme.palette();
         let mut cache = self.tool_panels.borrow_mut();
         let signature = tool_signature(record);
@@ -99,7 +99,6 @@ impl AgentWorkspace {
                             .read_only(true)
                             .viewport()
                             .soft_wrap(true)
-                            .theme(theme)
                     })
                 })
             } else {
@@ -118,7 +117,6 @@ impl AgentWorkspace {
                                     .read_only(true)
                                     .viewport()
                                     .soft_wrap(true)
-                                    .theme(theme)
                             })
                         });
                         (label, card, height)
@@ -127,11 +125,10 @@ impl AgentWorkspace {
             });
             let output_panel = output_cards.map(|cards| {
                 let output_scroll = entry.output_scroll.clone();
-                let output = entry.output_panel.get_or_insert_with(|| {
-                    cx.new(|_| CollapsePanel::new("返回值").compact().theme(theme))
-                });
+                let output = entry
+                    .output_panel
+                    .get_or_insert_with(|| cx.new(|_| CollapsePanel::new("返回值").compact()));
                 output.update(cx, |panel, cx| {
-                    panel.set_theme(theme, cx);
                     panel.set_content(
                         move |_, _| {
                             code_mode_result_view(&cards, theme, &output_scroll).into_any_element()
@@ -154,8 +151,7 @@ impl AgentWorkspace {
                     let panel = cx.new(|cx| {
                         let mut panel = CollapsePanel::new("编排任务")
                             .icon(Icon::Code)
-                            .compact()
-                            .theme(theme);
+                            .compact();
                         panel.set_expanded(true, cx);
                         panel
                     });
@@ -167,7 +163,6 @@ impl AgentWorkspace {
                     panel
                 });
                 task.update(cx, |panel, cx| {
-                    panel.set_theme(theme, cx);
                     panel.set_content(
                         move |_, _| {
                             div()
@@ -242,7 +237,6 @@ impl AgentWorkspace {
             };
             let is_code_mode = record.call.name == "code_mode";
             entry.panel.update(cx, |panel, cx| {
-                panel.set_theme(theme, cx);
                 panel.set_expandable(!is_file_op, cx);
                 panel.set_icon(if is_file_op { None } else { Some(presentation.icon) }, cx);
                 panel.set_summary(presentation.summary.clone(), cx);

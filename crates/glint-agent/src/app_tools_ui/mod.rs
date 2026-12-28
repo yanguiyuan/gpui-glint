@@ -203,10 +203,7 @@ impl AgentWorkspace {
                                 }
                                 tools::ToolEvent::Question(request) => {
                                     if !request.respond.is_closed() {
-                                        let theme = this.theme;
-                                        let input = cx.new(|cx| {
-                                            TextEntry::new(cx, "输入回答…", "").theme(theme)
-                                        });
+                                        let input = cx.new(|cx| TextEntry::new(cx, "输入回答…", ""));
                                         this.run_mut(id)
                                             .questions
                                             .push(Question { request, input });

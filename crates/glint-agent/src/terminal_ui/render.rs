@@ -2,7 +2,7 @@ use super::*;
 
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = TerminalColors::for_theme(self.theme);
+        let colors = TerminalColors::for_theme(self.theme(cx));
         let context_menu = self.context_menu_view(window, cx);
         let ai_overlay = self.ai_command_overlay(cx);
         let input = cx.entity();
@@ -138,8 +138,8 @@ impl Render for TerminalView {
 impl TerminalView {
     fn ai_command_overlay(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let state = self.ai_command.as_ref()?;
-        let p = self.theme.palette();
-        let t = self.theme.tokens();
+        let p = self.theme(cx).palette();
+        let t = self.theme(cx).tokens();
         let card = div()
             .id("terminal-ai-command-bar")
             .debug_selector(|| "terminal-ai-command-bar".into())

@@ -2,7 +2,7 @@ use super::*;
 
 impl EnvironmentView {
     pub(crate) fn sync_variable_table(&mut self, cx: &mut Context<Self>) {
-        let theme = self.theme;
+        let theme = self.theme(cx);
         let p = theme.palette();
         let environment = self.editing_environment;
         if environment >= self.rows.len() {
@@ -230,7 +230,6 @@ impl EnvironmentView {
             })
             .collect::<Vec<_>>();
         self.table.update(cx, |table, cx| {
-            table.set_theme(theme, cx);
             table.set_rows(rows, cx);
         });
         self.sync_file_variable_table(cx);
@@ -270,7 +269,7 @@ impl EnvironmentView {
                         SegmentedControl::new(options)
                             .id("variable-scope-segments")
                             .selected(selected)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .on_change(move |index, _, cx| {
                                 let Some((scope, _)) = scopes.get(index) else {
                                     return;
@@ -294,7 +293,7 @@ impl EnvironmentView {
                         div()
                             .debug_selector(|| "variable-scope-hint".into())
                             .text_size(px(10.))
-                            .text_color(rgb(self.theme.palette().text_muted))
+                            .text_color(rgb(self.theme(cx).palette().text_muted))
                             .child("集合优先于全局，仅在所属集合生效"),
                     )
                 },
@@ -327,7 +326,7 @@ impl EnvironmentView {
     }
 
     pub(super) fn sync_file_variable_table(&mut self, cx: &mut Context<Self>) {
-        let theme = self.theme;
+        let theme = self.theme(cx);
         let owner = cx.entity().downgrade();
         let mut rows = Vec::new();
         let collection = self.editing_collection.as_ref().and_then(|name| {
@@ -520,7 +519,6 @@ impl EnvironmentView {
             }
         }
         self.file_table.update(cx, |table, cx| {
-            table.set_theme(theme, cx);
             table.set_rows(rows, cx);
         });
     }

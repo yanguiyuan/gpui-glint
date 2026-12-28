@@ -5,17 +5,17 @@ impl AgentWorkspace {
         settings_page_container(page)
     }
 
-    pub(crate) fn overview_card(&self) -> gpui::Div {
+    pub(crate) fn overview_card(&self, cx: &App) -> gpui::Div {
         div()
             .w_full()
             .px_5()
             .rounded(px(14.))
             .border_1()
-            .border_color(rgb(self.theme.palette().border))
+            .border_color(rgb(self.theme(cx).palette().border))
     }
 
-    pub(crate) fn overview_row(&self, title: &str, description: String, value: String) -> gpui::Div {
-        let muted = rgb(self.theme.palette().text_muted);
+    pub(crate) fn overview_row(&self, title: &str, description: String, value: String, cx: &App) -> gpui::Div {
+        let muted = rgb(self.theme(cx).palette().text_muted);
         gpui_glint::components::SettingRow::new(
             title.to_owned(),
             div()
@@ -25,7 +25,7 @@ impl AgentWorkspace {
                 .child(value),
         )
         .description(description)
-        .theme(self.theme)
+        .theme(self.theme(cx))
         .render()
         .py_4()
         .gap_5()
@@ -39,8 +39,8 @@ impl AgentWorkspace {
         ui_tokens: gpui_glint::theme::ThemeTokens,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let p = self.theme.palette();
-        let active_theme = self.theme;
+        let p = self.theme(cx).palette();
+        let active_theme = self.theme(cx);
         let is_active_group = active_theme.is_dark() == selected_for_mode.is_dark();
         let cards = presets.into_iter().map(|candidate| {
             let tp = candidate.palette();
@@ -230,8 +230,8 @@ impl AgentWorkspace {
                 .flex_col()
                 .items_center()
                 .gap(px(4.))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.set_host_theme(candidate, cx);
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    gpui_glint::theme::set_active_theme(cx, candidate);
                 }))
                 .child(preview)
                 .child(
@@ -261,7 +261,7 @@ impl AgentWorkspace {
                         .child(candidate.name()),
                 );
             Tooltip::new(card, candidate.description())
-                .theme(self.theme)
+                .theme(self.theme(cx))
                 .render(cx)
         });
         div()
@@ -300,7 +300,7 @@ impl AgentWorkspace {
     }
 
     pub(crate) fn commit_prompt_settings(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let theme = self.theme;
+        let theme = self.theme(cx);
         let p = theme.palette();
         let editor = self.provider_settings.commit_prompt.read(cx);
         let settings = &self.history.commit_message;
@@ -348,12 +348,13 @@ impl AgentWorkspace {
                 }))
             });
 
-        self.overview_card()
+        self.overview_card(cx)
             .child(
                 self.overview_row(
                     "生成提示语",
                     "提交框中的魔法棒会按这段提示语生成提交信息。留空保存会使用内置提示语。".into(),
                     status.into(),
+                    cx,
                 )
                 .debug_selector(|| "commit-prompt-status".into()),
             )

@@ -20,7 +20,7 @@ impl AgentWorkspace {
         if self.provider_settings.section != Section::Provider {
             return self.settings_overview(cx);
         }
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let settings = &self.provider_settings;
         if settings.selected.is_none() {
             return self.settings_container(
@@ -64,7 +64,7 @@ impl AgentWorkspace {
                     .child(
                         Button::new("保存")
                             .kind(ButtonKind::Glass)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .on_click(cx.listener(|this, _, _, cx| this.save_provider(false, cx))),
                     )
@@ -74,7 +74,7 @@ impl AgentWorkspace {
                         } else {
                             "用于对话"
                         })
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .on_click(cx.listener(|this, _, _, cx| this.save_provider(true, cx))),
                     )
@@ -86,7 +86,7 @@ impl AgentWorkspace {
                             row.child(
                                 IconButton::new(Icon::Trash, "移除供应商")
                                     .plain()
-                                    .theme(self.theme)
+                                    .theme(self.theme(cx))
                                     .render()
                                     .debug_selector(|| "remove-selected-provider".into())
                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -118,7 +118,7 @@ impl AgentWorkspace {
                 ])
                 .id("provider-tabs")
                 .selected(usize::from(settings.tab == ProviderTab::Models))
-                .theme(self.theme)
+                .theme(self.theme(cx))
                 .on_change({
                     let weak = cx.entity().downgrade();
                     move |index, _, cx| {
@@ -140,7 +140,7 @@ impl AgentWorkspace {
             InputField::new("")
                 .label(label.to_owned())
                 .control(entry.clone())
-                .theme(self.theme)
+                .theme(self.theme(cx))
                 .render()
                 .w_full()
         };
@@ -181,7 +181,7 @@ impl AgentWorkspace {
         let field_row = |label: &str, entry: &Entity<TextEntry>| {
             let input = InputField::new("")
                 .control(entry.clone())
-                .theme(self.theme)
+                .theme(self.theme(cx))
                 .render()
                 .w_full();
             setting_row(label, div().w_full().child(input))
@@ -212,7 +212,7 @@ impl AgentWorkspace {
                                     "Continue with ChatGPT"
                                 })
                                 .kind(ButtonKind::Glass)
-                                .theme(self.theme)
+                                .theme(self.theme(cx))
                                 .render()
                                 .on_click(
                                     cx.listener(|this, _, _, cx| this.chatgpt_auth(ChatGptAuth::Login, cx)),
@@ -221,7 +221,7 @@ impl AgentWorkspace {
                             .child(
                                 Button::new("检查登录状态")
                                     .kind(ButtonKind::Plain)
-                                    .theme(self.theme)
+                                    .theme(self.theme(cx))
                                     .render()
                                     .on_click(
                                         cx.listener(|this, _, _, cx| this.chatgpt_auth(ChatGptAuth::Check, cx)),
@@ -230,7 +230,7 @@ impl AgentWorkspace {
                             .child(
                                 Button::new("退出 ChatGPT")
                                     .kind(ButtonKind::Plain)
-                                    .theme(self.theme)
+                                    .theme(self.theme(cx))
                                     .render()
                                     .on_click(cx.listener(|this, _, _, cx| this.chatgpt_auth(ChatGptAuth::SignOut, cx))),
                             ),
@@ -257,7 +257,7 @@ impl AgentWorkspace {
                             ])
                             .id("provider-protocol")
                             .selected(usize::from(settings.protocol == provider::Protocol::OpenAi))
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .on_change({
                                 let weak = cx.entity().downgrade();
                                 move |index, _, cx| {
@@ -303,7 +303,7 @@ impl AgentWorkspace {
                             ])
                             .id("provider-auth")
                             .selected(usize::from(!settings.use_env))
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .on_change({
                                 let weak = cx.entity().downgrade();
                                 move |index, _, cx| {
@@ -334,7 +334,7 @@ impl AgentWorkspace {
                                         div().flex_1().min_w_0().child(
                                             InputField::new("")
                                                 .control(settings.key.clone())
-                                                .theme(self.theme)
+                                                .theme(self.theme(cx))
                                                 .render()
                                                 .w_full(),
                                         ),
@@ -342,7 +342,7 @@ impl AgentWorkspace {
                                     .child(
                                         IconButton::new(Icon::Trash, "清除已保存的密钥")
                                             .plain()
-                                            .theme(self.theme)
+                                            .theme(self.theme(cx))
                                             .render()
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.provider_settings.message = Some(
@@ -380,7 +380,7 @@ impl AgentWorkspace {
                                 "测试连接"
                             })
                             .kind(ButtonKind::Glass)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .on_click(cx.listener(|this, _, _, cx| this.test_provider(cx))),
                         ),
@@ -473,7 +473,7 @@ impl AgentWorkspace {
                                 ButtonKind::Plain
                             })
                             .size(ButtonSize::Mini)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .on_click(cx.listener(
                                 move |this, _, _, cx| {
@@ -485,7 +485,7 @@ impl AgentWorkspace {
                         .child(
                             IconButton::new(Icon::Close, format!("移除模型 {model}"))
                                 .plain()
-                                .theme(self.theme)
+                                .theme(self.theme(cx))
                                 .render()
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.provider_settings
@@ -527,7 +527,7 @@ impl AgentWorkspace {
                         .child(
                             Button::new("添加")
                                 .kind(ButtonKind::Glass)
-                                .theme(self.theme)
+                                .theme(self.theme(cx))
                                 .render()
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     let model =
@@ -584,7 +584,7 @@ impl AgentWorkspace {
                             })
                             .kind(ButtonKind::Plain)
                             .size(ButtonSize::Small)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .when(settings.discovering.is_some(), |button| button.disabled())
                             .render()
                             .on_click(cx.listener(|this, _, _, cx| this.refresh_models(cx))),
@@ -604,7 +604,7 @@ impl AgentWorkspace {
                                 .lines(5)
                                 .height(12.)
                                 .gap(20.)
-                                .theme(self.theme),
+                                .theme(self.theme(cx)),
                         ),
                 );
             }
@@ -622,7 +622,7 @@ impl AgentWorkspace {
                             available_model_row(
                                 model,
                                 settings.models.contains(model),
-                                self.theme,
+                                self.theme(cx),
                                 cx.listener(move |this, _, _, cx| this.add_model(add.clone(), cx)),
                             )
                         })),

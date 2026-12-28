@@ -21,7 +21,7 @@ impl AgentWorkspace {
         // Bound text during intrinsic measurement as well as final layout.
         // The card's padding and border leave 26 px less for wrapped content.
         const CONTENT_WIDTH: f32 = MAX_WIDTH - 26.;
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let session = self.history.active;
         let mut panel = div()
             .debug_selector(|| "agent-question-panel".into())
@@ -151,7 +151,7 @@ impl AgentWorkspace {
                             .gap_2()
                             .child(
                                 Button::new("提交回答")
-                                    .theme(self.theme)
+                                    .theme(self.theme(cx))
                                     .render()
                                     .debug_selector(move || format!("question-submit-{id}"))
                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -164,7 +164,7 @@ impl AgentWorkspace {
                             .child(
                                 Button::new("跳过")
                                     .kind(ButtonKind::Plain)
-                                    .theme(self.theme)
+                                    .theme(self.theme(cx))
                                     .render()
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.answer_question(session, id, None, cx)
@@ -177,7 +177,7 @@ impl AgentWorkspace {
     }
 
     pub fn approval_panel(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let mut panel = div();
         let session = self.history.active;
         if let Some(approval) = &self.active_run().approval {
@@ -196,11 +196,11 @@ impl AgentWorkspace {
                 .unwrap_or_default();
             panel = panel.w_full().max_w(px(800.)).p_4().flex().flex_col().gap_3().rounded(px(10.)).border_1().border_color(rgb(p.accent)).bg(rgb(p.panel))
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(format!("{source}确认工具调用：{}", approval.call.name)))
-                .child(approval_arguments_view(approval, self.theme))
+                .child(approval_arguments_view(approval, self.theme(cx)))
                 .when(approval.call.name == "run_command", |panel| panel.child(div().text_size(px(11.)).text_color(rgb(p.text_muted)).child("命令在项目目录运行，批准前请检查程序和参数；命令自身可以访问项目外部。")))
                 .child(div().flex().gap_3()
-                    .child(Button::new("允许本次").theme(self.theme).render().on_click(cx.listener(move |this, _, _, cx| { if let Some(approval) = this.runs.get_mut(&session).and_then(|run| run.approval.take()) { let _=approval.respond.send(true); } cx.notify(); })))
-                    .child(Button::new("拒绝").kind(ButtonKind::Glass).theme(self.theme).render().on_click(cx.listener(move |this, _, _, cx| { if let Some(approval) = this.runs.get_mut(&session).and_then(|run| run.approval.take()) { let _=approval.respond.send(false); } cx.notify(); }))));
+                    .child(Button::new("允许本次").theme(self.theme(cx)).render().on_click(cx.listener(move |this, _, _, cx| { if let Some(approval) = this.runs.get_mut(&session).and_then(|run| run.approval.take()) { let _=approval.respond.send(true); } cx.notify(); })))
+                    .child(Button::new("拒绝").kind(ButtonKind::Glass).theme(self.theme(cx)).render().on_click(cx.listener(move |this, _, _, cx| { if let Some(approval) = this.runs.get_mut(&session).and_then(|run| run.approval.take()) { let _=approval.respond.send(false); } cx.notify(); }))));
         }
         panel
     }

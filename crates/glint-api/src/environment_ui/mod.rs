@@ -70,7 +70,6 @@ pub(crate) enum EnvironmentEvent {
 }
 
 pub(crate) struct EnvironmentView {
-    pub(super) theme: ThemePreset,
     pub(super) snapshot: EnvironmentSnapshot,
     pub(crate) editing_environment: usize,
     pub(crate) editing_collection: Option<String>,
@@ -148,16 +147,14 @@ pub(super) fn entry(
 }
 
 impl EnvironmentView {
-    pub(crate) fn new(
-        snapshot: EnvironmentSnapshot,
-        theme: ThemePreset,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub(super) fn theme(&self, cx: &App) -> ThemePreset {
+        gpui_glint::theme::active_theme(cx)
+    }
+
+    pub(crate) fn new(snapshot: EnvironmentSnapshot, cx: &mut Context<Self>) -> Self {
         let environment_count = snapshot.environments.len();
         let search = entry("", "搜索变量名称…", cx);
         let file_name = entry("", "文件变量名（默认 upload）", cx);
-        search.update(cx, |e, cx| e.set_theme(theme, cx));
-        file_name.update(cx, |e, cx| e.set_theme(theme, cx));
         let table = cx.new(|cx| {
             DataTable::new(
                 cx,
@@ -173,7 +170,6 @@ impl EnvironmentView {
             )
             .document()
             .compact()
-            .theme(theme)
             .empty_row("暂无环境变量。")
             .add_row("添加一行")
         });
@@ -191,11 +187,15 @@ impl EnvironmentView {
             )
             .document()
             .compact()
-            .theme(theme)
             .empty_row("暂无文件变量。")
             .add_row("添加一行")
         });
         let subscriptions = vec![
+            cx.observe_global::<gpui_glint::theme::ActiveTheme>(|this: &mut Self, cx| {
+                this.sync_variable_table(cx);
+                this.sync_file_variable_table(cx);
+                cx.notify();
+            }),
             cx.observe(&search, |this: &mut Self, _, cx| {
                 this.sync_variable_table(cx);
                 cx.notify();
@@ -212,7 +212,6 @@ impl EnvironmentView {
             }),
         ];
         Self {
-            theme,
             snapshot,
             editing_environment: 0,
             editing_collection: None,
@@ -230,25 +229,6 @@ impl EnvironmentView {
             next_row: 0,
             _subscriptions: subscriptions,
         }
-    }
-
-    pub(crate) fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        self.theme = theme;
-        self.search.update(cx, |e, cx| e.set_theme(theme, cx));
-        self.file_name.update(cx, |e, cx| e.set_theme(theme, cx));
-        for row in self.rows.iter().flatten() {
-            row.name.update(cx, |e, cx| e.set_theme(theme, cx));
-            row.value.update(cx, |e, cx| e.set_theme(theme, cx));
-            row.kind.update(cx, |s, cx| s.set_theme(theme, cx));
-        }
-        for input in &self.proxy_inputs {
-            input.select.update(cx, |s, cx| s.set_theme(theme, cx));
-        }
-        for input in &self.parent_inputs {
-            input.select.update(cx, |s, cx| s.set_theme(theme, cx));
-        }
-        self.sync_variable_table(cx);
-        cx.notify();
     }
 
     pub(crate) fn set_selected_environment(&mut self, index: usize, cx: &mut Context<Self>) {

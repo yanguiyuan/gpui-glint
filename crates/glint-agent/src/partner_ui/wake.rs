@@ -8,7 +8,7 @@ impl AgentWorkspace {
         tasks: &[schedules::Schedule],
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let mut body = div()
             .flex()
             .flex_col()
@@ -116,14 +116,14 @@ impl AgentWorkspace {
                                 )),
                         ),
                 )
-                .child(self.partner_badge(task.wake_mode.label(), false));
+                .child(self.partner_badge(task.wake_mode.label(), false, cx));
             if can_toggle {
                 let selector = format!("partner-wake-toggle-{id}");
                 row = row.child(
                     Button::new(if task.enabled { "暂停" } else { "恢复" })
                         .kind(ButtonKind::Plain)
                         .size(ButtonSize::Small)
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .id(SharedString::from(selector.clone()))
                         .debug_selector(move || selector.clone())
@@ -158,7 +158,7 @@ impl AgentWorkspace {
                     Button::new("编辑")
                         .kind(ButtonKind::Plain)
                         .size(ButtonSize::Small)
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.page = crate::Page::Calendar;

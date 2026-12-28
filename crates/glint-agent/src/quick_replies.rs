@@ -147,7 +147,7 @@ impl AgentWorkspace {
         replies: &[String],
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let session_id = self.history.active;
         div()
             .flex()

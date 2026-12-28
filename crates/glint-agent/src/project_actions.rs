@@ -107,10 +107,6 @@ impl AgentWorkspace {
     }
 
     pub(super) fn sync_project_actions(&mut self, cx: &mut Context<Self>) {
-        for run in self.project_actions.runs.values() {
-            run.terminal
-                .update(cx, |view, cx| view.set_theme(self.theme, cx));
-        }
         if self.project_actions.root != self.active_project_action_root() {
             self.refresh_project_actions(cx);
         }
@@ -169,7 +165,7 @@ impl AgentWorkspace {
         let command = action_command(&action);
         let owner = cx.entity().downgrade();
         let terminal = cx.new(|cx| {
-            let mut view = terminal_ui::TerminalView::new_action(root.clone(), command, self.theme, cx);
+            let mut view = terminal_ui::TerminalView::new_action(root.clone(), command, cx);
             view.set_owner(owner);
             view
         });
@@ -258,11 +254,9 @@ impl AgentWorkspace {
             command.chars().take(24).collect()
         };
         self.project_actions.name.update(cx, |input, cx| {
-            input.set_theme(self.theme, cx);
             input.set_value(&suggested_name, cx);
         });
         self.project_actions.command.update(cx, |input, cx| {
-            input.set_theme(self.theme, cx);
             input.set_value(&command, cx);
         });
         self.project_actions.editor = Some(ActionEditor {
@@ -292,11 +286,9 @@ impl AgentWorkspace {
             })
             .cloned();
         self.project_actions.name.update(cx, |input, cx| {
-            input.set_theme(self.theme, cx);
             input.set_value(action.as_ref().map_or("", |a| a.name.as_str()), cx);
         });
         self.project_actions.command.update(cx, |input, cx| {
-            input.set_theme(self.theme, cx);
             input.set_value(action.as_ref().map_or("", |a| a.command.as_str()), cx);
         });
         self.project_actions.editor = Some(ActionEditor {
@@ -419,7 +411,7 @@ impl AgentWorkspace {
     }
 
     pub(super) fn project_action_trigger(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let root = self.active_project_action_root();
         let busy = root
             .as_ref()
@@ -485,7 +477,7 @@ impl AgentWorkspace {
                         }),
                     root.to_string_lossy().into_owned(),
                 )
-                .theme(self.theme)
+                .theme(self.theme(cx))
                 .render(cx),
             );
             let (actions, project_count, global_count) = self.actions_for_project(&root);
@@ -534,7 +526,7 @@ impl AgentWorkspace {
                                 )),
                             "识别根目录 Makefile 及其静态 include 中的目标；不展开变量和模式规则",
                         )
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render(cx),
                     );
                 }
@@ -555,7 +547,7 @@ impl AgentWorkspace {
                     .is_some_and(|key| self.project_actions.confirm_delete == Some(key));
                 let row_group = SharedString::from(format!("project-action-row-{index}"));
                 let row_hover_bg = rgb(p.surface_subtle);
-                let icon_hover_bg = if self.theme.is_dark() {
+                let icon_hover_bg = if self.theme(cx).is_dark() {
                     gpui::rgba(0xffffff18)
                 } else {
                     gpui::rgba(0x00000010)
@@ -616,7 +608,7 @@ impl AgentWorkspace {
                                                 .child(action.command.clone()),
                                             action.command.clone(),
                                         )
-                                        .theme(self.theme)
+                                        .theme(self.theme(cx))
                                         .render(cx)
                                         .min_w_0()
                                         .w_full(),
@@ -637,7 +629,7 @@ impl AgentWorkspace {
                             is_confirming_delete,
                         )
                         .compact()
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .on_request(cx.listener(move |this, _, _, cx| {
                             this.project_actions.confirm_delete = Some((scope, scoped_index));
                             cx.notify();
@@ -747,7 +739,7 @@ impl AgentWorkspace {
                         div().flex_1().min_w_0().child(
                             MenuItem::new("add-project-action", "添加操作…")
                                 .icon(Icon::Plus)
-                                .theme(self.theme)
+                                .theme(self.theme(cx))
                                 .render()
                                 .debug_selector(|| "add-project-action".into())
                                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -765,7 +757,7 @@ impl AgentWorkspace {
                         Tooltip::new(
                             IconButton::new(Icon::Refresh, "刷新 Makefile")
                                 .plain()
-                                .theme(self.theme)
+                                .theme(self.theme(cx))
                                 .render()
                                 .debug_selector(|| "refresh-project-actions".into())
                                 .on_click(
@@ -773,7 +765,7 @@ impl AgentWorkspace {
                                 ),
                             "刷新 Makefile 操作",
                         )
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render(cx),
                     ),
             );
@@ -781,7 +773,7 @@ impl AgentWorkspace {
                 content = content.child(
                     MenuItem::new("show-project-action-output", "显示运行输出")
                         .icon(Icon::Shell)
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .on_click(cx.listener(|this, _, _, cx| {
                             if let Some(root) = this.active_project_action_root() {
@@ -804,14 +796,14 @@ impl AgentWorkspace {
             content = content.child(div().p_2().child("请先打开项目"));
         }
         content = content.when_some(self.project_actions.error.clone(), |body, e| {
-            body.child(div().p_2().text_color(rgb(self.theme.tokens().danger)).child(e))
+            body.child(div().p_2().text_color(rgb(self.theme(cx).tokens().danger)).child(e))
         });
         let weak = cx.entity().downgrade();
         let selector = Popover::new("project-actions", trigger, content)
             .open(self.project_actions.open)
             .width(320.)
             .padding(6.)
-            .theme(self.theme)
+            .theme(self.theme(cx))
             .on_open_change(move |open, _, cx| {
                 let _ = weak.update(cx, |this, cx| {
                     this.project_actions.open = open;
@@ -825,7 +817,7 @@ impl AgentWorkspace {
             });
         let run_root = root.clone();
         let run_action = selected_action.clone();
-        let play_color = self.theme.color(0x16833a);
+        let play_color = self.theme(cx).color(0x16833a);
         let run_button = IconButton::new(
             if busy { Icon::Pulse } else { Icon::Play },
             if busy {
@@ -835,7 +827,7 @@ impl AgentWorkspace {
             },
         )
         .plain()
-        .theme(self.theme)
+        .theme(self.theme(cx))
         .render()
         .size(px(26.))
         .rounded(px(0.))
@@ -867,7 +859,7 @@ impl AgentWorkspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let editor = self.project_actions.editor.as_ref();
         let root = editor
             .map(|e| ssh_project::label(&e.root))
@@ -886,7 +878,7 @@ impl AgentWorkspace {
                 } else {
                     ButtonKind::Glass
                 })
-                .theme(self.theme)
+                .theme(self.theme(cx))
                 .render()
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(editor) = this.project_actions.editor.as_mut() {
@@ -945,7 +937,7 @@ impl AgentWorkspace {
             .child("取消");
         let mut form = Form::new()
             .id("project-action-form")
-            .theme(self.theme)
+            .theme(self.theme(cx))
             .submit_on_enter(true)
             .child(scope_row)
             .child(
@@ -956,7 +948,7 @@ impl AgentWorkspace {
                 )
                 .focused(name_focus.is_focused(window))
                 .required(true)
-                .theme(self.theme)
+                .theme(self.theme(cx))
                 .render(),
             )
             .child(
@@ -968,13 +960,13 @@ impl AgentWorkspace {
                 .focused(command_focus.is_focused(window))
                 .required(true)
                 .description("单行 shell 命令，在当前项目根目录执行")
-                .theme(self.theme)
+                .theme(self.theme(cx))
                 .render(),
             )
             .actions(
                 FormActions::new("保存")
                     .id("project-action-save")
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .full_width(false)
                     .secondary(cancel),
             )
@@ -1016,7 +1008,7 @@ impl AgentWorkspace {
         let weak = cx.entity().downgrade();
         Dialog::new("project-action-editor", body)
             .width(480.)
-            .theme(self.theme)
+            .theme(self.theme(cx))
             .focus_handles([name_focus, command_focus])
             .on_close(move |_, _, cx| {
                 let _ = weak.update(cx, |this, cx| {

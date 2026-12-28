@@ -321,7 +321,7 @@ impl Workbench {
                 .map(|c| c.collection.as_str());
             let completions = self.environment_completions_for(cx, collection);
             editor.update(cx, |editor, cx| {
-                editor.set_context(self.theme, completions, cx)
+                editor.set_context(completions, cx)
             });
         }
     }

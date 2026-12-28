@@ -291,10 +291,6 @@ impl Workbench {
         let _ = window;
     }
 
-    pub fn set_host_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        self.set_theme(theme, cx);
-    }
-
     pub fn set_host_theme_preferences(&mut self, light: ThemePreset, dark: ThemePreset) {
         if !light.is_dark() {
             self.preferred_light_theme = light;
@@ -302,10 +298,6 @@ impl Workbench {
         if dark.is_dark() {
             self.preferred_dark_theme = dark;
         }
-    }
-
-    pub fn host_theme(&self) -> ThemePreset {
-        self.theme
     }
 
     pub fn flush(&mut self, cx: &mut Context<Self>) {

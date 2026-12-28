@@ -12,7 +12,7 @@ impl Workbench {
                 .size_full()
                 .child(self.mcp_history_sidebar.clone());
         }
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let mut tree = div()
             .id("request-tree")
             .debug_selector(|| "request-tree".into())
@@ -56,7 +56,7 @@ impl Workbench {
             );
         }
         tree = tree.child(list.render_with(|row| self.tree_row(model::tree_entry(row), cx)));
-        let islands = self.theme.uses_floating_islands();
+        let islands = self.theme(cx).uses_floating_islands();
         div()
             .size_full()
             .flex()
@@ -79,7 +79,7 @@ impl Workbench {
                     .child(div().flex_1())
                     .child(
                         IconButton::new(Icon::Plus, "新建请求")
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .on_click(cx.listener(|this, _, _, cx| this.add_request(cx))),
                     )
@@ -91,7 +91,7 @@ impl Workbench {
                 div().px_3().pb_2().child(
                     SearchInput::new("筛选集合、目录或请求…")
                         .control(self.filter.clone())
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .w_full()
                         .min_w_0()
@@ -110,14 +110,14 @@ impl Workbench {
             .child(
                 MenuItem::new("create-request-collection", "创建集合")
                     .icon(Icon::Folders)
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .on_click(cx.listener(|this, _, window, cx| this.edit_collection(window, cx))),
             )
             .child(
                 MenuItem::new("import-curl-menu", "从 cURL 导入")
                     .icon(Icon::Download)
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .debug_selector(|| "open-curl-import".into())
                     .on_click(cx.listener(|this, _, _, cx| this.open_curl_import(cx))),
@@ -132,7 +132,7 @@ impl Workbench {
             menu = menu.child(
                 MenuItem::new(item_id, title)
                     .icon(Icon::Download)
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.import_collection_with_plugin(action.clone(), cx);
@@ -143,14 +143,14 @@ impl Workbench {
             DropdownMenu::new(
                 "collection-actions-menu",
                 IconButton::new(Icon::More, "更多集合操作")
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .debug_selector(|| "collection-more".into()),
                 menu,
             )
             .open(self.show_collection_menu)
             .width(180.)
-            .theme(self.theme)
+            .theme(self.theme(cx))
             .on_open_change(move |open, window, cx| {
                 let _ = owner.update(cx, |this, cx| {
                     this.show_collection_menu = open;
@@ -618,7 +618,7 @@ impl Workbench {
             position,
         )
         .width(180.)
-        .theme(self.theme)
+        .theme(self.theme(cx))
         .priority(50)
         .on_dismiss(move |_, cx| {
             let _ = weak_dismiss.update(cx, |this, cx| {
@@ -652,7 +652,7 @@ impl Workbench {
                     let selector = format!("tree-context-dir-action:{collection}:{path}:{action}");
                     let mut item = MenuItem::new(selector.clone(), label)
                         .icon(icon)
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .debug_selector(move || selector.clone())
                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -665,7 +665,7 @@ impl Workbench {
                             );
                         }));
                     if action == 3 {
-                        item = item.text_color(rgb(self.theme.tokens().danger));
+                        item = item.text_color(rgb(self.theme(cx).tokens().danger));
                     }
                     menu = menu.child(item);
                 }
@@ -675,7 +675,7 @@ impl Workbench {
                     .child(
                         MenuItem::new(format!("tree-context-copy-request:{index}"), "复制请求")
                             .icon(Icon::Copy)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .debug_selector(move || format!("tree-context-copy-request:{index}").into())
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -686,9 +686,9 @@ impl Workbench {
                     .child(
                         MenuItem::new(format!("tree-context-delete-request:{index}"), "删除请求")
                             .icon(Icon::Trash)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
-                            .text_color(rgb(self.theme.tokens().danger))
+                            .text_color(rgb(self.theme(cx).tokens().danger))
                             .debug_selector(move || format!("tree-context-delete-request:{index}").into())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.tree_context_menu = None;
@@ -702,7 +702,7 @@ impl Workbench {
                     .child(
                         MenuItem::new("tree-context-create-collection", "创建集合")
                             .icon(Icon::Folders)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .debug_selector(|| "tree-context-create-collection".into())
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -713,7 +713,7 @@ impl Workbench {
                     .child(
                         MenuItem::new("tree-context-import-curl", "从 cURL 导入")
                             .icon(Icon::Download)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .debug_selector(|| "tree-context-import-curl".into())
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -731,7 +731,7 @@ impl Workbench {
                     menu = menu.child(
                         MenuItem::new(item_id, title)
                             .icon(Icon::Download)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.tree_context_menu = None;
@@ -742,12 +742,12 @@ impl Workbench {
             }
         }
         menu = menu
-            .child(gpui_glint::components::menu_separator(self.theme))
+            .child(gpui_glint::components::menu_separator(self.theme(cx)))
             .child(
                 MenuItem::new("tree-collapse-all", "折叠全部")
                     .icon(Icon::Collapse)
                     .disabled(all_collapsed)
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .debug_selector(|| "tree-collapse-all".into())
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -758,7 +758,7 @@ impl Workbench {
                 MenuItem::new("tree-expand-all", "展开全部")
                     .icon(Icon::Expand)
                     .disabled(all_expanded)
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .debug_selector(|| "tree-expand-all".into())
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -770,7 +770,7 @@ impl Workbench {
 
     pub(super) fn group_dialog(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let edit = self.group_edit.as_ref()?;
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let title = match edit {
             GroupEdit::CreateCollection => "创建集合",
             GroupEdit::RenameCollection(_) => "重命名集合",
@@ -784,7 +784,7 @@ impl Workbench {
             gpui_glint::components::FormDialog::new("group-dialog", title)
                 .content_debug_selector("group-name-editor")
                 .width(360.)
-                .theme(self.theme)
+                .theme(self.theme(cx))
                 .cancel_kind(ButtonKind::Gray)
                 .button_size(ButtonSize::Mini)
                 .submit_label("确定")
@@ -853,7 +853,6 @@ impl Workbench {
         }
         let groups = self.workspace.collections[collection].clone();
         let catalog = self.plugin_host.read(cx).catalog().to_vec();
-        let theme = self.theme;
         let completions = self.environment_completions_for(cx, Some(&groups.collection));
         let oauth_source = self.snapshot(cx).oauth;
         let presets = plugins::oauth_presets(&self.enabled_plugin_catalog(cx));
@@ -863,7 +862,6 @@ impl Workbench {
                 path,
                 &groups,
                 &catalog,
-                theme,
                 completions,
                 cx,
             );

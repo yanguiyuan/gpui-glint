@@ -163,7 +163,7 @@ impl AgentWorkspace {
         if traces.is_empty() {
             return None;
         }
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let running = traces.iter().filter(|trace| trace.status.active()).count();
         let waiting = traces
             .iter()
@@ -185,7 +185,7 @@ impl AgentWorkspace {
             .rounded(px(6.))
             .text_size(px(12.))
             .text_color(rgb(if waiting > 0 { p.accent } else { p.text_muted }))
-            .hover(|style| style.bg(rgb(self.theme.tokens().surface_hover)))
+            .hover(|style| style.bg(rgb(self.theme(cx).tokens().surface_hover)))
             .child(Icon::Workflow.render(14.))
             .child(label)
             .child(Icon::disclosure(11., self.subagent_ui.picker_open));
@@ -220,7 +220,7 @@ impl AgentWorkspace {
                     .child(
                         div()
                             .text_size(px(10.))
-                            .text_color(rgb(trace.status.tone().color(self.theme)))
+                            .text_color(rgb(trace.status.tone().color(self.theme(cx))))
                             .child(trace_caption(&trace)),
                     )
                     .on_click(
@@ -238,7 +238,7 @@ impl AgentWorkspace {
                         .open(self.subagent_ui.picker_open)
                         .width(360.)
                         .padding(6.)
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .on_open_change(move |open, _, cx| {
                             let _ = weak.update(cx, |this, cx| {
                                 this.subagent_ui.picker_open = open;
@@ -252,10 +252,11 @@ impl AgentWorkspace {
     pub fn subagent_summary(&self, trace: &Trace, cx: &mut Context<Self>) -> gpui::AnyView {
         let workspace = cx.entity().downgrade();
         let trace = trace.clone();
+        let theme = self.theme(cx);
         cx.new(|_| Summary {
             workspace,
             trace,
-            theme: self.theme,
+            theme,
         })
         .into()
     }
@@ -268,20 +269,18 @@ impl AgentWorkspace {
         let mut tasks = self.subagent_ui.tasks.borrow_mut();
         let entry = tasks.entry(trace.id).or_insert_with(|| TaskPanel {
             source: String::new(),
-            theme: self.theme,
+            theme: self.theme(cx),
             panel: cx.new(|_| {
                 gpui_glint::components::CollapsePanel::new("委派任务")
                     .icon(Icon::Text)
                     .compact()
-                    .theme(self.theme)
             }),
         });
-        if entry.source != trace.task || entry.theme != self.theme {
+        if entry.source != trace.task || entry.theme != self.theme(cx) {
             let task = trace.task.clone();
             let key = format!("subagent:{}:task", trace.id);
             let weak = cx.entity().downgrade();
             entry.panel.update(cx, |panel, cx| {
-                panel.set_theme(self.theme, cx);
                 panel.set_content(
                     move |_, cx| {
                         weak.update(cx, |this, cx| {
@@ -298,13 +297,13 @@ impl AgentWorkspace {
                 );
             });
             entry.source = trace.task.clone();
-            entry.theme = self.theme;
+            entry.theme = self.theme(cx);
         }
         entry.panel.clone()
     }
 
     pub fn subagent_page(&self, trace: &Trace, cx: &mut Context<Self>) -> gpui::Div {
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let id = trace.id;
         let complete = !trace.status.active();
         let scroll = self.selected_subagent_scroll().unwrap_or_default();
@@ -320,7 +319,7 @@ impl AgentWorkspace {
             .child(
                 Button::new("返回主对话")
                     .kind(ButtonKind::Plain)
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.subagent_ui.selected = None;
@@ -339,7 +338,7 @@ impl AgentWorkspace {
             )
             .child(
                 div()
-                    .text_color(rgb(trace.status.tone().color(self.theme)))
+                    .text_color(rgb(trace.status.tone().color(self.theme(cx))))
                     .child(trace_caption(trace)),
             )
             .children(self.subagent_selector(cx));
@@ -395,7 +394,7 @@ impl AgentWorkspace {
                                 cx.notify();
                             });
                         })
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render(),
                 )
             })
@@ -408,7 +407,7 @@ impl AgentWorkspace {
             ));
         }
         if let Some(error) = &trace.error {
-            body = body.child(div().text_color(rgb(self.theme.tokens().danger)).child(error.clone()));
+            body = body.child(div().text_color(rgb(self.theme(cx).tokens().danger)).child(error.clone()));
         }
         if let Some(stats) = &trace.stats {
             body = body.child(
@@ -428,7 +427,7 @@ impl AgentWorkspace {
                         "子代理正在工作…"
                     },
                 )
-                .theme(self.theme),
+                .theme(self.theme(cx)),
             );
         }
         if self
@@ -455,7 +454,7 @@ impl AgentWorkspace {
                 body.child(
                     Button::new("停止主任务及子代理")
                         .kind(ButtonKind::Plain)
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
                 )

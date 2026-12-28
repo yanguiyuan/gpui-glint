@@ -23,7 +23,7 @@ impl AgentWorkspace {
         partner: &partners::Partner,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let id = partner.id;
         let selection = self.partner_model_draft(cx);
         let dirty = selection.as_ref() != self.history.partner_models.get(&id)
@@ -61,7 +61,7 @@ impl AgentWorkspace {
                 InputField::new("名字可以以后再起")
                     .label("名字")
                     .control(self.partners_ui.name.clone())
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .w_full()
                     .debug_selector(|| "partner-name-field".into()),
@@ -111,7 +111,7 @@ impl AgentWorkspace {
                     .child(
                         Button::new("保存设定")
                             .when(!dirty, |button| button.disabled())
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .id("save-partner-settings")
                             .debug_selector(|| "save-partner-settings".into())
@@ -153,7 +153,7 @@ impl AgentWorkspace {
                     .child(div().font_weight(FontWeight::MEDIUM).child("迁移伙伴"))
                     .child(div().text_size(px(12.)).text_color(rgb(p.text_muted)).child("将设定、头像、人格、全部记忆、经历和唤醒计划保存到一个迁移文件。导入时创建新伙伴，唤醒计划默认暂停。"))
                     .child(div().child(
-                        Button::new("导出伙伴").icon(Icon::Download).theme(self.theme)
+                        Button::new("导出伙伴").icon(Icon::Download).theme(self.theme(cx))
                             .when(self.partners_ui.transfer_task.is_some(), |button| button.disabled())
                             .render().id("export-partner-settings").debug_selector(|| "export-partner-settings".into())
                             .on_click(cx.listener(move |this,_,_,cx| this.export_partner_file(id,cx)))

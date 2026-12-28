@@ -64,7 +64,7 @@ impl AgentWorkspace {
 
     pub(super) fn git_commit_footer(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let root = self.diff_repository_root()?;
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let matches = self.edits_ui.workspace_root.as_ref() == Some(&root);
         let has_changes = matches
             && (self
@@ -76,7 +76,7 @@ impl AgentWorkspace {
         let generating = self.edits_ui.commit_generation.contains_key(&root);
         let model_picker = Some(commit_message::model_picker(
             CommitFooterIds::DIFF.model_picker,
-            self.theme,
+            self.theme(cx),
             self.commit_model_label(),
             self.commit_model_options(),
             self.commit_model_value(),
@@ -90,7 +90,7 @@ impl AgentWorkspace {
             CommitFooterProps {
                 ids: CommitFooterIds::DIFF,
                 root,
-                theme: self.theme,
+                theme: self.theme(cx),
                 can_commit: self.can_commit_workspace(cx),
                 has_changes,
                 generating,
@@ -330,7 +330,7 @@ impl AgentWorkspace {
         let busy = self.workspace_stage_busy(cx);
         let mut checkbox = gpui_glint::components::Checkbox::new("")
             .checked(display_checked)
-            .theme(self.theme);
+            .theme(self.theme(cx));
         if !busy {
             checkbox = checkbox.on_change(move |staged, _, cx| {
                 cx.stop_propagation();
@@ -476,7 +476,7 @@ impl AgentWorkspace {
                     *depth,
                     *count,
                     *collapsed,
-                    self.theme,
+                    self.theme(cx),
                 )
                 .child(self.stage_control(
                     StageTarget::Directory(path.clone(), *staged),
@@ -670,7 +670,7 @@ impl AgentWorkspace {
             .child(list)
             .child(
                 Scrollbar::vertical_list(&state, &self.edits_ui.navigation_bar)
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .absolute()
                     .right_0()

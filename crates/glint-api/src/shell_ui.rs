@@ -82,14 +82,14 @@ impl Workbench {
             .when(self.page != crate::Page::Vault, |bar| {
                 bar.child(self.workspace_trigger(cx)).child(
                     div()
-                        .text_color(rgb(self.theme.palette().text_muted))
+                        .text_color(rgb(self.theme(cx).palette().text_muted))
                         .opacity(0.45)
                         .child("/"),
                 )
             })
             .child(
                 div()
-                    .text_color(rgb(self.theme.palette().text_muted))
+                    .text_color(rgb(self.theme(cx).palette().text_muted))
                     .child(if self.page == crate::Page::Vault {
                         "密码箱".into()
                     } else if self.page == crate::Page::Proxies {
@@ -136,12 +136,12 @@ impl Workbench {
                         .px_3()
                         .rounded(px(8.))
                         .border_1()
-                        .border_color(rgb(self.theme.palette().border))
-                        .bg(rgb(self.theme.palette().panel))
-                        .text_color(rgb(self.theme.palette().text_muted))
+                        .border_color(rgb(self.theme(cx).palette().border))
+                        .bg(rgb(self.theme(cx).palette().panel))
+                        .text_color(rgb(self.theme(cx).palette().text_muted))
                         .text_size(px(11.))
                         .cursor_pointer()
-                        .hover(|s| s.bg(rgb(self.theme.palette().surface)))
+                        .hover(|s| s.bg(rgb(self.theme(cx).palette().surface)))
                         .child(Icon::Search.render(15.).flex_shrink_0())
                         .child(div().flex_1().child("搜索命令与请求"))
                         .child(div().flex_shrink_0().text_size(px(10.)).child(
@@ -170,7 +170,7 @@ impl Workbench {
             .when(request_controls, |bar| {
                 bar.child(
                     IconButton::new(Icon::Sidebar, "展开或收起记录")
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .on_click(cx.listener(|this, _, _, cx| {
                             if let Some(editor) = this.shared_request_editor(this.active) {
@@ -197,7 +197,7 @@ impl Workbench {
             .py_3()
             .child(
                 IconButton::new(Icon::Folders, "请求集合")
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.page = crate::Page::Requests;
@@ -207,7 +207,7 @@ impl Workbench {
             )
             .child(
                 IconButton::new(Icon::Globe, "环境变量")
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.page = crate::Page::Environments;
@@ -221,10 +221,10 @@ impl Workbench {
             )
             .child(
                 IconButton::new(Icon::Shuffle, "代理管理")
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .when(self.page == crate::Page::Proxies, |button| {
-                        button.bg(rgb(self.theme.palette().accent_tint))
+                        button.bg(rgb(self.theme(cx).palette().accent_tint))
                     })
                     .debug_selector(|| "open-proxy-manager".into())
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -236,14 +236,14 @@ impl Workbench {
             )
             .child(
                 IconButton::new(Icon::Puzzle, "插件管理")
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .debug_selector(|| "open-plugin-manager".into())
                     .on_click(cx.listener(|this, _, _, cx| this.open_plugin_manager(cx))),
             )
             .child(
                 IconButton::new(Icon::Clock, "请求历史")
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.page = crate::Page::History;
@@ -254,20 +254,20 @@ impl Workbench {
             )
             .child(
                 IconButton::new(Icon::Workflow, "MCP 调用历史")
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .when(self.page == crate::Page::Mcp, |button| {
-                        button.bg(rgb(self.theme.palette().accent_tint))
+                        button.bg(rgb(self.theme(cx).palette().accent_tint))
                     })
                     .debug_selector(|| "open-mcp-history".into())
                     .on_click(cx.listener(|this, _, _, cx| this.open_mcp_history(cx))),
             )
             .child(
                 IconButton::new(Icon::Key, "密码箱")
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .when(self.page == crate::Page::Vault, |button| {
-                        button.bg(rgb(self.theme.palette().accent_tint))
+                        button.bg(rgb(self.theme(cx).palette().accent_tint))
                     })
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.page = crate::Page::Vault;
@@ -279,14 +279,14 @@ impl Workbench {
             .child(self.update.clone())
             .child(
                 IconButton::new(Icon::Settings, "切换明暗主题")
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_theme(cx))),
             )
     }
 
     pub(super) fn workspace(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         if self
             .request_binding
             .as_ref()
@@ -300,14 +300,14 @@ impl Workbench {
         if self.workspace.is_empty() {
             return gpui_glint::components::EmptyState::new("暂无请求")
                 .bg(p.surface)
-                .theme(self.theme)
+                .theme(self.theme(cx))
                 .action(
                     Button::new(if self.workspace.collections.is_empty() {
                         "创建集合"
                     } else {
                         "新建请求"
                     })
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .on_click(cx.listener(|this, _, _, cx| this.add_request(cx))),
                 )
@@ -330,7 +330,7 @@ impl Workbench {
                 .modified(i == self.active && dirty)
         }))
         .selected(Some(self.active as u64))
-        .theme(self.theme)
+        .theme(self.theme(cx))
         .fill_height()
         .content_padding(0.)
         .on_select(move |id, _, app| {
@@ -389,7 +389,7 @@ impl Workbench {
                                     .icon(Icon::Save)
                                     .kind(ButtonKind::Plain)
                                     .size(ButtonSize::Regular)
-                                    .theme(self.theme)
+                                    .theme(self.theme(cx))
                                     .render()
                                     .debug_selector(|| "request-save".into())
                                     .text_size(px(12.))
@@ -426,7 +426,7 @@ impl Workbench {
                         .when(self.ws.commands.is_some(), |button| {
                             button.kind(ButtonKind::Danger)
                         })
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .debug_selector(|| "request-send".into())
                         .on_click(cx.listener(|this, _, _, cx| this.send(cx))),
@@ -454,7 +454,7 @@ impl Workbench {
         .enumerate()
         {
             config_tabs = config_tabs.child(
-                tab_button(label, self.config == i, self.theme)
+                tab_button(label, self.config == i, self.theme(cx))
                     .debug_selector(move || format!("request-config-{i}").into())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.config = i;
@@ -467,7 +467,7 @@ impl Workbench {
                     })),
             );
         }
-        let islands = self.theme.uses_floating_islands();
+        let islands = self.theme(cx).uses_floating_islands();
         let content = div()
             .flex_1()
             .min_w_0()
@@ -569,7 +569,7 @@ impl Workbench {
         Some(
             gpui_glint::components::ContextMenu::new("request-tab-context-menu", position)
                 .width(200.)
-                .theme(self.theme)
+                .theme(self.theme(cx))
                 .priority(50)
                 .on_dismiss(move |_, cx| {
                     let _ = weak_dismiss.update(cx, |this, cx| {
@@ -580,7 +580,7 @@ impl Workbench {
                 })
                 .child(
                     MenuItem::new("tab-open-window", "在独立窗口中打开")
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .debug_selector(|| "tab-open-window".into())
                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -589,18 +589,18 @@ impl Workbench {
                 )
                 .child(
                     MenuItem::new("tab-open-snapshot", "打开只读快照")
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .debug_selector(|| "tab-open-snapshot".into())
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.open_request_preview(index, window, cx)
                         })),
                 )
-                .child(gpui_glint::components::menu_separator(self.theme))
+                .child(gpui_glint::components::menu_separator(self.theme(cx)))
                 .child(
                     MenuItem::new("tab-close-others", "关闭其他标签页")
                         .disabled(self.tabs.len() <= 1)
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .debug_selector(|| "tab-close-others".into())
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -610,7 +610,7 @@ impl Workbench {
                 .child(
                     MenuItem::new("tab-close-left", "关闭左侧标签页")
                         .disabled(tab_position == 0)
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .debug_selector(|| "tab-close-left".into())
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -620,7 +620,7 @@ impl Workbench {
                 .child(
                     MenuItem::new("tab-close-right", "关闭右侧标签页")
                         .disabled(tab_position + 1 == self.tabs.len())
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .debug_selector(|| "tab-close-right".into())
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -729,7 +729,7 @@ impl Render for Workbench {
                     el.child(
                         div()
                             .p_2()
-                            .text_color(rgb(self.theme.tokens().danger))
+                            .text_color(rgb(self.theme(cx).tokens().danger))
                             .child(format!("SQLite 保存失败：{error}。修改尚未写入磁盘。")),
                     )
                 },
@@ -747,7 +747,7 @@ impl Render for Workbench {
         .overlay(true)
         .thickness(6.)
         .dragging(self.sidebar_resize_start.is_some())
-        .theme(self.theme)
+        .theme(self.theme(cx))
         .on_drag_start(cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
             cx.stop_propagation();
             this.sidebar_resize_start = Some((event.position.x, this.sidebar_width));
@@ -771,7 +771,7 @@ impl Render for Workbench {
                 sidebar_visible,
                 sidebar_resize_handle: Some(resize_handle.into_any_element()),
                 content_manages_islands: false,
-                theme: self.theme,
+                theme: self.theme(cx),
             };
             if let Some(shell) = &self.host_shell {
                 shell(slots)

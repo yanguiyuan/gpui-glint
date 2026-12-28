@@ -1,9 +1,8 @@
 use crate::navigation::ModuleKind;
 use gpui::{
-    AnyView, App, AppContext, Bounds, Context, Entity, Render, TitlebarOptions, WeakEntity,
+    AnyView, App, AppContext, Bounds, Render, TitlebarOptions, WeakEntity,
     Window, WindowBounds, WindowHandle, WindowOptions, div, point, prelude::*, px, rgb, size,
 };
-use gpui_glint::theme::ThemePreset;
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -38,30 +37,19 @@ pub fn set_shell_mode(map: &ShellModeMap, kind: ModuleKind, mode: ShellMode) {
 
 pub struct PopoutWindowView {
     content: AnyView,
-    theme: ThemePreset,
-}
-
-impl PopoutWindowView {
-    pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        if self.theme != theme {
-            self.theme = theme;
-            cx.notify();
-        }
-    }
 }
 
 impl Render for PopoutWindowView {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .size_full()
-            .bg(rgb(self.theme.palette().canvas))
+            .bg(rgb(gpui_glint::theme::active_theme(cx).palette().canvas))
             .child(self.content.clone())
     }
 }
 
 pub struct PopoutHandle {
     pub window: WindowHandle<PopoutWindowView>,
-    pub view: Entity<PopoutWindowView>,
     #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
     pub raw_handle: Option<gpui_glint::components::wry::raw_window_handle::RawWindowHandle>,
 }
@@ -69,13 +57,11 @@ pub struct PopoutHandle {
 pub fn open_popout_window(
     module: ModuleKind,
     content: AnyView,
-    theme: ThemePreset,
     workbench: WeakEntity<super::Workbench>,
     cx: &mut App,
 ) -> Option<PopoutHandle> {
     let title = format!("Glint Workbench · {}", module.label());
     let bounds = Bounds::centered(None, size(px(1160.), px(780.)), cx);
-    let mut created_view: Option<Entity<PopoutWindowView>> = None;
     #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
     let mut created_raw_handle: Option<
         gpui_glint::components::wry::raw_window_handle::RawWindowHandle,
@@ -101,8 +87,7 @@ pub fn open_popout_window(
                     .ok()
                     .map(|h| h.as_raw());
             }
-            let view = cx.new(|_| PopoutWindowView { content, theme });
-            created_view = Some(view.clone());
+            let view = cx.new(|_| PopoutWindowView { content });
             let weak_wb = workbench.clone();
             window.on_window_should_close(cx, move |_, cx| {
                 let _ = weak_wb.update(cx, |wb, cx| {
@@ -113,17 +98,15 @@ pub fn open_popout_window(
             view
         },
     );
-    match (result, created_view) {
-        (Ok(window), Some(view)) => Some(PopoutHandle {
+    match result {
+        Ok(window) => Some(PopoutHandle {
             window,
-            view,
             #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
             raw_handle: created_raw_handle,
         }),
-        (Err(err), _) => {
+        Err(err) => {
             tracing::warn!(module = ?module, error = %err, "failed to open popout window");
             None
         }
-        _ => None,
     }
 }

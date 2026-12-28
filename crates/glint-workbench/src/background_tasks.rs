@@ -4,10 +4,7 @@ use std::time::{Duration, Instant};
 
 const THROTTLE_INTERVAL: Duration = Duration::from_millis(150);
 
-type TaskSignature = (
-    Vec<(String, gpui_glint::components::BackgroundTaskState, String)>,
-    ThemePreset,
-);
+type TaskSignature = Vec<(String, gpui_glint::components::BackgroundTaskState, String)>;
 
 pub(super) struct Tasks {
     api: gpui::WeakEntity<glint_api::Workbench>,
@@ -16,7 +13,6 @@ pub(super) struct Tasks {
     owner: gpui::WeakEntity<Workbench>,
     open: bool,
     cached_tasks: Vec<BackgroundTask>,
-    cached_theme: ThemePreset,
     last_signature: Option<TaskSignature>,
     last_refresh: Instant,
     pending_refresh: Option<gpui::Task<()>>,
@@ -24,7 +20,7 @@ pub(super) struct Tasks {
 }
 
 impl Tasks {
-    fn collect_snapshot(&self, cx: &App) -> (Vec<BackgroundTask>, TaskSignature, ThemePreset) {
+    fn collect_snapshot(&self, cx: &App) -> (Vec<BackgroundTask>, TaskSignature) {
         let mut tasks = Vec::new();
         let mut sig_items = Vec::new();
         if let Some(agent) = self.agent.upgrade() {
@@ -34,17 +30,14 @@ impl Tasks {
                 tasks.push(task);
             }
         }
-        let theme = if let Some(api) = self.api.upgrade() {
+        if let Some(api) = self.api.upgrade() {
             let api_ref = api.read(cx);
             for mut task in api_ref.background_tasks(cx) {
                 task.id = format!("api/{}", task.id);
                 sig_items.push((task.id.clone(), task.state, task.detail.clone()));
                 tasks.push(task);
             }
-            api_ref.host_theme()
-        } else {
-            ThemePreset::default()
-        };
+        }
         if let Some(apps) = self.apps.as_ref().and_then(|a| a.upgrade()) {
             for mut task in apps.read(cx).background_tasks() {
                 task.id = format!("apps/{}", task.id);
@@ -52,27 +45,22 @@ impl Tasks {
                 tasks.push(task);
             }
         }
-        (tasks, (sig_items, theme), theme)
+        (tasks, sig_items)
     }
 
     fn refresh_now(&mut self, cx: &mut Context<Self>) {
         self.pending_refresh = None;
-        let (tasks, sig, theme) = self.collect_snapshot(cx);
+        let (tasks, sig) = self.collect_snapshot(cx);
         self.last_refresh = Instant::now();
-        if self.last_signature.as_ref() != Some(&sig) || self.cached_theme != theme {
+        if self.last_signature.as_ref() != Some(&sig) {
             self.cached_tasks = tasks;
-            self.cached_theme = theme;
             self.last_signature = Some(sig);
             cx.notify();
         }
     }
 
     fn schedule_refresh(&mut self, cx: &mut Context<Self>) {
-        let theme_changed = self
-            .api
-            .upgrade()
-            .is_some_and(|api| api.read(cx).host_theme() != self.cached_theme);
-        if self.open || theme_changed || self.last_refresh.elapsed() >= THROTTLE_INTERVAL {
+        if self.open || self.last_refresh.elapsed() >= THROTTLE_INTERVAL {
             self.refresh_now(cx);
             return;
         }
@@ -126,15 +114,13 @@ impl Tasks {
             owner,
             open: false,
             cached_tasks: Vec::new(),
-            cached_theme: ThemePreset::default(),
             last_signature: None,
             last_refresh: Instant::now(),
             pending_refresh: None,
             _subscriptions: subscriptions,
         };
-        let (tasks, sig, theme) = this.collect_snapshot(cx);
+        let (tasks, sig) = this.collect_snapshot(cx);
         this.cached_tasks = tasks;
-        this.cached_theme = theme;
         this.last_signature = Some(sig);
         this
     }
@@ -146,7 +132,7 @@ impl Render for Tasks {
         let owner_for_open = self.owner.clone();
         let weak = cx.entity().downgrade();
         BackgroundTasksMenu::new(self.cached_tasks.clone())
-            .theme(self.cached_theme)
+            .theme(gpui_glint::theme::active_theme(cx))
             .open(self.open)
             .on_open_change(move |open, _, cx| {
                 let _ = weak.update(cx, |this, cx| {
