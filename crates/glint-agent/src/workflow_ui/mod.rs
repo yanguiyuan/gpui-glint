@@ -1,13 +1,15 @@
-//! Durable multi-stage Workflow management page: visual stage-card pipeline editor
-//! with bidirectional JSON source view, checkpoint run inspector, restart recovery,
-//! and human approval gate controls.
+//! Durable multi-stage Workflow management page backed by the UE-style `BlueprintGraph`
+//! node editor, a side Details inspector, live execution blueprint visualization,
+//! checkpoint run inspector, restart recovery, and human approval gate controls.
 use super::*;
 use crate::workflow::{
     ExecutionEnv, Repository, RunStatus, StageKind, StageStatus, WorkflowRun, WorkflowSpec,
     WorkflowStage,
 };
-use gpui_glint::components::{PromptEditor, StatusTone};
+use gpui_glint::components::{BlueprintEvent, BlueprintGraph, PromptEditor, StatusTone};
 use std::collections::HashMap;
+
+mod blueprint_bridge;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ViewMode {
@@ -28,7 +30,7 @@ pub enum EditorMode {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum StageType {
+pub(super) enum StageType {
     Agent,
     Approval,
     Command,
@@ -69,19 +71,22 @@ impl StageType {
 }
 
 pub struct StageDraft {
-    stage_type: StageType,
-    id: Entity<TextEntry>,
-    name: Entity<TextEntry>,
-    body: Entity<PromptEditor>,
-    external_agent: Entity<TextEntry>,
-    model: Entity<TextEntry>,
-    cwd: Entity<TextEntry>,
-    timeout: Entity<TextEntry>,
+    pub(super) key: String,
+    pub(super) position: Option<(f32, f32)>,
+    pub(super) stage_type: StageType,
+    pub(super) id: Entity<TextEntry>,
+    pub(super) name: Entity<TextEntry>,
+    pub(super) body: Entity<PromptEditor>,
+    pub(super) external_agent: Entity<TextEntry>,
+    pub(super) model: Entity<TextEntry>,
+    pub(super) cwd: Entity<TextEntry>,
+    pub(super) timeout: Entity<TextEntry>,
 }
 
 impl StageDraft {
     fn from_stage(
         stage: &WorkflowStage,
+        key: String,
         theme: ThemePreset,
         cx: &mut Context<WorkflowView>,
     ) -> Self {
@@ -135,7 +140,7 @@ impl StageDraft {
         let name = cx.new(|cx| TextEntry::new(cx, "阶段名称", stage.name.clone()).theme(theme));
         let body = cx.new(|cx| {
             let mut editor = PromptEditor::new(cx, stage_type.body_placeholder())
-                .min_rows(3)
+                .min_rows(4)
                 .theme(theme);
             editor.set_value(body_text, cx);
             editor
@@ -147,6 +152,8 @@ impl StageDraft {
         let cwd = cx.new(|cx| TextEntry::new(cx, "留空为项目根目录", cwd).theme(theme));
         let timeout = cx.new(|cx| TextEntry::new(cx, "秒", timeout).theme(theme));
         Self {
+            key,
+            position: stage.position,
             stage_type,
             id,
             name,
@@ -161,6 +168,8 @@ impl StageDraft {
     fn new_blank(
         stage_type: StageType,
         index: usize,
+        key: String,
+        position: Option<(f32, f32)>,
         theme: ThemePreset,
         cx: &mut Context<WorkflowView>,
     ) -> Self {
@@ -174,6 +183,7 @@ impl StageDraft {
                     model: None,
                     timeout_seconds: Some(240),
                 },
+                position,
             },
             StageType::Approval => WorkflowStage {
                 id: format!("approve_{index}"),
@@ -181,6 +191,7 @@ impl StageDraft {
                 kind: StageKind::Approval {
                     prompt: "请确认上一步输出无误后继续：\n\n{{prev}}".into(),
                 },
+                position,
             },
             StageType::Command => WorkflowStage {
                 id: format!("cmd_{index}"),
@@ -190,6 +201,7 @@ impl StageDraft {
                     cwd: None,
                     timeout_seconds: Some(120),
                 },
+                position,
             },
             StageType::Script => WorkflowStage {
                 id: format!("script_{index}"),
@@ -198,9 +210,10 @@ impl StageDraft {
                     code: "return prevOutput;".into(),
                     timeout_seconds: Some(120),
                 },
+                position,
             },
         };
-        Self::from_stage(&stage, theme, cx)
+        Self::from_stage(&stage, key, theme, cx)
     }
 
     fn set_theme(&self, theme: ThemePreset, cx: &mut Context<WorkflowView>) {
@@ -252,7 +265,12 @@ impl StageDraft {
                 timeout_seconds,
             },
         };
-        Ok(WorkflowStage { id, name, kind })
+        Ok(WorkflowStage {
+            id,
+            name,
+            kind,
+            position: self.position,
+        })
     }
 }
 
@@ -280,11 +298,19 @@ pub struct WorkflowView {
     pub stages_json: Entity<PromptEditor>,
     pub run_input: Entity<PromptEditor>,
     pub approval_comment: Entity<TextEntry>,
+    pub blueprint: Entity<BlueprintGraph>,
+    pub run_blueprint: Entity<BlueprintGraph>,
+    pub(super) start_position: Option<(f32, f32)>,
+    pub(super) selected_node_id: Option<String>,
+    pub(super) selected_run_stage: Option<usize>,
+    pub(super) next_draft_seq: usize,
     pub notice: Option<String>,
     pub notice_is_error: bool,
     notice_dismiss: Option<Task<()>>,
     pub running_tasks: HashMap<Uuid, Task<()>>,
+    _blueprint_subscriptions: Vec<Subscription>,
     scroll: ScrollHandle,
+    inspector_scroll: ScrollHandle,
     list_scroll: ScrollHandle,
 }
 
@@ -307,38 +333,91 @@ impl WorkflowView {
             .as_ref()
             .map(|w| w.description.clone())
             .unwrap_or_default();
+        let init_start_pos = initial.as_ref().and_then(|w| w.start_position);
         let init_stages_vec = initial
             .as_ref()
             .map(|w| w.stages.clone())
             .unwrap_or_default();
         let init_stages_json =
             serde_json::to_string_pretty(&init_stages_vec).unwrap_or_else(|_| "[]".into());
-        let stage_drafts = init_stages_vec
+        let mut next_draft_seq = 1usize;
+        let stage_drafts: Vec<StageDraft> = init_stages_vec
             .iter()
-            .map(|s| StageDraft::from_stage(s, theme, cx))
+            .map(|s| {
+                let key = format!("stage_node_{next_draft_seq}");
+                next_draft_seq += 1;
+                StageDraft::from_stage(s, key, theme, cx)
+            })
             .collect();
-        let name = cx.new(|cx| TextEntry::new(cx, "工作流名称", init_name).theme(theme));
+        let initial_selected_node = stage_drafts
+            .first()
+            .map(|d| d.key.clone())
+            .or_else(|| Some(blueprint_bridge::START_NODE_ID.to_owned()));
+
+        let name = cx.new(|cx| TextEntry::new(cx, "工作流名称", init_name.clone()).theme(theme));
         let description =
             cx.new(|cx| TextEntry::new(cx, "简短描述流水线用途", init_desc).theme(theme));
         let stages_json = cx.new(|cx| {
             let mut editor = PromptEditor::new(cx, "JSON 阶段数组…")
-                .min_rows(12)
+                .min_rows(16)
                 .theme(theme);
             editor.set_value(init_stages_json, cx);
             editor
         });
         let run_input = cx.new(|cx| {
             PromptEditor::new(cx, "输入本次运行任务说明（将注入 {{input}}）…")
-                .min_rows(2)
+                .min_rows(3)
                 .theme(theme)
         });
         let approval_comment = cx.new(|cx| {
             TextEntry::new(cx, "可选：填写审批意见（注入 {{approval_comment}}）", "").theme(theme)
         });
+
+        let blueprint = cx.new(|cx| {
+            let mut graph = BlueprintGraph::new(cx);
+            graph.set_theme(theme, cx);
+            graph.set_templates(blueprint_bridge::node_templates(), cx);
+            graph
+        });
+        let run_blueprint = cx.new(|cx| {
+            let mut graph = BlueprintGraph::new(cx);
+            graph.set_theme(theme, cx);
+            graph.set_read_only(true, cx);
+            graph
+        });
+
+        let bp_sub = cx.subscribe(&blueprint, |this, _, event: &BlueprintEvent, cx| {
+            this.handle_blueprint_event(event.clone(), cx);
+        });
+        let run_bp_sub = cx.subscribe(&run_blueprint, |this, _, event: &BlueprintEvent, cx| {
+            if let BlueprintEvent::SelectNode(Some(id)) = event
+                && let Some(idx) = id.strip_prefix("run_stage:").and_then(|s| s.parse().ok())
+            {
+                this.selected_run_stage = Some(idx);
+                cx.notify();
+            }
+        });
+        let mut _blueprint_subscriptions = vec![bp_sub, run_bp_sub];
+        // Refresh blueprint titles/wires gently whenever metadata inputs mutate.
+        _blueprint_subscriptions.push(cx.observe(&name, |this, _, cx| {
+            this.sync_editor_blueprint(false, cx);
+        }));
+        for draft in &stage_drafts {
+            _blueprint_subscriptions.push(cx.observe(&draft.name, |this, _, cx| {
+                this.sync_editor_blueprint(false, cx);
+            }));
+            _blueprint_subscriptions.push(cx.observe(&draft.id, |this, _, cx| {
+                this.sync_editor_blueprint(false, cx);
+            }));
+            _blueprint_subscriptions.push(cx.observe(&draft.body, |this, _, cx| {
+                this.sync_editor_blueprint(false, cx);
+            }));
+        }
+
         let notice = (recovered > 0).then(|| {
             format!("检测到 {recovered} 个上次未完成的工作流运行，已标记为「已中断」，可从断点继续。")
         });
-        Self {
+        let mut view = Self {
             anchor: path.to_path_buf(),
             theme,
             active_project: None,
@@ -355,13 +434,23 @@ impl WorkflowView {
             stages_json,
             run_input,
             approval_comment,
+            blueprint,
+            run_blueprint,
+            start_position: init_start_pos,
+            selected_node_id: initial_selected_node,
+            selected_run_stage: None,
+            next_draft_seq,
             notice,
             notice_is_error: false,
             notice_dismiss: None,
             running_tasks: HashMap::new(),
+            _blueprint_subscriptions,
             scroll: ScrollHandle::new(),
+            inspector_scroll: ScrollHandle::new(),
             list_scroll: ScrollHandle::new(),
-        }
+        };
+        view.sync_editor_blueprint(true, cx);
+        view
     }
 
     pub fn set_active_project(&mut self, project: Option<PathBuf>) {
@@ -379,6 +468,9 @@ impl WorkflowView {
         self.run_input.update(cx, |e, cx| e.set_theme(theme, cx));
         self.approval_comment
             .update(cx, |e, cx| e.set_theme(theme, cx));
+        self.blueprint.update(cx, |g, cx| g.set_theme(theme, cx));
+        self.run_blueprint
+            .update(cx, |g, cx| g.set_theme(theme, cx));
         cx.notify();
     }
 
@@ -400,10 +492,9 @@ impl WorkflowView {
         if waiting > 0 {
             right.push_str(&format!(" · 待审批 {waiting}"));
         }
-        gpui_glint::components::WorkspaceStatusBar::text("工作流", right)
+        gpui_glint::components::WorkspaceStatusBar::text("蓝图工作流", right)
     }
 }
-
 
 mod actions;
 mod render;

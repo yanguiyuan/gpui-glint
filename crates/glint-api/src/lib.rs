@@ -1,5 +1,4 @@
 mod activity_ui;
-mod agent_plugin_tools;
 mod app_icon;
 mod background_tasks_ui;
 mod collection_import;
@@ -30,17 +29,18 @@ mod oauth_ui;
 mod pair_ui;
 mod plugin_ui;
 mod plugins;
-pub use plugins::{
-    EditorActionTarget, ResolvedEditorAction, ResolvedLanguageServer, ResolvedWebSidebar,
-    ResolvedWebTweak, ResolvedWebTweakToolbarAction, WebSidebarGroupBy, WebSidebarPanel,
+pub use glint_plugin_host::{
+    EditorActionTarget, ManagedApp, ResolvedEditorAction, ResolvedLanguageServer,
+    ResolvedWebSidebar, ResolvedWebTweak, ResolvedWebTweakToolbarAction, WebSidebarGroupBy,
+    WebSidebarPanel,
 };
+pub use plugins::{bundled_plugins, validate_manifest as validate_plugin_manifest};
 mod post_actions;
 mod presigned_upload;
 mod proxy_capture_ui;
 mod proxy_listener_ui;
 mod proxy_service;
 mod proxy_ui;
-mod registry_ui;
 mod request_config_ui;
 mod request_editor;
 mod request_execution;

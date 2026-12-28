@@ -186,18 +186,19 @@ impl Popover {
                     }
                 })
                 .child(
-                    div()
-                        .id("popover-content")
-                        .debug_selector(|| "popover-content".into())
-                        .occlude()
-                        .p(px(self.padding))
-                        .rounded(px(9.))
-                        .border_1()
-                        .border_color(rgb(p.border))
-                        .bg(rgb(p.surface))
-                        .text_color(rgb(p.text))
-                        .text_size(px(12.))
-                        .shadow_lg()
+                    super::ThemeSurfaceExt::glass_overlay(
+                        div()
+                            .id("popover-content")
+                            .debug_selector(|| "popover-content".into())
+                            .occlude()
+                            .p(px(self.padding)),
+                        self.theme,
+                        super::OverlaySurface::Popover,
+                        false,
+                    )
+                    .text_color(rgb(p.text))
+                    .text_size(px(12.))
+                    .shadow_lg()
                         .on_click(|_, _, cx| cx.stop_propagation())
                         .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
                         .child(self.content),

@@ -93,6 +93,36 @@ impl Render for DiffCard {
             })
             .child(
                 div()
+                    .id("diff-card-wrap-toggle")
+                    .debug_selector(|| "diff-card-wrap-toggle".into())
+                    .flex_shrink_0()
+                    .h(px(22.))
+                    .px(px(9.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(11.))
+                    .border_1()
+                    .border_color(rgb(if self.soft_wrap {
+                        p.accent
+                    } else {
+                        p.border
+                    }))
+                    .text_size(px(11.))
+                    .text_color(rgb(if self.soft_wrap {
+                        p.accent
+                    } else {
+                        p.text_muted
+                    }))
+                    .cursor_pointer()
+                    .hover(|style| style.text_color(rgb(p.accent)))
+                    .child("折行")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.set_soft_wrap(!this.soft_wrap, cx);
+                    })),
+            )
+            .child(
+                div()
                     .flex_shrink_0()
                     .text_size(px(13.))
                     .text_color(rgb(diff_colors.added_marker))
@@ -112,15 +142,19 @@ impl Render for DiffCard {
                     .child(Icon::disclosure(13., self.body_visible)),
             );
 
+        let embedded_full_bleed =
+            self.fill_height && !self.header_visible && !self.bridge_topbar_visible;
         let mut root = div()
             .id("glass-diff-card")
             .w_full()
             .min_w_0()
             .flex()
             .flex_col()
-            .rounded(px(9.))
-            .border_1()
-            .border_color(rgb(colors.border))
+            .when(!embedded_full_bleed, |root| {
+                root.rounded(px(9.))
+                    .border_1()
+                    .border_color(rgb(colors.border))
+            })
             .bg(rgb(colors.surface))
             .overflow_hidden()
             .font_family(crate::code_font::family())

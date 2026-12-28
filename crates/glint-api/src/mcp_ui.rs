@@ -66,14 +66,19 @@ impl Workbench {
             .position(|c| c.collection == collection)
             .ok_or_else(|| "集合不存在".into())
     }
-    fn mcp_plugin_bindings(&self, bindings: &[Value]) -> Result<Vec<model::BeforeAction>, String> {
+    fn mcp_plugin_bindings(
+        &self,
+        bindings: &[Value],
+        cx: &App,
+    ) -> Result<Vec<model::BeforeAction>, String> {
         bindings
             .iter()
             .map(|binding| {
                 let identity = text(binding, "identity")?;
                 let plugin = self
-                    .plugins
-                    .catalog
+                    .plugin_host
+                    .read(cx)
+                    .catalog()
                     .iter()
                     .find(|p| p.identity() == identity)
                     .ok_or("已安装插件不存在")?;
@@ -287,7 +292,7 @@ impl Workbench {
                 "collections":self.workspace.collections.iter().map(|c| json!({"name":c.collection,"directories":c.names})).collect::<Vec<_>>(),
                 "requests":self.workspace.requests_iter().map(|r| json!({"id":r.id,"name":r.name,"collection":r.collection,"path":r.group,"method":r.draft.method,"url":r.draft.url})).collect::<Vec<_>>(),
                 "running":!self.running_request_tasks().is_empty(),"background_tasks":self.running_request_tasks().into_iter().map(|(request_id,label)|json!({"request_id":request_id,"label":label})).collect::<Vec<_>>(),"notice":self.notice,"error":self.error,"storage_error":self.workspace.storage_error,"mcp_error":self.mcp_history.server_error,
-                "registry_running":self.registry.task.is_some()})
+                "registry_running":self.plugin_workspace.read(cx).is_registry_running()})
             }
             "workspace_export" => {
                 json!({"workspace":self.mcp_workspace(cx),"redacted":!flag(&args,"include_secrets")})
@@ -438,7 +443,7 @@ impl Workbench {
                         .map_err(|e| e.to_string())?;
                     let mut draft = patch_draft(&Draft::default(), &args["draft"])?;
                     if let Some(bindings) = args["plugin_bindings"].as_array() {
-                        draft.plugins = self.mcp_plugin_bindings(bindings)?;
+                        draft.plugins = self.mcp_plugin_bindings(bindings, cx)?;
                     }
                     let auth_profiles = self.workspace.collections[c]
                         .defaults
@@ -517,7 +522,7 @@ impl Workbench {
                 };
                 if operation == "request_create" {
                     if let Some(bindings) = args["plugin_bindings"].as_array() {
-                        for binding in self.mcp_plugin_bindings(bindings)? {
+                        for binding in self.mcp_plugin_bindings(bindings, cx)? {
                             if let Some(existing) = draft
                                 .plugins
                                 .iter_mut()
@@ -1120,7 +1125,9 @@ impl Workbench {
                 }).ok_or("该请求没有 WebSocket 会话")??
             }
             "plugins_list" => {
-                json!({"plugins":self.plugins.catalog.iter().map(|p|json!({"identity":p.identity(),"manifest":p.manifest,"origin":p.origin,"enabled":self.plugin_enabled(p)})).collect::<Vec<_>>(),"errors":self.plugins.errors,"sources":self.registry.sources,"releases":self.registry.releases,"running":self.registry.task.is_some(),"message":self.registry.message})
+                let host = self.plugin_host.read(cx);
+                let reg = self.plugin_workspace.read(cx).registry_snapshot();
+                json!({"plugins":host.catalog().iter().map(|p|json!({"identity":p.identity(),"manifest":p.manifest,"origin":p.origin,"enabled":host.plugin_enabled(p)})).collect::<Vec<_>>(),"errors":host.errors(),"sources":reg.sources,"releases":reg.releases,"running":reg.running,"message":reg.message})
             }
             "plugin_bind" | "plugin_bindings_reorder" => {
                 let i = self.mcp_request_index(&args)?;
@@ -1139,10 +1146,12 @@ impl Workbench {
                         bindings.remove(position);
                     } else {
                         let plugin = self
-                            .plugins
-                            .catalog
+                            .plugin_host
+                            .read(cx)
+                            .catalog()
                             .iter()
                             .find(|p| p.identity() == identity)
+                            .cloned()
                             .ok_or("已安装插件不存在")?;
                         if !plugin.manifest.contributions.is_empty()
                             && !plugin
@@ -1158,7 +1167,7 @@ impl Workbench {
                                 .and_then(|position| bindings.get(position))
                                 .map(|binding| binding.environment_bindings.clone())
                                 .unwrap_or_default(),
-                            approval: gpui_glint::plugins::Approval::for_plugin(plugin),
+                            approval: gpui_glint::plugins::Approval::for_plugin(&plugin),
                             action_id: action.into(),
                             enabled: args["enabled"] != false,
                         };
@@ -1189,10 +1198,11 @@ impl Workbench {
                 json!({"bindings":self.workspace.entries[i].request.draft.plugins})
             }
             "registry_source_add" | "registry_source_remove" => {
-                if self.registry.task.is_some() {
+                if self.plugin_workspace.read(cx).is_registry_running() {
                     return Err("插件源操作正在执行".into());
                 }
                 let store = plugins::registry_store()?;
+                let mut removed = None;
                 if operation.ends_with("add") {
                     store.add_source(glint_plugin_registry::Source {
                         name: text(&args, "name")?.into(),
@@ -1201,23 +1211,26 @@ impl Workbench {
                         allow_http: flag(&args, "allow_http"),
                     })?;
                 } else {
-                    store.remove_source(text(&args, "name")?)?;
-                    self.registry
-                        .releases
-                        .retain(|(source, _)| source.name != optional_text(&args, "name"));
+                    let name = text(&args, "name")?;
+                    store.remove_source(name)?;
+                    removed = Some(name.to_owned());
                 }
-                self.registry.sources = store.sources()?;
-                json!({"sources":self.registry.sources})
+                let sources = store.sources()?;
+                self.plugin_workspace.update(cx, |ws, cx| {
+                    ws.set_registry_sources(sources.clone(), removed.as_deref(), cx);
+                });
+                json!({"sources":sources})
             }
             "registry_refresh" => {
-                if self.registry.task.is_some() {
+                if self.plugin_workspace.read(cx).is_registry_running() {
                     return Err("插件源操作正在执行".into());
                 }
-                self.refresh_registry(cx);
+                self.plugin_workspace
+                    .update(cx, |ws, cx| ws.trigger_registry_refresh(cx));
                 json!({"started":true})
             }
             "plugin_install" | "plugin_uninstall" => {
-                if self.registry.task.is_some() {
+                if self.plugin_workspace.read(cx).is_registry_running() {
                     return Err("插件源操作正在执行".into());
                 }
                 let source = text(&args, "source")?.to_owned();
@@ -1230,25 +1243,27 @@ impl Workbench {
                 } else {
                     None
                 };
-                self.registry_operation(
-                    move || {
-                        if install {
-                            store.install(
-                                &glint_plugin_registry::Client::new()?,
-                                configured.as_ref().unwrap(),
-                                &id,
-                                &version,
-                                "glint-api",
-                                updater::VERSION,
-                            )?;
-                        } else {
-                            store.uninstall(&source, &id, &version)?;
-                        }
-                        Ok(vec![])
-                    },
-                    true,
-                    cx,
-                );
+                self.plugin_workspace.update(cx, |ws, cx| {
+                    ws.run_registry_operation(
+                        move || {
+                            if install {
+                                store.install(
+                                    &glint_plugin_registry::Client::new()?,
+                                    configured.as_ref().unwrap(),
+                                    &id,
+                                    &version,
+                                    "glint-api",
+                                    updater::VERSION,
+                                )?;
+                            } else {
+                                store.uninstall(&source, &id, &version)?;
+                            }
+                            Ok(vec![])
+                        },
+                        true,
+                        cx,
+                    );
+                });
                 json!({"started":true})
             }
             "ui_set" => {
@@ -1560,14 +1575,14 @@ mod tests {
         host.update(cx,|host,cx|{
             call(host,"collection_create",json!({"name":"API"}),cx);
             let id=call(host,"request_create",json!({"collection":"API","name":"WS","draft":{"method":"WS","url":"ws://localhost/"}}),cx)["request_id"].as_str().unwrap().to_owned();
-            let plugin=host.plugins.catalog.iter().find(|p|p.manifest.id=="com.wps.kso1").unwrap();
+            let plugin=host.plugin_host.read(cx).catalog().iter().find(|p|p.manifest.id=="com.wps.kso1").unwrap().clone();
             let identity=plugin.identity();let action=plugin.manifest.contributions.first().map(|c|c.id.clone()).unwrap_or_default();
             let result=call(host,"plugin_bind",json!({"request_id":id,"identity":identity,"action_id":action}),cx);
             assert_eq!(result["bindings"][0]["enabled"],true);
             assert_eq!(result["version_created"],true);
             assert_eq!(result["version"]["source"],"mcp");
             assert!(!host.version_modified(host.active,&host.snapshot(cx)));
-            assert!(host.workspace.entries[0].request.draft.plugins[0].approval.matches(host.plugins.catalog.iter().find(|p|p.identity()==identity).unwrap()));
+            assert!(host.workspace.entries[0].request.draft.plugins[0].approval.matches(host.plugin_host.read(cx).catalog().iter().find(|p|p.identity()==identity).unwrap()));
             call(host,"plugin_bind",json!({"request_id":id,"identity":identity,"action_id":action,"remove":true}),cx);
             assert!(host.workspace.entries[0].request.draft.plugins.is_empty());
             assert_eq!(host.workspace.entries[0].request.versions.len(),2);

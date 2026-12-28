@@ -15,6 +15,7 @@ webview = ["gpui-glint/webview"]
 glint-runtime.workspace = true
 glint-vault.workspace = true
 gpui-glint = { workspace = true, features = ["plugins"] }
+glint-plugin-host.workspace = true
 glint-plugin-registry.workspace = true
 gpui.workspace = true
 gpui_platform = { workspace = true, features = ["font-kit", "wayland", "x11"] }
@@ -24,7 +25,6 @@ futures-util = { workspace = true, features = ["sink"] }
 tokio-tungstenite = { workspace = true, features = ["handshake"] }
 semver.workspace = true
 sha2.workspace = true
-wait-timeout = "0.2"
 form_urlencoded = "1.2"
 keyring = { version = "3.6.3", features = ["apple-native", "windows-native"] }
 shlex = "2"

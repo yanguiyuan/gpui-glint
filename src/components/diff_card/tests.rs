@@ -1041,3 +1041,97 @@
             );
         }
     }
+
+    #[gpui::test]
+    fn bridge_wrap_toggle_and_hidden_topbar_work(cx: &mut gpui::TestAppContext) {
+        let old = format!(
+            "let alpha_old = \"{}\";\nlet mid = 1;\nlet beta_old = 2;\n",
+            "word_old ".repeat(24)
+        );
+        let new = format!(
+            "let alpha_new = \"{}\";\nlet mid = 1;\nlet beta_new = 3;\n",
+            "word_new ".repeat(24)
+        );
+        let (card, window) = cx.add_window_view(|_, cx| {
+            DiffCard::new(cx, "rust", old.clone(), new.clone())
+                .diff_style(DiffStyle::Bridge)
+                .header_visible(false)
+        });
+        window.simulate_resize(gpui::size(px(640.), px(480.)));
+        window.run_until_parked();
+
+        assert!(window.debug_bounds("diff-bridge-topbar").is_some());
+        assert!(card.read_with(window, |c, _| c.soft_wrap_enabled()));
+        assert!(
+            window
+                .debug_bounds("diff-card-horizontal-scrollbar")
+                .is_none()
+        );
+
+        let toggle = window
+            .debug_bounds("diff-card-wrap-toggle")
+            .expect("wrap toggle pill");
+        window.simulate_click(toggle.center(), gpui::Modifiers::default());
+        window.run_until_parked();
+        assert!(!card.read_with(window, |c, _| c.soft_wrap_enabled()));
+        assert!(
+            window
+                .debug_bounds("diff-card-horizontal-scrollbar")
+                .is_some()
+        );
+
+        window.simulate_click(toggle.center(), gpui::Modifiers::default());
+        window.run_until_parked();
+        assert!(card.read_with(window, |c, _| c.soft_wrap_enabled()));
+        assert!(
+            window
+                .debug_bounds("diff-card-horizontal-scrollbar")
+                .is_none()
+        );
+
+        let (hidden, window2) = cx.add_window_view(|_, cx| {
+            DiffCard::new(cx, "rust", old, new)
+                .diff_style(DiffStyle::Bridge)
+                .header_visible(false)
+                .bridge_topbar_visible(false)
+        });
+        window2.simulate_resize(gpui::size(px(640.), px(480.)));
+        window2.run_until_parked();
+        assert!(window2.debug_bounds("diff-bridge-topbar").is_none());
+        let (idx, total) = hidden.read_with(window2, |c, _| c.change_progress());
+        assert_eq!(idx, 0);
+        assert_eq!(total, 2);
+        hidden.update(window2, |c, cx| c.jump_change(1, cx));
+        window2.run_until_parked();
+        assert_eq!(hidden.read_with(window2, |c, _| c.change_progress().0), 1);
+    }
+
+    #[gpui::test]
+    fn bridge_empty_tail_renders_on_shorter_side(cx: &mut gpui::TestAppContext) {
+        let old = "let a = 1;\nlet b = 2;\n".to_owned();
+        let mut new = old.clone();
+        for i in 0..20 {
+            new.push_str(&format!("let added_{i} = {i};\n"));
+        }
+        let (_card, window) = cx.add_window_view(|_, cx| {
+            DiffCard::new(cx, "rust", old, new)
+                .diff_style(DiffStyle::Bridge)
+                .header_visible(false)
+                .fill_height(true)
+        });
+        window.simulate_resize(gpui::size(px(800.), px(480.)));
+        window.run_until_parked();
+
+        assert!(
+            window
+                .debug_bounds("diff-bridge-empty-tail-left")
+                .is_some(),
+            "shorter left pane should render empty-tail shading"
+        );
+        assert!(
+            window
+                .debug_bounds("diff-bridge-empty-tail-right")
+                .is_none(),
+            "longer right pane filling the viewport should not render empty-tail shading"
+        );
+    }

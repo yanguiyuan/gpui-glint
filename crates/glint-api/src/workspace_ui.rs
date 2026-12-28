@@ -92,7 +92,7 @@ impl Workbench {
         {
             return Err("请先结束当前请求、WebSocket 连接或授权，再切换工作区".into());
         }
-        if self.registry.task.is_some() {
+        if self.plugin_workspace.read(cx).is_registry_running() {
             return Err("插件操作完成后可切换工作区".into());
         }
         if self.proxy.certificate_task.is_some() {

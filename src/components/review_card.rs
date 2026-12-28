@@ -23,10 +23,11 @@ pub enum ReviewSeverity {
 
 impl ReviewSeverity {
     fn from_str(raw: &str) -> Self {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "p0" | "critical" | "blocker" | "high" => Self::P0,
-            "p1" | "warning" | "warn" | "medium" => Self::P1,
-            "p2" | "low" | "minor" => Self::P2,
+        let mut buf = [0u8; 32];
+        match crate::ascii::lower_stack(raw.trim(), &mut buf) {
+            Some("p0" | "critical" | "blocker" | "high") => Self::P0,
+            Some("p1" | "warning" | "warn" | "medium") => Self::P1,
+            Some("p2" | "low" | "minor") => Self::P2,
             _ => Self::Info,
         }
     }
@@ -54,9 +55,10 @@ pub enum ReviewDecision {
 
 impl ReviewDecision {
     fn from_str(raw: &str) -> Self {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "approved" | "approve" | "ok" | "pass" | "accept" | "done" => Self::Approved,
-            "rejected" | "reject" | "block" | "fail" => Self::Rejected,
+        let mut buf = [0u8; 32];
+        match crate::ascii::lower_stack(raw.trim(), &mut buf) {
+            Some("approved" | "approve" | "ok" | "pass" | "accept" | "done") => Self::Approved,
+            Some("rejected" | "reject" | "block" | "fail") => Self::Rejected,
             _ => Self::Pending,
         }
     }
@@ -214,22 +216,22 @@ fn apply_review_kv(item: &mut ReviewItem, line: &str) {
     let Some((k, v)) = line.split_once(':') else {
         return;
     };
-    let key = k.trim().to_ascii_lowercase();
+    let mut key_buf = [0u8; 32];
     let val = unquote(v);
-    match key.as_str() {
-        "severity" | "level" | "priority" => item.severity = ReviewSeverity::from_str(&val),
-        "title" | "name" | "summary" => item.title = val,
-        "file" | "path" | "location" => {
+    match crate::ascii::lower_stack(k.trim(), &mut key_buf) {
+        Some("severity" | "level" | "priority") => item.severity = ReviewSeverity::from_str(&val),
+        Some("title" | "name" | "summary") => item.title = val,
+        Some("file" | "path" | "location") => {
             if !val.is_empty() {
                 item.file = Some(val);
             }
         }
-        "detail" | "desc" | "note" => {
+        Some("detail" | "desc" | "note") => {
             if !val.is_empty() {
                 item.detail = Some(val);
             }
         }
-        "decision" | "status" => item.decision = ReviewDecision::from_str(&val),
+        Some("decision" | "status") => item.decision = ReviewDecision::from_str(&val),
         _ => {}
     }
 }

@@ -24,11 +24,12 @@ pub enum TimelineStatus {
 
 impl TimelineStatus {
     fn from_str(raw: &str) -> Self {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "success" | "ok" | "done" | "resolved" | "pass" | "passed" => Self::Success,
-            "warning" | "warn" | "degraded" => Self::Warning,
-            "error" | "fail" | "failed" | "critical" | "oom" => Self::Error,
-            "pending" | "todo" | "queued" | "waiting" => Self::Pending,
+        let mut buf = [0u8; 32];
+        match crate::ascii::lower_stack(raw.trim(), &mut buf) {
+            Some("success" | "ok" | "done" | "resolved" | "pass" | "passed") => Self::Success,
+            Some("warning" | "warn" | "degraded") => Self::Warning,
+            Some("error" | "fail" | "failed" | "critical" | "oom") => Self::Error,
+            Some("pending" | "todo" | "queued" | "waiting") => Self::Pending,
             _ => Self::Info,
         }
     }
@@ -67,8 +68,9 @@ pub enum TimelineViewMode {
 
 impl TimelineViewMode {
     fn from_str(raw: &str) -> Self {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "waterfall" | "gantt" | "span" | "trace" => Self::Waterfall,
+        let mut buf = [0u8; 32];
+        match crate::ascii::lower_stack(raw.trim(), &mut buf) {
+            Some("waterfall" | "gantt" | "span" | "trace") => Self::Waterfall,
             _ => Self::Vertical,
         }
     }
@@ -122,20 +124,20 @@ struct JsonTimelineSpec {
 
 /// Parse a human-friendly duration string (`ms`, `s`, `m`, `h`, or bare ms) into milliseconds.
 pub fn parse_duration_ms(raw: &str) -> Option<f64> {
-    let s = raw.trim().to_ascii_lowercase();
+    let s = raw.trim();
     if s.is_empty() {
         return None;
     }
-    let (num_part, factor) = if let Some(n) = s.strip_suffix("ms") {
-        (n, 1.0)
-    } else if let Some(n) = s.strip_suffix('s') {
-        (n, 1_000.0)
-    } else if let Some(n) = s.strip_suffix('m') {
-        (n, 60_000.0)
-    } else if let Some(n) = s.strip_suffix('h') {
-        (n, 3_600_000.0)
+    let (num_part, factor) = if crate::ascii::ends_with_ignore_case(s, "ms") {
+        (&s[..s.len() - 2], 1.0)
+    } else if crate::ascii::ends_with_ignore_case(s, "s") {
+        (&s[..s.len() - 1], 1_000.0)
+    } else if crate::ascii::ends_with_ignore_case(s, "m") {
+        (&s[..s.len() - 1], 60_000.0)
+    } else if crate::ascii::ends_with_ignore_case(s, "h") {
+        (&s[..s.len() - 1], 3_600_000.0)
     } else {
-        (s.as_str(), 1.0)
+        (s, 1.0)
     };
     let val = num_part.trim().parse::<f64>().ok()?;
     if val.is_finite() && val >= 0. {
@@ -273,15 +275,15 @@ fn parse_yaml_timeline(source: &str) -> TimelineSpec {
             continue;
         }
         if let Some((key, value)) = line.split_once(':') {
-            let key = key.trim().to_ascii_lowercase();
+            let mut key_buf = [0u8; 32];
             let val = unquote(value);
-            match key.as_str() {
-                "title" => {
+            match crate::ascii::lower_stack(key.trim(), &mut key_buf) {
+                Some("title") => {
                     if !val.is_empty() {
                         spec.title = Some(val);
                     }
                 }
-                "view" | "mode" => spec.view = TimelineViewMode::from_str(&val),
+                Some("view" | "mode") => spec.view = TimelineViewMode::from_str(&val),
                 _ => {}
             }
         }
@@ -300,24 +302,24 @@ fn apply_timeline_item_kv(item: &mut TimelineItem, line: &str) {
     let Some((key, value)) = line.split_once(':') else {
         return;
     };
-    let key = key.trim().to_ascii_lowercase();
+    let mut key_buf = [0u8; 32];
     let val = unquote(value);
-    match key.as_str() {
-        "time" | "at" | "timestamp" => item.time = val,
-        "title" | "label" | "event" | "name" => item.title = val,
-        "status" | "state" | "tone" => item.status = TimelineStatus::from_str(&val),
-        "detail" | "desc" | "description" | "note" => {
+    match crate::ascii::lower_stack(key.trim(), &mut key_buf) {
+        Some("time" | "at" | "timestamp") => item.time = val,
+        Some("title" | "label" | "event" | "name") => item.title = val,
+        Some("status" | "state" | "tone") => item.status = TimelineStatus::from_str(&val),
+        Some("detail" | "desc" | "description" | "note") => {
             if !val.is_empty() {
                 item.detail = Some(val);
             }
         }
-        "duration" | "cost" | "elapsed" => {
+        Some("duration" | "cost" | "elapsed") => {
             if !val.is_empty() {
                 item.duration_ms = parse_duration_ms(&val);
                 item.duration = Some(val);
             }
         }
-        "start" | "offset" => {
+        Some("start" | "offset") => {
             item.start_ms = parse_duration_ms(&val);
         }
         _ => {}

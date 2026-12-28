@@ -3,15 +3,18 @@ use std::process::{Command, Stdio};
 
 /// Whether `language` has a formatter available to the editor.
 pub(super) fn supported(language: &str) -> bool {
-    matches!(
-        language.to_ascii_lowercase().as_str(),
-        "json" | "rust" | "rs" | "go"
-    )
+    let mut buf = [0u8; 16];
+    let Some(lower) = crate::ascii::lower_stack(language, &mut buf) else {
+        return false;
+    };
+    matches!(lower, "json" | "rust" | "rs" | "go")
 }
 
 /// Format `text`; `None` when the formatter is missing or rejects the source.
 pub(super) fn format(language: &str, text: &str) -> Option<String> {
-    match language.to_ascii_lowercase().as_str() {
+    let mut buf = [0u8; 16];
+    let lower = crate::ascii::lower_stack(language, &mut buf)?;
+    match lower {
         "json" => {
             let value = serde_json::from_str::<serde_json::Value>(text).ok()?;
             serde_json::to_string_pretty(&value).ok()

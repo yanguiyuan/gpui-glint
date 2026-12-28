@@ -559,31 +559,18 @@ impl Render for CommandPalette {
                 )
                 .into_any_element()
         };
-        div()
-            .id("glass-command-palette")
-            .debug_selector(|| "glass-command-palette".into())
-            .w(px(580.))
-            .max_w_full()
-            .min_w_0()
-            .rounded(px(16.))
-            .border_1()
-            .border_color(if theme.is_dark() {
-                rgba(theme.glass_line())
-            } else {
-                rgb(p.border)
-            })
-            .bg(
-                if theme.is_dark() && !crate::desktop::reduce_transparency(cx) {
-                    rgba(theme.menu_material())
-                } else {
-                    rgb(p.surface)
-                },
-            )
-            .when(
-                theme.is_dark() && !crate::desktop::reduce_transparency(cx),
-                |palette| palette.backdrop_blur(px(48.)),
-            )
-            .shadow_lg()
+        super::ThemeSurfaceExt::glass_overlay(
+            div()
+                .id("glass-command-palette")
+                .debug_selector(|| "glass-command-palette".into())
+                .w(px(580.))
+                .max_w_full()
+                .min_w_0(),
+            theme,
+            super::OverlaySurface::CommandPalette,
+            crate::desktop::reduce_transparency(cx),
+        )
+        .shadow_lg()
             .overflow_hidden()
             .on_mouse_down(
                 MouseButton::Left,

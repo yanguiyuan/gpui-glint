@@ -322,7 +322,7 @@ mod tests {
             cx.notify();
             (id, format!("{id}:1"))
         });
-        window.refresh();
+        let _ = window.refresh();
         assert!(
             window.debug_bounds("stop-running-command").is_some(),
             "running command must render stop button before steering"
@@ -342,7 +342,7 @@ mod tests {
                 .push(Role::User, "after tests, check warnings".into());
             cx.notify();
         });
-        window.refresh();
+        let _ = window.refresh();
         assert!(
             window.debug_bounds("stop-running-command").is_some(),
             "running command must stay live (not marked interrupted) while steering is pending"
@@ -366,7 +366,7 @@ mod tests {
             })
             .unwrap();
         window.run_until_parked();
-        window.refresh();
+        let _ = window.refresh();
         workspace.read_with(window, |host, cx| {
             let msg = &host.history.active().messages[1];
             assert_eq!(
@@ -401,7 +401,7 @@ mod tests {
             .try_send(tools::ToolEvent::SteeringApplied(final_blocks))
             .unwrap();
         window.run_until_parked();
-        window.refresh();
+        let _ = window.refresh();
         assert!(
             window.debug_bounds("stop-running-command").is_none(),
             "completed command must clear stop button once steering is applied"

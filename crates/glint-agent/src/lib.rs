@@ -248,6 +248,7 @@ pub struct AgentWorkspace {
     host_tools: Option<std::sync::Arc<dyn host_tools::HostTools>>,
     focus: gpui::FocusHandle,
     host_shell: Option<gpui_glint::components::ShellRenderer>,
+    pub(crate) host_split_pane: bool,
     edits_ui: edits_ui::State,
     code_fonts: code_fonts_ui::State,
     language_tools: language_tools::State,
@@ -997,6 +998,7 @@ impl AgentWorkspace {
             host_tools: None,
             focus: cx.focus_handle(),
             host_shell: None,
+            host_split_pane: false,
             page: crate::Page::Chat,
             group_list,
             session_context_menu: None,
@@ -1668,6 +1670,8 @@ mod tests {
             providers: vec![p1, p2],
             active: Some(Uuid::parse_str("11111111-1111-1111-1111-111111111111").unwrap()),
             active_model: "glm-5.3".into(),
+            terminal_provider: None,
+            terminal_model: String::new(),
         };
 
         let chip = model_chip(

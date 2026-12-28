@@ -24,10 +24,11 @@ pub enum FileTreeStatus {
 
 impl FileTreeStatus {
     fn from_marker(raw: &str) -> Option<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "a" | "add" | "added" | "new" => Some(Self::Added),
-            "m" | "mod" | "modified" | "changed" => Some(Self::Modified),
-            "d" | "del" | "deleted" | "removed" => Some(Self::Deleted),
+        let mut buf = [0u8; 32];
+        match crate::ascii::lower_stack(raw.trim(), &mut buf) {
+            Some("a" | "add" | "added" | "new") => Some(Self::Added),
+            Some("m" | "mod" | "modified" | "changed") => Some(Self::Modified),
+            Some("d" | "del" | "deleted" | "removed") => Some(Self::Deleted),
             _ => None,
         }
     }

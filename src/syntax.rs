@@ -47,13 +47,9 @@ pub struct PluginSyntaxSpec {
 
 /// Recognize ignore dotfiles and Dockerfile-specific ignore files.
 pub fn is_ignore_file(path: &str) -> bool {
-    let filename = path
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    (filename.starts_with('.') && filename.ends_with("ignore"))
-        || filename.ends_with(".dockerignore")
+    let filename = path.rsplit(['/', '\\']).next().unwrap_or_default();
+    (filename.starts_with('.') && crate::ascii::ends_with_ignore_case(filename, "ignore"))
+        || crate::ascii::ends_with_ignore_case(filename, ".dockerignore")
 }
 
 #[derive(Deserialize)]

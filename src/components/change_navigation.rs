@@ -23,14 +23,14 @@ pub enum ChangeStatus {
 }
 
 impl ChangeStatus {
-    fn label(self) -> &'static str {
+    fn short_label(self) -> &'static str {
         match self {
-            Self::Added => "新增",
-            Self::Modified => "修改",
-            Self::Deleted => "删除",
-            Self::Renamed => "重命名",
-            Self::Untracked => "未跟踪",
-            Self::Conflict => "冲突",
+            Self::Added => "A",
+            Self::Modified => "M",
+            Self::Deleted => "D",
+            Self::Renamed => "R",
+            Self::Untracked => "U",
+            Self::Conflict => "!",
         }
     }
 
@@ -557,11 +557,11 @@ impl ChangeNavigation {
             .flex_shrink_0()
             .w_full()
             .pr_2()
-            .pl(px(20. + depth as f32 * 16.))
+            .pl(px(18. + depth as f32 * 14.))
             .rounded(px(6.))
             .flex()
             .items_center()
-            .gap_2()
+            .gap_1p5()
             .cursor_pointer()
             .text_size(px(12.))
             .when(active, |row| row.bg(rgb(p.accent_tint)))
@@ -592,9 +592,13 @@ impl ChangeNavigation {
                 row.child(
                     div()
                         .flex_shrink_0()
-                        .text_size(px(10.))
+                        .w(px(12.))
+                        .text_align(gpui::TextAlign::Center)
+                        .font_family("monospace")
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_size(px(10.5))
                         .text_color(rgb(color))
-                        .child(status.label()),
+                        .child(status.short_label()),
                 )
             });
         if binary && !conflict && status != Some(ChangeStatus::Untracked) {
@@ -607,27 +611,31 @@ impl ChangeNavigation {
                     .child("二进制"),
             );
         }
-        for (count, sign, tint) in [
-            (additions, "+", self.theme.tokens().success),
-            (deletions, "−", self.theme.tokens().danger),
-        ] {
-            if let Some(count) = count {
-                row = row.child(
+        let add = additions.filter(|&n| n > 0);
+        let del = deletions.filter(|&n| n > 0);
+        if add.is_some() || del.is_some() {
+            let mut stats = div()
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .gap_1()
+                .font_family("monospace")
+                .text_size(px(10.));
+            if let Some(count) = add {
+                stats = stats.child(
                     div()
-                        .flex_shrink_0()
-                        .font_family("monospace")
-                        .text_size(px(10.))
-                        .text_color(rgb(tint))
-                        .child(format!("{sign}{count}")),
+                        .text_color(rgb(self.theme.tokens().success))
+                        .child(format!("+{count}")),
                 );
             }
-        }
-        if !binary && !conflict && (additions.is_some() || deletions.is_some()) {
-            row = row.child(diffstat_dots(
-                additions.unwrap_or(0),
-                deletions.unwrap_or(0),
-                self.theme,
-            ));
+            if let Some(count) = del {
+                stats = stats.child(
+                    div()
+                        .text_color(rgb(self.theme.tokens().danger))
+                        .child(format!("−{count}")),
+                );
+            }
+            row = row.child(stats);
         }
         if self.stage_controls && status.is_some() {
             let checked = self.stage_intents.get(&path).copied().unwrap_or(staged);
@@ -730,53 +738,6 @@ impl ChangeNavigation {
                 .into_any_element(),
         }
     }
-}
-
-fn diffstat_dots(additions: usize, deletions: usize, theme: ThemePreset) -> gpui::Div {
-    const SLOTS: usize = 5;
-    let t = theme.tokens();
-    let total = additions + deletions;
-    let (added_dots, deleted_dots) = if total == 0 {
-        (0, 0)
-    } else if total <= SLOTS {
-        (additions, deletions)
-    } else {
-        let mut added = (additions * SLOTS + total / 2) / total;
-        let mut deleted = (deletions * SLOTS + total / 2) / total;
-        if additions > 0 && added == 0 {
-            added = 1;
-        }
-        if deletions > 0 && deleted == 0 {
-            deleted = 1;
-        }
-        while added + deleted > SLOTS {
-            if added >= deleted && added > 1 {
-                added -= 1;
-            } else if deleted > 1 {
-                deleted -= 1;
-            } else {
-                break;
-            }
-        }
-        (added, deleted)
-    };
-    let mut bar = div()
-        .debug_selector(|| "change-file-diffstat-dots".into())
-        .flex_shrink_0()
-        .flex()
-        .items_center()
-        .gap(px(2.));
-    for index in 0..SLOTS {
-        let color = if index < added_dots {
-            t.success
-        } else if index < added_dots + deleted_dots {
-            t.danger
-        } else {
-            t.border
-        };
-        bar = bar.child(div().size(px(4.)).rounded_full().bg(rgb(color)));
-    }
-    bar
 }
 
 fn row_key(row: &ChangeRow) -> Option<(String, bool)> {

@@ -110,6 +110,53 @@ impl ProjectFiles {
             );
         }
 
+        let test_count = self
+            .active_file_tests(cx)
+            .map(|(_, tests)| tests.len())
+            .unwrap_or(0);
+        if self.p2.test_panel_open || test_count > 0 {
+            let label = if test_count > 0 {
+                format!("单测({test_count})")
+            } else {
+                "单测".to_owned()
+            };
+            let active = self.p2.test_panel_open;
+            right = right.child(
+                div()
+                    .id("status-bar-tests")
+                    .px_1p5()
+                    .py(px(1.))
+                    .rounded(px(4.))
+                    .cursor_pointer()
+                    .text_color(rgb(if active { t.accent } else { t.text_muted }))
+                    .when(active, |el| el.bg(rgb(t.surface_hover)))
+                    .hover(|s| s.bg(rgb(t.surface_hover)).text_color(rgb(t.text)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.p2.test_panel_open = !this.p2.test_panel_open;
+                        cx.notify();
+                    }))
+                    .child(label),
+            );
+        }
+
+        if self.p2.blame_enabled {
+            right = right.child(
+                div()
+                    .id("status-bar-blame")
+                    .px_1p5()
+                    .py(px(1.))
+                    .rounded(px(4.))
+                    .cursor_pointer()
+                    .bg(rgb(t.surface_hover))
+                    .text_color(rgb(t.accent))
+                    .hover(|s| s.opacity(0.85))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.toggle_git_blame(cx);
+                    }))
+                    .child("Blame"),
+            );
+        }
+
         if let Some(pos) = cursor_label {
             right = right.child(div().text_color(rgb(t.text_muted)).child(pos));
         }

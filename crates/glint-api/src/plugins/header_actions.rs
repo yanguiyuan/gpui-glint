@@ -242,6 +242,7 @@ pub fn validate_header_copy_template(template: &str) -> Result<(), String> {
 }
 
 /// Reported by the plugin detail page while the header list is typed; empty restores the default.
+#[cfg(test)]
 pub fn validate_header_names_setting(text: &str) -> Result<(), String> {
     HeaderNames::parse_setting(text).map(|_| ())
 }

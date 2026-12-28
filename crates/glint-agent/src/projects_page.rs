@@ -8,26 +8,6 @@ use std::path::Path;
 
 const MAX_LIVE_PROJECT_WORKSPACES: usize = 8;
 
-pub(super) fn projects_topbar_has_metrics_space(
-    viewport_width: f32,
-    has_host_shell: bool,
-    has_repo_select: bool,
-    has_branch: bool,
-    workspace_tabs: usize,
-) -> bool {
-    let mut needed = if has_host_shell { 860.0 } else { 700.0 };
-    if has_repo_select {
-        needed += 190.0;
-    }
-    if has_branch {
-        needed += 120.0;
-    }
-    if workspace_tabs > 1 {
-        needed += (workspace_tabs.min(4) as f32) * 110.0;
-    }
-    viewport_width >= needed
-}
-
 pub(super) struct ProjectWorkspaceTab {
     pub(super) root: PathBuf,
     pub(super) files: Option<Entity<project_files::ProjectFiles>>,
@@ -901,23 +881,52 @@ impl AgentWorkspace {
         }
     }
 
-    pub(super) fn projects_topbar(
+    pub(super) fn project_status_metrics(
         &self,
         viewport_width: f32,
         cx: &mut Context<Self>,
-    ) -> gpui::Div {
+    ) -> Option<gpui::AnyElement> {
+        let width = if self.host_split_pane {
+            viewport_width * 0.5
+        } else {
+            viewport_width
+        };
+        // Leave room for editor indicators and the notification button.
+        if width < 800. || !glint_ide::settings::active_feature_toggles(cx).system_metrics_bar {
+            return None;
+        }
+        let metrics = self.system_metrics.snapshot()?;
+        let value = |percent, rounded: u8| {
+            div()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(self.system_metrics_color(percent)))
+                .child(format!("{rounded}%"))
+        };
+        let usage = div()
+            .id("project-status-system-metrics")
+            .debug_selector(|| "project-status-system-metrics".into())
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap_1()
+            .whitespace_nowrap()
+            .child("CPU")
+            .child(value(metrics.cpu_percent, metrics.rounded_cpu()))
+            .child(div().opacity(0.4).child("·"))
+            .child("内存")
+            .child(value(metrics.memory_percent, metrics.rounded_memory()));
+        Some(
+            gpui_glint::components::Tooltip::new(usage, metrics.format_tooltip())
+                .theme(self.theme)
+                .render(cx)
+                .into_any_element(),
+        )
+    }
+
+    pub(super) fn projects_topbar(&self, cx: &mut Context<Self>) -> gpui::Div {
         let p = self.theme.palette();
         let explorer_visible = self.project_files.read(cx).is_explorer_visible();
         let branch_selector = self.git_branch_selector(cx);
-        let show_system_metrics =
-            glint_ide::settings::active_feature_toggles(cx).system_metrics_bar
-                && projects_topbar_has_metrics_space(
-                    viewport_width,
-                    self.host_shell.is_some(),
-                    self.browser_repositories.select.is_some(),
-                    branch_selector.is_some(),
-                    self.project_workspaces.len(),
-                );
         div()
             .size_full()
             .flex()
@@ -930,7 +939,8 @@ impl AgentWorkspace {
             } else {
                 16.
             }))
-            .pr_3()
+            .when(self.host_split_pane, |bar| bar.pr_1())
+            .when(!self.host_split_pane, |bar| bar.pr_3())
             .text_size(px(12.))
             .debug_selector(|| "projects-topbar".into())
             .child(
@@ -1412,67 +1422,6 @@ impl AgentWorkspace {
                 )
             })
             .child(window_drag_region())
-            .when(show_system_metrics, |bar| {
-                bar.when_some(self.system_metrics.snapshot(), |bar, metrics| {
-                    let cpu_color = self.system_metrics_color(metrics.cpu_percent);
-                    let mem_color = self.system_metrics_color(metrics.memory_percent);
-                    let pill = div()
-                        .id("project-topbar-system-metrics")
-                        .debug_selector(|| "project-topbar-system-metrics".into())
-                        .h(px(26.))
-                        .px(px(8.))
-                        .flex_shrink_0()
-                        .rounded(px(7.))
-                        .border_1()
-                        .border_color(if self.theme == ThemePreset::JetBrainsDark {
-                            gpui::rgba(0xffffff12)
-                        } else {
-                            rgb(p.border).into()
-                        })
-                        .bg(rgb(if self.theme.is_dark() {
-                            p.panel
-                        } else {
-                            p.surface
-                        }))
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .text_size(px(11.))
-                        .text_color(rgb(p.text_muted))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(3.))
-                                .child("CPU")
-                                .child(
-                                    div()
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(rgb(cpu_color))
-                                        .child(format!("{}%", metrics.rounded_cpu())),
-                                ),
-                        )
-                        .child(div().opacity(0.4).child("·"))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(3.))
-                                .child("内存")
-                                .child(
-                                    div()
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(rgb(mem_color))
-                                        .child(format!("{}%", metrics.rounded_memory())),
-                                ),
-                        );
-                    bar.child(
-                        gpui_glint::components::Tooltip::new(pill, metrics.format_tooltip())
-                            .theme(self.theme)
-                            .render(cx),
-                    )
-                })
-            })
             .child(self.command_palette_trigger(
                 "project-command-trigger",
                 "project-topbar-search",
@@ -1547,8 +1496,7 @@ impl AgentWorkspace {
     fn project_agent_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.theme.palette();
         let tokens = self.theme.tokens();
-        let islands = self.theme.is_jetbrains_islands();
-        let island_border = gpui::rgba(self.theme.glass_line());
+        let islands = self.theme.uses_floating_islands();
         let new_session = IconButton::new(Icon::Plus, "新建会话")
             .plain()
             .theme(self.theme)
@@ -1591,10 +1539,11 @@ impl AgentWorkspace {
             .min_h_0()
             .overflow_hidden()
             .when(islands, |el| {
-                el.rounded(px(10.))
-                    .border_1()
-                    .border_color(island_border)
-                    .bg(rgb(p.panel))
+                gpui_glint::components::ThemeSurfaceExt::island_surface(
+                    el,
+                    self.theme,
+                    gpui_glint::components::IslandSurface::Panel,
+                )
             })
             .when(!islands, |el| {
                 el.border_l_1()
@@ -1664,8 +1613,7 @@ impl AgentWorkspace {
             main.child(self.project_files.clone())
         } else {
             let p = self.theme.palette();
-            let islands = self.theme.is_jetbrains_islands();
-            let island_border = gpui::rgba(self.theme.glass_line());
+            let islands = self.theme.uses_floating_islands();
             let recent: Vec<PathBuf> = self.history.projects.iter().take(6).cloned().collect();
             let empty_panel = div()
                 .relative()
@@ -1674,10 +1622,11 @@ impl AgentWorkspace {
                 .w_full()
                 .overflow_hidden()
                 .when(islands, |el| {
-                    el.rounded(px(10.))
-                        .border_1()
-                        .border_color(island_border)
-                        .bg(rgb(p.workspace))
+                    gpui_glint::components::ThemeSurfaceExt::island_surface(
+                        el,
+                        self.theme,
+                        gpui_glint::components::IslandSurface::Workspace,
+                    )
                 })
                 .flex()
                 .flex_col()
@@ -1780,16 +1729,17 @@ impl AgentWorkspace {
             .child(main)
             .when(self.layout.project_agent_open, |row| {
                 let p = self.theme.palette();
-                let islands = self.theme.is_jetbrains_islands();
+                let islands = self.theme.uses_floating_islands();
+                let island_gap = self.theme.island_gap();
                 let dragging = self.layout.right_sidebar_resize.is_some();
                 row.child(
                     div()
                         .id("project-agent-sidebar-resize")
                         .debug_selector(|| "project-agent-sidebar-resize".into())
                         .group("project-agent-sidebar-resize-group")
-                        .w(px(if islands { 6. } else { 5. }))
+                        .w(px(if islands { island_gap } else { 5. }))
                         .h_full()
-                        .when(islands, |el| el.py(px(6.)))
+                        .when(islands, |el| el.py(px(island_gap)))
                         .flex_shrink_0()
                         .flex()
                         .items_center()
@@ -2108,13 +2058,32 @@ path = "../repo"
         });
     }
 
-    #[test]
-    fn projects_topbar_system_metrics_visibility_respects_space() {
-        assert!(!projects_topbar_has_metrics_space(900.0, true, false, true, 1));
-        assert!(projects_topbar_has_metrics_space(1280.0, true, false, true, 1));
-        assert!(!projects_topbar_has_metrics_space(1280.0, true, false, true, 4));
-        assert!(projects_topbar_has_metrics_space(1600.0, true, false, true, 4));
-        assert!(projects_topbar_has_metrics_space(900.0, false, false, false, 1));
+    #[gpui::test]
+    fn project_metrics_fit_in_status_bar_and_hide_in_narrow_windows(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (host, window) = cx.add_window_view(|_, cx| {
+            AgentWorkspace::with_path(dir.path().join("sessions.json"), cx)
+        });
+        host.update_in(window, |host, window, cx| {
+            host.choose_project(dir.path().to_owned(), cx);
+            host.navigate(crate::Page::Projects, window, cx);
+            host.system_metrics.snapshot = Some(system_metrics::SystemMetricsSnapshot {
+                cpu_percent: 100.,
+                memory_percent: 100.,
+                memory_used_bytes: 1024,
+                memory_total_bytes: 1024,
+            });
+            cx.notify();
+        });
+        window.simulate_resize(size(px(1000.), px(800.)));
+        window.run_until_parked();
+        let bar = window.debug_bounds("workspace-status-bar").unwrap();
+        let usage = window.debug_bounds("project-status-system-metrics").unwrap();
+        assert!(usage.top() >= bar.top() && usage.bottom() <= bar.bottom());
+        assert!(usage.left() >= bar.left() && usage.right() <= bar.right());
+        window.simulate_resize(size(px(640.), px(800.)));
+        window.run_until_parked();
+        assert!(window.debug_bounds("project-status-system-metrics").is_none());
     }
 
     #[gpui::test]

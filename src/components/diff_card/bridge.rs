@@ -500,7 +500,7 @@ impl DiffCard {
         }
     }
 
-    fn jump_to_change(&mut self, layout: &BridgeLayout, next_idx: usize, fallback_height: f32) {
+    pub(super) fn jump_to_change(&mut self, layout: &BridgeLayout, next_idx: usize, fallback_height: f32) {
         let Some(&block_idx) = layout.change_blocks.get(next_idx) else {
             return;
         };
@@ -640,6 +640,7 @@ impl DiffCard {
 
         let top_bar = div()
             .id("diff-bridge-topbar")
+            .debug_selector(|| "diff-bridge-topbar".into())
             .w_full()
             .h(px(BRIDGE_BAR_HEIGHT))
             .flex_shrink_0()
@@ -825,6 +826,36 @@ impl DiffCard {
                                 })),
                         )
                     })
+                    .child(
+                        div()
+                            .id("diff-card-wrap-toggle")
+                            .debug_selector(|| "diff-card-wrap-toggle".into())
+                            .h(px(22.))
+                            .px(px(8.))
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .rounded(px(11.))
+                            .border_1()
+                            .border_color(rgb(if self.soft_wrap {
+                                p.accent
+                            } else {
+                                p.border
+                            }))
+                            .text_size(px(11.))
+                            .text_color(rgb(if self.soft_wrap {
+                                p.accent
+                            } else {
+                                p.text_muted
+                            }))
+                            .cursor_pointer()
+                            .hover(|s| s.text_color(rgb(p.accent)))
+                            .child("折行")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.set_soft_wrap(!this.soft_wrap, cx);
+                            })),
+                    )
                     .when(self.hunk_count() > 0, |row| {
                         row.child(
                             div()
@@ -937,6 +968,67 @@ impl DiffCard {
                 window,
                 cx,
             ));
+        }
+
+        let is_dark = theme.is_dark();
+        let tail_hatch_alpha = if is_dark { 0x16u32 } else { 0x14u32 };
+        let tail_hatch_color = gpui::rgba((p.text_muted << 8) | tail_hatch_alpha);
+        let tail_bg = bridge_colors.gutter_bg;
+        let empty_tail = |selector: &'static str, end_y: f32| {
+            if end_y >= viewport_height - 0.5 {
+                return None;
+            }
+            Some(
+                div()
+                    .debug_selector(move || selector.into())
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .top(px(end_y.max(0.)))
+                    .bottom_0()
+                    .bg(rgb(tail_bg))
+                    .overflow_hidden()
+                    .child(
+                        gpui::canvas(
+                            |_, _, _| (),
+                            move |bounds: Bounds<Pixels>, _, window, _| {
+                                let w = f32::from(bounds.size.width).max(0.);
+                                let h = f32::from(bounds.size.height).max(0.);
+                                if w <= 0. || h <= 0. {
+                                    return;
+                                }
+                                let step = 12.0_f32;
+                                let mut x = -h;
+                                while x < w {
+                                    let mut line = PathBuilder::stroke(px(1.));
+                                    line.move_to(point(
+                                        bounds.left() + px(x),
+                                        bounds.bottom(),
+                                    ));
+                                    line.line_to(point(
+                                        bounds.left() + px(x + h),
+                                        bounds.top(),
+                                    ));
+                                    if let Ok(path) = line.build() {
+                                        window.paint_path(path, tail_hatch_color);
+                                    }
+                                    x += step;
+                                }
+                            },
+                        )
+                        .size_full(),
+                    ),
+            )
+        };
+        let left_total = layout.left_offsets.last().copied().unwrap_or(0.);
+        let left_end_y = snap_y(left_total - left_scroll, scale);
+        if let Some(tail) = empty_tail("diff-bridge-empty-tail-left", left_end_y) {
+            left_pane = left_pane.child(tail);
+        }
+        let right_total = layout.right_offsets.last().copied().unwrap_or(0.);
+        let right_end_y = snap_y(right_total - right_scroll, scale);
+        if let Some(tail) = empty_tail("diff-bridge-empty-tail-right", right_end_y) {
+            right_pane = right_pane.child(tail);
         }
 
         for block in &layout.blocks {
@@ -1220,7 +1312,7 @@ impl DiffCard {
             .when(self.fill_height, |wrap| wrap.flex_1().min_h_0())
             .flex()
             .flex_col()
-            .child(top_bar)
+            .when(self.bridge_topbar_visible, |el| el.child(top_bar))
             .child(
                 div()
                     .relative()
@@ -1315,8 +1407,7 @@ impl DiffCard {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .gap(px(6.))
-                    .child(expand_all_pill);
+                    .gap(px(6.));
                 if count > super::CONTEXT_STEP {
                     let step = super::CONTEXT_STEP;
                     let step_btn = |kind: &'static str, down: bool| {
@@ -1327,17 +1418,17 @@ impl DiffCard {
                             .debug_selector(move || {
                                 format!("diff-bridge-fold-{side}-{id}-{kind}")
                             })
-                            .h(px(16.))
+                            .h(px(22.))
                             .px(px(6.))
                             .flex()
                             .items_center()
                             .justify_center()
-                            .rounded(px(4.))
+                            .rounded(px(5.))
                             .border_1()
                             .border_color(rgb(bridge_colors.fold_border))
                             .bg(rgb(p.surface))
                             .cursor_pointer()
-                            .text_size(px(10.))
+                            .text_size(px(10.5))
                             .font_family(".SystemUIFont")
                             .text_color(rgb(p.text_muted))
                             .hover(|s| s.bg(rgb(p.surface_subtle)).text_color(rgb(p.text)))
@@ -1348,16 +1439,18 @@ impl DiffCard {
                                     this.expand_hunk_bottom(id, step, cx);
                                 }
                             }))
-                            .child(format!("+{step}"))
+                            .child(if down {
+                                format!("↓ {step}")
+                            } else {
+                                format!("↑ {step}")
+                            })
                     };
-                    bar = bar.child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.))
-                            .child(step_btn("top", true))
-                            .child(step_btn("bottom", false)),
-                    );
+                    bar = bar
+                        .child(step_btn("top", true))
+                        .child(expand_all_pill)
+                        .child(step_btn("bottom", false));
+                } else {
+                    bar = bar.child(expand_all_pill);
                 }
                 if old {
                     bar = bar.border_r_1();
@@ -1429,9 +1522,9 @@ impl DiffCard {
                     })
                     .when(!old, |d| {
                         if self.soft_wrap {
-                            d.pl(px(10.)).pr(px(14.))
+                            d.pl(px(10.)).pr(px(24.))
                         } else {
-                            d.pl_2().pr_3()
+                            d.pl_2().pr(px(22.))
                         }
                     })
                     .cursor(gpui::CursorStyle::IBeam)

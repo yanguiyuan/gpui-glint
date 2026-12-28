@@ -1,0 +1,28 @@
+[package]
+name = "glint-plugin-host"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "Reusable plugin host, isolated worker, persistence, and manager UI for Glint apps."
+license.workspace = true
+publish = false
+
+[dependencies]
+gpui-glint = { workspace = true, features = ["plugins"] }
+glint-plugin-registry.workspace = true
+glint-runtime.workspace = true
+gpui.workspace = true
+rusqlite.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+semver.workspace = true
+sha2.workspace = true
+chrono.workspace = true
+reqwest = { workspace = true, features = ["rustls-tls", "charset", "gzip", "brotli", "deflate", "blocking", "stream"] }
+wait-timeout = "0.2"
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+gpui = { workspace = true, features = ["test-support"] }
+gpui_platform = { workspace = true, features = ["test-support"] }

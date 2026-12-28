@@ -1,0 +1,15 @@
+{
+  "id": "org.glint.example.deno",
+  "name": "Deno 工具管理",
+  "version": "1.0.0",
+  "api_version": 1,
+  "entry": "index.js",
+  "contributions": [
+    {
+      "id": "deno",
+      "kind": "app.managed",
+      "title": "Deno",
+      "data": { "tool": "deno", "winget": "DenoLand.Deno" }
+    }
+  ]
+}

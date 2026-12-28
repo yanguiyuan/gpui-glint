@@ -80,20 +80,21 @@ impl Dialog {
         let dismissible = self.dismissible && !closing;
         let focus_handles = self.focus_handles;
         let enter_id = ElementId::from((self.id.clone(), "enter"));
-        let panel = div()
-            .id(self.id)
-            .relative()
-            .w(px(self.width))
-            .max_w_full()
-            .max_h_full()
-            .overflow_x_hidden()
-            .overflow_y_scroll()
-            .p_5()
-            .rounded(px(12.))
-            .border_1()
-            .border_color(rgb(p.border))
-            .bg(rgb(p.surface))
-            .text_color(rgb(p.text))
+        let panel = super::ThemeSurfaceExt::glass_overlay(
+            div()
+                .id(self.id)
+                .relative()
+                .w(px(self.width))
+                .max_w_full()
+                .max_h_full()
+                .overflow_x_hidden()
+                .overflow_y_scroll()
+                .p_5(),
+            self.theme,
+            super::OverlaySurface::Dialog,
+            false,
+        )
+        .text_color(rgb(p.text))
             .shadow_lg()
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_key_down(move |event: &gpui::KeyDownEvent, window, cx| {

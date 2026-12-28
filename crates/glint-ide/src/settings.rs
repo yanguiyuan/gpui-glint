@@ -20,7 +20,7 @@ pub struct FeatureToggles {
     /// Enable filesystem watcher for automatic Git changes & file-tree refresh.
     #[serde(default = "default_true")]
     pub git_auto_watch: bool,
-    /// Enable local host CPU & memory usage pill in the Projects topbar.
+    /// Enable local host CPU & memory usage in the Projects status bar.
     #[serde(default = "default_true")]
     pub system_metrics_bar: bool,
     /// Enable side-by-side Split Editor pane controls.

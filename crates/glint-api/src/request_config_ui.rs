@@ -178,11 +178,10 @@ impl Workbench {
         if self.body_format == BodyFormat::Raw {
             head = head.child(div().flex_1());
             let (request_id, method, url) = self.active_request_identity(cx);
-            let upload_plugins = plugins::presigned_uploads(
-                &self.plugins.catalog,
-                &self.plugins.disabled,
-                &self.plugins.action_settings,
-            );
+            let upload_plugins = {
+                let host = self.plugin_host.read(cx);
+                plugins::presigned_uploads(host.catalog(), host.disabled(), host.settings())
+            };
             for entry in upload_plugins {
                 if !self.presigned_upload_active(&request_id, &method, &url, &entry) {
                     continue;
@@ -508,11 +507,10 @@ impl Workbench {
             )
             .child(self.extractors_table.clone());
 
-        let upload_plugins = plugins::presigned_uploads(
-            &self.plugins.catalog,
-            &self.plugins.disabled,
-            &self.plugins.action_settings,
-        );
+        let upload_plugins = {
+            let host = self.plugin_host.read(cx);
+            plugins::presigned_uploads(host.catalog(), host.disabled(), host.settings())
+        };
         if !upload_plugins.is_empty() {
             let (request_id, method, url) = self.active_request_identity(cx);
             let mut section = div()

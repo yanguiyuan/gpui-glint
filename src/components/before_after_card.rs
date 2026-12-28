@@ -75,20 +75,21 @@ pub fn parse_before_after(source: &str) -> BeforeAfterSpec {
         }
         if let Some((k, v)) = line.split_once(':') {
             let val = unquote(v);
-            match k.trim().to_ascii_lowercase().as_str() {
-                "title" => {
+            let mut key_buf = [0u8; 32];
+            match crate::ascii::lower_stack(k.trim(), &mut key_buf) {
+                Some("title") => {
                     if !val.is_empty() {
                         spec.title = Some(val);
                     }
                 }
-                "before" | "before_src" | "old" => spec.before_src = val,
-                "after" | "after_src" | "new" => spec.after_src = val,
-                "before_label" => {
+                Some("before" | "before_src" | "old") => spec.before_src = val,
+                Some("after" | "after_src" | "new") => spec.after_src = val,
+                Some("before_label") => {
                     if !val.is_empty() {
                         spec.before_label = val;
                     }
                 }
-                "after_label" => {
+                Some("after_label") => {
                     if !val.is_empty() {
                         spec.after_label = val;
                     }

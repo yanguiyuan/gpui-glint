@@ -23,10 +23,11 @@ pub enum StepStatus {
 
 impl StepStatus {
     fn from_str(raw: &str) -> Self {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "done" | "ok" | "success" | "completed" => Self::Done,
-            "current" | "active" | "running" => Self::Current,
-            "warn" | "warning" => Self::Warning,
+        let mut buf = [0u8; 32];
+        match crate::ascii::lower_stack(raw.trim(), &mut buf) {
+            Some("done" | "ok" | "success" | "completed") => Self::Done,
+            Some("current" | "active" | "running") => Self::Current,
+            Some("warn" | "warning") => Self::Warning,
             _ => Self::Pending,
         }
     }
@@ -177,26 +178,26 @@ fn apply_step_kv(item: &mut StepItem, line: &str) -> bool {
     let Some((k, v)) = line.split_once(':') else {
         return false;
     };
-    let key = k.trim().to_ascii_lowercase();
+    let mut key_buf = [0u8; 32];
     let val = unquote(v);
-    match key.as_str() {
-        "title" | "name" | "step" => item.title = val,
-        "detail" | "desc" | "note" => {
+    match crate::ascii::lower_stack(k.trim(), &mut key_buf) {
+        Some("title" | "name" | "step") => item.title = val,
+        Some("detail" | "desc" | "note") => {
             if !val.is_empty() {
                 item.detail = Some(val);
             }
         }
-        "command" | "cmd" | "run" => {
+        Some("command" | "cmd" | "run") => {
             if !val.is_empty() {
                 item.command = Some(val);
             }
         }
-        "expected" | "expect" | "verify" => {
+        Some("expected" | "expect" | "verify") => {
             if !val.is_empty() {
                 item.expected = Some(val);
             }
         }
-        "status" | "state" => item.status = StepStatus::from_str(&val),
+        Some("status" | "state") => item.status = StepStatus::from_str(&val),
         _ => return false,
     }
     true

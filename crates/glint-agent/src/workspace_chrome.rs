@@ -9,6 +9,51 @@ impl AgentWorkspace {
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let p = self.theme.palette();
+        let liquid = self.theme.is_liquid_glass();
+        let border_color = if liquid {
+            gpui::rgba(self.theme.glass_line())
+        } else if self.theme == ThemePreset::JetBrainsLight {
+            rgb(self.theme.tokens().border_strong).into()
+        } else if self.theme == ThemePreset::JetBrainsDark {
+            gpui::rgba(0xffffff12)
+        } else {
+            rgb(p.border).into()
+        };
+        let bg_color = if liquid {
+            gpui::rgba(self.theme.panel_material())
+        } else {
+            rgb(if self.theme.is_dark() {
+                p.panel
+            } else {
+                p.surface
+            })
+            .into()
+        };
+        if self.host_split_pane {
+            return div()
+                .id(id)
+                .debug_selector(move || selector.into())
+                .w(px(68.))
+                .h(px(26.))
+                .flex_shrink_0()
+                .overflow_hidden()
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .px_2()
+                .rounded(px(if liquid { 999. } else { 8. }))
+                .border_1()
+                .border_color(border_color)
+                .bg(bg_color)
+                .when(liquid, |el| el.shadow_xs())
+                .text_color(rgb(p.text_muted))
+                .text_size(px(11.5))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(p.surface_subtle)))
+                .child(Icon::Search.render(13.).flex_shrink_0())
+                .child(div().whitespace_nowrap().child("搜索"))
+                .on_click(cx.listener(|this, _, window, cx| this.open_commands(window, cx)));
+        }
         div()
             .id(id)
             .debug_selector(move || selector.into())
@@ -20,20 +65,11 @@ impl AgentWorkspace {
             .items_center()
             .gap_2()
             .px_3()
-            .rounded(px(8.))
+            .rounded(px(if liquid { 999. } else { 8. }))
             .border_1()
-            .border_color(if self.theme == ThemePreset::JetBrainsLight {
-                rgb(self.theme.tokens().border_strong).into()
-            } else if self.theme == ThemePreset::JetBrainsDark {
-                gpui::rgba(0xffffff12)
-            } else {
-                rgb(p.border).into()
-            })
-            .bg(rgb(if self.theme.is_dark() {
-                p.panel
-            } else {
-                p.surface
-            }))
+            .border_color(border_color)
+            .bg(bg_color)
+            .when(liquid, |el| el.shadow_xs())
             .text_color(rgb(p.text_muted))
             .text_size(px(11.5))
             .cursor_pointer()
@@ -48,9 +84,9 @@ impl AgentWorkspace {
             .on_click(cx.listener(|this, _, window, cx| this.open_commands(window, cx)))
     }
 
-    pub(crate) fn topbar(&self, viewport_width: f32, cx: &mut Context<Self>) -> gpui::Div {
+    pub(crate) fn topbar(&self, cx: &mut Context<Self>) -> gpui::Div {
         if self.page == crate::Page::Projects {
-            return self.projects_topbar(viewport_width, cx);
+            return self.projects_topbar(cx);
         }
         let p = self.theme.palette();
         let show_project_tools = self.page != crate::Page::Calendar
@@ -69,7 +105,8 @@ impl AgentWorkspace {
             } else {
                 16.
             }))
-            .pr_3()
+            .when(self.host_split_pane, |bar| bar.pr_1())
+            .when(!self.host_split_pane, |bar| bar.pr_3())
             .text_size(px(12.))
             .when(
                 self.page == crate::Page::Settings || self.page == crate::Page::Vault,
@@ -144,6 +181,22 @@ impl AgentWorkspace {
             .child(window_drag_region())
             .when(show_project_tools, |bar| {
                 bar.child(self.command_palette_trigger("topbar-search", "agent-topbar-search", cx))
+            })
+            .when(self.page == crate::Page::Chat, |bar| {
+                let split_btn = IconButton::new(Icon::Box, "项目 + Agent 同屏")
+                    .plain()
+                    .theme(self.theme)
+                    .render()
+                    .id("agent-open-projects-split")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.navigate(crate::Page::Projects, window, cx);
+                        this.set_project_agent_open(true, Some(window), cx);
+                    }));
+                bar.child(
+                    Tooltip::new(split_btn, "项目 + Agent 同屏")
+                        .theme(self.theme)
+                        .render(cx),
+                )
             })
             .when(!self.background_tasks.host, |bar| {
                 bar.child(self.background_tasks_menu(cx))
@@ -307,6 +360,7 @@ impl AgentWorkspace {
 
     pub(crate) fn workspace_status(
         &self,
+        viewport_width: f32,
         cx: &mut Context<Self>,
     ) -> Option<gpui_glint::components::WorkspaceStatusBar> {
         use gpui_glint::components::WorkspaceStatusBar as Bar;
@@ -325,16 +379,20 @@ impl AgentWorkspace {
                 }
                 Bar::text(title, status)
             }
-            Page::Projects if self.browser_project.is_some() => {
-                self.project_files.update(cx, |files, cx| {
-                    files.set_external_status_bar(true);
-                    files.status_bar(cx)
-                })
+            Page::Projects => {
+                let bar = if self.browser_project.is_some() {
+                    self.project_files.update(cx, |files, cx| {
+                        files.set_external_status_bar(true);
+                        files.status_bar(cx)
+                    })
+                } else {
+                    Bar::text("项目", format!("{} 个最近项目", self.history.projects.len()))
+                };
+                match self.project_status_metrics(viewport_width, cx) {
+                    Some(metrics) => bar.with_right_item(metrics),
+                    None => bar,
+                }
             }
-            Page::Projects => Bar::text(
-                "项目",
-                format!("{} 个最近项目", self.history.projects.len()),
-            ),
             Page::Partners => {
                 Bar::text("伙伴", format!("{} 个伙伴", self.cached_partners(cx).len()))
             }
@@ -356,7 +414,7 @@ impl AgentWorkspace {
             .size_full()
             .flex()
             .flex_col()
-            .when(!self.theme.is_jetbrains_islands(), |column| {
+            .when(!self.theme.uses_floating_islands(), |column| {
                 column
                     .when(self.page != Page::Calendar, |el| el.rounded_tl(px(15.)))
                     .bg(rgb(self.theme.palette().panel))
@@ -755,14 +813,12 @@ impl Render for AgentWorkspace {
                     && ((self.file_preview.open && self.file_preview.expanded)
                         || (self.edits_ui.open && self.edits_ui.expanded));
                 let chat_multi_island = self.page == crate::Page::Chat
-                    && self.theme.is_jetbrains_islands()
+                    && self.theme.uses_floating_islands()
                     && !chat_expanded_panel
                     && (has_right_drawer || self.show_bottom_terminal());
-                let island_border = gpui::rgba(self.theme.glass_line());
-                let workspace_bg = self.theme.palette().workspace;
-                let panel_bg = self.theme.palette().panel;
+                let island_gap = self.theme.island_gap();
                 let slots = gpui_glint::components::WorkspaceSlots {
-                    topbar: self.topbar(f32::from(viewport.width), cx).into_any_element(),
+                    topbar: self.topbar(cx).into_any_element(),
                     sidebar: if !AppLayout::sidebar_needs_content(sidebar_visible) {
                         div().into_any_element()
                     } else if self.page == crate::Page::Settings {
@@ -820,11 +876,11 @@ impl Render for AgentWorkspace {
                                             .flex()
                                             .flex_col()
                                             .when(chat_multi_island, |el| {
-                                                el.overflow_hidden()
-                                                    .rounded(px(10.))
-                                                    .bg(rgb(workspace_bg))
-                                                    .border_1()
-                                                    .border_color(island_border)
+                                                gpui_glint::components::ThemeSurfaceExt::island_surface(
+                                                    el,
+                                                    self.theme,
+                                                    gpui_glint::components::IslandSurface::Workspace,
+                                                )
                                             })
                                             .child(
                                                 div()
@@ -852,9 +908,9 @@ impl Render for AgentWorkspace {
                                         .id("agent-right-sidebar-resize")
                                         .debug_selector(|| "agent-right-sidebar-resize".into())
                                         .group("agent-right-sidebar-resize-group")
-                                        .w(px(if chat_multi_island { 6. } else { 5. }))
+                                        .w(px(if chat_multi_island { island_gap } else { 5. }))
                                         .h_full()
-                                        .when(chat_multi_island, |el| el.py(px(6.)))
+                                        .when(chat_multi_island, |el| el.py(px(island_gap)))
                                         .flex_shrink_0()
                                         .flex()
                                         .items_center()
@@ -899,11 +955,11 @@ impl Render for AgentWorkspace {
                                         .h_full()
                                         .flex_shrink_0()
                                         .when(chat_multi_island, |el| {
-                                            el.overflow_hidden()
-                                                .rounded(px(10.))
-                                                .bg(rgb(panel_bg))
-                                                .border_1()
-                                                .border_color(island_border)
+                                            gpui_glint::components::ThemeSurfaceExt::island_surface(
+                                                el,
+                                                self.theme,
+                                                gpui_glint::components::IslandSurface::Panel,
+                                            )
                                         })
                                         .child(self.file_preview_sidebar(cx))
                                         .when(chat_multi_island, |el| el.child(island_corners(self.theme)))
@@ -924,11 +980,11 @@ impl Render for AgentWorkspace {
                                         .h_full()
                                         .flex_shrink_0()
                                         .when(chat_multi_island, |el| {
-                                            el.overflow_hidden()
-                                                .rounded(px(10.))
-                                                .bg(rgb(panel_bg))
-                                                .border_1()
-                                                .border_color(island_border)
+                                            gpui_glint::components::ThemeSurfaceExt::island_surface(
+                                                el,
+                                                self.theme,
+                                                gpui_glint::components::IslandSurface::Panel,
+                                            )
                                         })
                                         .child(self.edits_sidebar(window, cx))
                                         .when(chat_multi_island, |el| el.child(island_corners(self.theme)))
@@ -954,11 +1010,11 @@ impl Render for AgentWorkspace {
                                         .h_full()
                                         .flex_shrink_0()
                                         .when(chat_multi_island, |el| {
-                                            el.overflow_hidden()
-                                                .rounded(px(10.))
-                                                .bg(rgb(panel_bg))
-                                                .border_1()
-                                                .border_color(island_border)
+                                            gpui_glint::components::ThemeSurfaceExt::island_surface(
+                                                el,
+                                                self.theme,
+                                                gpui_glint::components::IslandSurface::Panel,
+                                            )
                                         })
                                         .when(!chat_multi_island, |el| {
                                             el.border_l_1()
@@ -978,7 +1034,7 @@ impl Render for AgentWorkspace {
                             })
                     })
                     .into_any_element(),
-                    status_bar: self.workspace_status(cx),
+                    status_bar: self.workspace_status(f32::from(viewport.width), cx),
                     sidebar_width,
                     sidebar_visible,
                     sidebar_resize_handle: None,

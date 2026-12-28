@@ -43,6 +43,8 @@ impl DbWorkspace {
             cx.notify();
             return;
         }
+        let left_table = from.table.clone();
+        let right_table = to.table.clone();
         let old = self.links.clone();
         self.links.retain(|link| {
             !(link.connection == connection
@@ -72,6 +74,20 @@ impl DbWorkspace {
                 ToastKind::Success,
                 cx,
             );
+            // Invalidate cached rows/edits in parked tabs affected by the changed link so
+            // switching back reloads their link metadata while keeping filter/page state.
+            for open in &mut self.open_tabs {
+                if self.active_tab_id == Some(open.id) {
+                    continue;
+                }
+                if let OpenDbTabKind::Table(state) = &mut open.kind
+                    && (state.table == left_table || state.table == right_table)
+                {
+                    state.browse_result = None;
+                    state.browse_edits = None;
+                    state.browse_table = None;
+                }
+            }
             if added {
                 self.reload_active_table(cx);
             }
@@ -80,8 +96,8 @@ impl DbWorkspace {
     }
 
     fn navigate(&mut self, location: BrowseLocation, cx: &mut Context<Self>) {
+        self.ensure_table_tab_active(location.table, cx);
         self.tab = WorkspaceTab::Browse;
-        self.selected_table = Some(location.table);
         self.browse_page = location.page;
         self.browse_page_size = location.size;
         self.structure_table = None;
@@ -369,8 +385,8 @@ mod tests {
         select(win, "resources");
         action(win, 0, "db-link-start-0");
         let cancel = win.debug_bounds("db-link-cancel").unwrap();
-        let tabs = win.debug_bounds("db-tab-browse").unwrap();
-        assert!(cancel.center().y >= tabs.top() && cancel.center().y <= tabs.bottom());
+        let grid = win.debug_bounds("data-table").unwrap();
+        assert!(cancel.bottom() <= grid.top() + px(1.));
         select(win, "collection_resources");
         action(win, 0, "db-link-end-0");
         action(win, 1, "db-link-start-0");
@@ -396,9 +412,9 @@ mod tests {
         win.simulate_resize(gpui::size(px(720.), px(540.)));
         win.run_until_parked();
         let back = win.debug_bounds("db-link-back").unwrap();
-        let tabs = win.debug_bounds("db-tab-query").unwrap();
-        assert!(back.left() >= tabs.right() && back.right() <= px(720.));
-        assert!(back.center().y >= tabs.top() && back.center().y <= tabs.bottom());
+        let grid = win.debug_bounds("data-table").unwrap();
+        assert!(back.left() >= px(0.) && back.right() <= px(720.));
+        assert!(back.bottom() <= grid.top() + px(1.));
         win.simulate_click(back.center(), Default::default());
         wait(win);
         ws.read_with(win, |w, _| {

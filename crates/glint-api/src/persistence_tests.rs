@@ -727,14 +727,16 @@ fn send_validation_shows_specific_error_toasts_without_starting_network(
             field.set_text("https://example.invalid/", cx)
         });
         let plugin = host
-            .plugins
-            .catalog
+            .plugin_host
+            .read(cx)
+            .catalog()
             .iter()
             .find(|plugin| plugin.manifest.id == "com.wps.kso1")
-            .unwrap();
+            .unwrap()
+            .clone();
         host.workspace.entries[0].request.draft.plugins = vec![model::BeforeAction {
             environment_bindings: Default::default(),
-            approval: gpui_glint::plugins::Approval::for_plugin(plugin),
+            approval: gpui_glint::plugins::Approval::for_plugin(&plugin),
             action_id: "sign-request".into(),
             enabled: true,
         }];

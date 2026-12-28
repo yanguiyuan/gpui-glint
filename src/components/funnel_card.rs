@@ -101,8 +101,11 @@ pub fn parse_funnel(source: &str) -> FunnelSpec {
             }
             let mut stage = FunnelStage::default();
             if let Some((k, v)) = after_dash.split_once(':') {
-                let key = k.trim().to_ascii_lowercase();
-                if key == "label" || key == "name" {
+                let mut key_buf = [0u8; 32];
+                if matches!(
+                    crate::ascii::lower_stack(k.trim(), &mut key_buf),
+                    Some("label" | "name")
+                ) {
                     stage.label = unquote(v);
                 } else if let Ok(val) = v.trim().parse::<f64>()
                     && val.is_finite()
@@ -118,16 +121,17 @@ pub fn parse_funnel(source: &str) -> FunnelSpec {
             && let Some(stage) = current.as_mut()
             && let Some((k, v)) = line.split_once(':')
         {
-            match k.trim().to_ascii_lowercase().as_str() {
-                "label" | "name" => stage.label = unquote(v),
-                "value" | "count" => {
+            let mut key_buf = [0u8; 32];
+            match crate::ascii::lower_stack(k.trim(), &mut key_buf) {
+                Some("label" | "name") => stage.label = unquote(v),
+                Some("value" | "count") => {
                     if let Ok(val) = v.trim().parse::<f64>()
                         && val.is_finite()
                     {
                         stage.value = val;
                     }
                 }
-                "note" | "desc" => {
+                Some("note" | "desc") => {
                     let n = unquote(v);
                     if !n.is_empty() {
                         stage.note = Some(n);
@@ -138,14 +142,15 @@ pub fn parse_funnel(source: &str) -> FunnelSpec {
             continue;
         }
         if let Some((k, v)) = line.split_once(':') {
-            match k.trim().to_ascii_lowercase().as_str() {
-                "title" => {
+            let mut key_buf = [0u8; 32];
+            match crate::ascii::lower_stack(k.trim(), &mut key_buf) {
+                Some("title") => {
                     let t = unquote(v);
                     if !t.is_empty() {
                         spec.title = Some(t);
                     }
                 }
-                "unit" => {
+                Some("unit") => {
                     let u = unquote(v);
                     if !u.is_empty() {
                         spec.unit = Some(u);

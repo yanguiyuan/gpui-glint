@@ -4,6 +4,7 @@
 mod crypto;
 #[cfg(feature = "boa")]
 mod engine;
+mod managed_app;
 mod manifest;
 mod page;
 pub use page::{Node, Page};
@@ -11,6 +12,7 @@ pub use page::{Node, Page};
 pub const TYPESCRIPT_API: &str = include_str!("glint-plugin.d.ts");
 #[cfg(feature = "boa")]
 pub use engine::{HostRegistry, Limits, PluginRuntime};
+pub use managed_app::{ManagedApp, ManagedAppSpec};
 pub use manifest::{Approval, Contribution, Manifest, Origin, Plugin};
 
 /// Stable, credential-safe diagnostic. JavaScript exception messages are intentionally excluded.

@@ -59,15 +59,17 @@ impl StageKind {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WorkflowStage {
     pub id: String,
     pub name: String,
     #[serde(flatten)]
     pub kind: StageKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<(f32, f32)>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WorkflowSpec {
     pub id: Uuid,
     pub name: String,
@@ -75,6 +77,8 @@ pub struct WorkflowSpec {
     pub description: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_position: Option<(f32, f32)>,
     pub stages: Vec<WorkflowStage>,
     pub created_at: DateTime<Local>,
     pub updated_at: DateTime<Local>,
@@ -126,6 +130,7 @@ impl WorkflowSpec {
             name: "排查 → 审批 → 修复 → 验证".into(),
             description: "先定位问题并提出方案，经人工确认后再执行修复与测试验证。".into(),
             project: None,
+            start_position: None,
             stages: vec![
                 WorkflowStage {
                     id: "triage".into(),
@@ -136,6 +141,7 @@ impl WorkflowSpec {
                         model: None,
                         timeout_seconds: Some(180),
                     },
+                    position: None,
                 },
                 WorkflowStage {
                     id: "approve_plan".into(),
@@ -143,6 +149,7 @@ impl WorkflowSpec {
                     kind: StageKind::Approval {
                         prompt: "请审阅上一步的排查结论与修改方案，确认无误后点击批准继续实施：\n\n{{prev}}".into(),
                     },
+                    position: None,
                 },
                 WorkflowStage {
                     id: "implement".into(),
@@ -153,6 +160,7 @@ impl WorkflowSpec {
                         model: None,
                         timeout_seconds: Some(300),
                     },
+                    position: None,
                 },
                 WorkflowStage {
                     id: "verify".into(),
@@ -162,6 +170,7 @@ impl WorkflowSpec {
                         cwd: None,
                         timeout_seconds: Some(120),
                     },
+                    position: None,
                 },
             ],
             created_at: now,
@@ -176,6 +185,7 @@ impl WorkflowSpec {
             name: "变更检查与审查流水线".into(),
             description: "收集当前 Git Diff，由 Agent 进行风险审查并输出结论。".into(),
             project: None,
+            start_position: None,
             stages: vec![
                 WorkflowStage {
                     id: "diff".into(),
@@ -185,6 +195,7 @@ impl WorkflowSpec {
                         cwd: None,
                         timeout_seconds: Some(30),
                     },
+                    position: None,
                 },
                 WorkflowStage {
                     id: "review".into(),
@@ -195,6 +206,7 @@ impl WorkflowSpec {
                         model: None,
                         timeout_seconds: Some(240),
                     },
+                    position: None,
                 },
             ],
             created_at: now,
@@ -874,6 +886,7 @@ pub async fn handle_tool(call: &ToolCall, context: &ToolContext) -> Result<Strin
                 name,
                 description,
                 project: context.root.clone(),
+                start_position: existing.as_ref().and_then(|w| w.start_position),
                 stages,
                 created_at: existing.as_ref().map(|w| w.created_at).unwrap_or(now),
                 updated_at: now,
@@ -992,6 +1005,7 @@ mod tests {
             name: "测试审批流水线".into(),
             description: "验证断点持久化与审批恢复".into(),
             project: Some(dir.path().to_path_buf()),
+            start_position: None,
             stages: vec![
                 WorkflowStage {
                     id: "step1".into(),
@@ -1001,6 +1015,7 @@ mod tests {
                         cwd: None,
                         timeout_seconds: Some(15),
                     },
+                    position: None,
                 },
                 WorkflowStage {
                     id: "gate".into(),
@@ -1008,6 +1023,7 @@ mod tests {
                     kind: StageKind::Approval {
                         prompt: "确认输出：{{stages.step1}}".into(),
                     },
+                    position: None,
                 },
                 WorkflowStage {
                     id: "step2".into(),
@@ -1017,6 +1033,7 @@ mod tests {
                         cwd: None,
                         timeout_seconds: Some(15),
                     },
+                    position: None,
                 },
             ],
             created_at: now,

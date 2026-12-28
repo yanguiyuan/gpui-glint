@@ -67,7 +67,7 @@ impl State {
                         None
                     } else {
                         let Some((_, binding, _)) =
-                            decoder_bindings(&this.enabled_plugin_catalog())
+                            decoder_bindings(&this.enabled_plugin_catalog(cx))
                                 .into_iter()
                                 .find(|(v, _, _)| v == value.as_ref())
                         else {
@@ -229,17 +229,18 @@ pub(super) fn decoder_options(catalog: &[gpui_glint::plugins::Plugin]) -> Vec<Se
 
 impl Workbench {
     pub(super) fn ws_refresh_decoder_select(&mut self, cx: &mut Context<Self>) {
-        let mut options = decoder_options(&self.enabled_plugin_catalog());
+        let mut options = decoder_options(&self.enabled_plugin_catalog(cx));
         if let Some(binding) = self
             .workspace
             .request(self.active)
             .and_then(|r| r.draft.event_decoder.as_ref())
         {
             if let Some(plugin) = self
-                .plugins
-                .catalog
+                .plugin_host
+                .read(cx)
+                .catalog()
                 .iter()
-                .find(|p| p.identity() == binding.id && !self.plugin_enabled(p))
+                .find(|p| p.identity() == binding.id && !self.plugin_enabled(p, cx))
             {
                 options.push(
                     SelectOption::new(
@@ -293,7 +294,7 @@ impl Workbench {
             self.ws_sync_detail(cx);
             return;
         };
-        if !binding.enabled || self.plugin_identity_disabled(&binding.id) {
+        if !binding.enabled || self.plugin_identity_disabled(&binding.id, cx) {
             self.ws.decrypted = Some(Err("事件解密插件已禁用，请在插件管理中启用。".into()));
             self.ws_sync_detail(cx);
             return;
@@ -348,7 +349,7 @@ impl Workbench {
         else {
             return;
         };
-        if !binding.enabled || self.plugin_identity_disabled(&binding.id) {
+        if !binding.enabled || self.plugin_identity_disabled(&binding.id, cx) {
             return;
         }
         let Some(event) = self.ws.log.iter().find(|event| event.id == event_id) else {
@@ -356,7 +357,7 @@ impl Workbench {
         };
         let payload = event.payload.clone();
         let generation = self.ws.decode_generation;
-        let catalog = self.enabled_plugin_catalog();
+        let catalog = self.enabled_plugin_catalog(cx);
         let variables = self.websocket_variables(cx);
         let request_id = self.workspace.entries[self.active].request.id.clone();
         let expected_binding = binding.clone();
@@ -376,7 +377,7 @@ impl Workbench {
                         .request(this.active)
                         .and_then(|request| request.draft.event_decoder.as_ref())
                         != Some(&expected_binding)
-                        || this.plugin_identity_disabled(&expected_binding.id)
+                        || this.plugin_identity_disabled(&expected_binding.id, cx)
                         || this.websocket_variables(cx).0 != expected_variables
                     {
                         this.ws.decode_task = None;
@@ -829,8 +830,8 @@ impl Workbench {
                     return Err("WebSocket 地址必须使用 ws:// 或 wss://".into());
                 }
                 plugins::validate_variables(
-                    &self.enabled_before_actions(&draft.plugins),
-                    &self.plugins.catalog,
+                    &self.enabled_before_actions(&draft.plugins, cx),
+                    self.plugin_host.read(cx).catalog(),
                     &variables,
                 )?;
                 Ok(request)
@@ -861,8 +862,8 @@ impl Workbench {
         self.ws.active = true;
         self.notice = "正在连接 WebSocket…".into();
         self.ws_append(self.notice.clone(), cx);
-        let ids = self.enabled_before_actions(&draft.plugins);
-        let catalog = self.plugins.catalog.clone();
+        let ids = self.enabled_before_actions(&draft.plugins, cx);
+        let catalog = self.plugin_host.read(cx).catalog().to_vec();
         self.sending = Some(cx.spawn(async move |this, cx| {
             let prepared = cx
                 .background_executor()
@@ -1644,10 +1645,10 @@ mod tests {
             host
         });
         // Bind through the same controlled Select event used by pointer/keyboard selection.
-        let (select, value) = host.read_with(window, |host, _| {
+        let (select, value) = host.read_with(window, |host, cx| {
             (
                 host.ws.decoder_select.clone(),
-                decoder_bindings(&host.plugins.catalog)
+                decoder_bindings(host.plugin_host.read(cx).catalog())
                     .into_iter()
                     .find(|(_, b, _)| b.id == "com.wps.event-decrypt")
                     .unwrap()

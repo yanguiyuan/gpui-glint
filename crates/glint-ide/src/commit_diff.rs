@@ -68,6 +68,7 @@ impl CommitDiff {
         result: DiffResult,
         theme: ThemePreset,
         diff_style: gpui_glint::components::DiffStyle,
+        soft_wrap: bool,
         fill_height: bool,
         cx: &mut App,
     ) {
@@ -81,6 +82,7 @@ impl CommitDiff {
                     card.update(cx, |card, cx| {
                         card.set_lines(lines, cx);
                         card.set_diff_style(diff_style, cx);
+                        card.set_soft_wrap(soft_wrap, cx);
                         card.set_theme(theme, cx);
                     });
                     self.card = Some(card);
@@ -116,7 +118,9 @@ impl CommitDiff {
                         .left_title(left_title)
                         .right_title(right_title)
                         .diff_style(diff_style)
+                        .soft_wrap(soft_wrap)
                         .header_visible(false)
+                        .bridge_topbar_visible(!fill_height)
                         .fill_height(fill_height)
                         .theme(theme)
                 }));

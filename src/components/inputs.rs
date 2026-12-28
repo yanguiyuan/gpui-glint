@@ -5,7 +5,7 @@ use super::{Icon, Tooltip};
 use gpui::{
     AnyElement, App, ClickEvent, Context, ElementId, InteractiveElement, IntoElement, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, px, rgb,
+    StatefulInteractiveElement, Styled, Window, div, px, rgb, rgba,
 };
 
 type ChangeHandler<T> = Rc<dyn Fn(T, &mut Window, &mut App)>;
@@ -551,17 +551,30 @@ impl SegmentedControl {
         };
         let has_thumb = active_transition.is_some();
 
-        let track_bg = if theme.is_dark() {
-            t.panel
+        let liquid = theme.is_liquid_glass();
+        let track_bg = if liquid {
+            rgba(if theme.is_dark() {
+                0xffffff12
+            } else {
+                0x0f1a2e10
+            })
+        } else if theme.is_dark() {
+            rgb(t.panel).into()
         } else {
-            t.surface_muted
+            rgb(t.surface_muted).into()
         };
         let thumb_bg = if self.tinted {
-            t.accent
+            rgb(t.accent).into()
+        } else if liquid {
+            rgba(if theme.is_dark() {
+                0xffffff24
+            } else {
+                0xffffffe8
+            })
         } else if theme.is_dark() {
-            t.surface_subtle
+            rgb(t.surface_subtle).into()
         } else {
-            t.surface
+            rgb(t.surface).into()
         };
 
         let mut inner = div().relative().flex().items_center().gap(px(2.));
@@ -578,10 +591,12 @@ impl SegmentedControl {
                 .absolute()
                 .top_0()
                 .h(px(24.))
-                .rounded(px(6.))
-                .bg(rgb(thumb_bg))
+                .rounded(px(if liquid { 999. } else { 6. }))
+                .bg(thumb_bg)
                 .shadow_sm();
-            if !self.tinted && theme.is_dark() {
+            if !self.tinted && liquid {
+                thumb = thumb.border_1().border_color(rgba(theme.glass_line()));
+            } else if !self.tinted && theme.is_dark() {
                 thumb = thumb.border_1().border_color(rgb(t.border));
             }
             inner = inner.child(thumb.with_animation(
@@ -620,12 +635,14 @@ impl SegmentedControl {
                 .flex()
                 .items_center()
                 .gap_1()
-                .rounded(px(6.))
+                .rounded(px(if liquid { 999. } else { 6. }))
                 .text_size(px(12.5))
                 .text_color(rgb(color));
             if selected && !disabled && !has_thumb {
-                button = button.bg(rgb(thumb_bg)).shadow_sm();
-                if !self.tinted && theme.is_dark() {
+                button = button.bg(thumb_bg).shadow_sm();
+                if !self.tinted && liquid {
+                    button = button.border_1().border_color(rgba(theme.glass_line()));
+                } else if !self.tinted && theme.is_dark() {
                     button = button.border_1().border_color(rgb(t.border));
                 }
             } else if !selected && !disabled {
@@ -713,10 +730,14 @@ impl SegmentedControl {
             .flex()
             .items_center()
             .p(px(2.))
-            .rounded(px(8.))
+            .rounded(px(if liquid { 999. } else { 8. }))
             .border_1()
-            .border_color(rgb(t.border_subtle))
-            .bg(rgb(track_bg))
+            .border_color(if liquid {
+                rgba(theme.glass_line())
+            } else {
+                rgb(t.border_subtle).into()
+            })
+            .bg(track_bg)
             .child(inner);
         if self.full_width {
             track = track.w_full();

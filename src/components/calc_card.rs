@@ -357,31 +357,32 @@ fn apply_input_kv(inp: &mut CalcInput, line: &str) {
     let Some((k, v)) = line.split_once(':') else {
         return;
     };
+    let mut key_buf = [0u8; 32];
     let val = unquote(v);
-    match k.trim().to_ascii_lowercase().as_str() {
-        "id" | "var" | "name" => inp.id = val,
-        "label" => inp.label = val,
-        "value" | "default" => {
+    match crate::ascii::lower_stack(k.trim(), &mut key_buf) {
+        Some("id" | "var" | "name") => inp.id = val,
+        Some("label") => inp.label = val,
+        Some("value" | "default") => {
             if let Ok(n) = val.parse::<f64>() {
                 inp.value = n;
             }
         }
-        "min" => {
+        Some("min") => {
             if let Ok(n) = val.parse::<f64>() {
                 inp.min = n;
             }
         }
-        "max" => {
+        Some("max") => {
             if let Ok(n) = val.parse::<f64>() {
                 inp.max = n;
             }
         }
-        "step" => {
+        Some("step") => {
             if let Ok(n) = val.parse::<f64>() {
                 inp.step = n;
             }
         }
-        "unit" => {
+        Some("unit") => {
             if !val.is_empty() {
                 inp.unit = Some(val);
             }
@@ -394,11 +395,12 @@ fn apply_output_kv(out: &mut CalcOutput, line: &str) {
     let Some((k, v)) = line.split_once(':') else {
         return;
     };
+    let mut key_buf = [0u8; 32];
     let val = unquote(v);
-    match k.trim().to_ascii_lowercase().as_str() {
-        "label" | "name" => out.label = val,
-        "expr" | "formula" => out.expr = val,
-        "unit" => {
+    match crate::ascii::lower_stack(k.trim(), &mut key_buf) {
+        Some("label" | "name") => out.label = val,
+        Some("expr" | "formula") => out.expr = val,
+        Some("unit") => {
             if !val.is_empty() {
                 out.unit = Some(val);
             }

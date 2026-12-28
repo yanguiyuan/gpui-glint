@@ -357,27 +357,39 @@ impl Render for Composer {
             .pb(px(4.))
             .child(self.editor.clone());
 
-        let mut card = div()
-            .relative()
-            .w_full()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .rounded(px(14.))
-            .border_1()
-            .border_color(if dark {
-                rgba(theme.glass_line())
-            } else {
-                rgb(p.border)
-            })
-            .bg(rgb(p.surface))
-            .shadow(vec![BoxShadow {
+        let liquid = theme.is_liquid_glass();
+        let mut card = crate::components::ThemeSurfaceExt::glass_overlay(
+            div().relative().w_full().min_w_0().flex().flex_col(),
+            theme,
+            crate::components::OverlaySurface::Composer,
+            crate::desktop::reduce_transparency(cx),
+        )
+        .shadow(if liquid {
+            vec![
+                BoxShadow {
+                    inset: false,
+                    color: gpui::rgb_to_hsla(rgba(theme.glass_shadow_color())),
+                    offset: point(px(0.), px(6.)),
+                    blur_radius: px(22.),
+                    spread_radius: px(-6.),
+                },
+                BoxShadow {
+                    inset: true,
+                    color: gpui::rgb_to_hsla(rgba(theme.glass_rim_highlight())),
+                    offset: point(px(0.), px(1.)),
+                    blur_radius: px(1.),
+                    spread_radius: px(0.),
+                },
+            ]
+        } else {
+            vec![BoxShadow {
                 inset: false,
                 color: gpui::rgb_to_hsla(rgba(if dark { 0x0000002e } else { 0x00000014 })),
                 offset: point(px(0.), px(if dark { 6. } else { 3. })),
                 blur_radius: px(if dark { 20. } else { 14. }),
                 spread_radius: px(if dark { -6. } else { -4. }),
-            }]);
+            }]
+        });
         let mut todo_panel = None;
         if self.context_open {
             card = card.child(self.context_panel_element(cx));
@@ -1121,29 +1133,22 @@ impl Composer {
         });
 
         deferred(
-            div()
-                .absolute()
-                .bottom(px(32.))
-                .right_0()
-                .id("glass-composer-chip-menu")
-                .debug_selector(|| "composer-chip-menu".into())
-                .w(px(menu_width))
-                .p(px(6.))
-                .flex()
-                .flex_col()
-                .rounded(px(11.))
-                .border_1()
-                .border_color(if dark {
-                    rgba(theme.glass_line())
-                } else {
-                    rgb(p.border)
-                })
-                .bg(if dark && !crate::desktop::reduce_transparency(cx) {
-                    rgba(theme.menu_material())
-                } else {
-                    rgb(p.surface)
-                })
-                .shadow_lg()
+            crate::components::ThemeSurfaceExt::glass_overlay(
+                div()
+                    .absolute()
+                    .bottom(px(32.))
+                    .right_0()
+                    .id("glass-composer-chip-menu")
+                    .debug_selector(|| "composer-chip-menu".into())
+                    .w(px(menu_width))
+                    .p(px(6.))
+                    .flex()
+                    .flex_col(),
+                theme,
+                crate::components::OverlaySurface::Menu,
+                crate::desktop::reduce_transparency(cx),
+            )
+            .shadow_lg()
                 .occlude()
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                     if this.open_chip.take().is_some() {
@@ -1325,7 +1330,8 @@ impl Composer {
         let theme = self.theme;
         let p = theme.palette();
         let dark = theme.is_dark();
-        let (surface_bg, surface_border) = if dark && !crate::desktop::reduce_transparency(cx) {
+        let glass_blur = theme.uses_glass_blur() && !crate::desktop::reduce_transparency(cx);
+        let (surface_bg, surface_border) = if glass_blur {
             (rgba(theme.menu_material()), rgba(theme.glass_line()))
         } else {
             (rgb(p.surface), rgb(p.border))
@@ -1498,25 +1504,26 @@ impl Composer {
             );
         }
 
-        let panel = div()
-            .id("glass-composer-context-panel")
-            .absolute()
-            .left_0()
-            .right_0()
-            .bottom(relative(1.))
-            .mb(px(8.))
-            .max_h(px(420.))
-            .flex()
-            .flex_col()
-            .overflow_hidden()
-            .rounded(px(14.))
-            .border_1()
-            .border_color(surface_border)
-            .bg(surface_bg)
-            .when(dark && !crate::desktop::reduce_transparency(cx), |panel| {
-                panel.backdrop_blur(px(48.))
-            })
-            .shadow_xl()
+        let panel = crate::components::ThemeSurfaceExt::glass_overlay(
+            div()
+                .id("glass-composer-context-panel")
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom(relative(1.))
+                .mb(px(8.))
+                .max_h(px(420.))
+                .flex()
+                .flex_col()
+                .overflow_hidden(),
+            theme,
+            crate::components::OverlaySurface::Menu,
+            crate::desktop::reduce_transparency(cx),
+        )
+        .rounded(px(14.))
+        .border_color(surface_border)
+        .bg(surface_bg)
+        .shadow_xl()
             .occlude()
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.close_context_panel(cx);

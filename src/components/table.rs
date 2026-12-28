@@ -77,7 +77,7 @@ impl TableColumn {
 
 #[derive(Clone)]
 enum CellContent {
-    Text { mono: bool },
+    Text { mono: bool, muted_badge: bool },
     Resource { color: u32, icon: Option<Icon> },
     Type(ContentType),
     Status(u32),
@@ -97,14 +97,29 @@ impl TableCell {
     pub fn text(text: impl Into<SharedString>) -> Self {
         Self {
             text: text.into(),
-            content: CellContent::Text { mono: false },
+            content: CellContent::Text {
+                mono: false,
+                muted_badge: false,
+            },
             number: None,
             search_input: None,
         }
     }
     pub fn mono(text: impl Into<SharedString>) -> Self {
         Self {
-            content: CellContent::Text { mono: true },
+            content: CellContent::Text {
+                mono: true,
+                muted_badge: false,
+            },
+            ..Self::text(text)
+        }
+    }
+    pub fn null_badge(text: impl Into<SharedString>) -> Self {
+        Self {
+            content: CellContent::Text {
+                mono: true,
+                muted_badge: true,
+            },
             ..Self::text(text)
         }
     }
@@ -202,13 +217,27 @@ impl TableCell {
         match &self.content {
             CellContent::Custom(render) => base.w_full().child(render()),
             CellContent::Editor(editor) => base.w_full().child(editor.clone()),
-            CellContent::Text { mono } => {
-                let base = if *mono {
-                    base.font_family("Menlo").text_size(px(12.))
+            CellContent::Text { mono, muted_badge } => {
+                if *muted_badge {
+                    base.child(
+                        div()
+                            .px(px(5.))
+                            .py(px(1.))
+                            .rounded(px(4.))
+                            .bg(rgb(palette.surface_subtle))
+                            .text_color(rgb(palette.text_muted))
+                            .font_family("Menlo")
+                            .text_size(px(10.5))
+                            .child(highlighted()),
+                    )
                 } else {
-                    base
-                };
-                base.child(div().truncate().child(highlighted()))
+                    let base = if *mono {
+                        base.font_family("Menlo").text_size(px(12.))
+                    } else {
+                        base
+                    };
+                    base.child(div().truncate().child(highlighted()))
+                }
             }
             CellContent::Resource { color, icon } => {
                 let mut thumbnail = div()

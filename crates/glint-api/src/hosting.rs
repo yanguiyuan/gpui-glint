@@ -6,21 +6,18 @@ pub struct PreloadedWorkbench {
     pub(crate) storage: storage::Store,
     pub(crate) data: storage::Workspace,
     pub(crate) workspace_list: Vec<storage::WorkspaceInfo>,
-    pub(crate) plugins: plugin_ui::PreloadedPlugins,
 }
 
-/// Opens the API SQLite database and loads workspace/plugin state off the UI thread.
+/// Opens the API SQLite database and loads workspace state off the UI thread.
 pub fn preload_workbench() -> Result<PreloadedWorkbench, String> {
     let path = storage::Store::default_path()?;
     let mut storage = storage::Store::open(&path)?;
     let data = storage.load()?;
     let workspace_list = storage.workspaces()?;
-    let plugins = plugin_ui::PreloadedPlugins::load(&storage)?;
     Ok(PreloadedWorkbench {
         storage,
         data,
         workspace_list,
-        plugins,
     })
 }
 
@@ -195,13 +192,19 @@ impl Workbench {
         Self::hosted_with_vault(shell, None, cx)
     }
 
-    pub fn set_host_plugin_detail(&mut self, open: bool, cx: &mut Context<Self>) {
-        self.plugins.host_detail = open;
-        cx.notify();
+    /// Builds API-specific plugin detail sections and badges for an external [`glint_plugin_host::PluginWorkspace`].
+    pub fn plugin_manager_extensions(
+        api: &Entity<Self>,
+    ) -> glint_plugin_host::PluginWorkspaceExtensions {
+        plugin_ui::build_api_plugin_extensions(api, None)
     }
 
-    pub fn set_host_plugin_panel(&mut self, panel: gpui::AnyView) {
-        self.host_plugin_panel = Some(panel);
+    pub fn open_plugin_manager(&mut self, cx: &mut Context<Self>) {
+        self.page = crate::Page::Plugins;
+        self.show_collection_menu = false;
+        self.tree_menu = None;
+        self.plugin_workspace.update(cx, |ws, cx| ws.open(cx));
+        cx.notify();
     }
 
     pub fn hosted_with_vault(
@@ -210,21 +213,23 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> Self {
         let preloaded = preload_workbench().expect("无法加载 SQLite 工作区");
-        Self::hosted_with_preloaded(shell, preloaded, vault, cx)
+        Self::hosted_with_preloaded(shell, preloaded, vault, None, cx)
     }
 
     pub fn hosted_with_preloaded(
         shell: gpui_glint::components::ShellRenderer,
         preloaded: PreloadedWorkbench,
         vault: Option<Entity<glint_vault::VaultPage>>,
+        plugin_host: Option<Entity<glint_plugin_host::PluginHost>>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let plugins = plugin_ui::State::from_preloaded(preloaded.plugins);
+        let plugin_host =
+            plugin_host.unwrap_or_else(|| Self::create_local_plugin_host(&preloaded.storage, cx));
         let mut this = Self::with_workspace_vault_preloaded(
             preloaded.storage,
             preloaded.data,
             preloaded.workspace_list,
-            plugins,
+            plugin_host,
             vault,
             cx,
         );

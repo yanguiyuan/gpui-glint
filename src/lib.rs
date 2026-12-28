@@ -14,6 +14,7 @@
 //! and Windows.
 #[cfg(target_os = "macos")]
 mod apple;
+pub(crate) mod ascii;
 pub mod code_font;
 pub mod components;
 pub mod desktop;

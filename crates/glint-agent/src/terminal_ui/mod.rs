@@ -113,6 +113,18 @@ impl TerminalColors {
                 code.number, t.text_secondary, 0x6f737a, t.danger_hover, 0x7ec687,
                 0xf7d674, t.accent_hover, 0xda9bd0, 0x4cc9d4, t.text,
             ]
+        } else if theme == ThemePreset::LiquidGlassDark {
+            [
+                0x262628, 0xff5e57, 0x32d74b, 0xffd60a, 0x0a84ff, 0xbf5af2,
+                0x64d2ff, 0xd8d8dc, 0x6e6e73, 0xff7d77, 0x5be36f, 0xffe24d,
+                0x409cff, 0xd580ff, 0x8be0ff, 0xf5f5f7,
+            ]
+        } else if theme == ThemePreset::LiquidGlassLight {
+            [
+                0x1f242c, 0xc92a22, 0x1a7439, 0x8a5400, 0x0066cc, 0x7e3aa1,
+                0x006f87, 0x5a6475, 0x6b778a, 0xd93025, 0x1d7f40, 0x945b00,
+                0x0060df, 0x8e3ab8, 0x007a94, 0x16191f,
+            ]
         } else if theme.is_dark() {
             [
                 0x1d2028, 0xe06c75, 0x98c379, 0xe5c07b, 0x61afef, 0xc678dd, 0x56b6c2, 0xd0d6df,

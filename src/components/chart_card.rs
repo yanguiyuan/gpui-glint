@@ -28,11 +28,12 @@ pub enum ChartKind {
 
 impl ChartKind {
     fn from_str(raw: &str) -> Self {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "hbar" | "horizontal" | "horizontal_bar" | "rank" => Self::HorizontalBar,
-            "line" | "trend" => Self::Line,
-            "area" => Self::Area,
-            "donut" | "pie" | "ring" => Self::Donut,
+        let mut buf = [0u8; 32];
+        match crate::ascii::lower_stack(raw.trim(), &mut buf) {
+            Some("hbar" | "horizontal" | "horizontal_bar" | "rank") => Self::HorizontalBar,
+            Some("line" | "trend") => Self::Line,
+            Some("area") => Self::Area,
+            Some("donut" | "pie" | "ring") => Self::Donut,
             _ => Self::Bar,
         }
     }
@@ -202,10 +203,10 @@ pub fn parse_chart(source: &str) -> ChartSpec {
         }
         if let Some(after_dash) = line.strip_prefix("- ") {
             if let Some((k, v)) = after_dash.split_once(':') {
-                let key = k.trim().to_ascii_lowercase();
+                let mut key_buf = [0u8; 32];
                 let val = v.trim();
-                match key.as_str() {
-                    "name" => {
+                match crate::ascii::lower_stack(k.trim(), &mut key_buf) {
+                    Some("name") => {
                         in_series = true;
                         flush_pending_series(&mut spec, &mut current_series);
                         current_series = Some(ChartSeries {
@@ -214,10 +215,10 @@ pub fn parse_chart(source: &str) -> ChartSpec {
                         });
                         pending_label = None;
                     }
-                    "label" | "x" => {
+                    Some("label" | "x") => {
                         pending_label = Some(unquote(val));
                     }
-                    "value" | "y" => {
+                    Some("value" | "y") => {
                         if let (Some(label), Ok(value)) =
                             (pending_label.take(), val.parse::<f64>())
                             && value.is_finite()
@@ -236,32 +237,32 @@ pub fn parse_chart(source: &str) -> ChartSpec {
             continue;
         }
         if let Some((k, v)) = line.split_once(':') {
-            let key = k.trim().to_ascii_lowercase();
+            let mut key_buf = [0u8; 32];
             let val = v.trim();
-            match key.as_str() {
-                "type" | "kind" if !in_series => spec.kind = ChartKind::from_str(&unquote(val)),
-                "title" if !in_series => {
+            match crate::ascii::lower_stack(k.trim(), &mut key_buf) {
+                Some("type" | "kind") if !in_series => spec.kind = ChartKind::from_str(&unquote(val)),
+                Some("title") if !in_series => {
                     let t = unquote(val);
                     if !t.is_empty() {
                         spec.title = Some(t);
                     }
                 }
-                "x" | "x_label" if !in_series => {
+                Some("x" | "x_label") if !in_series => {
                     let t = unquote(val);
                     if !t.is_empty() {
                         spec.x_label = Some(t);
                     }
                 }
-                "y" | "y_label" if !in_series => {
+                Some("y" | "y_label") if !in_series => {
                     let t = unquote(val);
                     if !t.is_empty() {
                         spec.y_label = Some(t);
                     }
                 }
-                "label" => {
+                Some("label") => {
                     pending_label = Some(unquote(val));
                 }
-                "value" => {
+                Some("value") => {
                     if let (Some(label), Ok(value)) = (pending_label.take(), val.parse::<f64>())
                         && value.is_finite()
                     {
@@ -273,7 +274,7 @@ pub fn parse_chart(source: &str) -> ChartSpec {
                         }
                     }
                 }
-                "data" | "values" => {
+                Some("data" | "values") => {
                     let parsed = parse_inline_points(val);
                     if !parsed.is_empty() {
                         if let Some(s) = current_series.as_mut() {

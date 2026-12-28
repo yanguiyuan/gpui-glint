@@ -24,11 +24,12 @@ pub enum KvTone {
 
 impl KvTone {
     fn from_str(raw: &str) -> Self {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "success" | "ok" | "green" | "active" => Self::Success,
-            "warning" | "warn" | "amber" | "yellow" => Self::Warning,
-            "danger" | "error" | "red" | "failed" => Self::Danger,
-            "accent" | "info" | "blue" => Self::Accent,
+        let mut buf = [0u8; 32];
+        match crate::ascii::lower_stack(raw.trim(), &mut buf) {
+            Some("success" | "ok" | "green" | "active") => Self::Success,
+            Some("warning" | "warn" | "amber" | "yellow") => Self::Warning,
+            Some("danger" | "error" | "red" | "failed") => Self::Danger,
+            Some("accent" | "info" | "blue") => Self::Accent,
             _ => Self::Neutral,
         }
     }
@@ -184,14 +185,25 @@ fn apply_kv_field(entry: &mut KvEntry, line: &str) -> bool {
     let Some((k, v)) = line.split_once(':') else {
         return false;
     };
-    let key = k.trim().to_ascii_lowercase();
+    let mut key_buf = [0u8; 32];
+    let mut bool_buf = [0u8; 8];
     let val = unquote(v);
-    match key.as_str() {
-        "key" | "label" | "name" => entry.key = val,
-        "value" | "val" => entry.value = val,
-        "tone" | "status" => entry.tone = Some(KvTone::from_str(&val)),
-        "secret" | "masked" => entry.secret = matches!(val.to_ascii_lowercase().as_str(), "true" | "1" | "yes"),
-        "mono" | "code" => entry.mono = matches!(val.to_ascii_lowercase().as_str(), "true" | "1" | "yes"),
+    match crate::ascii::lower_stack(k.trim(), &mut key_buf) {
+        Some("key" | "label" | "name") => entry.key = val,
+        Some("value" | "val") => entry.value = val,
+        Some("tone" | "status") => entry.tone = Some(KvTone::from_str(&val)),
+        Some("secret" | "masked") => {
+            entry.secret = matches!(
+                crate::ascii::lower_stack(&val, &mut bool_buf),
+                Some("true" | "1" | "yes")
+            );
+        }
+        Some("mono" | "code") => {
+            entry.mono = matches!(
+                crate::ascii::lower_stack(&val, &mut bool_buf),
+                Some("true" | "1" | "yes")
+            );
+        }
         _ => return false,
     }
     true

@@ -121,6 +121,46 @@ impl ProjectFiles {
             );
             entries.push(PopupMenuEntry::Separator);
         }
+        if matches!(self.documents[anchor].view, DocumentView::File(_)) {
+            let blame_on = self.p2.blame_enabled;
+            entries.push(
+                PopupMenuAction::in_context(
+                    "project-tab-symbol-outline",
+                    "符号大纲",
+                    cx,
+                    |this, window, cx| {
+                        this.open_symbol_outline_picker(window, cx);
+                    },
+                )
+                .detail("Ctrl+F12")
+                .into(),
+            );
+            entries.push(
+                PopupMenuAction::in_context(
+                    "project-tab-blame-toggle",
+                    "行内 Git Blame",
+                    cx,
+                    |this, _, cx| {
+                        this.toggle_git_blame(cx);
+                    },
+                )
+                .checked(blame_on)
+                .into(),
+            );
+            entries.push(
+                PopupMenuAction::in_context(
+                    "project-tab-local-history",
+                    "本地历史",
+                    cx,
+                    |this, _, cx| {
+                        this.toggle_local_history_panel(cx);
+                    },
+                )
+                .checked(self.branch_history.history_panel_open)
+                .into(),
+            );
+            entries.push(PopupMenuEntry::Separator);
+        }
         entries.extend(
             [
                 (
@@ -198,6 +238,153 @@ impl ProjectFiles {
         cx.defer(move |cx| {
             bridge.send_context_to_chat(label, content, cx);
         });
+    }
+
+    pub(super) fn editor_tools_menu_entries(&self, cx: &Context<Self>) -> Vec<PopupMenuEntry> {
+        let (errs, warns) = self.lsp_ui.diagnostics.counts();
+        let problems_label = if errs > 0 || warns > 0 {
+            format!("问题面板 ({errs}/{warns})")
+        } else {
+            "问题面板".to_owned()
+        };
+        let test_count = self
+            .active_file_tests(cx)
+            .map(|(_, t)| t.len())
+            .unwrap_or(0);
+        let test_label = if test_count > 0 {
+            format!("单测运行器 ({test_count})")
+        } else {
+            "单测运行器".to_owned()
+        };
+        let split_enabled = crate::settings::active_feature_toggles(cx).split_editor;
+        let split_active = self.split_pane.is_some();
+        let active_path_for_split = self
+            .active
+            .and_then(|idx| self.documents.get(idx))
+            .map(|doc| doc.path.clone());
+
+        let mut entries: Vec<PopupMenuEntry> = vec![
+            PopupMenuAction::in_context(
+                "editor-tool-symbol-outline",
+                "符号大纲",
+                cx,
+                |this, window, cx| {
+                    this.open_symbol_outline_picker(window, cx);
+                },
+            )
+            .detail("Ctrl+F12")
+            .into(),
+            PopupMenuAction::in_context(
+                "editor-tool-problems",
+                problems_label,
+                cx,
+                |this, _, cx| {
+                    this.lsp_ui.problems_open = !this.lsp_ui.problems_open;
+                    cx.notify();
+                },
+            )
+            .checked(self.lsp_ui.problems_open)
+            .into(),
+            PopupMenuAction::in_context(
+                "editor-tool-tests",
+                test_label,
+                cx,
+                |this, _, cx| {
+                    this.p2.test_panel_open = !this.p2.test_panel_open;
+                    cx.notify();
+                },
+            )
+            .checked(self.p2.test_panel_open)
+            .into(),
+            PopupMenuAction::in_context(
+                "editor-tool-blame",
+                "行内 Git Blame",
+                cx,
+                |this, _, cx| {
+                    this.toggle_git_blame(cx);
+                },
+            )
+            .checked(self.p2.blame_enabled)
+            .into(),
+            PopupMenuEntry::Separator,
+            PopupMenuAction::in_context(
+                "editor-tool-branch",
+                "分支管理",
+                cx,
+                |this, _, cx| {
+                    this.toggle_branch_panel(cx);
+                },
+            )
+            .checked(self.branch_history.branch_panel_open)
+            .into(),
+            PopupMenuAction::in_context(
+                "editor-tool-local-history",
+                "本地历史 (Local History)",
+                cx,
+                |this, _, cx| {
+                    this.toggle_local_history_panel(cx);
+                },
+            )
+            .checked(self.branch_history.history_panel_open)
+            .into(),
+        ];
+        if split_enabled {
+            entries.push(PopupMenuEntry::Separator);
+            let label = if split_active {
+                "关闭右侧分屏"
+            } else {
+                "向右拆分编辑器"
+            };
+            entries.push(
+                PopupMenuAction::in_context("editor-tool-split", label, cx, move |this, _, cx| {
+                    if this.split_pane.is_some() {
+                        this.close_split_pane(cx);
+                    } else if let Some(path) = active_path_for_split.clone() {
+                        this.split_file_right(path, cx);
+                    }
+                })
+                .enabled(split_active || self.active.is_some())
+                .into(),
+            );
+        }
+        entries
+    }
+
+    pub(super) fn editor_tools_overlay(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        let (position, focus) = self.editor_tools_menu.as_ref()?;
+        let items = self.editor_tools_menu_entries(cx);
+        let menu = gpui_glint::components::context_menu_surface_with_preferences(
+            "project-editor-tools-overlay",
+            self.theme,
+            224.,
+            cx,
+        )
+        .track_focus(focus)
+        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+            this.editor_tools_menu = None;
+            cx.notify();
+        }))
+        .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+            if event.keystroke.key == "escape" {
+                this.editor_tools_menu = None;
+                cx.stop_propagation();
+                cx.notify();
+            }
+        }))
+        .children(items.into_iter().map(|entry| entry.render(self.theme)));
+        Some(
+            gpui::deferred(
+                gpui::anchored()
+                    .position(*position)
+                    .snap_to_window_with_margin(px(8.))
+                    .child(menu),
+            )
+            .with_priority(80)
+            .into_any_element(),
+        )
     }
 
     pub(super) fn tab_context_menu(

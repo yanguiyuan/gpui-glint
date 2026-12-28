@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "crates/glint-runtime", "crates/glint-ide", "crates/glint-api", "crates/glint-agent", "crates/glint-db", "crates/glint-mdeditor", "crates/glint-req", "crates/glint-web", "crates/glint-workbench", "crates/glint-vault", "crates/glint-plugin", "crates/glint-plugin-registry", "crates/glint-plugin-server", "crates/glint-plugin-cli"]
+members = [".", "crates/glint-runtime", "crates/glint-ide", "crates/glint-api", "crates/glint-agent", "crates/glint-db", "crates/glint-mdeditor", "crates/glint-req", "crates/glint-web", "crates/glint-app", "crates/glint-workbench", "crates/glint-vault", "crates/glint-plugin", "crates/glint-plugin-host", "crates/glint-plugin-registry", "crates/glint-plugin-server", "crates/glint-plugin-cli"]
 default-members = ["."]
 resolver = "3"
 
@@ -13,8 +13,10 @@ gpui-glint = { path = "." }
 glint-runtime = { path = "crates/glint-runtime" }
 glint-ide = { path = "crates/glint-ide" }
 glint-plugin = { path = "crates/glint-plugin", version = "0.1.0" }
+glint-plugin-host = { path = "crates/glint-plugin-host" }
 glint-plugin-registry = { path = "crates/glint-plugin-registry", version = "0.1.0" }
 glint-vault = { path = "crates/glint-vault" }
+glint-app = { path = "crates/glint-app" }
 glint-api = { path = "crates/glint-api" }
 glint-agent = { path = "crates/glint-agent" }
 glint-db = { path = "crates/glint-db" }
@@ -94,7 +96,7 @@ mermaid = ["dep:mermaid-rs-renderer", "dep:resvg"]
 diff = ["dep:similar"]
 html = ["dep:html5ever", "dep:stacker"]
 temporal = ["dep:chrono"]
-webview = ["dep:wry"]
+webview = ["dep:wry", "objc2-app-kit/objc2-quartz-core", "dep:objc2-quartz-core"]
 video = ["webview", "dep:async-channel"]
 plugins = ["dep:glint-plugin"]
 plugin-registry = ["dep:glint-plugin-registry"]
@@ -110,6 +112,7 @@ block2 = "0.6"
 objc2 = "0.6"
 objc2-core-foundation = "0.3"
 objc2-core-graphics = "0.3"
+objc2-quartz-core = { version = "0.3", optional = true, default-features = false, features = ["CALayer", "objc2-core-foundation"] }
 raw-window-handle = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSCell", "NSImage", "NSMenu", "NSMenuItem", "NSPasteboard", "NSResponder", "NSView", "NSWorkspace", "objc2-core-foundation"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSNotification", "NSOperation", "NSString", "block2"] }

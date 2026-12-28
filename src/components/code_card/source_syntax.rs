@@ -339,17 +339,18 @@ pub(super) fn yaml(source: &str) -> Vec<(Range<usize>, TokenKind)> {
                     i += next.len_utf8();
                 }
                 let word = &source[start..i];
-                let lower = word.to_ascii_lowercase();
+                let mut lower_buf = [0u8; 8];
+                let lower = crate::ascii::lower_stack(word, &mut lower_buf);
                 let kind = if matches!(
-                    lower.as_str(),
-                    "true" | "false" | "null" | "~" | "---" | "..."
+                    lower,
+                    Some("true" | "false" | "null" | "~" | "---" | "...")
                 ) {
                     TokenKind::Key
                 } else if word.parse::<f64>().is_ok()
-                    || matches!(lower.as_str(), ".inf" | "-.inf" | "+.inf" | ".nan")
-                    || ["0x", "0o", "0b"]
-                        .iter()
-                        .any(|prefix| lower.starts_with(prefix))
+                    || matches!(lower, Some(".inf" | "-.inf" | "+.inf" | ".nan"))
+                    || crate::ascii::starts_with_ignore_case(word, "0x")
+                    || crate::ascii::starts_with_ignore_case(word, "0o")
+                    || crate::ascii::starts_with_ignore_case(word, "0b")
                 {
                     TokenKind::Number
                 } else {
@@ -628,10 +629,10 @@ pub(super) fn python(source: &str) -> Vec<(Range<usize>, TokenKind)> {
             let end = source[i..]
                 .find(|c: char| !c.is_ascii_alphabetic())
                 .map_or(source.len(), |end| i + end);
-            let word = source[i..end].to_ascii_lowercase();
+            let mut prefix_buf = [0u8; 4];
             (matches!(
-                word.as_str(),
-                "r" | "u" | "b" | "f" | "br" | "rb" | "fr" | "rf"
+                crate::ascii::lower_stack(&source[i..end], &mut prefix_buf),
+                Some("r" | "u" | "b" | "f" | "br" | "rb" | "fr" | "rf")
             ) && source[end..].starts_with(['\'', '"']))
             .then_some(end)
         } else {

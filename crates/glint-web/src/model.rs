@@ -205,7 +205,24 @@ impl WebAppSpec {
                 keep_alive: true,
                 builtin: true,
             },
+            Self::deepseek_harness(),
         ]
+    }
+
+    pub(crate) fn deepseek_harness() -> Self {
+        Self {
+            id: crate::harness::ID.into(),
+            name: "DeepSeek Harness".into(),
+            url: crate::harness::URL.into(),
+            icon: WebAppIcon::Code,
+            profile: ProfileScope::Isolated(crate::harness::ID.into()),
+            auth_domains: Vec::new(),
+            user_agent: None,
+            proxy: ProxyMode::System,
+            tweak_policy: TweakPolicy::Disabled,
+            keep_alive: true,
+            builtin: true,
+        }
     }
 
     pub fn host(&self) -> Option<String> {

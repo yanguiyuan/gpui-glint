@@ -1,4 +1,4 @@
-//! Lightweight local host CPU and memory usage sampler for the Projects topbar.
+//! Lightweight local host CPU and memory usage sampler for the Projects status bar.
 
 use gpui::Task;
 

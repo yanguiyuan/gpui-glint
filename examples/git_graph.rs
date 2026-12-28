@@ -68,6 +68,8 @@ fn main() {
                     GitGraphEvent::CloseRequested => cx.quit(),
                     GitGraphEvent::OpenFile { .. }
                     | GitGraphEvent::OpenComparedFile { .. }
+                    | GitGraphEvent::OpenFilePreview { .. }
+                    | GitGraphEvent::ClearFileFilter
                     | GitGraphEvent::RefreshFiles => {}
                 });
             }).detach();

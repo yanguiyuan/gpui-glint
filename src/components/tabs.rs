@@ -214,11 +214,22 @@ impl Tabs {
                 .justify_center()
                 .rounded(px(16.))
                 .when(active, |tab| {
-                    tab.bg(rgb(if self.theme.is_solid_ide_dark() {
-                        palette.accent_tint
+                    if self.theme.is_liquid_glass() {
+                        tab.bg(rgba(if self.theme.is_dark() {
+                            0xffffff20
+                        } else {
+                            0xffffffdb
+                        }))
+                        .border_1()
+                        .border_color(rgba(self.theme.glass_line()))
+                        .shadow_xs()
                     } else {
-                        palette.surface_subtle
-                    }))
+                        tab.bg(rgb(if self.theme.is_solid_ide_dark() {
+                            palette.accent_tint
+                        } else {
+                            palette.surface_subtle
+                        }))
+                    }
                 })
                 .text_color(rgb(if disabled {
                     palette.text_muted

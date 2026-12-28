@@ -244,6 +244,7 @@ pub struct ProjectFiles {
     active: Option<usize>,
     pending_diff_reveal: Option<(u64, String)>,
     tab_menu: Option<DocumentTabMenu>,
+    editor_tools_menu: Option<(gpui::Point<gpui::Pixels>, gpui::FocusHandle)>,
     change_menu: Option<ChangeContextMenu>,
     change_action: Option<GitChangeFileAction>,
     change_action_focus: Vec<gpui::FocusHandle>,
@@ -266,6 +267,7 @@ pub struct ProjectFiles {
     directories: std::collections::HashMap<u64, Task<()>>,
     pub(super) theme: ThemePreset,
     diff_style: gpui_glint::components::DiffStyle,
+    diff_soft_wrap: bool,
     toc_style: gpui_glint::components::DocumentTocStyle,
     md_content_width: gpui_glint::components::DocumentContentWidth,
     visible: bool,
@@ -505,6 +507,7 @@ impl ProjectFiles {
             active: None,
             pending_diff_reveal: None,
             tab_menu: None,
+            editor_tools_menu: None,
             change_menu: None,
             change_action: None,
             change_action_focus: Vec::new(),
@@ -527,6 +530,7 @@ impl ProjectFiles {
             directories: Default::default(),
             theme: ThemePreset::Moonstone,
             diff_style: gpui_glint::components::DiffStyle::default(),
+            diff_soft_wrap: false,
             toc_style: gpui_glint::components::DocumentTocStyle::default(),
             md_content_width: gpui_glint::components::DocumentContentWidth::default(),
             visible: true,
@@ -577,12 +581,6 @@ impl ProjectFiles {
         cx: &mut Context<Self>,
     ) {
         self.bind_commit_state(commit_state, cx);
-    }
-
-    #[cfg(test)]
-    fn commit_entry(&self, cx: &App) -> Option<Entity<gpui_glint::components::PromptEditor>> {
-        let root = self.root.as_ref()?;
-        self.commit_state.read(cx).draft(root)
     }
 
     /// Points the commit footer at the workspace that owns model and prompt

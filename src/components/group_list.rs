@@ -531,7 +531,10 @@ impl GroupList {
         } else {
             rgb(p.surface_subtle)
         };
-        let selected_bg = if theme.is_solid_ide_dark() {
+        let liquid = theme.is_liquid_glass();
+        let selected_bg = if liquid {
+            rgba(if dark { 0x0a84ff2e } else { 0x007aff1f })
+        } else if theme.is_solid_ide_dark() {
             rgb(p.accent_tint)
         } else if dark {
             rgba(0xffffff1f)
@@ -555,7 +558,7 @@ impl GroupList {
             .flex()
             .items_center()
             .gap(px(8.))
-            .rounded(px(7.))
+            .rounded(px(if liquid { 10. } else { 7. }))
             .text_size(px(13.))
             .font_weight(gpui::FontWeight::MEDIUM)
             .text_color(rgb(p.text_muted))
@@ -749,11 +752,15 @@ impl GroupList {
                 .flex()
                 .items_center()
                 .gap(px(8.))
-                .rounded(px(7.))
+                .rounded(px(if liquid { 10. } else { 7. }))
                 .text_size(px(13.))
                 .text_color(rgb(p.text))
                 .cursor_pointer()
-                .when(is_selected, |row| row.bg(selected_bg))
+                .when(is_selected, |row| {
+                    row.bg(selected_bg).when(liquid, |row| {
+                        row.border_1().border_color(rgba(theme.glass_line()))
+                    })
+                })
                 .when(item_hovered && !is_selected, |row| row.bg(hover_bg))
                 .on_hover(cx.listener({
                     let key = item_key.clone();

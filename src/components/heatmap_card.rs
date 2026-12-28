@@ -116,22 +116,22 @@ pub fn parse_heatmap(source: &str) -> HeatmapSpec {
             continue;
         }
         if let Some((k, v)) = line.split_once(':') {
-            let key = k.trim().to_ascii_lowercase();
+            let mut key_buf = [0u8; 32];
             let val = v.trim();
-            match key.as_str() {
-                "title" if !in_rows => {
+            match crate::ascii::lower_stack(k.trim(), &mut key_buf) {
+                Some("title") if !in_rows => {
                     let t = unquote(val);
                     if !t.is_empty() {
                         spec.title = Some(t);
                     }
                 }
-                "unit" if !in_rows => {
+                Some("unit") if !in_rows => {
                     let u = unquote(val);
                     if !u.is_empty() {
                         spec.unit = Some(u);
                     }
                 }
-                "cols" | "columns" | "x" if !in_rows => spec.cols = parse_str_list(val),
+                Some("cols" | "columns" | "x") if !in_rows => spec.cols = parse_str_list(val),
                 _ if in_rows => {
                     let nums = parse_num_list(val);
                     if !nums.is_empty() {

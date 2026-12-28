@@ -146,13 +146,17 @@ fn execute_http_request(options: &Value) -> Result<Value, PluginError> {
             }
         }
     }
+    #[cfg(target_os = "windows")]
     let mut body_bytes: Option<Vec<u8>> = None;
     if let Some(body) = options.get("body") {
         match body {
             Value::Null => {}
             Value::String(s) => {
                 req = req.body(s.clone());
-                body_bytes = Some(s.as_bytes().to_vec());
+                #[cfg(target_os = "windows")]
+                {
+                    body_bytes = Some(s.as_bytes().to_vec());
+                }
             }
             other => {
                 let text = other.to_string();
@@ -160,7 +164,10 @@ fn execute_http_request(options: &Value) -> Result<Value, PluginError> {
                     .header("content-type", "application/json")
                     .body(text.clone());
                 header_pairs.push(("content-type".into(), "application/json".into()));
-                body_bytes = Some(text.into_bytes());
+                #[cfg(target_os = "windows")]
+                {
+                    body_bytes = Some(text.into_bytes());
+                }
             }
         }
     }

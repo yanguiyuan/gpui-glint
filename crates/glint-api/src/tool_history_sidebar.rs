@@ -19,10 +19,10 @@ use gpui_glint::theme::ThemePreset;
 
 use crate::{
     mcp_history, mcp_result_view,
-    plugins::{ResolvedWebSidebar, WebSidebarGroupBy},
     storage::Store,
     tool_sources,
 };
+use glint_plugin_host::{ResolvedWebSidebar, WebSidebarGroupBy};
 
 const ALL_GROUPS_KEY: &str = "__all__";
 

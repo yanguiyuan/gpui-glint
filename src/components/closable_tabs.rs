@@ -100,6 +100,7 @@ pub struct ClosableTabs {
     on_context: Option<ContextHandler>,
     on_add: Option<AddHandler>,
     contents: Vec<(u64, AnyElement)>,
+    empty_content: Option<AnyElement>,
     fill_height: bool,
     content_padding: f32,
     trailing: Option<AnyElement>,
@@ -117,6 +118,7 @@ impl ClosableTabs {
             on_context: None,
             on_add: None,
             contents: Vec::new(),
+            empty_content: None,
             fill_height: false,
             content_padding: 20.,
             trailing: None,
@@ -171,6 +173,13 @@ impl ClosableTabs {
         self
     }
 
+    /// Registers fallback content shown in the panel when no tab is selected
+    /// or the selected tab has no registered content.
+    pub fn empty_content(mut self, content: impl IntoElement) -> Self {
+        self.empty_content = Some(content.into_any_element());
+        self
+    }
+
     pub fn on_select(mut self, handler: impl Fn(u64, &mut Window, &mut App) + 'static) -> Self {
         self.on_select = Some(Rc::new(handler));
         self
@@ -198,7 +207,11 @@ impl ClosableTabs {
     }
 
     pub fn render(mut self) -> gpui::Div {
-        if self.tabs.is_empty() && self.on_add.is_none() && self.trailing.is_none() {
+        if self.tabs.is_empty()
+            && self.on_add.is_none()
+            && self.trailing.is_none()
+            && self.empty_content.is_none()
+        {
             return div();
         }
         let p = self.theme.palette();
@@ -215,9 +228,12 @@ impl ClosableTabs {
         let is_folder = self.variant == ClosableTabsVariant::Folder;
         let solid_ide = self.theme.is_solid_ide_dark();
         let is_jb_dark = self.theme == ThemePreset::JetBrainsDark;
-        let is_islands = self.theme.is_jetbrains_islands();
+        let is_islands = self.theme.uses_floating_islands();
+        let is_liquid = self.theme.is_liquid_glass();
         let tokens = self.theme.tokens();
-        let header_bg = if is_jb_dark {
+        let header_bg = if is_liquid {
+            rgba(0x00000000)
+        } else if is_jb_dark {
             rgb(p.workspace)
         } else if solid_ide {
             rgb(p.panel)
@@ -239,7 +255,9 @@ impl ClosableTabs {
         } else {
             p.border
         };
-        let header_radius = px(if is_islands {
+        let header_radius = px(if is_liquid {
+            15.
+        } else if is_islands {
             9.
         } else {
             12.
@@ -269,6 +287,7 @@ impl ClosableTabs {
             .gap_1()
             .text_size(px(12.5));
 
+        let has_tabs = !self.tabs.is_empty();
         for tab in self.tabs {
             let active = self.selected == Some(tab.id);
             let select = self.on_select.clone();
@@ -344,7 +363,7 @@ impl ClosableTabs {
                 .min_w(px(if is_pill {
                     72.
                 } else if is_doc_pill {
-                    68.
+                    104.
                 } else {
                     MIN_TAB_WIDTH
                 }))
@@ -368,11 +387,15 @@ impl ClosableTabs {
                 .justify_between()
                 .gap(px(if is_doc_pill { 6. } else { 8. }))
                 .overflow_hidden()
-                .when(is_pill || is_doc_pill, |item| item.rounded(px(7.)))
+                .when(is_pill || is_doc_pill, |item| {
+                    item.rounded(px(if is_liquid { 999. } else { 7. }))
+                })
                 .when(is_folder, |item| item.rounded_t(px(9.)))
                 .when(is_jb_dark && is_doc_pill, |item| item.relative())
                 .when(active, |item| {
-                    item.bg(if is_jb_dark && is_doc_pill {
+                    item.bg(if is_liquid {
+                        rgba(if dark { 0xffffff1e } else { 0xffffffd8 })
+                    } else if is_jb_dark && is_doc_pill {
                         rgb(p.surface_subtle)
                     } else if let Some(tab_bg) = self.theme.active_tab_bg() {
                         rgb(tab_bg)
@@ -393,7 +416,12 @@ impl ClosableTabs {
                     } else {
                         rgb(p.surface)
                     })
-                    .when(is_doc_pill && !is_jb_dark, |item| {
+                    .when(is_liquid && (is_pill || is_doc_pill), |item| {
+                        item.border_1()
+                            .border_color(rgba(self.theme.glass_line()))
+                            .shadow_xs()
+                    })
+                    .when(is_doc_pill && !is_jb_dark && !is_liquid, |item| {
                         item.border_1()
                             .border_color(if dark {
                                 rgba(0xffffff18)
@@ -555,10 +583,14 @@ impl ClosableTabs {
                     .flex_shrink_0()
                     .flex()
                     .items_center()
-                    .child(strip.w_0().flex_1())
+                    .child(strip.w_0().flex_1().when(has_tabs, |s| s.min_w(px(140.))))
                     .child(
                         div()
-                            .flex_shrink_0()
+                            .id("closable-tabs-trailing")
+                            .min_w_0()
+                            .flex_shrink_1()
+                            .overflow_x_scroll()
+                            .whitespace_nowrap()
                             .when(is_folder, |d| d.pt(px(6.)))
                             .px_2()
                             .child(trailing),
@@ -608,6 +640,15 @@ impl ClosableTabs {
                             .with_easing(gpui::ease_out_quint()),
                         |view, t| view.opacity(0.84 + 0.16 * t),
                     ),
+            );
+        } else if let Some(empty) = self.empty_content {
+            panel = panel.child(
+                div()
+                    .size_full()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(empty),
             );
         }
         card.child(panel)

@@ -1241,9 +1241,9 @@ impl FilePreview {
         }
         #[cfg(feature = "markdown")]
         {
-            self.markdown_available =
-                matches!(language.to_ascii_lowercase().as_str(), "md" | "markdown")
-                    || std::path::Path::new(&path)
+            self.markdown_available = language.eq_ignore_ascii_case("md")
+                || language.eq_ignore_ascii_case("markdown")
+                || std::path::Path::new(&path)
                         .extension()
                         .and_then(|ext| ext.to_str())
                         .is_some_and(|ext| {
