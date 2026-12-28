@@ -205,7 +205,7 @@ mod tests {
         host.update(window, |host, cx| {
             host.add_request(cx);
             assert_eq!(host.snapshot(cx).auth_profile.as_deref(), Some(id.as_str()));
-            assert_eq!(host.oauth.secret.read(cx).value(), "saved-secret");
+            assert_eq!(host.oauth.read(cx).secret.read(cx).value(), "saved-secret");
         });
     }
 }

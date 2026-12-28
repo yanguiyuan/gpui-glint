@@ -163,8 +163,7 @@ impl Workbench {
         Ok(())
     }
     pub(super) fn mcp_environment_options(&mut self, selected: usize, cx: &mut Context<Self>) {
-        self.oauth.cancel();
-        self.oauth.ready = None;
+        self.oauth.update(cx, |view, _| view.reset_session());
         let options = self.environment_select_options();
         self.environment.update(cx, |select, cx| {
             select.set_options(options, cx);

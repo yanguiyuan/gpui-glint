@@ -300,7 +300,7 @@ impl Workbench {
                 })
                 .collect(),
             oauth: (self.authentication.read(cx).value().selected.as_deref() == Some("oauth2"))
-                .then(|| self.oauth.snapshot(cx)),
+                .then(|| self.oauth.read(cx).snapshot(cx)),
             auth_profile: self
                 .authentication
                 .read(cx)
@@ -340,9 +340,10 @@ impl Workbench {
         self.ws_refresh_decoder_select(cx);
         let mut resolved = draft.clone();
         let _ = self.resolve_request_auth(&mut resolved);
-        self.oauth
-            .load(resolved.oauth.clone().unwrap_or_default(), cx);
-        self.oauth.inherited_mode = if resolved.oauth.is_some() { 2 } else { 1 };
+        self.oauth.update(cx, |view, cx| {
+            view.load(resolved.oauth.clone().unwrap_or_default(), cx);
+            view.set_inherited_mode(if resolved.oauth.is_some() { 2 } else { 1 });
+        });
         self.skip_tls_verification = draft.skip_tls_verification;
         let options = self.request_auth_options();
         self.authentication.update(cx, |field, cx| {

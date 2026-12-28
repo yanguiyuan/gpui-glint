@@ -53,7 +53,7 @@ impl Workbench {
             || self.sending.is_some()
             || self.ws.active
             || self.ws.connected
-            || self.oauth.is_busy()
+            || self.oauth.read(cx).is_busy()
         {
             return Err("请先结束当前请求、WebSocket 连接或授权，再切换工作区".into());
         }

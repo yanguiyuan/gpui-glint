@@ -291,18 +291,9 @@ impl Workbench {
         let oauth_resolver = template::TemplateResolver::new(&self.active_environment_values(cx));
         let oauth_resolver: TextReferenceResolver =
             std::rc::Rc::new(move |expression| oauth_resolver.resolve(expression));
-        for entry in self
-            .oauth
-            .fields
-            .iter()
-            .chain(std::iter::once(&self.oauth.secret))
-            .chain(self.oauth.inherited_fields.iter())
-        {
-            entry.update(cx, |entry, cx| {
-                entry.set_reference_resolver(Some(oauth_resolver.clone()), cx);
-                entry.set_completions(oauth_completions.clone(), cx)
-            });
-        }
+        self.oauth.update(cx, |view, cx| {
+            view.set_reference_inputs(oauth_resolver, oauth_completions, cx);
+        });
         for field in [&self.endpoint, &self.authentication] {
             field.update(cx, |field, cx| {
                 field.set_reference_resolver(Some(resolver.clone()), cx);

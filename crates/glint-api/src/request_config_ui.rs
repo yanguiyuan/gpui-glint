@@ -616,7 +616,16 @@ impl Workbench {
                 .child(div().text_size(px(11.)).font_weight(FontWeight::MEDIUM).child("Cookie 覆盖"))
                 .child(self.cookies_table.clone())
                 .child(div().text_size(px(10.)).text_color(rgb(p.text_muted)).child("将启用的 Cookie 键值合并到请求头 Cookie；同名键以此表为准，其余原始 Cookie 保留。禁用条目不参与覆盖。")),
-            1=>self.authentication_configuration(cx),
+            1 => {
+                let ctx = self.oauth_host_context(cx);
+                self.oauth.update(cx, |view, _| view.sync_host_context(ctx));
+                div()
+                    .h_full()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(self.oauth.clone())
+            }
             5=>self.plugin_configuration(cx),
             6=>self.post_action_configuration(cx),
             3=>self.body_configuration(cx),

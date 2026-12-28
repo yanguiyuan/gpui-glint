@@ -92,7 +92,7 @@ pub struct Workbench {
     pub(super) duplicate_version: Option<version_history::DuplicateVersion>,
     pub(super) filter: Entity<TextEntry>,
     pub(super) authentication: Entity<SelectField>,
-    pub(super) oauth: oauth_ui::Inputs,
+    pub(super) oauth: Entity<oauth_ui::OAuthView>,
     pub(super) oauth_namespace: String,
     pub(super) oauth_browser_opener: Option<super::oauth_ui::OAuthBrowserOpener>,
     pub(super) skip_tls_verification: bool,
@@ -363,7 +363,7 @@ impl Workbench {
         } else {
             format!("{oauth_namespace}:{}", storage.workspace_id)
         };
-        let oauth = oauth_ui::Inputs::new(cx);
+        let oauth = cx.new(oauth_ui::OAuthView::new);
         let authentication = cx.new(|cx| {
             SelectField::new(
                 [
@@ -433,36 +433,18 @@ impl Workbench {
         subscriptions.push(cx.observe(&body, |_, _, cx| cx.notify()));
         subscriptions.push(cx.observe(&commands, |_, _, cx| cx.notify()));
         subscriptions.push(cx.observe(&endpoint, |_, _, cx| cx.notify()));
-        for field in &oauth.fields {
-            subscriptions.push(cx.observe(field, |this: &mut Self, _, cx| {
-                this.oauth.cancel();
-                this.oauth.ready = None;
-                this.oauth.error = None;
-                cx.notify();
-            }));
-        }
-        subscriptions.push(cx.observe(&authentication, |_, _, cx| cx.notify()));
-        subscriptions.push(cx.observe(&oauth.secret, |this: &mut Self, _, cx| {
-            this.oauth_secret_changed(cx);
-            cx.notify();
-        }));
+        subscriptions.push(cx.observe(&oauth, |_, _, cx| cx.notify()));
         subscriptions.push(cx.subscribe(
-            &oauth.inheritance,
-            |this: &mut Self, _, event: &SelectEvent, cx| {
-                let SelectEvent::Changed(value) = event;
-                this.authentication
-                    .update(cx, |f, cx| f.set_selected(Some(value.clone()), cx));
-                this.sync_inherited_auth(cx);
-                this.refresh_auth_profiles(cx);
-                this.schedule_persist(cx);
-                cx.notify();
+            &oauth,
+            |this: &mut Self, _, event: &oauth_ui::OAuthEvent, cx| {
+                this.handle_oauth_event(event, cx);
             },
         ));
+        subscriptions.push(cx.observe(&authentication, |_, _, cx| cx.notify()));
         subscriptions.push(cx.subscribe(
             &authentication,
             |this: &mut Self, field, event: &SelectFieldEvent, cx| {
-                this.oauth.cancel();
-                this.oauth.ready = None;
+                this.oauth.update(cx, |view, _| view.reset_session());
                 let SelectFieldEvent::Changed(value) = event;
                 let disabled = value.selected.as_deref() != Some("bearer");
                 field.update(cx, |field, cx| field.set_input_disabled(disabled, cx));
@@ -474,9 +456,8 @@ impl Workbench {
             &environment,
             |this: &mut Self, _, event: &SelectEvent, cx| {
                 let SelectEvent::Changed(value) = event;
-                this.oauth.cancel();
-                this.oauth.ready = None;
-                this.oauth.message = "环境已切换，发送时检查该环境的授权".into();
+                this.oauth
+                    .update(cx, |view, cx| view.on_environment_changed(cx));
                 this.environment.update(cx, |select, cx| {
                     select.set_selected(Some(value.clone()), cx)
                 });

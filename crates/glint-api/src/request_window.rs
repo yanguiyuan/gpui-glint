@@ -48,10 +48,12 @@ mod tests {
         });
         let editor = open(&host, 0, window);
         editor.update(window, |editor, cx| {
-            assert_eq!(editor.oauth.secret.read(cx).value(), "before");
+            assert_eq!(editor.oauth.read(cx).secret.read(cx).value(), "before");
             editor
                 .oauth
+                .read(cx)
                 .secret
+                .clone()
                 .update(cx, |e, cx| e.set_value("after", cx));
         });
         window.run_until_parked();

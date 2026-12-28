@@ -783,15 +783,17 @@ fn oauth_proxy_browser_failure_cancels_authorization_and_releases_callback(
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         drop(listener);
-        host.oauth.load(
-            oauth::Config {
-                client_id: "test-app".into(),
-                redirect_uri: format!("http://{address}/oauth/callback"),
-                manual_callback: false,
-                ..plugins::test_oauth_config()
-            },
-            cx,
-        );
+        host.oauth.update(cx, |view, cx| {
+            view.load(
+                oauth::Config {
+                    client_id: "test-app".into(),
+                    redirect_uri: format!("http://{address}/oauth/callback"),
+                    manual_callback: false,
+                    ..plugins::test_oauth_config()
+                },
+                cx,
+            );
+        });
         host.authentication.update(cx, |field, cx| {
             field.set_selected(Some("oauth2".into()), cx)
         });
@@ -803,9 +805,9 @@ fn oauth_proxy_browser_failure_cancels_authorization_and_releases_callback(
         }));
         host.oauth_authorize(cx);
         assert_eq!(calls.get(), 1);
-        assert!(host.oauth.error.as_ref().unwrap().contains("代理浏览器"));
-        assert!(host.oauth.pending.is_none());
-        assert!(!host.oauth.is_busy());
+        assert!(host.oauth.read(cx).error.as_ref().unwrap().contains("代理浏览器"));
+        assert!(host.oauth.read(cx).pending.is_none());
+        assert!(!host.oauth.read(cx).is_busy());
         assert!(std::net::TcpListener::bind(address).is_ok());
         host.workspace.proxies[0].settings.enabled = false;
         host.open_oauth_browser("https://auth.example.test/authorize", cx)
