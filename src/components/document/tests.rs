@@ -1418,3 +1418,234 @@
         );
         drop(doc);
     }
+
+    #[test]
+    fn enter_markdown_shortcuts_parse_typora_block_syntax() {
+        use super::*;
+
+        // Headings: ### + Enter (RichText escaped) -> empty H3 heading ready for typing
+        assert_eq!(
+            match_enter_markdown_shortcut(r"\#\#\#", ""),
+            Some(MarkdownShortcut::Convert {
+                markdown: "### ".to_owned(),
+                focus_leaf: Some(0),
+                cursor: Some(0),
+            })
+        );
+        // Heading with title + Enter -> H2 heading + next paragraph
+        assert_eq!(
+            match_enter_markdown_shortcut(r"\#\# **架构**", "后续"),
+            Some(MarkdownShortcut::ConvertAndInsertAfter {
+                markdown: "## **架构**".to_owned(),
+                next_markdown: "后续".to_owned(),
+            })
+        );
+        // Explicitly typed `\#` (serialized as `\\\#`) must not trigger heading
+        assert_eq!(match_enter_markdown_shortcut(r"\\\#", ""), None);
+        // `#tag` without space must not trigger heading
+        assert_eq!(match_enter_markdown_shortcut(r"\#tag", ""), None);
+
+        // Code fences: ```json + Enter -> JSON fenced code block
+        assert_eq!(
+            match_enter_markdown_shortcut(r"\`\`\`json", ""),
+            Some(MarkdownShortcut::Convert {
+                markdown: "```json\n\n```".to_owned(),
+                focus_leaf: None,
+                cursor: Some(0),
+            })
+        );
+        assert_eq!(
+            match_enter_markdown_shortcut(r"\`\`\`", ""),
+            Some(MarkdownShortcut::Convert {
+                markdown: "```\n\n```".to_owned(),
+                focus_leaf: None,
+                cursor: Some(0),
+            })
+        );
+        assert_eq!(
+            match_enter_markdown_shortcut(r"\~\~\~rust", ""),
+            Some(MarkdownShortcut::Convert {
+                markdown: "```rust\n\n```".to_owned(),
+                focus_leaf: None,
+                cursor: Some(0),
+            })
+        );
+
+        // Dividers
+        assert_eq!(
+            match_enter_markdown_shortcut("---", ""),
+            Some(MarkdownShortcut::ConvertAndInsertAfter {
+                markdown: "---".to_owned(),
+                next_markdown: String::new(),
+            })
+        );
+        assert_eq!(
+            match_enter_markdown_shortcut(r"\*\*\*", ""),
+            Some(MarkdownShortcut::ConvertAndInsertAfter {
+                markdown: "***".to_owned(),
+                next_markdown: String::new(),
+            })
+        );
+
+        // Quote, lists, tasks, tables
+        assert_eq!(
+            match_enter_markdown_shortcut(r"\>", ""),
+            Some(MarkdownShortcut::Convert {
+                markdown: "> ".to_owned(),
+                focus_leaf: Some(0),
+                cursor: Some(0),
+            })
+        );
+        assert_eq!(
+            match_enter_markdown_shortcut("-", ""),
+            Some(MarkdownShortcut::Convert {
+                markdown: "- ".to_owned(),
+                focus_leaf: Some(0),
+                cursor: Some(0),
+            })
+        );
+        assert_eq!(
+            match_enter_markdown_shortcut("1.", ""),
+            Some(MarkdownShortcut::Convert {
+                markdown: "1. ".to_owned(),
+                focus_leaf: Some(0),
+                cursor: Some(0),
+            })
+        );
+        assert_eq!(
+            match_enter_markdown_shortcut(r"- \[ \]", ""),
+            Some(MarkdownShortcut::Convert {
+                markdown: "- [ ] ".to_owned(),
+                focus_leaf: Some(0),
+                cursor: Some(0),
+            })
+        );
+        assert_eq!(
+            match_enter_markdown_shortcut("| 名称 | 说明 |", ""),
+            Some(MarkdownShortcut::Convert {
+                markdown: "| 名称 | 说明 |\n| --- | --- |\n|  |  |".to_owned(),
+                focus_leaf: Some(2),
+                cursor: Some(0),
+            })
+        );
+    }
+
+    #[test]
+    fn space_markdown_shortcuts_and_empty_leaves_work() {
+        use super::*;
+
+        assert_eq!(
+            match_space_markdown_shortcut(r"\#\#\# **标题**"),
+            Some("### **标题**".to_owned())
+        );
+        assert_eq!(
+            match_space_markdown_shortcut(r"\> "),
+            Some("> ".to_owned())
+        );
+        assert_eq!(match_space_markdown_shortcut("- "), Some("- ".to_owned()));
+        assert_eq!(match_space_markdown_shortcut("1. "), Some("1. ".to_owned()));
+        assert_eq!(
+            match_space_markdown_shortcut(r"- \[ \] 待办"),
+            Some("- [ ] 待办".to_owned())
+        );
+        assert_eq!(match_space_markdown_shortcut(r"\\\# "), None);
+        assert_eq!(
+            match_list_item_task_shortcut("- ", r"\[ \] 任务"),
+            Some("[ ] 任务".to_owned())
+        );
+
+        // Empty heading and empty quote must expose an editable zero-width leaf.
+        let heading_leaves = block_leaves("### ");
+        assert_eq!(heading_leaves.len(), 1);
+        assert_eq!(heading_leaves[0].range, 4..4);
+
+        let quote_leaves = block_leaves("> ");
+        assert_eq!(quote_leaves.len(), 1);
+        assert_eq!(quote_leaves[0].range, 2..2);
+
+        assert_eq!(unwrap_heading_markdown("### 标题"), Some("标题".to_owned()));
+        assert_eq!(unwrap_heading_markdown("### "), Some(String::new()));
+    }
+
+    #[gpui::test]
+    fn document_editor_converts_markdown_shortcuts_on_enter_space_and_backspace(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::*;
+
+        let (document, window) = cx.add_window_view(|_, cx| DocumentEditor::new(cx, ""));
+        document.update(window, |editor, cx| {
+            let id = editor.blocks[0].id;
+            editor.activate(id, cx);
+
+            // 1. Typing `###` then Enter converts paragraph into an editable H3 heading.
+            editor.inline_event(id, 0, &CodeCardEvent::Changed(r"\#\#\#".into()), cx);
+            editor.inline_event(
+                id,
+                0,
+                &CodeCardEvent::Split {
+                    before: r"\#\#\#".to_owned(),
+                    after: String::new(),
+                },
+                cx,
+            );
+            assert_eq!(editor.blocks.len(), 1);
+            assert_eq!(editor.blocks[0].markdown, "### ");
+            assert_eq!(editor.blocks[0].kind(), DocumentBlockKind::Heading(3));
+            assert_eq!(editor.views[&id].inline.len(), 1);
+
+            // Typing into the empty H3 heading appends cleanly after `### `.
+            editor.inline_event(id, 0, &CodeCardEvent::Changed("概述".into()), cx);
+            assert_eq!(editor.blocks[0].markdown, "### 概述");
+
+            // Backspace at offset 0 of a heading unwraps it back to a plain paragraph.
+            editor.inline_event(id, 0, &CodeCardEvent::MergePrevious, cx);
+            assert_eq!(editor.blocks[0].markdown, "概述");
+            assert_eq!(editor.blocks[0].kind(), DocumentBlockKind::Paragraph);
+
+            // 2. Typing ```json then Enter converts paragraph into a JSON code block.
+            editor.inline_event(id, 0, &CodeCardEvent::Changed(r"\`\`\`json".into()), cx);
+            editor.inline_event(
+                id,
+                0,
+                &CodeCardEvent::Split {
+                    before: r"\`\`\`json".to_owned(),
+                    after: String::new(),
+                },
+                cx,
+            );
+            assert_eq!(editor.blocks[0].kind(), DocumentBlockKind::Code);
+            assert_eq!(editor.blocks[0].markdown, "```json\n\n```");
+            assert!(editor.views[&id].mode.0);
+
+            // 3. Space shortcut in a new block: `- ` -> List, then `[ ] ` -> Task list.
+            editor.insert_after(id, "", cx);
+            let list_id = editor.blocks[1].id;
+            editor.inline_event(list_id, 0, &CodeCardEvent::Changed("- ".into()), cx);
+            assert_eq!(editor.blocks[1].kind(), DocumentBlockKind::List);
+            assert_eq!(editor.blocks[1].markdown, "- ");
+
+            editor.inline_event(list_id, 0, &CodeCardEvent::Changed(r"\[ \] ".into()), cx);
+            assert_eq!(editor.blocks[1].markdown, "- [ ] ");
+
+            // 4. Typing `---` then Enter creates a Divider + new paragraph below.
+            editor.insert_after(list_id, "", cx);
+            let rule_id = editor.blocks[2].id;
+            editor.inline_event(rule_id, 0, &CodeCardEvent::Changed("-".into()), cx);
+            editor.inline_event(rule_id, 0, &CodeCardEvent::Changed("--".into()), cx);
+            editor.inline_event(rule_id, 0, &CodeCardEvent::Changed("---".into()), cx);
+            editor.inline_event(
+                rule_id,
+                0,
+                &CodeCardEvent::Split {
+                    before: "---".to_owned(),
+                    after: String::new(),
+                },
+                cx,
+            );
+            assert_eq!(editor.blocks[2].kind(), DocumentBlockKind::Divider);
+            assert_eq!(editor.blocks[2].markdown, "---");
+            assert_eq!(editor.blocks.len(), 4);
+            assert_eq!(editor.blocks[3].kind(), DocumentBlockKind::Paragraph);
+        });
+    }

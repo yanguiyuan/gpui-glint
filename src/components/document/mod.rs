@@ -486,6 +486,7 @@ impl ExtraCard {
 }
 struct BlockView {
     mode: (bool, bool),
+    block_kind: DocumentBlockKind,
     source: Entity<CodeCard>,
     table: Option<Entity<DataTable>>,
     #[cfg(feature = "mermaid")]
@@ -1732,7 +1733,17 @@ impl DocumentEditor {
             CodeCardEvent::RedoRequested => self.redo(cx),
             CodeCardEvent::Split { before, after } => {
                 if let Some(i) = self.index(id) {
-                    if self.blocks[i].kind() == DocumentBlockKind::List
+                    let is_paragraph_edit = self.source_mode != Some(id)
+                        && (self.blocks[i].kind() == DocumentBlockKind::Paragraph
+                            || self
+                                .views
+                                .get(&id)
+                                .is_some_and(|v| v.block_kind == DocumentBlockKind::Paragraph));
+                    if is_paragraph_edit
+                        && let Some(shortcut) = match_enter_markdown_shortcut(before, after)
+                    {
+                        self.apply_markdown_shortcut(id, i, shortcut, cx);
+                    } else if self.blocks[i].kind() == DocumentBlockKind::List
                         && self.source_mode != Some(id)
                         && let Some((markdown, leaf)) = continue_list_item(&before, &after)
                     {
@@ -1789,6 +1800,56 @@ impl DocumentEditor {
             }
         }
     }
+    fn apply_markdown_shortcut(
+        &mut self,
+        id: u64,
+        i: usize,
+        shortcut: MarkdownShortcut,
+        cx: &mut Context<Self>,
+    ) {
+        self.remember();
+        self.edit_group = None;
+        self.slash = None;
+        self.menu = None;
+        match shortcut {
+            MarkdownShortcut::Convert {
+                markdown,
+                focus_leaf,
+                cursor,
+            } => {
+                self.blocks[i].markdown = markdown;
+                self.views.remove(&id);
+                self.ensure_views(cx);
+                self.active = Some(id);
+                self.pending_focus = Some(id);
+                self.pending_leaf = focus_leaf;
+                if let Some(pos) = cursor
+                    && let Some(view) = self.views.get(&id)
+                {
+                    let editor = if view.mode.1 {
+                        focus_leaf.and_then(|cell| view.cell_editors.get(cell))
+                    } else {
+                        focus_leaf
+                            .and_then(|leaf| view.inline.get(leaf))
+                            .or_else(|| view.inline.first())
+                            .or(Some(&view.source))
+                    };
+                    if let Some(editor) = editor {
+                        editor.update(cx, |editor, cx| editor.set_cursor_position(pos, cx));
+                    }
+                }
+                self.changed(cx);
+            }
+            MarkdownShortcut::ConvertAndInsertAfter {
+                markdown,
+                next_markdown,
+            } => {
+                self.blocks[i].markdown = markdown;
+                self.views.remove(&id);
+                self.insert_at(i + 1, next_markdown, cx);
+            }
+        }
+    }
     fn insert_at(&mut self, index: usize, markdown: String, cx: &mut Context<Self>) {
         let id = self.next_id;
         self.next_id += 1;
@@ -1809,6 +1870,36 @@ impl DocumentEditor {
     }
     fn merge_previous(&mut self, id: u64, cx: &mut Context<Self>) {
         if let Some(i) = self.index(id) {
+            if self.source_mode != Some(id) {
+                if matches!(self.blocks[i].kind(), DocumentBlockKind::Heading(_))
+                    && let Some(unwrapped) = unwrap_heading_markdown(&self.blocks[i].markdown)
+                {
+                    self.remember();
+                    self.edit_group = None;
+                    self.blocks[i].markdown = unwrapped;
+                    self.views.remove(&id);
+                    self.ensure_views(cx);
+                    self.activate(id, cx);
+                    if let Some(editor) = self.views.get(&id).and_then(|view| view.inline.first())
+                    {
+                        editor.update(cx, |editor, cx| editor.set_cursor_position(0, cx));
+                    }
+                    self.changed(cx);
+                    return;
+                }
+                if self.blocks[i].kind() == DocumentBlockKind::Quote
+                    && self.blocks[i].markdown.trim() == ">"
+                {
+                    self.remember();
+                    self.edit_group = None;
+                    self.blocks[i].markdown.clear();
+                    self.views.remove(&id);
+                    self.ensure_views(cx);
+                    self.activate(id, cx);
+                    self.changed(cx);
+                    return;
+                }
+            }
             if i == 0 {
                 return;
             }
@@ -2101,6 +2192,7 @@ impl DocumentEditor {
         });
         let mut view = BlockView {
             mode: (code, table_mode),
+            block_kind: block.kind(),
             source: editor,
             table: None,
             #[cfg(feature = "mermaid")]
@@ -2239,17 +2331,27 @@ impl DocumentEditor {
             CodeCardEvent::Changed(value) => {
                 self.clear_selection(cx);
                 let Some(i) = self.index(id) else { return };
-                let leaves = block_leaves(&self.blocks[i].markdown);
-                let range = leaves
-                    .get(leaf_index)
-                    .map(|leaf| leaf.range.clone())
-                    .unwrap_or(0..0);
+                let is_paragraph_view = self.views.get(&id).is_some_and(|v| {
+                    v.block_kind == DocumentBlockKind::Paragraph && v.inline.len() == 1
+                });
+                let range = if is_paragraph_view && leaf_index == 0 {
+                    0..self.blocks[i].markdown.len()
+                } else {
+                    let leaves = block_leaves(&self.blocks[i].markdown);
+                    leaves
+                        .get(leaf_index)
+                        .map(|leaf| leaf.range.clone())
+                        .unwrap_or(0..0)
+                };
                 if self.edit_group != Some(id) {
                     self.remember();
                     self.edit_group = Some(id);
                 }
-                let prefix = &self.blocks[i].markdown[..range.start];
-                let line_prefix = prefix.rsplit('\n').next().unwrap_or("");
+                let line_prefix = self.blocks[i].markdown[..range.start]
+                    .rsplit('\n')
+                    .next()
+                    .unwrap_or("")
+                    .to_owned();
                 let quote_prefix = line_prefix
                     .chars()
                     .take_while(|c| *c == '>' || c.is_whitespace())
@@ -2259,7 +2361,54 @@ impl DocumentEditor {
                 } else {
                     value.to_string()
                 };
-                self.blocks[i].markdown.replace_range(range, &value);
+                self.blocks[i].markdown.replace_range(range.clone(), &value);
+                if is_paragraph_view
+                    && leaf_index == 0
+                    && self.source_mode != Some(id)
+                    && let Some(converted) = match_space_markdown_shortcut(&self.blocks[i].markdown)
+                {
+                    self.edit_group = None;
+                    self.slash = None;
+                    self.menu = None;
+                    self.blocks[i].markdown = converted;
+                    self.views.remove(&id);
+                    self.ensure_views(cx);
+                    self.active = Some(id);
+                    self.pending_focus = Some(id);
+                    self.pending_leaf = Some(0);
+                    if let Some(editor) = self.views.get(&id).and_then(|view| view.inline.first())
+                    {
+                        editor.update(cx, |editor, cx| editor.set_cursor_position(0, cx));
+                    }
+                    self.changed(cx);
+                    return;
+                }
+                if self.blocks[i].kind() == DocumentBlockKind::List
+                    && self.source_mode != Some(id)
+                    && let Some(task_leaf) = match_list_item_task_shortcut(&line_prefix, &value)
+                {
+                    let end = (range.start + value.len()).min(self.blocks[i].markdown.len());
+                    self.edit_group = None;
+                    self.slash = None;
+                    self.menu = None;
+                    self.blocks[i]
+                        .markdown
+                        .replace_range(range.start..end, &task_leaf);
+                    self.views.remove(&id);
+                    self.ensure_views(cx);
+                    self.active = Some(id);
+                    self.pending_focus = Some(id);
+                    self.pending_leaf = Some(leaf_index);
+                    if let Some(editor) = self
+                        .views
+                        .get(&id)
+                        .and_then(|view| view.inline.get(leaf_index))
+                    {
+                        editor.update(cx, |editor, cx| editor.set_cursor_position(0, cx));
+                    }
+                    self.changed(cx);
+                    return;
+                }
                 self.slash_index = 0;
                 self.slash = (self.blocks[i].markdown.starts_with('/')
                     && !self.blocks[i].markdown.contains('\n'))
@@ -2275,13 +2424,19 @@ impl DocumentEditor {
             }
             CodeCardEvent::Split { before, after } => {
                 let Some(i) = self.index(id) else { return };
-                let (prefix, suffix) = match block_leaves(&self.blocks[i].markdown).get(leaf_index)
-                {
-                    Some(leaf) => (
-                        self.blocks[i].markdown[..leaf.range.start].to_owned(),
-                        self.blocks[i].markdown[leaf.range.end..].to_owned(),
-                    ),
-                    None => (String::new(), String::new()),
+                let is_paragraph_view = self.views.get(&id).is_some_and(|v| {
+                    v.block_kind == DocumentBlockKind::Paragraph && v.inline.len() == 1
+                });
+                let (prefix, suffix) = if is_paragraph_view && leaf_index == 0 {
+                    (String::new(), String::new())
+                } else {
+                    match block_leaves(&self.blocks[i].markdown).get(leaf_index) {
+                        Some(leaf) => (
+                            self.blocks[i].markdown[..leaf.range.start].to_owned(),
+                            self.blocks[i].markdown[leaf.range.end..].to_owned(),
+                        ),
+                        None => (String::new(), String::new()),
+                    }
                 };
                 self.source_event(
                     id,

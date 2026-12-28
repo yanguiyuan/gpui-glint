@@ -1561,7 +1561,12 @@ impl DocumentEditor {
             self.leaf_cursor.set(0);
             self.fenced_cursor.set(0);
             self.task_cursor.set(0);
-            if block.markdown.is_empty() {
+            let editing_paragraph_shortcut = self.active == Some(id)
+                && !self.preview
+                && self.views[&id].block_kind == DocumentBlockKind::Paragraph
+                && self.views[&id].inline.len() == 1
+                && kind != DocumentBlockKind::Paragraph;
+            if block.markdown.is_empty() || editing_paragraph_shortcut {
                 content = content.child(self.views[&id].inline[0].clone());
             } else {
                 content = content.child(self.render_nodes(&block.nodes, cx));
@@ -2042,7 +2047,13 @@ impl DocumentEditor {
             && let Some(view) = self.views.get(&id)
         {
             if view.mode.1 {
-                window.focus(&self.focus, cx);
+                if let Some(cell) = self.pending_leaf.take()
+                    && let Some(editor) = view.cell_editors.get(cell)
+                {
+                    window.focus(&editor.focus_handle(cx), cx);
+                } else {
+                    window.focus(&self.focus, cx);
+                }
             } else {
                 let leaf = self.pending_leaf.take().unwrap_or(0);
                 let editor = view
