@@ -598,56 +598,47 @@ impl ProjectFiles {
         let ref_apply = reference.clone();
         let ref_pop = reference.clone();
         let ref_drop = reference;
-        let menu = gpui_glint::components::context_menu_surface_with_preferences(
-            "project-stash-context-menu",
-            self.theme,
-            168.,
-            cx,
-        )
-        .flex()
-        .flex_col()
-        .gap(px(2.))
-        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-            if this.stash_menu.take().is_some() {
-                cx.notify();
-            }
-        }))
-        .child(
-            gpui_glint::components::MenuItem::new("stash-apply", "应用（保留储藏）")
-                .theme(self.theme)
-                .render()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.run_stash_action("apply", Some(ref_apply.clone()), cx);
-                })),
-        )
-        .child(
-            gpui_glint::components::MenuItem::new("stash-pop", "弹出（应用并删除）")
-                .theme(self.theme)
-                .render()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.run_stash_action("pop", Some(ref_pop.clone()), cx);
-                })),
-        )
-        .child(gpui_glint::components::menu_separator(self.theme))
-        .child(
-            gpui_glint::components::MenuItem::new("stash-drop", "删除储藏")
-                .icon(Icon::Trash)
-                .theme(self.theme)
-                .render()
-                .text_color(rgb(self.theme.color(0xd9342b)))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.run_stash_action("drop", Some(ref_drop.clone()), cx);
-                })),
-        );
+        let weak_dismiss = cx.entity().downgrade();
         Some(
-            gpui::deferred(
-                gpui::anchored()
-                    .position(position)
-                    .snap_to_window_with_margin(px(8.))
-                    .child(menu),
-            )
-            .with_priority(60)
-            .into_any_element(),
+            gpui_glint::components::ContextMenu::new("project-stash-context-menu", position)
+                .width(168.)
+                .theme(self.theme)
+                .priority(60)
+                .on_dismiss(move |_, cx| {
+                    let _ = weak_dismiss.update(cx, |this, cx| {
+                        if this.stash_menu.take().is_some() {
+                            cx.notify();
+                        }
+                    });
+                })
+                .child(
+                    gpui_glint::components::MenuItem::new("stash-apply", "应用（保留储藏）")
+                        .theme(self.theme)
+                        .render()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.run_stash_action("apply", Some(ref_apply.clone()), cx);
+                        })),
+                )
+                .child(
+                    gpui_glint::components::MenuItem::new("stash-pop", "弹出（应用并删除）")
+                        .theme(self.theme)
+                        .render()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.run_stash_action("pop", Some(ref_pop.clone()), cx);
+                        })),
+                )
+                .child(gpui_glint::components::menu_separator(self.theme))
+                .child(
+                    gpui_glint::components::MenuItem::new("stash-drop", "删除储藏")
+                        .icon(Icon::Trash)
+                        .theme(self.theme)
+                        .render()
+                        .text_color(rgb(self.theme.color(0xd9342b)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.run_stash_action("drop", Some(ref_drop.clone()), cx);
+                        })),
+                )
+                .render(cx),
         )
     }
 

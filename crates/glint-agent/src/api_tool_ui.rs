@@ -2,9 +2,9 @@ use crate::tools::ToolRecord;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, ScrollHandle,
-    SharedString, StatefulInteractiveElement, Styled, div, px, rgb,
+    SharedString, Styled, div, px, rgb,
 };
-use gpui_glint::components::{Icon, Scrollbar, ScrollbarState};
+use gpui_glint::components::{Icon, ScrollbarState};
 use gpui_glint::theme::ThemePreset;
 use serde_json::Value;
 
@@ -91,43 +91,9 @@ fn pretty_if_json(raw: &str) -> String {
     raw.to_owned()
 }
 
-fn badge(label: impl Into<SharedString>, bg_color: u32, text_color: u32) -> gpui::Div {
-    div()
-        .px(px(6.))
-        .py(px(1.))
-        .rounded(px(4.))
-        .bg(rgb(bg_color))
-        .text_size(px(11.))
-        .line_height(px(16.))
-        .text_color(rgb(text_color))
-        .flex_shrink_0()
-        .child(label.into())
-}
-
-fn subtle_badge(label: impl Into<SharedString>, theme: ThemePreset) -> gpui::Div {
-    let p = theme.palette();
-    badge(label, p.surface_subtle, p.text_muted)
-}
-
-fn accent_badge(label: impl Into<SharedString>, theme: ThemePreset) -> gpui::Div {
-    let p = theme.palette();
-    badge(label, p.accent_tint, p.accent)
-}
-
-fn success_badge(label: impl Into<SharedString>, theme: ThemePreset) -> gpui::Div {
-    let t = theme.tokens();
-    badge(label, t.success_tint, t.success)
-}
-
-fn warning_badge(label: impl Into<SharedString>, theme: ThemePreset) -> gpui::Div {
-    let t = theme.tokens();
-    badge(label, t.warning_tint, t.warning)
-}
-
-fn danger_badge(label: impl Into<SharedString>, theme: ThemePreset) -> gpui::Div {
-    let t = theme.tokens();
-    badge(label, t.danger_tint, t.danger)
-}
+use crate::tool_ui_shared::{
+    accent_badge, danger_badge, subtle_badge, success_badge, warning_badge,
+};
 
 fn method_badge(method: &str, theme: ThemePreset) -> gpui::Div {
     let upper = method.trim().to_ascii_uppercase();
@@ -168,32 +134,15 @@ fn scrollable_container(
     theme: ThemePreset,
     inner: gpui::Div,
 ) -> AnyElement {
-    div()
-        .relative()
-        .w_full()
-        .min_w_0()
-        .child(
-            div()
-                .id(id)
-                .w_full()
-                .min_w_0()
-                .max_h(px(max_height))
-                .overflow_y_scroll()
-                .track_scroll(scroll)
-                .pr(px(14.))
-                .child(inner)
-                .child(crate::command_output::scroll_guard(scroll, 20.)),
-        )
-        .child(
-            div()
-                .debug_selector(|| "api-tool-scrollbar".into())
-                .absolute()
-                .top(px(4.))
-                .right(px(2.))
-                .bottom(px(4.))
-                .child(Scrollbar::vertical(scroll, scrollbar).theme(theme).render()),
-        )
-        .into_any_element()
+    crate::tool_ui_shared::scrollable_container(
+        id,
+        "api-tool-scrollbar",
+        max_height,
+        scroll,
+        scrollbar,
+        theme,
+        inner,
+    )
 }
 
 fn code_box(title: impl Into<SharedString>, text: &str, theme: ThemePreset) -> gpui::Div {

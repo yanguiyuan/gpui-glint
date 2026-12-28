@@ -455,7 +455,6 @@ impl AgentWorkspace {
         let Some(id) = self.provider_settings.confirming_remove else {
             return gpui::div().into_any_element();
         };
-        let p = self.theme.palette();
         let name = self
             .catalog
             .providers
@@ -464,59 +463,31 @@ impl AgentWorkspace {
             .map(|provider| provider.name.clone())
             .unwrap_or_else(|| "这个供应商".into());
         let active = self.catalog.active == Some(id);
-        let body = div()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .child(
-                div()
-                    .text_size(px(18.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(format!("移除“{name}”？")),
-            )
-            .child(
-                div()
-                    .text_size(px(13.))
-                    .line_height(px(24.))
-                    .text_color(rgb(p.text_muted))
-                    .child(if active {
-                        "将删除这个供应商的配置和已保存的密钥，当前对话会切换到其他可用的供应商。聊天记录会保留。"
-                    } else {
-                        "将删除这个供应商的配置和已保存的密钥。聊天记录会保留。"
-                    }),
-            )
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap_3()
-                    .child(
-                        Button::new("取消")
-                            .kind(ButtonKind::Plain)
-                            .theme(self.theme)
-                            .render()
-                            .debug_selector(|| "cancel-remove-provider".into())
-                            .on_click(cx.listener(|this, _, _, cx| this.dismiss_remove_provider(cx))),
-                    )
-                    .child(
-                        Button::new("移除供应商")
-                            .kind(ButtonKind::Danger)
-                            .theme(self.theme)
-                            .render()
-                            .debug_selector(|| "confirm-remove-provider".into())
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| this.remove_provider(id, cx)),
-                            ),
-                    ),
-            );
-        let weak = cx.entity().downgrade();
-        gpui_glint::components::Dialog::new("provider-remove-dialog", body)
-            .width(460.)
-            .theme(self.theme)
-            .on_close(move |_, _, cx| {
-                let _ = weak.update(cx, |this, cx| this.dismiss_remove_provider(cx));
-            })
-            .render()
+        let description = if active {
+            "将删除这个供应商的配置和已保存的密钥，当前对话会切换到其他可用的供应商。聊天记录会保留。"
+        } else {
+            "将删除这个供应商的配置和已保存的密钥。聊天记录会保留。"
+        };
+        let weak_cancel = cx.entity().downgrade();
+        let weak_confirm = cx.entity().downgrade();
+        gpui_glint::components::ConfirmDialog::new(
+            "provider-remove-dialog",
+            format!("移除“{name}”？"),
+        )
+        .description(description)
+        .confirm_label("移除供应商")
+        .danger(true)
+        .cancel_debug_selector("cancel-remove-provider")
+        .confirm_debug_selector("confirm-remove-provider")
+        .width(460.)
+        .theme(self.theme)
+        .on_cancel(move |_, cx| {
+            let _ = weak_cancel.update(cx, |this, cx| this.dismiss_remove_provider(cx));
+        })
+        .on_confirm(move |_, cx| {
+            let _ = weak_confirm.update(cx, |this, cx| this.remove_provider(id, cx));
+        })
+        .render()
     }
 
     pub(crate) fn save_provider(&mut self, activate: bool, cx: &mut Context<Self>) {

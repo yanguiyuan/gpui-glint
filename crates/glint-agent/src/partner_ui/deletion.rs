@@ -84,7 +84,6 @@ impl AgentWorkspace {
         id: Uuid,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let p = self.theme.palette();
         let name = self
             .partner_repo()
             .list()
@@ -92,18 +91,30 @@ impl AgentWorkspace {
             .and_then(|ps| ps.into_iter().find(|p| p.id == id))
             .map(|p| p.name)
             .unwrap_or_else(|| "这个伙伴".into());
-        let weak = cx.entity().downgrade();
-        Dialog::new("partner-delete-dialog",div().flex().flex_col().gap_4()
-            .child(div().text_size(px(18.)).font_weight(FontWeight::SEMIBOLD).child(format!("删除“{name}”？")))
-            .child(div().text_size(px(13.)).line_height(px(24.)).text_color(rgb(p.text_muted)).child("将永久删除这个伙伴的身份、个人记忆、成长记录和所属日程。历史会话会保留，并解除与伙伴的绑定。此操作无法撤销。"))
-            .child(div().flex().justify_end().gap_3()
-                .child(Button::new("取消").kind(ButtonKind::Gray).theme(self.theme).render().id("cancel-delete-partner").debug_selector(||"cancel-delete-partner".into()).track_focus(&self.partners_ui.cancel_focus)
-                    .on_key_down(cx.listener(|this,event:&gpui::KeyDownEvent,window,cx|{if event.keystroke.key=="enter"{this.dismiss_partner_delete(window,cx);cx.stop_propagation();}}))
-                    .on_click(cx.listener(|this,_,window,cx|this.dismiss_partner_delete(window,cx))))
-                .child(Button::new("删除伙伴").kind(ButtonKind::Danger).theme(self.theme).render().id("confirm-delete-partner").debug_selector(||"confirm-delete-partner".into()).track_focus(&self.partners_ui.confirm_focus)
-                    .on_key_down(cx.listener(move|this,event:&gpui::KeyDownEvent,window,cx|{if event.keystroke.key=="enter"{this.confirm_partner_delete(id,window,cx);cx.stop_propagation();}}))
-                    .on_click(cx.listener(move|this,_,window,cx|this.confirm_partner_delete(id,window,cx))))))
-            .theme(self.theme).width(440.).focus_handles([self.partners_ui.cancel_focus.clone(),self.partners_ui.confirm_focus.clone()])
-            .on_close(move|_,window,cx|{let _=weak.update(cx,|this,cx|this.dismiss_partner_delete(window,cx));}).render()
+        let weak_cancel = cx.entity().downgrade();
+        let weak_confirm = cx.entity().downgrade();
+        gpui_glint::components::ConfirmDialog::new(
+            "partner-delete-dialog",
+            format!("删除“{name}”？"),
+        )
+        .description("将永久删除这个伙伴的身份、个人记忆、成长记录和所属日程。历史会话会保留，并解除与伙伴的绑定。此操作无法撤销。")
+        .confirm_label("删除伙伴")
+        .danger(true)
+        .cancel_kind(ButtonKind::Gray)
+        .cancel_debug_selector("cancel-delete-partner")
+        .confirm_debug_selector("confirm-delete-partner")
+        .focus_handles(
+            self.partners_ui.cancel_focus.clone(),
+            self.partners_ui.confirm_focus.clone(),
+        )
+        .width(440.)
+        .theme(self.theme)
+        .on_cancel(move |window, cx| {
+            let _ = weak_cancel.update(cx, |this, cx| this.dismiss_partner_delete(window, cx));
+        })
+        .on_confirm(move |window, cx| {
+            let _ = weak_confirm.update(cx, |this, cx| this.confirm_partner_delete(id, window, cx));
+        })
+        .render()
     }
 }

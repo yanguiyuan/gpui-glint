@@ -263,74 +263,32 @@ impl Render for DbWorkspace {
         let delete_confirm_dialog = self.pending_delete.and_then(|conn_id| {
             let conn = self.connections.iter().find(|c| c.id == conn_id)?;
             let weak_cancel = cx.entity().downgrade();
-            let weak_close = cx.entity().downgrade();
             let weak_confirm = cx.entity().downgrade();
             let summary = conn.summary();
             let conn_name = conn.name.clone();
-            let content = div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap_3()
-                .child(
-                    div()
-                        .text_size(px(15.))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(rgb(p.text))
-                        .child("删除数据库连接"),
-                )
-                .child(
-                    div()
-                        .text_size(px(12.5))
-                        .text_color(rgb(p.text_muted))
-                        .child(format!(
-                            "确定要删除连接「{conn_name}」（{summary}）吗？该连接下已保存的字段关联也会一并移除，不会影响数据库本身的数据。"
-                        )),
-                )
-                .child(
-                    div()
-                        .pt_2()
-                        .flex()
-                        .items_center()
-                        .justify_end()
-                        .gap_2()
-                        .child(
-                            Button::new("取消")
-                                .kind(ButtonKind::Gray)
-                                .size(ButtonSize::Small)
-                                .theme(self.theme)
-                                .render()
-                                .debug_selector(|| "db-delete-cancel".into())
-                                .on_click(move |_, _, cx| {
-                                    let _ = weak_cancel.update(cx, |this, cx| {
-                                        this.pending_delete = None;
-                                        cx.notify();
-                                    });
-                                }),
-                        )
-                        .child(
-                            Button::new("确认删除")
-                                .kind(ButtonKind::Danger)
-                                .size(ButtonSize::Small)
-                                .theme(self.theme)
-                                .render()
-                                .debug_selector(|| "db-delete-confirm".into())
-                                .on_click(move |_, _, cx| {
-                                    let _ = weak_confirm.update(cx, |this, cx| {
-                                        this.delete_connection(conn_id, cx);
-                                        this.push_toast("连接已删除", ToastKind::Success, cx);
-                                    });
-                                }),
-                        ),
-                );
             Some(
-                Dialog::new("db-delete-confirm-dialog", content)
+                gpui_glint::components::ConfirmDialog::new("db-delete-confirm-dialog", "删除数据库连接")
+                    .description(format!(
+                        "确定要删除连接「{conn_name}」（{summary}）吗？该连接下已保存的字段关联也会一并移除，不会影响数据库本身的数据。"
+                    ))
+                    .confirm_label("确认删除")
+                    .danger(true)
+                    .cancel_kind(ButtonKind::Gray)
+                    .button_size(ButtonSize::Small)
+                    .cancel_debug_selector("db-delete-cancel")
+                    .confirm_debug_selector("db-delete-confirm")
                     .width(400.)
                     .theme(self.theme)
-                    .on_close(move |_, _, cx| {
-                        let _ = weak_close.update(cx, |this, cx| {
+                    .on_cancel(move |_, cx| {
+                        let _ = weak_cancel.update(cx, |this, cx| {
                             this.pending_delete = None;
                             cx.notify();
+                        });
+                    })
+                    .on_confirm(move |_, cx| {
+                        let _ = weak_confirm.update(cx, |this, cx| {
+                            this.delete_connection(conn_id, cx);
+                            this.push_toast("连接已删除", ToastKind::Success, cx);
                         });
                     })
                     .render(),
@@ -340,157 +298,76 @@ impl Render for DbWorkspace {
         let connection_menu_overlay = self.connection_menu.and_then(|pos| {
             let conn_id = self.active_connection?;
             let summary = self.active_config().map(|c| c.summary());
-            Some(
-                div()
-                    .id("db-conn-menu-backdrop")
-                    .absolute()
-                    .inset_0()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
+            let weak_dismiss = cx.entity().downgrade();
+            let mut menu = gpui_glint::components::ContextMenu::new("db-conn-context-menu", pos)
+                .width(184.)
+                .theme(self.theme)
+                .on_dismiss(move |_, cx| {
+                    let _ = weak_dismiss.update(cx, |this, cx| {
+                        this.connection_menu = None;
+                        cx.notify();
+                    });
+                })
+                .child(
+                    gpui_glint::components::MenuItem::new("db-conn-menu-edit", "编辑当前连接")
+                        .icon(Icon::Pencil)
+                        .theme(self.theme)
+                        .render()
+                        .debug_selector(|| "db-edit-connection".into())
+                        .on_click(cx.listener(move |this, _, _, cx| {
                             this.connection_menu = None;
-                            cx.notify();
-                        }),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(|this, _, _, cx| {
+                            this.open_edit_connection(conn_id, cx);
+                        })),
+                )
+                .child(
+                    gpui_glint::components::MenuItem::new("db-conn-menu-refresh", "刷新连接与表")
+                        .icon(Icon::Refresh)
+                        .theme(self.theme)
+                        .render()
+                        .on_click(cx.listener(move |this, _, _, cx| {
                             this.connection_menu = None;
+                            this.connect_and_load(conn_id, cx);
+                        })),
+                );
+            if let Some(text) = summary {
+                menu = menu.child(
+                    gpui_glint::components::MenuItem::new("db-conn-menu-copy", "复制连接概要")
+                        .icon(Icon::Copy)
+                        .theme(self.theme)
+                        .render()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.connection_menu = None;
+                            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                            this.push_toast("已复制连接概要", ToastKind::Success, cx);
                             cx.notify();
-                        }),
-                    )
-                    .child(
-                        gpui::anchored()
-                            .position(pos)
-                            .snap_to_window_with_margin(px(8.))
-                            .child(
-                                div()
-                                    .id("db-conn-context-menu")
-                                    .w(px(184.))
-                                    .p_1()
-                                    .rounded(px(8.))
-                                    .border_1()
-                                    .border_color(rgb(p.border))
-                                    .bg(rgb(p.surface))
-                                    .shadow_lg()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_0p5()
-                                    .text_size(px(12.))
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation()
-                                    })
-                                    .child(
-                                        div()
-                                            .id("db-conn-menu-edit")
-                                            .debug_selector(|| "db-edit-connection".into())
-                                            .px_2p5()
-                                            .py_1p5()
-                                            .rounded(px(5.))
-                                            .flex()
-                                            .items_center()
-                                            .gap_2()
-                                            .cursor_pointer()
-                                            .hover(|s| s.bg(rgb(p.surface_subtle)))
-                                            .child(Icon::Pencil.render(13.).text_color(rgb(p.text_muted)))
-                                            .child("编辑当前连接")
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.connection_menu = None;
-                                                this.open_edit_connection(conn_id, cx);
-                                            })),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("db-conn-menu-refresh")
-                                            .px_2p5()
-                                            .py_1p5()
-                                            .rounded(px(5.))
-                                            .flex()
-                                            .items_center()
-                                            .gap_2()
-                                            .cursor_pointer()
-                                            .hover(|s| s.bg(rgb(p.surface_subtle)))
-                                            .child(Icon::Refresh.render(13.).text_color(rgb(p.text_muted)))
-                                            .child("刷新连接与表")
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.connection_menu = None;
-                                                this.connect_and_load(conn_id, cx);
-                                            })),
-                                    )
-                                    .when_some(summary, |menu, text| {
-                                        menu.child(
-                                            div()
-                                                .id("db-conn-menu-copy")
-                                                .px_2p5()
-                                                .py_1p5()
-                                                .rounded(px(5.))
-                                                .flex()
-                                                .items_center()
-                                                .gap_2()
-                                                .cursor_pointer()
-                                                .hover(|s| s.bg(rgb(p.surface_subtle)))
-                                                .child(
-                                                    Icon::Copy
-                                                        .render(13.)
-                                                        .text_color(rgb(p.text_muted)),
-                                                )
-                                                .child("复制连接概要")
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.connection_menu = None;
-                                                    cx.write_to_clipboard(
-                                                        ClipboardItem::new_string(text.clone()),
-                                                    );
-                                                    this.push_toast(
-                                                        "已复制连接概要",
-                                                        ToastKind::Success,
-                                                        cx,
-                                                    );
-                                                    cx.notify();
-                                                })),
-                                        )
-                                    })
-                                    .child(div().my_1().h(px(1.)).bg(rgb(p.border)))
-                                    .child(
-                                        div()
-                                            .id("db-conn-menu-new")
-                                            .px_2p5()
-                                            .py_1p5()
-                                            .rounded(px(5.))
-                                            .flex()
-                                            .items_center()
-                                            .gap_2()
-                                            .cursor_pointer()
-                                            .hover(|s| s.bg(rgb(p.surface_subtle)))
-                                            .child(Icon::Plus.render(13.).text_color(rgb(p.text_muted)))
-                                            .child("新建连接")
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.connection_menu = None;
-                                                this.open_new_connection(DbKind::Sqlite, cx);
-                                            })),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("db-conn-menu-delete")
-                                            .debug_selector(|| "db-delete-connection".into())
-                                            .px_2p5()
-                                            .py_1p5()
-                                            .rounded(px(5.))
-                                            .flex()
-                                            .items_center()
-                                            .gap_2()
-                                            .cursor_pointer()
-                                            .text_color(rgb(0xd9342b))
-                                            .hover(|s| s.bg(rgb(p.surface_subtle)))
-                                            .child(Icon::Trash.render(13.).text_color(rgb(0xd9342b)))
-                                            .child("删除当前连接")
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.connection_menu = None;
-                                                this.request_delete_connection(conn_id, cx);
-                                            })),
-                                    ),
-                            ),
-                    ),
-            )
+                        })),
+                );
+            }
+            menu = menu
+                .child(gpui_glint::components::menu_separator(self.theme))
+                .child(
+                    gpui_glint::components::MenuItem::new("db-conn-menu-new", "新建连接")
+                        .icon(Icon::Plus)
+                        .theme(self.theme)
+                        .render()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.connection_menu = None;
+                            this.open_new_connection(DbKind::Sqlite, cx);
+                        })),
+                )
+                .child(
+                    gpui_glint::components::MenuItem::new("db-conn-menu-delete", "删除当前连接")
+                        .icon(Icon::Trash)
+                        .theme(self.theme)
+                        .render()
+                        .debug_selector(|| "db-delete-connection".into())
+                        .text_color(rgb(self.theme.color(0xd9342b)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.connection_menu = None;
+                            this.request_delete_connection(conn_id, cx);
+                        })),
+                );
+            Some(menu.render(cx))
         });
 
         div()

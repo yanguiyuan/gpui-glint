@@ -232,20 +232,21 @@ impl Workbench {
         let (index, position) = self.response_header_menu?;
         let (name, value) = self.response_data.as_ref()?.headers.get(index)?.clone();
         let p = self.theme.palette();
-        let mut menu = gpui_glint::components::context_menu_surface_with_preferences(
+        let weak_dismiss = cx.entity().downgrade();
+        let mut menu = gpui_glint::components::ContextMenu::new(
             "response-header-context-menu",
-            self.theme,
-            300.,
-            cx,
+            position,
         )
-        .debug_selector(|| "response-header-context-menu".into())
-        .flex()
-        .flex_col()
-        .gap(px(2.))
-        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-            this.response_header_menu = None;
-            cx.notify();
-        }))
+        .width(300.)
+        .theme(self.theme)
+        .priority(40)
+        .debug_selector("response-header-context-menu")
+        .on_dismiss(move |_, cx| {
+            let _ = weak_dismiss.update(cx, |this, cx| {
+                this.response_header_menu = None;
+                cx.notify();
+            });
+        })
         .child(
             div()
                 .px_2()
@@ -293,16 +294,7 @@ impl Workbench {
                     })),
             );
         }
-        Some(
-            gpui::deferred(
-                gpui::anchored()
-                    .position(position)
-                    .snap_to_window_with_margin(px(8.))
-                    .child(menu),
-            )
-            .with_priority(40)
-            .into_any_element(),
-        )
+        Some(menu.render(cx))
     }
 
     fn run_response_header_action(

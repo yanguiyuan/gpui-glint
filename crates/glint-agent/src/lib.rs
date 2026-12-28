@@ -29,6 +29,7 @@ mod db_tool_ui;
 mod schedule_memory_tool_ui;
 mod session_tool_ui;
 mod skill_tool_ui;
+mod tool_ui_shared;
 mod executable;
 mod external_agent;
 mod external_agent_ui;

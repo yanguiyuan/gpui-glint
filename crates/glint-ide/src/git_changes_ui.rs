@@ -5,12 +5,12 @@
 use crate::{async_job as provider, git_project, ssh_project, workspace_diff};
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle,
-    FontWeight, KeyDownEvent, MouseButton, Pixels, Point, Task, Window, div,
+    KeyDownEvent, MouseButton, Pixels, Point, Task, Window, div,
     prelude::*, px, rgb,
 };
 use gpui_glint::{
     components::{
-        Button, ButtonKind, Checkbox, Dialog, Icon, PopupMenuAction, PopupMenuEntry, PromptEditor,
+        Checkbox, Icon, PopupMenuAction, PopupMenuEntry, PromptEditor,
         Tooltip, context_menu_surface_with_preferences,
     },
     theme::ThemePreset,
@@ -978,75 +978,26 @@ pub fn render_change_action_dialog<V: 'static>(
     on_confirm: impl Fn(&mut V, &mut Window, &mut Context<V>) + Clone + 'static,
     cx: &mut Context<V>,
 ) -> AnyElement {
-    let cancel_enter = on_cancel.clone();
-    let cancel_click = on_cancel.clone();
-    let cancel_close = on_cancel;
-    let confirm_enter = on_confirm.clone();
-    let confirm_click = on_confirm;
-    let confirm_selector = ids.confirm_button;
-
-    let body = div()
-        .flex()
-        .flex_col()
-        .gap_3()
-        .child(
-            div()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(format!("{}？", action.label())),
-        )
-        .child(div().text_size(px(12.)).child(action.target_description()))
-        .child(action.warning_text())
-        .child(
-            div()
-                .flex()
-                .justify_end()
-                .gap_2()
-                .child(
-                    Button::new("取消")
-                        .kind(ButtonKind::Plain)
-                        .theme(theme)
-                        .render()
-                        .track_focus(&focus_handles[0])
-                        .on_key_down(cx.listener(
-                            move |this, event: &KeyDownEvent, window, cx| {
-                                if event.keystroke.key == "enter" {
-                                    cancel_enter(this, window, cx);
-                                    cx.stop_propagation();
-                                }
-                            },
-                        ))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            cancel_click(this, window, cx);
-                        })),
-                )
-                .child(
-                    Button::new(action.label())
-                        .theme(theme)
-                        .render()
-                        .debug_selector(move || confirm_selector.into())
-                        .track_focus(&focus_handles[1])
-                        .on_key_down(cx.listener(
-                            move |this, event: &KeyDownEvent, window, cx| {
-                                if event.keystroke.key == "enter" {
-                                    confirm_enter(this, window, cx);
-                                    cx.stop_propagation();
-                                }
-                            },
-                        ))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            confirm_click(this, window, cx);
-                        })),
-                ),
-        );
-    let weak = cx.entity().downgrade();
-    Dialog::new(ids.dialog, body)
-        .width(460.)
-        .theme(theme)
-        .focus_handles(focus_handles.to_vec())
-        .on_close(move |_, window, cx| {
-            let _ = weak.update(cx, |this, cx| {
-                cancel_close(this, window, cx);
-            });
-        })
-        .render()
+    let weak_cancel = cx.entity().downgrade();
+    let weak_confirm = cx.entity().downgrade();
+    let mut dialog = gpui_glint::components::ConfirmDialog::new(
+        ids.dialog,
+        format!("{}？", action.label()),
+    )
+    .detail(div().text_size(px(12.)).child(action.target_description()))
+    .description(action.warning_text())
+    .confirm_label(action.label())
+    .confirm_debug_selector(ids.confirm_button)
+    .width(460.)
+    .theme(theme)
+    .on_cancel(move |window, cx| {
+        let _ = weak_cancel.update(cx, |this, cx| on_cancel(this, window, cx));
+    })
+    .on_confirm(move |window, cx| {
+        let _ = weak_confirm.update(cx, |this, cx| on_confirm(this, window, cx));
+    });
+    if focus_handles.len() >= 2 {
+        dialog = dialog.focus_handles(focus_handles[0].clone(), focus_handles[1].clone());
+    }
+    dialog.render()
 }

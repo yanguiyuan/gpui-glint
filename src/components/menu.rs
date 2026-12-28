@@ -343,9 +343,11 @@ pub struct ContextMenu {
     id: ElementId,
     position: gpui::Point<gpui::Pixels>,
     width: f32,
+    max_height: Option<f32>,
     theme: ThemePreset,
     priority: usize,
     debug_selector: Option<SharedString>,
+    focus_handle: Option<gpui::FocusHandle>,
     submenu_bounds: Option<std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>>,
     on_dismiss: Option<std::rc::Rc<dyn Fn(&mut Window, &mut App)>>,
     children: Vec<gpui::AnyElement>,
@@ -357,9 +359,11 @@ impl ContextMenu {
             id: id.into(),
             position,
             width: 196.,
+            max_height: None,
             theme: ThemePreset::default(),
             priority: 80,
             debug_selector: None,
+            focus_handle: None,
             submenu_bounds: None,
             on_dismiss: None,
             children: Vec::new(),
@@ -368,6 +372,11 @@ impl ContextMenu {
 
     pub fn width(mut self, width: f32) -> Self {
         self.width = width;
+        self
+    }
+
+    pub fn max_height(mut self, max_height: f32) -> Self {
+        self.max_height = Some(max_height);
         self
     }
 
@@ -383,6 +392,11 @@ impl ContextMenu {
 
     pub fn debug_selector(mut self, selector: impl Into<SharedString>) -> Self {
         self.debug_selector = Some(selector.into());
+        self
+    }
+
+    pub fn focus_handle(mut self, handle: gpui::FocusHandle) -> Self {
+        self.focus_handle = Some(handle);
         self
     }
 
@@ -416,24 +430,40 @@ impl ContextMenu {
                 .flex()
                 .flex_col()
                 .gap(px(2.))
-                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation());
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .when(self.max_height.is_none(), |s| {
+                    s.on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                })
+                .when_some(self.max_height, |s, h| s.max_h(px(h)).overflow_y_scroll());
 
         if let Some(selector) = self.debug_selector {
             surface = surface.debug_selector(move || selector.to_string());
         }
 
+        if let Some(handle) = self.focus_handle {
+            surface = surface.track_focus(&handle);
+        }
+
         if let Some(on_dismiss) = self.on_dismiss {
+            let dismiss_esc = on_dismiss.clone();
             let submenu_bounds = self.submenu_bounds;
-            surface = surface.on_mouse_down_out(move |event: &gpui::MouseDownEvent, window, cx| {
-                if let Some(slot) = &submenu_bounds
-                    && slot
-                        .get()
-                        .is_some_and(|bounds| bounds.contains(&event.position))
-                {
-                    return;
-                }
-                on_dismiss(window, cx);
-            });
+            surface = surface
+                .on_mouse_down_out(move |event: &gpui::MouseDownEvent, window, cx| {
+                    if let Some(slot) = &submenu_bounds
+                        && slot
+                            .get()
+                            .is_some_and(|bounds| bounds.contains(&event.position))
+                    {
+                        return;
+                    }
+                    on_dismiss(window, cx);
+                })
+                .on_key_down(move |event: &gpui::KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "escape" {
+                        cx.stop_propagation();
+                        dismiss_esc(window, cx);
+                    }
+                });
         }
 
         surface = surface.children(self.children);
@@ -468,6 +498,8 @@ pub struct TabContextMenu {
     has_others: bool,
     priority: usize,
     debug_selector: Option<SharedString>,
+    item_prefix: SharedString,
+    focus_handle: Option<gpui::FocusHandle>,
     on_action: Option<std::rc::Rc<dyn Fn(TabContextAction, &mut Window, &mut App)>>,
     on_dismiss: Option<std::rc::Rc<dyn Fn(&mut Window, &mut App)>>,
 }
@@ -483,6 +515,8 @@ impl TabContextMenu {
             has_others: false,
             priority: 80,
             debug_selector: None,
+            item_prefix: "tab-menu".into(),
+            focus_handle: None,
             on_action: None,
             on_dismiss: None,
         }
@@ -510,6 +544,16 @@ impl TabContextMenu {
         self
     }
 
+    pub fn item_prefix(mut self, prefix: impl Into<SharedString>) -> Self {
+        self.item_prefix = prefix.into();
+        self
+    }
+
+    pub fn focus_handle(mut self, handle: gpui::FocusHandle) -> Self {
+        self.focus_handle = Some(handle);
+        self
+    }
+
     pub fn on_action(
         mut self,
         handler: impl Fn(TabContextAction, &mut Window, &mut App) + 'static,
@@ -526,17 +570,20 @@ impl TabContextMenu {
     pub fn render(self, cx: &App) -> gpui::AnyElement {
         let on_action = self.on_action;
         let theme = self.theme;
-        let build_item = |id: &'static str,
+        let prefix = self.item_prefix;
+        let build_item = |suffix: &'static str,
                           label: &'static str,
                           icon: Icon,
                           enabled: bool,
                           action: TabContextAction| {
-            let mut row = MenuItem::new(id, label)
+            let id = format!("{prefix}-{suffix}");
+            let debug_id = id.clone();
+            let mut row = MenuItem::new(SharedString::from(id), label)
                 .icon(icon)
                 .disabled(!enabled)
                 .theme(theme)
                 .render()
-                .debug_selector(move || id.into());
+                .debug_selector(move || debug_id.clone());
             if enabled && let Some(handler) = on_action.clone() {
                 row = row.on_click(move |_, window, cx| handler(action, window, cx));
             }
@@ -548,7 +595,7 @@ impl TabContextMenu {
             .theme(theme)
             .priority(self.priority)
             .child(build_item(
-                "tab-menu-close",
+                "close",
                 "关闭当前",
                 Icon::Close,
                 true,
@@ -556,21 +603,21 @@ impl TabContextMenu {
             ))
             .child(menu_separator(theme))
             .child(build_item(
-                "tab-menu-close-left",
+                "close-left",
                 "关闭左侧",
                 Icon::ArrowLeft,
                 self.has_left,
                 TabContextAction::CloseLeft,
             ))
             .child(build_item(
-                "tab-menu-close-right",
+                "close-right",
                 "关闭右侧",
                 Icon::ChevronRight,
                 self.has_right,
                 TabContextAction::CloseRight,
             ))
             .child(build_item(
-                "tab-menu-close-others",
+                "close-others",
                 "关闭其他",
                 Icon::Close,
                 self.has_others,
@@ -579,6 +626,9 @@ impl TabContextMenu {
 
         if let Some(selector) = self.debug_selector {
             menu = menu.debug_selector(selector);
+        }
+        if let Some(handle) = self.focus_handle {
+            menu = menu.focus_handle(handle);
         }
         if let Some(on_dismiss) = self.on_dismiss {
             menu = menu.on_dismiss(move |window, cx| on_dismiss(window, cx));

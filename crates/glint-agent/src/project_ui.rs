@@ -28,71 +28,44 @@ impl AgentWorkspace {
     pub(super) fn remove_project_dialog(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let path = self.project_grouping.removing.as_ref().unwrap();
         let p = self.theme.palette();
-        let body = div()
+        let detail = div()
+            .p_3()
+            .rounded(px(8.))
+            .bg(rgb(p.surface_subtle))
             .flex()
             .flex_col()
-            .gap_4()
+            .gap_1()
+            .text_color(rgb(p.text))
+            .child(project_grouping::project_label(&self.history, path))
             .child(
                 div()
-                    .text_size(px(18.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("移除项目？"),
-            )
-            .child(
-                div()
-                    .p_3()
-                    .rounded(px(8.))
-                    .bg(rgb(p.surface_subtle))
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(project_grouping::project_label(&self.history, path))
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(rgb(p.text_muted))
-                            .truncate()
-                            .child(gpui_glint::paths::display_path(path)),
-                    ),
-            )
-            .child("仅从项目列表移除，磁盘文件和历史会话会保留。再次打开此项目即可恢复。")
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap_2()
-                    .child(
-                        Button::new("取消")
-                            .kind(ButtonKind::Plain)
-                            .theme(self.theme)
-                            .render()
-                            .debug_selector(|| "cancel-remove-project".into())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.project_grouping.removing = None;
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new("移除项目")
-                            .kind(ButtonKind::Danger)
-                            .theme(self.theme)
-                            .render()
-                            .debug_selector(|| "confirm-remove-project".into())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(path) = this.project_grouping.removing.take() {
-                                    this.remove_project(path, cx);
-                                }
-                                cx.notify();
-                            })),
-                    ),
+                    .text_size(px(11.))
+                    .text_color(rgb(p.text_muted))
+                    .truncate()
+                    .child(gpui_glint::paths::display_path(path)),
             );
-        let weak = cx.entity().downgrade();
-        gpui_glint::components::Dialog::new("remove-project-dialog", body)
+        let weak_cancel = cx.entity().downgrade();
+        let weak_confirm = cx.entity().downgrade();
+        gpui_glint::components::ConfirmDialog::new("remove-project-dialog", "移除项目？")
+            .detail(detail)
+            .description("仅从项目列表移除，磁盘文件和历史会话会保留。再次打开此项目即可恢复。")
+            .confirm_label("移除项目")
+            .danger(true)
+            .cancel_debug_selector("cancel-remove-project")
+            .confirm_debug_selector("confirm-remove-project")
             .width(480.)
             .theme(self.theme)
-            .on_close(move |_, _, cx| {
-                let _ = weak.update(cx, |this, cx| {
+            .on_cancel(move |_, cx| {
+                let _ = weak_cancel.update(cx, |this, cx| {
                     this.project_grouping.removing = None;
+                    cx.notify();
+                });
+            })
+            .on_confirm(move |_, cx| {
+                let _ = weak_confirm.update(cx, |this, cx| {
+                    if let Some(path) = this.project_grouping.removing.take() {
+                        this.remove_project(path, cx);
+                    }
                     cx.notify();
                 });
             })
@@ -1234,35 +1207,21 @@ impl AgentWorkspace {
             }
         }
 
-        let menu = gpui_glint::components::context_menu_surface_with_preferences(
-            "session-list-context-menu",
-            self.theme,
-            196.,
-            cx,
-        )
-        .track_focus(&state.focus)
-        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-            this.session_context_menu = None;
-            cx.notify();
-        }))
-        .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-            if event.keystroke.key == "escape" {
-                this.session_context_menu = None;
-                cx.stop_propagation();
-                cx.notify();
-            }
-        }))
-        .children(entries.into_iter().map(|entry| entry.render(self.theme)));
-
+        let weak_dismiss = cx.entity().downgrade();
         Some(
-            gpui::deferred(
-                gpui::anchored()
-                    .position(state.position)
-                    .snap_to_window_with_margin(px(8.))
-                    .child(menu),
-            )
-            .with_priority(80)
-            .into_any_element(),
+            gpui_glint::components::ContextMenu::new("session-list-context-menu", state.position)
+                .width(196.)
+                .theme(self.theme)
+                .priority(80)
+                .focus_handle(state.focus.clone())
+                .on_dismiss(move |_, cx| {
+                    let _ = weak_dismiss.update(cx, |this, cx| {
+                        this.session_context_menu = None;
+                        cx.notify();
+                    });
+                })
+                .children(entries.into_iter().map(|entry| entry.render(self.theme)))
+                .render(cx),
         )
     }
 }

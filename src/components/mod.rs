@@ -29,6 +29,8 @@ mod reference_preview;
 pub use composer_reference::ComposerReference;
 mod change_navigation;
 mod dialog;
+mod empty_state;
+pub use empty_state::EmptyState;
 mod file_fallback;
 pub use file_fallback::FileFallback;
 mod file_preview;

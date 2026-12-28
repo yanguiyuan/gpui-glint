@@ -501,63 +501,33 @@ impl Workbench {
         div()
             .size_full()
             .bg(rgb(p.workspace))
-            .flex()
-            .items_center()
-            .justify_center()
-            .p_6()
             .child(
-                div()
-                    .max_w(px(380.))
-                    .p_5()
-                    .rounded(px(12.))
-                    .border_1()
-                    .border_color(rgb(p.border))
-                    .bg(rgb(p.surface))
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap_3()
-                    .child(Icon::External.render(22.).text_color(rgb(p.accent)))
-                    .child(
-                        div()
-                            .text_size(px(14.))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(rgb(p.text))
-                            .child(format!("「{}」已在独立窗口中打开", module.label())),
+                gpui_glint::components::EmptyState::new(format!("「{}」已在独立窗口中打开", module.label()))
+                    .icon(Icon::External)
+                    .description("为保持状态同步与零冲突，同一模块不会在两个窗口重复挂载。")
+                    .card(true)
+                    .theme(self.theme)
+                    .action(
+                        Button::new("置前显示")
+                            .kind(ButtonKind::Glass)
+                            .size(ButtonSize::Small)
+                            .theme(self.theme)
+                            .render()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.focus_popout(module, cx);
+                            })),
                     )
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(rgb(p.text_muted))
-                            .child("为保持状态同步与零冲突，同一模块不会在两个窗口重复挂载。"),
+                    .action(
+                        Button::new("收回主窗口")
+                            .kind(ButtonKind::Primary)
+                            .size(ButtonSize::Small)
+                            .theme(self.theme)
+                            .render()
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.recall_popout(module, Some(window), cx);
+                            })),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .pt_1()
-                            .child(
-                                Button::new("置前显示")
-                                    .kind(ButtonKind::Glass)
-                                    .size(ButtonSize::Small)
-                                    .theme(self.theme)
-                                    .render()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.focus_popout(module, cx);
-                                    })),
-                            )
-                            .child(
-                                Button::new("收回主窗口")
-                                    .kind(ButtonKind::Primary)
-                                    .size(ButtonSize::Small)
-                                    .theme(self.theme)
-                                    .render()
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.recall_popout(module, Some(window), cx);
-                                    })),
-                            ),
-                    ),
+                    .render(),
             )
             .into_any_element()
     }

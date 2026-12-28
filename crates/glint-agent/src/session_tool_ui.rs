@@ -3,9 +3,9 @@ use chrono::{DateTime, Local};
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, ScrollHandle,
-    SharedString, StatefulInteractiveElement, Styled, div, px, rgb,
+    Styled, div, px, rgb,
 };
-use gpui_glint::components::{Icon, Scrollbar, ScrollbarState};
+use gpui_glint::components::{Icon, ScrollbarState};
 use gpui_glint::paths::display_path;
 use gpui_glint::theme::ThemePreset;
 use serde_json::Value;
@@ -73,66 +73,10 @@ fn truncate_preview(text: &str, max_chars: usize) -> (String, usize) {
     (taken, remaining)
 }
 
-fn badge(label: impl Into<SharedString>, bg_color: u32, text_color: u32) -> gpui::Div {
-    div()
-        .px(px(6.))
-        .py(px(1.))
-        .rounded(px(4.))
-        .bg(rgb(bg_color))
-        .text_size(px(11.))
-        .line_height(px(16.))
-        .text_color(rgb(text_color))
-        .flex_shrink_0()
-        .child(label.into())
-}
-
-fn subtle_badge(label: impl Into<SharedString>, theme: ThemePreset) -> gpui::Div {
-    let p = theme.palette();
-    badge(label, p.surface_subtle, p.text_muted)
-}
-
-fn accent_badge(label: impl Into<SharedString>, theme: ThemePreset) -> gpui::Div {
-    let p = theme.palette();
-    badge(label, p.accent_tint, p.accent)
-}
-
-fn success_badge(label: impl Into<SharedString>, theme: ThemePreset) -> gpui::Div {
-    let t = theme.tokens();
-    badge(label, t.success_tint, t.success)
-}
-
-fn warning_badge(label: impl Into<SharedString>, theme: ThemePreset) -> gpui::Div {
-    let t = theme.tokens();
-    badge(label, t.warning_tint, t.warning)
-}
-
-fn meta_header(
-    icon: Icon,
-    title: impl Into<SharedString>,
-    badges: Vec<gpui::Div>,
-    theme: ThemePreset,
-) -> gpui::Div {
-    let p = theme.palette();
-    div()
-        .w_full()
-        .min_w_0()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap_2()
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(5.))
-                .text_size(px(12.5))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(p.text))
-                .child(icon.render(13.).text_color(rgb(p.accent)))
-                .child(title.into()),
-        )
-        .children(badges)
-}
+use crate::tool_ui_shared::{
+    accent_badge, accent_meta_header as meta_header, badge, subtle_badge, success_badge,
+    warning_badge,
+};
 
 fn scrollable_container(
     id: &'static str,
@@ -142,32 +86,15 @@ fn scrollable_container(
     theme: ThemePreset,
     inner: gpui::Div,
 ) -> AnyElement {
-    div()
-        .relative()
-        .w_full()
-        .min_w_0()
-        .child(
-            div()
-                .id(id)
-                .w_full()
-                .min_w_0()
-                .max_h(px(max_height))
-                .overflow_y_scroll()
-                .track_scroll(scroll)
-                .pr(px(14.))
-                .child(inner)
-                .child(crate::command_output::scroll_guard(scroll, 20.)),
-        )
-        .child(
-            div()
-                .debug_selector(|| "session-tool-scrollbar".into())
-                .absolute()
-                .top(px(4.))
-                .right(px(2.))
-                .bottom(px(4.))
-                .child(Scrollbar::vertical(scroll, scrollbar).theme(theme).render()),
-        )
-        .into_any_element()
+    crate::tool_ui_shared::scrollable_container(
+        id,
+        "session-tool-scrollbar",
+        max_height,
+        scroll,
+        scrollbar,
+        theme,
+        inner,
+    )
 }
 
 fn render_session_search(

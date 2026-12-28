@@ -3,7 +3,7 @@ use crate::{
     backend::{Action, Manager},
 };
 use gpui::{ClipboardItem, Context, ParentElement, Styled, div, prelude::*, px, rgb};
-use gpui_glint::components::{Button, ButtonKind, ButtonSize, Dialog, Icon, IndeterminateProgressBar};
+use gpui_glint::components::{Button, ButtonKind, ButtonSize, Icon, IndeterminateProgressBar};
 
 impl Applications {
     pub(crate) fn render_jobs_drawer(&self, cx: &mut Context<Self>) -> gpui::Div {
@@ -334,89 +334,57 @@ impl Applications {
             } else {
                 ButtonKind::Primary
             };
-            let body = div()
+            let weak_confirm = cx.entity().downgrade();
+            let detail = div()
+                .rounded(px(7.))
+                .bg(rgb(t.surface_subtle))
+                .p_2p5()
                 .flex()
-                .flex_col()
-                .gap_3()
-                .text_size(px(12.5))
+                .items_start()
+                .justify_between()
+                .gap_2()
                 .child(
                     div()
-                        .text_size(px(15.))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(title),
-                )
-                .child(div().text_color(rgb(t.text_muted)).child(warning))
-                .child(
-                    div()
-                        .rounded(px(7.))
-                        .bg(rgb(t.surface_subtle))
-                        .p_2p5()
-                        .flex()
-                        .items_start()
-                        .justify_between()
-                        .gap_2()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_size(px(11.5))
-                                .text_color(rgb(t.text_secondary))
-                                .child(preview),
-                        )
-                        .child(
-                            Button::new("")
-                                .icon(Icon::Copy)
-                                .kind(ButtonKind::Ghost)
-                                .size(ButtonSize::Mini)
-                                .theme(self.theme)
-                                .render()
-                                .id("apps-confirm-copy")
-                                .on_click(move |_, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(
-                                        preview_copy.clone(),
-                                    ));
-                                }),
-                        ),
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(11.5))
+                        .text_color(rgb(t.text_secondary))
+                        .child(preview),
                 )
                 .child(
-                    div()
-                        .flex()
-                        .justify_end()
-                        .gap_2()
-                        .child(
-                            Button::new("取消")
-                                .theme(self.theme)
-                                .size(ButtonSize::Small)
-                                .kind(ButtonKind::Plain)
-                                .render()
-                                .debug_selector(|| "apps-cancel".into())
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.pending = None;
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            Button::new(format!("确认{}", op.1.label()))
-                                .theme(self.theme)
-                                .size(ButtonSize::Small)
-                                .kind(kind)
-                                .render()
-                                .debug_selector(|| "apps-confirm-ok".into())
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if this.pending.as_ref() == Some(&op) {
-                                        this.run(op.clone(), cx);
-                                    }
-                                })),
-                        ),
+                    Button::new("")
+                        .icon(Icon::Copy)
+                        .kind(ButtonKind::Ghost)
+                        .size(ButtonSize::Mini)
+                        .theme(self.theme)
+                        .render()
+                        .id("apps-confirm-copy")
+                        .on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(preview_copy.clone()));
+                        }),
                 );
             return Some(
-                Dialog::new("apps-confirm-dialog", body)
+                gpui_glint::components::ConfirmDialog::new("apps-confirm-dialog", title)
+                    .description(warning)
+                    .detail(detail)
+                    .confirm_label(format!("确认{}", op.1.label()))
+                    .confirm_kind(kind)
+                    .button_size(ButtonSize::Small)
+                    .cancel_debug_selector("apps-cancel")
+                    .confirm_debug_selector("apps-confirm-ok")
                     .width(460.)
                     .theme(self.theme)
-                    .on_close(move |_, _, cx| {
+                    .on_cancel(move |_, cx| {
                         let _ = weak.update(cx, |this, cx| {
                             this.pending = None;
                             cx.notify();
+                        });
+                    })
+                    .on_confirm(move |_, cx| {
+                        let _ = weak_confirm.update(cx, |this, cx| {
+                            if this.pending.as_ref() == Some(&op) {
+                                this.run(op.clone(), cx);
+                            }
                         });
                     })
                     .render(),
@@ -425,64 +393,34 @@ impl Applications {
 
         if let Some(op) = self.pending_maintenance.clone() {
             let preview = op.preview();
-            let body = div()
-                .flex()
-                .flex_col()
-                .gap_3()
-                .text_size(px(12.5))
-                .child(
-                    div()
-                        .text_size(px(15.))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(op.label()),
-                )
-                .child(
-                    div()
-                        .rounded(px(7.))
-                        .bg(rgb(t.surface_subtle))
-                        .p_2p5()
-                        .text_size(px(11.5))
-                        .text_color(rgb(t.text_secondary))
-                        .child(preview),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .justify_end()
-                        .gap_2()
-                        .child(
-                            Button::new("取消")
-                                .theme(self.theme)
-                                .size(ButtonSize::Small)
-                                .kind(ButtonKind::Plain)
-                                .render()
-                                .debug_selector(|| "apps-cancel".into())
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.pending_maintenance = None;
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            Button::new("确认执行")
-                                .theme(self.theme)
-                                .size(ButtonSize::Small)
-                                .kind(ButtonKind::Primary)
-                                .render()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if this.pending_maintenance.as_ref() == Some(&op) {
-                                        this.run_maintenance(op.clone(), cx);
-                                    }
-                                })),
-                        ),
-                );
+            let detail = div()
+                .rounded(px(7.))
+                .bg(rgb(t.surface_subtle))
+                .p_2p5()
+                .text_size(px(11.5))
+                .text_color(rgb(t.text_secondary))
+                .child(preview);
+            let weak_cancel = weak.clone();
+            let weak_confirm = weak.clone();
             return Some(
-                Dialog::new("apps-maint-dialog", body)
+                gpui_glint::components::ConfirmDialog::new("apps-maint-dialog", op.label())
+                    .detail(detail)
+                    .confirm_label("确认执行")
+                    .button_size(ButtonSize::Small)
+                    .cancel_debug_selector("apps-cancel")
                     .width(460.)
                     .theme(self.theme)
-                    .on_close(move |_, _, cx| {
-                        let _ = weak.update(cx, |this, cx| {
+                    .on_cancel(move |_, cx| {
+                        let _ = weak_cancel.update(cx, |this, cx| {
                             this.pending_maintenance = None;
                             cx.notify();
+                        });
+                    })
+                    .on_confirm(move |_, cx| {
+                        let _ = weak_confirm.update(cx, |this, cx| {
+                            if this.pending_maintenance.as_ref() == Some(&op) {
+                                this.run_maintenance(op.clone(), cx);
+                            }
                         });
                     })
                     .render(),
@@ -496,76 +434,47 @@ impl Applications {
                 .collect::<Vec<_>>()
                 .join("\n");
             let count = ops.len();
-            let body = div()
-                .flex()
-                .flex_col()
-                .gap_3()
-                .text_size(px(12.5))
-                .child(
-                    div()
-                        .text_size(px(15.))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(format!("批量更新 {count} 个软件包")),
-                )
-                .child(
-                    div()
-                        .text_color(rgb(t.text_muted))
-                        .child("每个软件包将作为独立任务执行，可在底部任务栏单独查看日志或取消。"),
-                )
-                .child(
-                    div()
-                        .id("apps-batch-preview")
-                        .max_h(px(150.))
-                        .overflow_y_scroll()
-                        .rounded(px(7.))
-                        .bg(rgb(t.surface_subtle))
-                        .p_2p5()
-                        .text_size(px(11.5))
-                        .text_color(rgb(t.text_secondary))
-                        .child(preview),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .justify_end()
-                        .gap_2()
-                        .child(
-                            Button::new("取消")
-                                .theme(self.theme)
-                                .size(ButtonSize::Small)
-                                .kind(ButtonKind::Plain)
-                                .render()
-                                .debug_selector(|| "apps-cancel".into())
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.pending_batch = None;
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            Button::new(format!("确认全部更新 ({count})"))
-                                .theme(self.theme)
-                                .size(ButtonSize::Small)
-                                .kind(ButtonKind::Primary)
-                                .render()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let ops = this.pending_batch.take().unwrap_or_default();
-                                    for op in ops {
-                                        this.run(op, cx);
-                                    }
-                                })),
-                        ),
-                );
+            let detail = div()
+                .id("apps-batch-preview")
+                .max_h(px(150.))
+                .overflow_y_scroll()
+                .rounded(px(7.))
+                .bg(rgb(t.surface_subtle))
+                .p_2p5()
+                .text_size(px(11.5))
+                .text_color(rgb(t.text_secondary))
+                .child(preview);
+            let weak_cancel = weak.clone();
+            let weak_confirm = weak;
             return Some(
-                Dialog::new("apps-batch-dialog", body)
-                    .width(500.)
-                    .theme(self.theme)
-                    .on_close(move |_, _, cx| {
-                        let _ = weak.update(cx, |this, cx| {
-                            this.pending_batch = None;
-                            cx.notify();
-                        });
-                    })
-                    .render(),
+                gpui_glint::components::ConfirmDialog::new(
+                    "apps-batch-dialog",
+                    format!("批量更新 {count} 个软件包"),
+                )
+                .description(
+                    "每个软件包将作为独立任务执行，可在底部任务栏单独查看日志或取消。",
+                )
+                .detail(detail)
+                .confirm_label(format!("确认全部更新 ({count})"))
+                .button_size(ButtonSize::Small)
+                .cancel_debug_selector("apps-cancel")
+                .width(500.)
+                .theme(self.theme)
+                .on_cancel(move |_, cx| {
+                    let _ = weak_cancel.update(cx, |this, cx| {
+                        this.pending_batch = None;
+                        cx.notify();
+                    });
+                })
+                .on_confirm(move |_, cx| {
+                    let _ = weak_confirm.update(cx, |this, cx| {
+                        let ops = this.pending_batch.take().unwrap_or_default();
+                        for op in ops {
+                            this.run(op, cx);
+                        }
+                    });
+                })
+                .render(),
             );
         }
 

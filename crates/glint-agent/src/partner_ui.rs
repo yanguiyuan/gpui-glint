@@ -11,7 +11,7 @@ mod wake;
 use crate::partners;
 use gpui::ColorExt;
 use gpui_glint::components::{
-    Dialog, InputField, PromptEditor, Select, SelectEvent, SelectOption, Switch,
+    InputField, PromptEditor, Select, SelectEvent, SelectOption, Switch,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

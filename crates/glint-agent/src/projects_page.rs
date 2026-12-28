@@ -1,8 +1,7 @@
 //! Project browsing shares the persisted catalog with chat, but never selects a session.
 use super::*;
 use gpui_glint::components::{
-    MenuItem, Select, SelectEvent, SelectOption, context_menu_surface_with_preferences,
-    menu_separator,
+    MenuItem, Select, SelectEvent, SelectOption,
 };
 use std::path::Path;
 
@@ -622,88 +621,41 @@ impl AgentWorkspace {
         let has_left = anchor_index > 0;
         let has_right = anchor_index + 1 < self.project_workspaces.len();
         let has_others = self.project_workspaces.len() > 1;
-        let close_root = anchor_root.clone();
-        let left_root = anchor_root.clone();
-        let right_root = anchor_root.clone();
-        let others_root = anchor_root;
-        let menu = context_menu_surface_with_preferences("project-tab-menu", self.theme, 168., cx)
-            .debug_selector(|| "project-tab-menu".into())
-            .track_focus(&state.focus)
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.project_tabs_ui.tab_menu = None;
-                cx.notify();
-            }))
-            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" {
-                    this.project_tabs_ui.tab_menu = None;
-                    cx.stop_propagation();
-                    cx.notify();
-                }
-            }))
-            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
-                MenuItem::new("project-tab-menu-close", "关闭当前")
-                    .icon(Icon::Close)
-                    .theme(self.theme)
-                    .render()
-                    .debug_selector(|| "project-tab-menu-close".into())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.project_tabs_ui.tab_menu = None;
-                        this.close_project_workspace(&close_root, cx);
-                    })),
-            )
-            .child(menu_separator(self.theme))
-            .child(
-                MenuItem::new("project-tab-menu-close-left", "关闭左侧")
-                    .icon(Icon::ArrowLeft)
-                    .disabled(!has_left)
-                    .theme(self.theme)
-                    .render()
-                    .debug_selector(|| "project-tab-menu-close-left".into())
-                    .when(has_left, |item| {
-                        item.on_click(cx.listener(move |this, _, _, cx| {
-                            this.project_tabs_ui.tab_menu = None;
-                            this.close_project_workspaces_to_left(&left_root, cx);
-                        }))
-                    }),
-            )
-            .child(
-                MenuItem::new("project-tab-menu-close-right", "关闭右侧")
-                    .icon(Icon::ChevronRight)
-                    .disabled(!has_right)
-                    .theme(self.theme)
-                    .render()
-                    .debug_selector(|| "project-tab-menu-close-right".into())
-                    .when(has_right, |item| {
-                        item.on_click(cx.listener(move |this, _, _, cx| {
-                            this.project_tabs_ui.tab_menu = None;
-                            this.close_project_workspaces_to_right(&right_root, cx);
-                        }))
-                    }),
-            )
-            .child(
-                MenuItem::new("project-tab-menu-close-others", "关闭其他")
-                    .icon(Icon::Close)
-                    .disabled(!has_others)
-                    .theme(self.theme)
-                    .render()
-                    .debug_selector(|| "project-tab-menu-close-others".into())
-                    .when(has_others, |item| {
-                        item.on_click(cx.listener(move |this, _, _, cx| {
-                            this.project_tabs_ui.tab_menu = None;
-                            this.close_other_project_workspaces(&others_root, cx);
-                        }))
-                    }),
-            );
+        let weak_dismiss = cx.entity().downgrade();
+        let weak_action = cx.entity().downgrade();
         Some(
-            gpui::deferred(
-                gpui::anchored()
-                    .position(state.position)
-                    .snap_to_window_with_margin(px(8.))
-                    .child(menu),
-            )
-            .with_priority(80)
-            .into_any_element(),
+            gpui_glint::components::TabContextMenu::new("project-tab-menu", state.position)
+                .theme(self.theme)
+                .availability(has_left, has_right, has_others)
+                .debug_selector("project-tab-menu")
+                .item_prefix("project-tab-menu")
+                .focus_handle(state.focus.clone())
+                .on_dismiss(move |_, cx| {
+                    let _ = weak_dismiss.update(cx, |this, cx| {
+                        this.project_tabs_ui.tab_menu = None;
+                        cx.notify();
+                    });
+                })
+                .on_action(move |action, _, cx| {
+                    let _ = weak_action.update(cx, |this, cx| {
+                        this.project_tabs_ui.tab_menu = None;
+                        match action {
+                            gpui_glint::components::TabContextAction::CloseCurrent => {
+                                this.close_project_workspace(&anchor_root, cx);
+                            }
+                            gpui_glint::components::TabContextAction::CloseLeft => {
+                                this.close_project_workspaces_to_left(&anchor_root, cx);
+                            }
+                            gpui_glint::components::TabContextAction::CloseRight => {
+                                this.close_project_workspaces_to_right(&anchor_root, cx);
+                            }
+                            gpui_glint::components::TabContextAction::CloseOthers => {
+                                this.close_other_project_workspaces(&anchor_root, cx);
+                            }
+                        }
+                    });
+                })
+                .render(cx),
         )
     }
 
@@ -716,28 +668,23 @@ impl AgentWorkspace {
         }
         let state = self.project_tabs_ui.overflow_menu.as_ref()?;
         let active_root = self.project_files.read(cx).root().map(PathBuf::from);
-        let mut menu = context_menu_surface_with_preferences(
+        let weak_dismiss = cx.entity().downgrade();
+        let mut menu = gpui_glint::components::ContextMenu::new(
             "project-tabs-overflow-menu",
-            self.theme,
-            224.,
-            cx,
+            state.position,
         )
-        .debug_selector(|| "project-tabs-overflow-menu".into())
-        .max_h(px(320.))
-        .overflow_y_scroll()
-        .track_focus(&state.focus)
-        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-            this.project_tabs_ui.overflow_menu = None;
-            cx.notify();
-        }))
-        .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-            if event.keystroke.key == "escape" {
+        .width(224.)
+        .max_height(320.)
+        .theme(self.theme)
+        .priority(80)
+        .debug_selector("project-tabs-overflow-menu")
+        .focus_handle(state.focus.clone())
+        .on_dismiss(move |_, cx| {
+            let _ = weak_dismiss.update(cx, |this, cx| {
                 this.project_tabs_ui.overflow_menu = None;
-                cx.stop_propagation();
                 cx.notify();
-            }
-        }))
-        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation());
+            });
+        });
 
         for (idx, tab) in self.project_workspaces.iter().enumerate() {
             let root = tab.root.clone();
@@ -761,16 +708,7 @@ impl AgentWorkspace {
             );
         }
 
-        Some(
-            gpui::deferred(
-                gpui::anchored()
-                    .position(state.position)
-                    .snap_to_window_with_margin(px(8.))
-                    .child(menu),
-            )
-            .with_priority(80)
-            .into_any_element(),
-        )
+        Some(menu.render(cx))
     }
 
     pub(super) fn open_browser_directory(&mut self, root: PathBuf, cx: &mut Context<Self>) {

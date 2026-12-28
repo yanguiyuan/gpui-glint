@@ -46,48 +46,14 @@ pub(super) fn render_db_tool_preview(
     )
 }
 
-fn badge(label: impl Into<SharedString>, bg_color: u32, text_color: u32) -> gpui::Div {
-    div()
-        .px(px(6.))
-        .py(px(1.))
-        .rounded(px(4.))
-        .bg(rgb(bg_color))
-        .text_size(px(11.))
-        .line_height(px(16.))
-        .text_color(rgb(text_color))
-        .child(label.into())
-}
-
-fn subtle_badge(label: impl Into<SharedString>, theme: ThemePreset) -> gpui::Div {
-    let p = theme.palette();
-    badge(label, p.surface_subtle, p.text_muted)
-}
+use crate::tool_ui_shared::{badge, empty_state, subtle_badge};
 
 fn meta_header(
     title: impl Into<SharedString>,
     badges: Vec<gpui::Div>,
     theme: ThemePreset,
 ) -> gpui::Div {
-    let p = theme.palette();
-    div()
-        .w_full()
-        .min_w_0()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap_2()
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(5.))
-                .text_size(px(12.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(p.text))
-                .child(Icon::Database.render(13.).text_color(rgb(p.text_muted)))
-                .child(title.into()),
-        )
-        .children(badges)
+    crate::tool_ui_shared::meta_header(Icon::Database, title, badges, theme)
 }
 
 fn connection_label(value: &Value) -> String {
@@ -96,22 +62,6 @@ fn connection_label(value: &Value) -> String {
         Some(db) => format!("{conn} / {db}"),
         None => conn.to_owned(),
     }
-}
-
-fn empty_state(text: &'static str, theme: ThemePreset) -> AnyElement {
-    let p = theme.palette();
-    div()
-        .w_full()
-        .py_2()
-        .px_3()
-        .rounded(px(6.))
-        .bg(rgb(p.surface))
-        .border_1()
-        .border_color(rgb(p.border))
-        .text_size(px(12.))
-        .text_color(rgb(p.text_muted))
-        .child(text)
-        .into_any_element()
 }
 
 fn render_connections(value: &Value, theme: ThemePreset) -> AnyElement {

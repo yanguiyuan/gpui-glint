@@ -356,34 +356,21 @@ impl ProjectFiles {
     ) -> Option<gpui::AnyElement> {
         let (position, focus) = self.editor_tools_menu.as_ref()?;
         let items = self.editor_tools_menu_entries(cx);
-        let menu = gpui_glint::components::context_menu_surface_with_preferences(
-            "project-editor-tools-overlay",
-            self.theme,
-            224.,
-            cx,
-        )
-        .track_focus(focus)
-        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-            this.editor_tools_menu = None;
-            cx.notify();
-        }))
-        .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-            if event.keystroke.key == "escape" {
-                this.editor_tools_menu = None;
-                cx.stop_propagation();
-                cx.notify();
-            }
-        }))
-        .children(items.into_iter().map(|entry| entry.render(self.theme)));
+        let weak_dismiss = cx.entity().downgrade();
         Some(
-            gpui::deferred(
-                gpui::anchored()
-                    .position(*position)
-                    .snap_to_window_with_margin(px(8.))
-                    .child(menu),
-            )
-            .with_priority(80)
-            .into_any_element(),
+            gpui_glint::components::ContextMenu::new("project-editor-tools-overlay", *position)
+                .width(224.)
+                .theme(self.theme)
+                .priority(80)
+                .focus_handle(focus.clone())
+                .on_dismiss(move |_, cx| {
+                    let _ = weak_dismiss.update(cx, |this, cx| {
+                        this.editor_tools_menu = None;
+                        cx.notify();
+                    });
+                })
+                .children(items.into_iter().map(|entry| entry.render(self.theme)))
+                .render(cx),
         )
     }
 
@@ -397,34 +384,21 @@ impl ProjectFiles {
             return None;
         }
         let items = self.tab_menu_entries(state.tab, cx)?;
-        let menu = gpui_glint::components::context_menu_surface_with_preferences(
-            "project-document-tab-menu",
-            self.theme,
-            196.,
-            cx,
-        )
-        .track_focus(&state.focus)
-        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-            this.tab_menu = None;
-            cx.notify();
-        }))
-        .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-            if event.keystroke.key == "escape" {
-                this.tab_menu = None;
-                cx.stop_propagation();
-                cx.notify();
-            }
-        }))
-        .children(items.into_iter().map(|entry| entry.render(self.theme)));
+        let weak_dismiss = cx.entity().downgrade();
         Some(
-            gpui::deferred(
-                gpui::anchored()
-                    .position(state.position)
-                    .snap_to_window_with_margin(px(8.))
-                    .child(menu),
-            )
-            .with_priority(80)
-            .into_any_element(),
+            gpui_glint::components::ContextMenu::new("project-document-tab-menu", state.position)
+                .width(196.)
+                .theme(self.theme)
+                .priority(80)
+                .focus_handle(state.focus.clone())
+                .on_dismiss(move |_, cx| {
+                    let _ = weak_dismiss.update(cx, |this, cx| {
+                        this.tab_menu = None;
+                        cx.notify();
+                    });
+                })
+                .children(items.into_iter().map(|entry| entry.render(self.theme)))
+                .render(cx),
         )
     }
 

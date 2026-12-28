@@ -685,20 +685,21 @@ impl Workbench {
         let has_collections = !self.workspace.collections.is_empty();
         let all_collapsed = !has_collections || self.all_directories_collapsed();
         let all_expanded = !has_collections || self.collapsed_directories.is_empty();
-        let mut menu = gpui_glint::components::context_menu_surface_with_preferences(
+        let weak_dismiss = cx.entity().downgrade();
+        let mut menu = gpui_glint::components::ContextMenu::new(
             "request-tree-context-menu",
-            self.theme,
-            180.,
-            cx,
+            position,
         )
-        .flex()
-        .flex_col()
-        .gap(px(2.))
-        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-            if this.tree_context_menu.take().is_some() {
-                cx.notify();
-            }
-        }));
+        .width(180.)
+        .theme(self.theme)
+        .priority(50)
+        .on_dismiss(move |_, cx| {
+            let _ = weak_dismiss.update(cx, |this, cx| {
+                if this.tree_context_menu.take().is_some() {
+                    cx.notify();
+                }
+            });
+        });
         match target {
             Some(model::TreeNode::Directory { collection, path }) => {
                 for (action, icon, label) in [
@@ -837,16 +838,7 @@ impl Workbench {
                         this.expand_all_directories(cx);
                     })),
             );
-        Some(
-            gpui::deferred(
-                gpui::anchored()
-                    .position(position)
-                    .snap_to_window_with_margin(px(8.))
-                    .child(menu),
-            )
-            .with_priority(50)
-            .into_any_element(),
-        )
+        Some(menu.render(cx))
     }
 
     pub(super) fn group_dialog(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {

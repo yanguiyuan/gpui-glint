@@ -825,28 +825,20 @@ impl TerminalView {
             state.selected.clone(),
             state.saved.clone(),
         );
-        let menu = gpui_glint::components::context_menu_surface_with_preferences(
-            "terminal-context-menu",
-            self.theme,
-            240.,
-            cx,
-        )
-        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
-        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-            this.context_menu = None;
-            cx.notify();
-        }))
-        .children(items.into_iter().map(|entry| entry.render(self.theme)));
+        let weak_dismiss = cx.entity().downgrade();
         Some(
-            gpui::deferred(
-                gpui::anchored()
-                    .position(state.position)
-                    .snap_to_window_with_margin(px(8.))
-                    .child(menu),
-            )
-            .with_priority(80)
-            .into_any_element(),
+            gpui_glint::components::ContextMenu::new("terminal-context-menu", state.position)
+                .width(240.)
+                .theme(self.theme)
+                .priority(80)
+                .on_dismiss(move |_, cx| {
+                    let _ = weak_dismiss.update(cx, |this, cx| {
+                        this.context_menu = None;
+                        cx.notify();
+                    });
+                })
+                .children(items.into_iter().map(|entry| entry.render(self.theme)))
+                .render(cx),
         )
     }
 

@@ -178,6 +178,11 @@ pub struct ConfirmDialog {
     confirm_label: gpui::SharedString,
     cancel_label: gpui::SharedString,
     confirm_kind: super::ButtonKind,
+    cancel_kind: super::ButtonKind,
+    button_size: super::ButtonSize,
+    confirm_debug_selector: gpui::SharedString,
+    cancel_debug_selector: gpui::SharedString,
+    focus_handles: Option<[FocusHandle; 2]>,
     width: f32,
     theme: ThemePreset,
     dismissible: bool,
@@ -196,6 +201,11 @@ impl ConfirmDialog {
             confirm_label: "确认".into(),
             cancel_label: "取消".into(),
             confirm_kind: super::ButtonKind::Primary,
+            cancel_kind: super::ButtonKind::Plain,
+            button_size: super::ButtonSize::Regular,
+            confirm_debug_selector: "confirm-dialog-confirm".into(),
+            cancel_debug_selector: "confirm-dialog-cancel".into(),
+            focus_handles: None,
             width: 420.,
             theme: ThemePreset::default(),
             dismissible: true,
@@ -239,6 +249,31 @@ impl ConfirmDialog {
         self
     }
 
+    pub fn cancel_kind(mut self, kind: super::ButtonKind) -> Self {
+        self.cancel_kind = kind;
+        self
+    }
+
+    pub fn focus_handles(mut self, cancel: FocusHandle, confirm: FocusHandle) -> Self {
+        self.focus_handles = Some([cancel, confirm]);
+        self
+    }
+
+    pub fn button_size(mut self, size: super::ButtonSize) -> Self {
+        self.button_size = size;
+        self
+    }
+
+    pub fn confirm_debug_selector(mut self, selector: impl Into<gpui::SharedString>) -> Self {
+        self.confirm_debug_selector = selector.into();
+        self
+    }
+
+    pub fn cancel_debug_selector(mut self, selector: impl Into<gpui::SharedString>) -> Self {
+        self.cancel_debug_selector = selector.into();
+        self
+    }
+
     pub fn width(mut self, width: f32) -> Self {
         self.width = width;
         self
@@ -272,25 +307,54 @@ impl ConfirmDialog {
     pub fn render(self) -> AnyElement {
         let tokens = self.theme.tokens();
         let on_cancel_btn = self.on_cancel.clone();
+        let on_cancel_enter = self.on_cancel.clone();
         let on_cancel_close = self.on_cancel;
-        let on_confirm_btn = self.on_confirm;
+        let on_confirm_btn = self.on_confirm.clone();
+        let on_confirm_enter = self.on_confirm;
 
+        let cancel_sel = self.cancel_debug_selector;
+        let confirm_sel = self.confirm_debug_selector;
         let mut cancel_btn = super::Button::new(self.cancel_label)
-            .kind(super::ButtonKind::Plain)
+            .kind(self.cancel_kind)
+            .size(self.button_size)
             .theme(self.theme)
             .render()
-            .debug_selector(|| "confirm-dialog-cancel".into());
+            .debug_selector(move || cancel_sel.to_string());
         if let Some(handler) = on_cancel_btn {
             cancel_btn = cancel_btn.on_click(move |_, window, cx| handler(window, cx));
         }
 
         let mut confirm_btn = super::Button::new(self.confirm_label)
             .kind(self.confirm_kind)
+            .size(self.button_size)
             .theme(self.theme)
             .render()
-            .debug_selector(|| "confirm-dialog-confirm".into());
+            .debug_selector(move || confirm_sel.to_string());
         if let Some(handler) = on_confirm_btn {
             confirm_btn = confirm_btn.on_click(move |_, window, cx| handler(window, cx));
+        }
+
+        if let Some([cancel_focus, confirm_focus]) = &self.focus_handles {
+            cancel_btn = cancel_btn.track_focus(cancel_focus);
+            if let Some(handler) = on_cancel_enter {
+                cancel_btn =
+                    cancel_btn.on_key_down(move |event: &gpui::KeyDownEvent, window, cx| {
+                        if event.keystroke.key == "enter" {
+                            handler(window, cx);
+                            cx.stop_propagation();
+                        }
+                    });
+            }
+            confirm_btn = confirm_btn.track_focus(confirm_focus);
+            if let Some(handler) = on_confirm_enter {
+                confirm_btn =
+                    confirm_btn.on_key_down(move |event: &gpui::KeyDownEvent, window, cx| {
+                        if event.keystroke.key == "enter" {
+                            handler(window, cx);
+                            cx.stop_propagation();
+                        }
+                    });
+            }
         }
 
         let body = div()
@@ -323,6 +387,9 @@ impl ConfirmDialog {
             .theme(self.theme)
             .dismissible(self.dismissible)
             .priority(self.priority);
+        if let Some(handles) = self.focus_handles {
+            dialog = dialog.focus_handles(handles);
+        }
         if let Some(handler) = on_cancel_close {
             dialog = dialog.on_close(move |_, window, cx| handler(window, cx));
         }

@@ -10,7 +10,7 @@ use gpui_glint::{
         GroupedDropdown, Icon,
         IconButton, MenuItem, ResizableDivider, SearchInput, SegmentOption, SegmentedControl,
         ShellRenderer, TextEntry, Toast, ToastHost, ToastKind, Tooltip, WorkspaceSlots,
-        bind_document_editor_keys, bind_text_entry_keys, context_menu_surface_with_preferences,
+        bind_document_editor_keys, bind_text_entry_keys,
         menu_separator,
     },
     theme::ThemePreset,
@@ -1321,155 +1321,155 @@ impl MarkdownWorkspace {
         let is_pinned = self.pinned.iter().any(|p| p == &path);
         let confirm_delete = state.confirm_delete;
         let can_send = self.send_to_agent.is_some();
-        let menu =
-            context_menu_surface_with_preferences("markdown-sidebar-menu", self.theme, 196., cx)
-                .debug_selector(|| "markdown-sidebar-menu".into())
-                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                    this.sidebar_menu = None;
-                    cx.notify();
-                }))
-                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(
-                    MenuItem::new("sidebar-menu-open", "打开")
-                        .icon(Icon::Text)
-                        .theme(self.theme)
-                        .render()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.sidebar_menu = None;
-                            this.open_path(open_path.clone(), cx);
-                        })),
-                )
-                .child(
-                    MenuItem::new(
-                        "sidebar-menu-pin",
-                        if is_pinned {
-                            "取消置顶"
-                        } else {
-                            "置顶文档"
-                        },
-                    )
-                    .icon(Icon::Star)
-                    .theme(self.theme)
-                    .render()
-                    .debug_selector(|| "sidebar-menu-pin".into())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.sidebar_menu = None;
-                        this.toggle_pin(&pin_path, cx);
-                    })),
-                )
-                .when(is_workspace, |menu| {
-                    menu.child(
-                        MenuItem::new("sidebar-menu-rename", "重命名")
-                            .icon(Icon::Pencil)
-                            .theme(self.theme)
-                            .render()
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.sidebar_menu = None;
-                                this.rename_document_at(rename_path.clone(), window, cx);
-                            })),
-                    )
-                })
-                .child(
-                    MenuItem::new("sidebar-menu-copy", "复制 Markdown")
-                        .icon(Icon::Copy)
-                        .theme(self.theme)
-                        .render()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.sidebar_menu = None;
-                            this.copy_document_markdown(&copy_path, cx);
-                        })),
-                )
-                .child(
-                    MenuItem::new("sidebar-menu-copy-path", "复制路径")
-                        .icon(Icon::Copy)
-                        .theme(self.theme)
-                        .render()
-                        .debug_selector(|| "sidebar-menu-copy-path".into())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.sidebar_menu = None;
-                            this.copy_document_path(&copy_file_path, cx);
-                        })),
-                )
-                .when(can_send, |menu| {
-                    menu.child(
-                        MenuItem::new("sidebar-menu-send", "发给 Agent")
-                            .icon(Icon::Sparkles)
-                            .theme(self.theme)
-                            .render()
-                            .debug_selector(|| "sidebar-menu-send-to-agent".into())
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.sidebar_menu = None;
-                                this.send_path_to_agent(&send_path, window, cx);
-                            })),
-                    )
-                })
-                .child(menu_separator(self.theme))
-                .child(
-                    MenuItem::new("sidebar-menu-reveal", reveal_label)
-                        .icon(Icon::FolderOpen)
-                        .theme(self.theme)
-                        .render()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.sidebar_menu = None;
-                            cx.reveal_path(&reveal_path);
-                            cx.notify();
-                        })),
-                )
-                .child(menu_separator(self.theme))
-                .child(if is_workspace {
-                    MenuItem::new(
-                        "sidebar-menu-delete",
-                        if confirm_delete {
-                            "确认删除？"
-                        } else {
-                            "删除文档"
-                        },
-                    )
-                    .icon(Icon::Trash)
-                    .theme(self.theme)
-                    .render()
-                    .when(confirm_delete, |row| {
-                        let p = self.theme.palette();
-                        row.bg(rgb(if self.theme.is_dark() {
-                            0x492b2d
-                        } else {
-                            0xffe9e7
-                        }))
-                        .text_color(rgb(p.text))
-                    })
-                    .debug_selector(|| "sidebar-menu-delete".into())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(menu) = this.sidebar_menu.as_mut()
-                            && !menu.confirm_delete
-                        {
-                            menu.confirm_delete = true;
-                            cx.notify();
-                            return;
-                        }
-                        this.sidebar_menu = None;
-                        this.delete_document(&remove_path, cx);
-                    }))
-                } else {
-                    MenuItem::new("sidebar-menu-remove", "从列表移除")
-                        .icon(Icon::Close)
-                        .theme(self.theme)
-                        .render()
-                        .debug_selector(|| "sidebar-menu-remove".into())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.sidebar_menu = None;
-                            this.remove_from_recent(&remove_path, cx);
-                        }))
-                });
-        Some(
-            gpui::deferred(
-                gpui::anchored()
-                    .position(state.position)
-                    .snap_to_window_with_margin(px(8.))
-                    .child(menu),
-            )
-            .with_priority(80)
-            .into_any_element(),
+        let weak_dismiss = cx.entity().downgrade();
+        let mut menu = gpui_glint::components::ContextMenu::new(
+            "markdown-sidebar-menu",
+            state.position,
         )
+        .width(196.)
+        .theme(self.theme)
+        .priority(80)
+        .debug_selector("markdown-sidebar-menu")
+        .on_dismiss(move |_, cx| {
+            let _ = weak_dismiss.update(cx, |this, cx| {
+                this.sidebar_menu = None;
+                cx.notify();
+            });
+        })
+        .child(
+            MenuItem::new("sidebar-menu-open", "打开")
+                .icon(Icon::Text)
+                .theme(self.theme)
+                .render()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.sidebar_menu = None;
+                    this.open_path(open_path.clone(), cx);
+                })),
+        )
+        .child(
+            MenuItem::new(
+                "sidebar-menu-pin",
+                if is_pinned {
+                    "取消置顶"
+                } else {
+                    "置顶文档"
+                },
+            )
+            .icon(Icon::Star)
+            .theme(self.theme)
+            .render()
+            .debug_selector(|| "sidebar-menu-pin".into())
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.sidebar_menu = None;
+                this.toggle_pin(&pin_path, cx);
+            })),
+        );
+        if is_workspace {
+            menu = menu.child(
+                MenuItem::new("sidebar-menu-rename", "重命名")
+                    .icon(Icon::Pencil)
+                    .theme(self.theme)
+                    .render()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.sidebar_menu = None;
+                        this.rename_document_at(rename_path.clone(), window, cx);
+                    })),
+            );
+        }
+        menu = menu
+            .child(
+                MenuItem::new("sidebar-menu-copy", "复制 Markdown")
+                    .icon(Icon::Copy)
+                    .theme(self.theme)
+                    .render()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.sidebar_menu = None;
+                        this.copy_document_markdown(&copy_path, cx);
+                    })),
+            )
+            .child(
+                MenuItem::new("sidebar-menu-copy-path", "复制路径")
+                    .icon(Icon::Copy)
+                    .theme(self.theme)
+                    .render()
+                    .debug_selector(|| "sidebar-menu-copy-path".into())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.sidebar_menu = None;
+                        this.copy_document_path(&copy_file_path, cx);
+                    })),
+            );
+        if can_send {
+            menu = menu.child(
+                MenuItem::new("sidebar-menu-send", "发给 Agent")
+                    .icon(Icon::Sparkles)
+                    .theme(self.theme)
+                    .render()
+                    .debug_selector(|| "sidebar-menu-send-to-agent".into())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.sidebar_menu = None;
+                        this.send_path_to_agent(&send_path, window, cx);
+                    })),
+            );
+        }
+        menu = menu
+            .child(menu_separator(self.theme))
+            .child(
+                MenuItem::new("sidebar-menu-reveal", reveal_label)
+                    .icon(Icon::FolderOpen)
+                    .theme(self.theme)
+                    .render()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.sidebar_menu = None;
+                        cx.reveal_path(&reveal_path);
+                        cx.notify();
+                    })),
+            )
+            .child(menu_separator(self.theme))
+            .child(if is_workspace {
+                MenuItem::new(
+                    "sidebar-menu-delete",
+                    if confirm_delete {
+                        "确认删除？"
+                    } else {
+                        "删除文档"
+                    },
+                )
+                .icon(Icon::Trash)
+                .theme(self.theme)
+                .render()
+                .when(confirm_delete, |row| {
+                    let p = self.theme.palette();
+                    row.bg(rgb(if self.theme.is_dark() {
+                        0x492b2d
+                    } else {
+                        0xffe9e7
+                    }))
+                    .text_color(rgb(p.text))
+                })
+                .debug_selector(|| "sidebar-menu-delete".into())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(menu) = this.sidebar_menu.as_mut()
+                        && !menu.confirm_delete
+                    {
+                        menu.confirm_delete = true;
+                        cx.notify();
+                        return;
+                    }
+                    this.sidebar_menu = None;
+                    this.delete_document(&remove_path, cx);
+                }))
+            } else {
+                MenuItem::new("sidebar-menu-remove", "从列表移除")
+                    .icon(Icon::Close)
+                    .theme(self.theme)
+                    .render()
+                    .debug_selector(|| "sidebar-menu-remove".into())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.sidebar_menu = None;
+                        this.remove_from_recent(&remove_path, cx);
+                    }))
+            });
+        Some(menu.render(cx))
     }
 
     fn tab_context_menu(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
@@ -1517,16 +1517,22 @@ impl MarkdownWorkspace {
 
     fn tabs_overflow_context_menu(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let pos = self.tabs_overflow_menu?;
-        let mut menu =
-            context_menu_surface_with_preferences("markdown-tabs-overflow-menu", self.theme, 224., cx)
-                .debug_selector(|| "markdown-tabs-overflow-menu".into())
-                .max_h(px(320.))
-                .overflow_y_scroll()
-                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                    this.tabs_overflow_menu = None;
-                    cx.notify();
-                }))
-                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        let weak_dismiss = cx.entity().downgrade();
+        let mut menu = gpui_glint::components::ContextMenu::new(
+            "markdown-tabs-overflow-menu",
+            pos,
+        )
+        .width(224.)
+        .max_height(320.)
+        .theme(self.theme)
+        .priority(80)
+        .debug_selector("markdown-tabs-overflow-menu")
+        .on_dismiss(move |_, cx| {
+            let _ = weak_dismiss.update(cx, |this, cx| {
+                this.tabs_overflow_menu = None;
+                cx.notify();
+            });
+        });
         for (idx, doc) in self.documents.iter().enumerate() {
             let doc_id = doc.id;
             let is_active = self.active == Some(doc_id);
@@ -1547,16 +1553,7 @@ impl MarkdownWorkspace {
                     })),
             );
         }
-        Some(
-            gpui::deferred(
-                gpui::anchored()
-                    .position(pos)
-                    .snap_to_window_with_margin(px(8.))
-                    .child(menu),
-            )
-            .with_priority(80)
-            .into_any_element(),
-        )
+        Some(menu.render(cx))
     }
 
     fn animate_tabs_scroll_to(&mut self, target_x: f32, cx: &mut Context<Self>) {
