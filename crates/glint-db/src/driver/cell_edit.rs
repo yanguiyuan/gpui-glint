@@ -1,4 +1,7 @@
-use super::{open_postgres, open_sqlite, quote_ident, table_ident};
+use super::{
+    mysql::open_mysql_with_flags, postgres::open_postgres, quote_ident, sqlite::open_sqlite,
+    table_ident,
+};
 use crate::model::{ColumnInfo, ConnectionConfig, DbKind, QueryResult};
 use mysql::prelude::Queryable;
 use serde_json::Value;
@@ -197,7 +200,7 @@ impl CellUpdate {
                 tx.commit().map_err(|e| db_error(&e))
             }
             DbKind::MySql => {
-                let mut conn = super::open_mysql_with_flags(
+                let mut conn = open_mysql_with_flags(
                     config,
                     database,
                     mysql::consts::CapabilityFlags::CLIENT_FOUND_ROWS,

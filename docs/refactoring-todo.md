@@ -23,7 +23,7 @@
 | `glint-api` | 60,849 | 94 | **0 / 0（已迁移）** | `Workbench`（131 字段，29 个 `impl` 文件共 19,267 行） | 13 | P2 / P3 |
 | `glint-ide` | 27,214 | 64 | **0 / 0（已迁移）** | `ProjectFiles`（92 字段，17 个 `impl` 文件共 10,465 行） | 23 | P2 / P3 |
 | `glint-app` | 11,647 | 21 | **0 / 0（已迁移）** | `Applications`（9 个 `impl` 文件） | 9 | P2 |
-| `glint-db` | 7,009 | 14 | **0 / 0（已迁移）** | `DbWorkspace`（58 字段，6 个 `impl` 文件，含 `park/restore`） | 5 | P2（标杆试点） |
+| `glint-db` | 7,981 | 21 | **0 / 0（已迁移）** | `DbWorkbench`（薄 L1 协调器，零 `park/restore`，独立 `TableTabView`/`SqlTabView`/`SchemaSidebar`/Dialog 实体） | **0（标杆完成）** | 完成 |
 | `glint-workbench` | 6,896 | 15 | **0 / 0（已迁移）** | `Workbench`（硬编码 `api_tools` 前缀路由） | 0 | P4 |
 | `glint-mdeditor` | 4,919 | 11 | **0 / 0（已迁移）** | `MarkdownWorkspace`（48 字段，5 个 `impl` 文件） | 6 | P2 |
 | `glint-plugin-host` | 4,412 | 10 | **0 / 0（已迁移）** | `ui/manager.rs`（1,102 行） | 1 | P2 / P3 |
@@ -81,12 +81,12 @@
 
 ## 4. P2：拆解核心上帝结构体（L1 薄协调层 + L2 独立 `Entity + EventEmitter`）
 
-### 4.1 `crates/glint-db`（建议作为全仓库四层改造标杆试点）
+### 4.1 `crates/glint-db`（全仓库四层改造标杆试点 — 已完成）
 
-- [ ] **P2-DB-1 纯化 L3**：抽出 `dsn.rs`（从 `connection_dialog.rs` 剥离 `parse_dsn`）、`link_graph.rs`（从 `links.rs` 剥离双向关联图）；拆分 `driver.rs`（945 行）为 `driver/{mod,sqlite,mysql,postgres,cell_edit}.rs` 并引入 `trait DbDriver`；解耦 `agent_tools.rs` 使其直接依赖 L3 服务/快照而非 `DbWorkspace`。
-- [ ] **P2-DB-2 弹窗实体化**：抽出 `ConnectionDialog`（`connection_dialog_ui.rs`）与 `CellEditorDialog`（`cell_editor_ui.rs`）为独立 `Entity + EventEmitter`，删除 `render.rs` 中 5 处 `WeakEntity` 回调闭包以及宿主的 `_test_task` / `_save_task`。
-- [ ] **P2-DB-3 Tab 实体化**：抽出 `TableTabView`（`table_tab_ui/`）与 `SqlTabView`（`sql_tab_ui.rs`），彻底删除 `tabs.rs` 中反直觉的 `park_active_tab` / `restore_tab` 状态搬运代码，实现多 SQL Tab 并发查询。
-- [ ] **P2-DB-4 侧边栏与宿主瘦身**：抽出 `SchemaSidebar`（`sidebar_ui.rs`），将 `DbWorkspace` 收敛为薄协调器 `DbWorkbench`（`workbench.rs` + `shell_ui.rs`）。
+- [x] **P2-DB-1 纯化 L3**：抽出 `dsn.rs`（从 `connection_dialog.rs` 剥离 `parse_dsn`）、`link_graph.rs`（从 `links.rs` 剥离双向关联图）、`table_format.rs`（CSV 导出、自适应列宽、行/列 JSON 与单元格详情格式化）；拆分 `driver.rs` 为 `driver/{mod,sqlite,mysql,postgres,cell_edit}.rs` 并引入 `trait DbDriver`；`agent_tools.rs` 保持纯 L3（零 `use gpui`）。
+- [x] **P2-DB-2 弹窗实体化**：抽出 `ConnectionDialog`（`connection_dialog_ui.rs`）、`CellEditorDialog` 与 `CellDetailDialog`（`cell_editor_ui.rs`）为独立 `Entity + EventEmitter`，消除 `render.rs` 中 5 处 `WeakEntity` 回调闭包以及宿主的 `_test_task` / `_save_task`。
+- [x] **P2-DB-3 Tab 实体化**：抽出 `TableTabView`（`table_tab_ui/{mod,views}.rs`）与 `SqlTabView`（`sql_tab_ui.rs`），彻底删除 `park_active_tab` / `restore_tab` / `OpenTableState` / `OpenSqlState`，实现多 SQL Tab 并发查询（含新增单测 `multiple_sql_tabs_maintain_independent_state_and_results`）。
+- [x] **P2-DB-4 侧边栏与宿主瘦身**：抽出 `SchemaSidebar`（`sidebar_ui.rs`），将 `DbWorkspace` 收敛为薄协调器 `DbWorkbench`（`workbench.rs` + `shell_ui.rs`，保留 `pub use workbench::DbWorkbench as DbWorkspace;` 兼容 `glint-workbench`）。
 
 ### 4.2 `crates/glint-api`（`Workbench` 131 字段，29 个 `impl` 文件共 19,267 行）
 
@@ -152,7 +152,7 @@
 ### 5.2 补齐 L2 UI 文件的 `_ui` 后缀（对齐 [architecture.md](architecture.md) §2）
 
 - [ ] **P3-5 按 crate 批量重命名缺失 `_ui` 后缀的视图文件**：
-  - **`glint-db`**：`panels.rs`、`cell_editing.rs`、`connection_dialog.rs`、`links.rs`
+  - [x] **`glint-db`**：已完成全部旧文件清理（`panels.rs`、`cell_editing.rs`、`connection_dialog.rs`、`links.rs`、`tabs.rs`、`connections.rs`、`render.rs`），所有 L2 视图文件统一为 `*_ui` 后缀
   - **`glint-api`**：`json_picker.rs`、`mcp_result_view.rs`、`request_editor.rs`、`request_window.rs`、`tool_history_sidebar.rs`、`version_diff.rs`、`version_history.rs`、`version_tags.rs`、`ui_helpers.rs`
   - **`glint-agent`**：`conversation_view.rs`、`file_preview.rs`、`trajectory.rs`、`project_actions.rs`、`workspace_chrome.rs`、`side_chat.rs`、`system_feed.rs`、`message_retry.rs`、`history_rows.rs`、`command_output.rs`、`commit_message.rs`、`outline.rs`、`quick_replies.rs`、`project_context.rs`、`project_grouping.rs`、`channels/ui.rs`
   - **`glint-ide`**：`conflict_view.rs`、`workspace/` 下各视图文件
