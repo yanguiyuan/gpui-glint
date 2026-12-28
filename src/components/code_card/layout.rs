@@ -435,13 +435,28 @@ pub(crate) fn link_tooltip_label(
         None => crate::paths::normalize_path_str(path),
     };
     let format_target = |target: &std::path::Path| {
-        let display = crate::paths::display_path(target);
+        let mut display = crate::paths::display_path(target);
+        let bytes = display.as_bytes();
+        if (bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && bytes[2] == b'\\')
+            || display.starts_with(r"\\")
+        {
+            display = display.replace('/', "\\");
+        }
         match anchor {
             Some(anchor) => format!("{display}（第 {anchor} 行）"),
             None => display,
         }
     };
-    if std::path::Path::new(path.as_ref()).is_absolute() {
+    let bytes = path.as_bytes();
+    let is_windows_abs = (bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/'))
+        || path.starts_with(r"\\");
+    if is_windows_abs || std::path::Path::new(path.as_ref()).is_absolute() {
         return format_target(std::path::Path::new(path.as_ref()));
     }
     match root {

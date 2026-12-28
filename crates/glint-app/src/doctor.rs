@@ -324,7 +324,8 @@ impl Applications {
             );
         }
 
-        let scroll = div()
+        #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+        let mut scroll = div()
             .id("apps-doctor-view")
             .debug_selector(|| "apps-doctor-view".into())
             .flex_1()

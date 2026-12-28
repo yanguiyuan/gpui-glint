@@ -354,7 +354,25 @@ impl CodeCard {
         }
         self.active_search_match = Some(range.clone());
         self.navigation_anchor = Some(range.start);
-        self.pending_reveal = Some(range);
+        self.pending_reveal = Some(range.clone());
+        if self.json_folding
+            && let Some(cache) = &self.viewport_cache
+            && let Some(folds) = &cache.folds
+        {
+            let line_index = cache
+                .ranges
+                .partition_point(|line| line.start <= range.start)
+                .saturating_sub(1);
+            let before = self.collapsed_json.len();
+            self.collapsed_json.retain(|start| {
+                !folds
+                    .get(start)
+                    .is_some_and(|fold| *start < line_index && line_index <= fold.end_line)
+            });
+            if before != self.collapsed_json.len() {
+                self.fold_revision = self.fold_revision.wrapping_add(1);
+            }
+        }
         cx.notify();
         true
     }

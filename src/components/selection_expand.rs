@@ -60,7 +60,7 @@ mod tests {
         let at = text.find("bar").unwrap() + 1;
         let mut range = at..at;
         let mut steps = vec![];
-        for _ in 0..7 {
+        for _ in 0..10 {
             let next = expand(text, range.clone());
             if next == range {
                 break;

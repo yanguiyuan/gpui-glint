@@ -515,64 +515,38 @@
 
     #[gpui::test]
     fn breadcrumbs_sidebar_navigation_and_popover_entry_click(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let components_dir = dir.path().join("src").join("components");
+        let code_card_dir = components_dir.join("code_card");
+        std::fs::create_dir_all(&code_card_dir).unwrap();
+        let icon_path = components_dir.join("icon.rs");
+        let code_font_path = components_dir.join("code_font.rs");
+        let source_syntax_path = code_card_dir.join("source_syntax.rs");
+        std::fs::write(&icon_path, "pub struct Icon;").unwrap();
+        std::fs::write(&code_font_path, "pub fn family() {}").unwrap();
+        std::fs::write(&source_syntax_path, "pub fn highlight() {}").unwrap();
+
+        let components_str = components_dir.to_string_lossy().into_owned();
+        let code_card_str = code_card_dir.to_string_lossy().into_owned();
+        let icon_str = icon_path.to_string_lossy().into_owned();
+        let source_syntax_str = source_syntax_path.to_string_lossy().into_owned();
+        let components_idx = split_breadcrumbs(&icon_str, true)
+            .iter()
+            .position(|seg| seg.name == "components")
+            .expect("components segment");
+
         let (view, window) = cx.add_window_view(|_, cx| {
             let mut preview = FilePreview::new(cx);
             preview.set_file(
-                "/Users/ygy/Workspace/gpui-glint/src/components/icon.rs".into(),
-                Some("/Users/ygy/Workspace/gpui-glint/src/components".into()),
+                icon_str.clone(),
+                Some(components_str.clone()),
                 "rust".into(),
                 "pub struct Icon;".into(),
                 cx,
             );
-            // Preload folder entries for components
-            let entries = vec![
-                FilePreviewEntry {
-                    name: "code_card".into(),
-                    path: "/Users/ygy/Workspace/gpui-glint/src/components/code_card".into(),
-                    directory: true,
-                    previewable: true,
-                },
-                FilePreviewEntry {
-                    name: "code_font.rs".into(),
-                    path: "/Users/ygy/Workspace/gpui-glint/src/components/code_font.rs".into(),
-                    directory: false,
-                    previewable: true,
-                },
-                FilePreviewEntry {
-                    name: "icon.rs".into(),
-                    path: "/Users/ygy/Workspace/gpui-glint/src/components/icon.rs".into(),
-                    directory: false,
-                    previewable: true,
-                },
-            ];
-            preview.folders.insert(
-                "/Users/ygy/Workspace/gpui-glint/src/components".into(),
-                FolderNode {
-                    expanded: false,
-                    entries: Some(entries),
-                    loading: None,
-                    error: None,
-                },
-            );
-            preview.folders.insert(
-                "/Users/ygy/Workspace/gpui-glint/src/components/code_card".into(),
-                FolderNode {
-                    expanded: false,
-                    entries: Some(vec![
-                        FilePreviewEntry {
-                            name: "source_syntax.rs".into(),
-                            path: "/Users/ygy/Workspace/gpui-glint/src/components/code_card/source_syntax.rs".into(),
-                            directory: false,
-                            previewable: true,
-                        },
-                    ]),
-                    loading: None,
-                    error: None,
-                },
-            );
             preview
         });
-        window.simulate_resize(gpui::size(px(600.), px(400.)));
+        window.simulate_resize(gpui::size(gpui::px(600.), gpui::px(400.)));
 
         let opened = Rc::new(RefCell::new(Vec::new()));
         let received = opened.clone();
@@ -593,51 +567,40 @@
 
         // Open breadcrumb popover for "components"
         view.update(window, |preview, cx| {
-            preview.set_open_breadcrumb(Some(4), cx); // segment 4 is "components"
+            preview.set_open_breadcrumb(Some(components_idx), cx);
         });
         window.run_until_parked();
 
+        let code_card_selector: &'static str =
+            Box::leak(format!("breadcrumb-entry:{code_card_str}").into_boxed_str());
+        let source_syntax_selector: &'static str =
+            Box::leak(format!("breadcrumb-entry:{source_syntax_str}").into_boxed_str());
+
         // Check header and entries inside popover dropdown are rendered
         assert!(window.debug_bounds("breadcrumb-dropdown-header").is_some());
-        assert!(
-            window
-                .debug_bounds(
-                    "breadcrumb-entry:/Users/ygy/Workspace/gpui-glint/src/components/code_card"
-                )
-                .is_some()
-        );
+        assert!(window.debug_bounds(code_card_selector).is_some());
         // source_syntax.rs should not be visible yet because code_card is collapsed
-        assert!(window.debug_bounds("breadcrumb-entry:/Users/ygy/Workspace/gpui-glint/src/components/code_card/source_syntax.rs").is_none());
+        assert!(window.debug_bounds(source_syntax_selector).is_none());
 
         // Click code_card directory to expand it
-        let dir_bounds = window
-            .debug_bounds(
-                "breadcrumb-entry:/Users/ygy/Workspace/gpui-glint/src/components/code_card",
-            )
-            .unwrap();
+        let dir_bounds = window.debug_bounds(code_card_selector).unwrap();
         window.simulate_click(dir_bounds.center(), Default::default());
         window.run_until_parked();
 
         // Now source_syntax.rs should be visible inside the tree! Popover must stay open!
         assert_eq!(
             view.read_with(window, |p, cx| p.open_breadcrumb(cx)),
-            Some(4)
+            Some(components_idx)
         );
-        assert!(window.debug_bounds("breadcrumb-entry:/Users/ygy/Workspace/gpui-glint/src/components/code_card/source_syntax.rs").is_some());
+        assert!(window.debug_bounds(source_syntax_selector).is_some());
 
         // Click nested entry "source_syntax.rs"
-        let child_bounds = window.debug_bounds("breadcrumb-entry:/Users/ygy/Workspace/gpui-glint/src/components/code_card/source_syntax.rs").unwrap();
+        let child_bounds = window.debug_bounds(source_syntax_selector).unwrap();
         window.simulate_click(child_bounds.center(), Default::default());
         window.run_until_parked();
 
         // Verify OpenRequested was emitted for the nested child and popover closed
-        assert_eq!(
-            *opened.borrow(),
-            vec![
-                "/Users/ygy/Workspace/gpui-glint/src/components/code_card/source_syntax.rs"
-                    .to_owned()
-            ]
-        );
+        assert_eq!(*opened.borrow(), vec![source_syntax_str]);
         assert_eq!(view.read_with(window, |p, cx| p.open_breadcrumb(cx)), None);
     }
 

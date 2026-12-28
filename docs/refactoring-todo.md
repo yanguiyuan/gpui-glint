@@ -1,0 +1,195 @@
+# gpui-glint 全项目架构改造 TodoList
+
+- **评估日期**：2026-12-28
+- **适用范围**：根 crate `gpui-glint` 与 `crates/` 下全部 16 个 workspace crate
+- **关联文档**：衔接 [architecture.md](architecture.md)（四层单向架构与按名识层命名规范）、[architecture-modularization.md](architecture-modularization.md)（全局配置中心与后台服务 RAII 启停）与 [refactoring-roadmap.md](refactoring-roadmap.md)（历史 P0–P3-10 已基本收官），作为当前全仓库的统一重构追踪清单。
+
+---
+
+## 1. 当前进度与全工作区现状快照
+
+### 近期已完成基建
+- [x] **`gpui-glint` 全局 `ActiveTheme`**：新增 `src/theme/global.rs`（`ActiveTheme`、`active_theme`、`resolve_theme`、`set_active_theme`、`GlintThemeExt`），统一 `src/desktop.rs` 委托导出，升级全部 52 个有状态 `Entity` 组件及 `RoundedCard`、`PhotoPreview`/`PdfPreview` 为 `Option<ThemePreset>`（默认跟随全局，`.theme(...)` / `.set_theme(...)` 保留为显式局部覆盖，新增 `.clear_theme(cx)`）。
+- [x] **`glint-db` 全局 Theme 试点迁移**：移除 `DbWorkspace` 的 `theme` 字段、`host_theme()` 与 65 行手工瀑布式 `set_host_theme`，并清理 `crates/glint-workbench/src/modules.rs` 中的 `db` 主题同步分支与多余监听。
+
+### 各 Crate 现状快照（2026-12-28 实测）
+
+| Crate | 行数 | 文件数 | 剩余 `set_theme` / `host_theme` | 核心上帝结构体 & `impl` 分散 | 非 `_ui` 含 `gpui` 文件 | 改造优先级 |
+| --- | ---: | ---: | --- | --- | ---: | --- |
+| `gpui-glint` | 103,078 | 192 | 123（内部/覆盖）/ 0 | 5 个 >1,500 行大文件；14 个无状态 `IntoElement` | 0 | P0 / P1 / P4 |
+| `glint-agent` | 106,965 | 168 | 109 / 7 | `AgentWorkspace`（85 字段，64 个 `impl` 文件共 41,770 行） | 36 | P1 / P2 / P3 |
+| `glint-api` | 60,849 | 94 | 110 / 2 | `Workbench`（131 字段，29 个 `impl` 文件共 19,267 行） | 13 | P1 / P2 / P3 |
+| `glint-ide` | 27,214 | 64 | 21 / 0 | `ProjectFiles`（92 字段，17 个 `impl` 文件共 10,465 行） | 23 | P1 / P2 / P3 |
+| `glint-app` | 11,647 | 21 | 5 / 0 | `Applications`（9 个 `impl` 文件） | 9 | P0 / P1 / P2 |
+| `glint-db` | 7,009 | 14 | **0 / 0（已迁移）** | `DbWorkspace`（58 字段，6 个 `impl` 文件，含 `park/restore`） | 5 | P2（标杆试点） |
+| `glint-workbench` | 6,896 | 15 | 7 / 23 | `Workbench`（硬编码 `sync_theme` / `api_tools` 前缀路由） | 0 | P1 / P4 |
+| `glint-mdeditor` | 4,919 | 11 | 14 / 2 | `MarkdownWorkspace`（48 字段，5 个 `impl` 文件） | 6 | P1 / P2 |
+| `glint-plugin-host` | 4,412 | 10 | 2 / 0 | `ui/manager.rs`（1,102 行） | 1 | P1 / P3 |
+| `glint-web` | 3,951 | 9 | 8 / 2 | `WebWorkspace`（34 字段，6 个 `impl` 文件） | 5 | P1 / P2 |
+| `glint-req` | 3,789 | 5 | 11 / 2 | `lib.rs`（1,824 行单文件） | 1 | P1 / P2 |
+| `glint-vault` | 3,412 | 10 | 2 / 0 | `VaultPage`（3 个 `impl` 文件） | 0 | P1 |
+| `glint-plugin*` / `glint-runtime` | 3,977 | 21 | 0 / 0 | 纯 L3 基础库，结构健康 | 0 | 保持现状 |
+
+> 注：`glint-plugin*` / `glint-runtime` 包含 `glint-plugin`（977 行）、`glint-plugin-registry`（1,148 行）、`glint-plugin-server`（961 行）、`glint-plugin-cli`（307 行）和 `glint-runtime`（584 行）；`gpui-glint/src` 当前零业务前缀（`Proxy*`/`OAuth*`/`Env*`/`Mcp*`/`Agent*`/`Workbench*`）泄漏。
+
+---
+
+## 2. P0：编译与测试基线止血（优先处理）
+
+- [x] **P0-1 修复 `glint-app` 编译报错（阻断 `cargo check --workspace` 与 `glint-workbench`）**
+  - **涉及文件**：`crates/glint-app/src/doctor.rs:327,368`（`let scroll = div()` 缺少 `mut`，导致 `scroll = scroll.child(...)` 报 `E0384`）。
+  - **验收**：`cargo check --workspace` 与 `cargo test -p glint-workbench --no-run` 0 error。
+- [x] **P0-2 修复 `gpui-glint` 6 个既有失败单元测试**
+  - **涉及测试**：
+    - `components::selection_expand::tests::grows_word_brackets_line_then_all`（`src/components/selection_expand.rs:75`）
+    - `components::code_card::tests::link_tooltip_strips_windows_verbatim_prefix`（`src/components/code_card/tests.rs:1433`，macOS 路径分隔符兼容）
+    - `components::code_card::tests::json_folding_clicks_preserve_source_copy_and_reveal_search_hits`（`src/components/code_card/tests.rs:595`）
+    - `components::code_card::tests::large_readonly_viewport_shapes_visible_rows_and_scrolls`（`src/components/code_card/tests.rs:794`）
+    - `components::code_card::tests::sticky_scope_line_numbers_align_with_folded_gutter`（`src/components/code_card/tests.rs:1579`）
+    - `components::file_preview::tests::breadcrumbs_sidebar_navigation_and_popover_entry_click`（`src/components/file_preview/tests.rs:634`）
+  - **验收**：`cargo test -p gpui-glint --lib` 全绿通过。
+
+---
+
+## 3. P1：全局 Theme（`ActiveTheme`）全工作区收口
+
+> **迁移要点**：有状态控件显式调用 `.theme(...)` / `.set_theme(...)` 代表“局部锁定”，迁移时必须**成对删除**“构造子控件时的 `.theme(theme)`”与“切换时的 `set_theme(...)`”，否则子控件会被钉死在初始主题。
+
+- [x] `gpui-glint` 全局 `ActiveTheme` 核心 API 与有状态组件升级
+- [x] `glint-db` 全局 Theme 试点迁移（0 处残留 `set_theme` / `host_theme`）
+- [ ] **P1-1 轻量 crate 批量迁移**
+  - `glint-vault`（2 处 `set_theme`）
+  - `glint-plugin-host`（2 处 `set_theme`）
+  - `glint-app`（5 处 `set_theme`）
+- [ ] **P1-2 中型工作台迁移**
+  - `glint-web`（8 处 `set_theme` + `host_theme`/`set_host_theme` + `glint-workbench` 中的 `web_history_sidebars`）
+  - `glint-req`（11 处 `set_theme` + `host_theme`/`set_host_theme`）
+  - `glint-mdeditor`（14 处 `set_theme` + `host_theme`/`set_host_theme`）
+  - `glint-ide`（21 处 `set_theme`）
+- [ ] **P1-3 大型工作台迁移**
+  - `glint-api`（110 处 `set_theme` + `crates/glint-api/src/hosting.rs` 中的 `host_theme`/`set_host_theme`）
+  - `glint-agent`（109 处 `set_theme` + `crates/glint-agent/src/hosting.rs` 中的 `host_theme`/`set_host_theme`）
+- [ ] **P1-4 `glint-workbench` 收口**
+  - 清理 `crates/glint-workbench/src/modules.rs` 中 `sync_theme`（第 708–751 行）的全部手动分发、`ensure_*` 中的 `cx.observe` 主题监听，以及 `switcher`/`popouts`/`apps`/`plugins_page`/`web_history_sidebars` 的手动 `set_theme`，统一收敛为单一 `gpui_glint::theme::set_active_theme(cx, theme)`。
+- [ ] **P1-5 L4 无状态组件升级评估**
+  - 排查 `gpui-glint/src/components/` 中 14 个仍实现 `IntoElement` 且接受 `.theme(...)` 的无状态控件：`avatar.rs`、`button.rs`、`closable_tabs.rs`、`collapsible.rs`、`icon.rs`、`inline_confirm.rs`、`layout.rs`、`notice_toast.rs`、`operation_panel.rs`、`progress_bar.rs`、`shimmer_text.rs`、`side_tabs.rs`、`skeleton.rs`、`tabs.rs`。
+  - 对不依赖返回裸 `Stateful<Div>` 的控件评估升级为 `RenderOnce` + `Option<ThemePreset>`，减少调用方每帧手动传 `.theme(theme)`。
+
+---
+
+## 4. P2：拆解核心上帝结构体（L1 薄协调层 + L2 独立 `Entity + EventEmitter`）
+
+### 4.1 `crates/glint-db`（建议作为全仓库四层改造标杆试点）
+
+- [ ] **P2-DB-1 纯化 L3**：抽出 `dsn.rs`（从 `connection_dialog.rs` 剥离 `parse_dsn`）、`link_graph.rs`（从 `links.rs` 剥离双向关联图）；拆分 `driver.rs`（945 行）为 `driver/{mod,sqlite,mysql,postgres,cell_edit}.rs` 并引入 `trait DbDriver`；解耦 `agent_tools.rs` 使其直接依赖 L3 服务/快照而非 `DbWorkspace`。
+- [ ] **P2-DB-2 弹窗实体化**：抽出 `ConnectionDialog`（`connection_dialog_ui.rs`）与 `CellEditorDialog`（`cell_editor_ui.rs`）为独立 `Entity + EventEmitter`，删除 `render.rs` 中 5 处 `WeakEntity` 回调闭包以及宿主的 `_test_task` / `_save_task`。
+- [ ] **P2-DB-3 Tab 实体化**：抽出 `TableTabView`（`table_tab_ui/`）与 `SqlTabView`（`sql_tab_ui.rs`），彻底删除 `tabs.rs` 中反直觉的 `park_active_tab` / `restore_tab` 状态搬运代码，实现多 SQL Tab 并发查询。
+- [ ] **P2-DB-4 侧边栏与宿主瘦身**：抽出 `SchemaSidebar`（`sidebar_ui.rs`），将 `DbWorkspace` 收敛为薄协调器 `DbWorkbench`（`workbench.rs` + `shell_ui.rs`）。
+
+### 4.2 `crates/glint-api`（`Workbench` 131 字段，29 个 `impl` 文件共 19,267 行）
+
+- [ ] **P2-API-1 独立大页迁移为 `Entity + EventEmitter`**（参照标杆：`proxy_ui/`、`environment_ui/`、`mcp_history_ui/`、`curl_ui.rs`）：
+  - `oauth_ui.rs`（1,846 行）→ `OAuthView` + `OAuthSidebar`
+  - `websocket_ui.rs`（1,797 行）→ `WebSocketView`
+  - `collection_ui.rs` + `collection_tree_ui.rs`（1,538 行）→ `CollectionView` / `CollectionTreeSidebar`
+  - `request_editor.rs` + `request_config_ui.rs` + `response_ui.rs` + `request_window.rs` → `RequestWorkspaceView` / `ResponsePanel`
+  - `mcp_ui/`、`history_ui.rs`、`activity_ui.rs`、`background_tasks_ui.rs`、`plugin_ui/`
+- [ ] **P2-API-2 清理反向耦合与补齐事件协议**：移除 `json_picker.rs` 中 2 处 `WeakEntity<Workbench>`；为 `directory_ui.rs`、`proxy_capture_ui.rs`、`request_preview_ui.rs`、`tool_history_sidebar.rs`、`version_diff.rs` 补齐 `EventEmitter` 单向通信。
+
+### 4.3 `crates/glint-agent`（`AgentWorkspace` 85 字段，64 个 `impl` 文件共 41,770 行）
+
+- [ ] **P2-AGENT-1 剩余整页与大型面板实体化**（接续已完成的 `WorkflowView`、`ExternalAgentView`、`McpView`、`MemoryView`、`SkillsView`）：
+  - `provider_ui/`、`partner_ui.rs`（1,643 行）、`schedule_ui.rs`、`channels/ui.rs`、`ssh_ui.rs`、`git_ui.rs`（1,712 行）、`project_ui.rs`（1,775 行）、`edits_ui/`、`subagent_ui.rs`。
+- [ ] **P2-AGENT-2 消除子视图反向持有 `WeakEntity<AgentWorkspace>`**（共 9 处）：
+  - `edits_ui/file_diff.rs`（2 处）
+  - `project_files/bridge_adapter.rs`（2 处）
+  - `project_files.rs`（1 处）
+  - `subagent_ui.rs`（1 处）
+  - `terminal_ui/view.rs`（3 处）
+  - 统一改为 `EventEmitter` + 宿主订阅。
+- [ ] **P2-AGENT-3 平铺目录治理**：`crates/glint-agent/src/` 现有 168 个文件高度平铺，逐步按子域归档为目录模块（如 `session/`、`tools/`、`partners/`、`projects/` 等）。
+
+### 4.4 `crates/glint-ide`（`ProjectFiles` 92 字段，17 个 `impl` 文件共 10,465 行）
+
+- [ ] **P2-IDE-1 独立子面板实体化**：
+  - `workspace/lsp_ui.rs`（1,560 行）
+  - `workspace/git_changes.rs`（1,343 行）
+  - `workspace/search_panel.rs`（1,216 行）
+  - `conflict_view.rs`（1,242 行）
+  - `workspace/git_branch_history.rs`、`workspace/git_stashes.rs`、`workspace/git_log_view.rs`
+- [ ] **P2-IDE-2 清理反向类型引用**：移除 `crates/glint-ide/src/lib.rs` 中残留的 `WeakEntity<AgentWorkspace>` 引用，保持 `glint-ide` 不感知上层宿主。
+
+### 4.5 中小型工作台 crate 收敛
+
+- [ ] **P2-MISC-1 `glint-mdeditor`**：拆解 `MarkdownWorkspace`（48 字段，`workspace/render.rs` 1,327 行）的大纲、搜索条、标签与预览工具栏为独立子视图实体。
+- [ ] **P2-MISC-2 `glint-web`**：拆解 `WebWorkspace`（34 字段，6 个 `impl` 文件），消除 `actions_menu.rs` 的 `WeakEntity<WebWorkspace>`，规范 `dialogs_ui.rs` / `topbar_ui.rs`。
+- [ ] **P2-MISC-3 `glint-app`**：将 `Applications`（9 个 `impl` 文件）的 `detail`、`doctor`、`jobs`、`sources`、`sidebar` 拆为独立 `*_ui` 实体；拆分 `backend/inventory.rs`（1,008 行）。
+- [ ] **P2-MISC-4 `glint-req` & `glint-plugin-host`**：拆分 `crates/glint-req/src/lib.rs`（1,824 行）为 L1 `workbench.rs` + L2 `*_ui` + L3 领域模块；拆分 `crates/glint-plugin-host/src/ui/manager.rs`（1,102 行）。
+
+---
+
+## 5. P3：L3 零 `gpui` 纯化与“按名识层”命名规范对齐
+
+### 5.1 清除 L3 领域/服务文件中的 `gpui` 泄漏
+
+> 目标：严格遵循 [architecture.md](architecture.md) §1，L3 纯领域逻辑零 `use gpui`，支持毫秒级普通 `#[test]` 与跨端复用。
+
+- [ ] **P3-1 `glint-agent` L3 纯化**：
+  - `model.rs`（剥离 `gpui::ImageFormat` / `PastedImage`）
+  - `storage.rs`（分离纯磁盘持久化与 `impl AgentWorkspace` 检查点调度）
+  - `todo.rs`、`compaction.rs`、`titles.rs`、`memory_recall.rs`、`system_metrics.rs`、`agent_lsp.rs`
+- [ ] **P3-2 `glint-api` L3 纯化**：
+  - `post_actions.rs`
+  - `request_execution.rs`（分离纯执行引擎与 `impl Workbench` 绑定）
+  - `sse.rs`（将 `#[gpui::test]` 移至 UI 测试层）
+- [ ] **P3-3 `glint-ide` L3 纯化**：
+  - `go_definition.rs`（1,256 行）、`project_search_engine.rs`、`project_changes.rs`、`commit_diff.rs`、`bridge.rs` 抽离纯 Rust 引擎，仅在 L2 桥接 `gpui::Task` / `Context`。
+- [ ] **P3-4 其他 crate L3 纯化**：
+  - `glint-web/src/sessions.rs`、`glint-app/src/actions.rs`、`glint-plugin-host/src/host.rs`
+
+### 5.2 补齐 L2 UI 文件的 `_ui` 后缀（对齐 [architecture.md](architecture.md) §2）
+
+- [ ] **P3-5 按 crate 批量重命名缺失 `_ui` 后缀的视图文件**：
+  - **`glint-db`**：`panels.rs`、`cell_editing.rs`、`connection_dialog.rs`、`links.rs`
+  - **`glint-api`**：`json_picker.rs`、`mcp_result_view.rs`、`request_editor.rs`、`request_window.rs`、`tool_history_sidebar.rs`、`version_diff.rs`、`version_history.rs`、`version_tags.rs`、`ui_helpers.rs`
+  - **`glint-agent`**：`conversation_view.rs`、`file_preview.rs`、`trajectory.rs`、`project_actions.rs`、`workspace_chrome.rs`、`side_chat.rs`、`system_feed.rs`、`message_retry.rs`、`history_rows.rs`、`command_output.rs`、`commit_message.rs`、`outline.rs`、`quick_replies.rs`、`project_context.rs`、`project_grouping.rs`、`channels/ui.rs`
+  - **`glint-ide`**：`conflict_view.rs`、`workspace/` 下各视图文件
+  - **`glint-app`**：`detail.rs`、`doctor.rs`、`jobs.rs`、`list_view.rs`、`row_view.rs`、`sidebar.rs`、`sources.rs`
+  - **`glint-web`**：`actions_menu.rs`、`dialogs.rs`、`harness.rs`、`topbar.rs`
+  - **`glint-req`**：`source_dialog.rs`
+
+---
+
+## 6. P4：跨 Crate 宿主契约、全局配置中心与 L4 大文件治理
+
+- [ ] **P4-1 统一宿主模块协议（`WorkbenchModule`）与工具注册协议（`AgentToolProvider`）**
+  - 消除 `crates/glint-workbench/src/api_tools.rs:56` 的 `name.starts_with("glint_db_")` 与 `crates/glint-agent/src/api_tool_ui.rs:23` 的 `!name.starts_with("glint_db_")` 硬编码前缀分发。
+  - 统一 `crates/glint-workbench/src/modules.rs` 的模块托管（split pane、服务停止收口）。
+- [ ] **P4-2 全局响应式配置中心 & 后台服务 RAII 启停**（衔接 [architecture-modularization.md](architecture-modularization.md)）
+  - 效仿 `ActiveTheme` Global 模式，将 `toc_style`、`md_content_width`、`diff_style` 等逐层透传的偏好收敛到全局 `WorkbenchSettings`。
+  - 落地 `ManagedFeature` 生命周期句柄（LSP 子进程、Git 文件监听、系统指标采样），确保设置页关闭即刻释放资源。
+- [ ] **P4-3 拆分 `gpui-glint` 剩余 >1,500 行大文件**
+  - `src/components/file_preview/mod.rs`（1,857 行）
+  - `src/components/text_entry.rs`（1,814 行）
+  - `src/components/mermaid.rs`（1,785 行）
+  - `src/components/composer/mod.rs`（1,719 行）与 `src/components/composer/render.rs`（1,663 行）
+  - `src/components/code_card/source_syntax.rs`（1,567 行）
+- [ ] **P4-4 工程红线专项巡检（`AGENTS.md`）**
+  - 巡检所有 `.rounded(...).border_1().overflow_hidden()` 容器是否统一使用 `RoundedCard` / `rounded_corners_mask`；
+  - 巡检所有面向用户的文件路径展示是否统一经由 `gpui_glint::paths::{display_path, display_full_path, display_relative_path}`；
+  - 巡检所有工作区切换路径是否在替换前显式调用子实体 `stop_*` 服务收口。
+
+---
+
+## 7. 推荐推进节奏与统一验收基线
+
+### 推荐节奏
+1. **Sprint 1（止血 + 主题快赢）**：完成 **P0-1 / P0-2**（恢复全绿基线）与 **P1-1 / P1-2**（轻量与中型 crate 全局 Theme 收口）。
+2. **Sprint 2（主题收官 + 标杆试点）**：完成 **P1-3 / P1-4**（彻底消除 `sync_theme` 瀑布）与 **P2-DB-1 ~ P2-DB-4**（沉淀四层改造模板）。
+3. **Sprint 3+（大型 crate 渐进拆解 & 长期治理）**：参照 `glint-db` 与 `proxy_ui/` 范式分 PR 推进 **P2-API / P2-AGENT / P2-IDE / P2-MISC**，同步消化 **P3**（L3 纯化与命名对齐）和 **P4**（宿主契约、全局配置中心与 L4 大文件拆分）。
+
+### 统一验收命令
+- 全工作区编译检查：`cargo check --workspace`
+- 组件库全特性单测：`cargo test -p gpui-glint --features "markdown,mermaid,diff,html,temporal,webview,video" --lib`
+- 全工作区测试：`cargo test --workspace`
+- 单 PR 约束：纯搬迁/纯拆分与行为变更分离，新增或重构出的单文件建议控制在 1,500 行以内。

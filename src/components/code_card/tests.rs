@@ -789,9 +789,16 @@
         });
         editor.update(window, |editor, cx| {
             editor.reveal_line_range(120, 135, cx);
-        });
-        editor.read_with(window, |editor, _| {
             assert!(editor.pending_reveal.is_some());
+        });
+        window.run_until_parked();
+        editor.read_with(window, |editor, _| {
+            assert!(editor.pending_reveal.is_none());
+            let y = editor.viewport_scroll.0.borrow().base_handle.offset().y;
+            assert!(
+                y < px(-1_000.) && y > px(-5_000.),
+                "unexpected scroll offset: {y:?}"
+            );
         });
     }
 
@@ -1575,7 +1582,7 @@ impl Workbench {
             .debug_bounds("code-sticky-line-number:0")
             .expect("sticky line number should be rendered");
         let body_num = window
-            .debug_bounds("code-line-number:20")
+            .debug_bounds("code-line-number:15")
             .expect("body line number should be rendered");
         assert_eq!(sticky_num.right(), body_num.right());
     }
