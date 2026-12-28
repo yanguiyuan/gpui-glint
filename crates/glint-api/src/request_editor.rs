@@ -256,9 +256,13 @@ impl Workbench {
                 })
                 .collect()
         };
+        let (websocket_follow_latest, websocket_raw) = {
+            let ws = self.ws.read(cx);
+            (ws.follow_latest, ws.raw)
+        };
         Draft {
-            websocket_follow_latest: self.ws.follow_latest,
-            websocket_raw: self.ws.raw,
+            websocket_follow_latest,
+            websocket_raw,
             event_decoder: self
                 .workspace
                 .request(self.active)
@@ -317,21 +321,31 @@ impl Workbench {
 
     pub(super) fn load(&mut self, draft: &Draft, cx: &mut Context<Self>) {
         self.pair_delete = None;
-        if self.ws.active || self.ws.commands.is_some() {
+        let was_active = {
+            let ws = self.ws.read(cx);
+            ws.active || ws.commands.is_some()
+        };
+        if was_active {
             self.sending = None;
-            self.ws.commands = None;
-            self.ws.active = false;
+            self.ws.update(cx, |ws, _| {
+                ws.commands = None;
+                ws.active = false;
+            });
         }
-        self.ws_finish_history("WS 已结束");
-        self.ws.history = None;
-        self.ws.connected = false;
-        self.ws.environment = None;
-        self.ws.follow_latest = draft.websocket_follow_latest;
-        self.ws.raw = draft.websocket_raw;
+        self.ws_finish_history("WS 已结束", cx);
+        let format_select = self.ws.update(cx, |ws, _| {
+            ws.history = None;
+            ws.connected = false;
+            ws.environment = None;
+            ws.follow_latest = draft.websocket_follow_latest;
+            ws.raw = draft.websocket_raw;
+            ws.format_select.clone()
+        });
         self.clear_websocket_messages(cx);
-        self.ws.format_select.update(cx, |select, cx| {
+        let raw = draft.websocket_raw;
+        format_select.update(cx, |select, cx| {
             select.close(cx);
-            select.set_selected(Some(if self.ws.raw { "raw" } else { "pretty" }.into()), cx);
+            select.set_selected(Some(if raw { "raw" } else { "pretty" }.into()), cx);
         });
         if let Some(request) = self.workspace.request_mut(self.active) {
             request.draft.plugins = draft.plugins.clone();

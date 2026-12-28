@@ -644,22 +644,14 @@ impl Workbench {
                     .render().debug_selector(|| "skip-tls-verification".into()), cx))
                 .when(self.workspace.request(self.active).is_some_and(|request| request.draft.method == "WS"), |settings| settings
                     .child(self.request_setting_row("事件解密插件", "用于解密当前请求接收的 WebSocket 事件，配置随请求保存。",
-                        div().id("websocket-event-decoder").debug_selector(|| "websocket-event-decoder".into()).child(self.ws.decoder_select.clone()), cx))
+                        div().id("websocket-event-decoder").debug_selector(|| "websocket-event-decoder".into()).child(self.ws.read(cx).decoder_select.clone()), cx))
                     .child(self.request_setting_row("跟随最新事件", "收到新事件时自动选中并滚动到最新一条；手动查看历史事件时临时暂停。",
-                        Switch::new("").checked(self.ws.follow_latest).theme(self.theme(cx))
+                        Switch::new("").checked(self.ws.read(cx).follow_latest).theme(self.theme(cx))
                             .on_change({ let owner = cx.entity().downgrade(); move |follow, _, cx| { let _ = owner.update(cx, |this, cx| {
-                                this.ws.follow_latest = follow;
-                                this.ws.follow = follow;
-                                if follow {
-                                    this.ws.selected = this.ws.log.back().map(|event| event.id);
-                                    this.ws.scroll.scroll_to_item(this.ws.log.len().saturating_sub(1));
-                                    this.ws_select_sync(cx);
-                                }
-                                this.capture_draft(cx);
-                                cx.notify();
+                                this.set_ws_follow_latest(follow, cx);
                             }); } }).render().id("websocket-follow-setting").debug_selector(|| "websocket-follow-setting".into()), cx))
                     .child(self.request_setting_row("事件显示格式", "选择事件体的默认显示格式，原始事件和解密结果共用此设置。",
-                        div().id("websocket-body-format").debug_selector(|| "websocket-body-format".into()).child(self.ws.format_select.clone()), cx)))
+                        div().id("websocket-body-format").debug_selector(|| "websocket-body-format".into()).child(self.ws.read(cx).format_select.clone()), cx)))
                 .child(self.request_setting_row("连接超时", "建立连接时的最长等待时间。", div().text_size(px(12.)).child("10 秒"), cx))
                 .child(self.request_setting_row("请求超时", "包含连接和接收响应的总等待时间。", div().text_size(px(12.)).child("30 秒"), cx))
                 .child(self.request_setting_row("重定向", "保留服务器返回的原始 3xx 响应。", div().text_size(px(12.)).child("不自动跟随"), cx))

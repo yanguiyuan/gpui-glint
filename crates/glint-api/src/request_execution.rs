@@ -9,7 +9,7 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         if self.sending.is_some()
-            || self.ws.active
+            || self.ws.read(cx).active
             || self.curl.read(cx).is_open()
             || self.directory_settings.is_some()
             || self.workspace.is_empty()
@@ -123,7 +123,7 @@ impl Workbench {
         if self.workspace.is_empty() {
             return;
         }
-        if self.ws.active {
+        if self.ws.read(cx).active {
             self.disconnect_websocket(cx);
             return;
         }

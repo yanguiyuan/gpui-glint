@@ -159,7 +159,7 @@ pub struct Workbench {
     pub(super) mcp_history_sidebar: Entity<mcp_history_ui::McpHistorySidebar>,
     pub(super) mcp_server: mcp_ui::ServerState,
     pub(super) background_tasks: background_tasks_ui::State,
-    pub(super) ws: websocket_ui::State,
+    pub(super) ws: Entity<websocket_ui::WebSocketView>,
     pub(super) sending: Option<Task<()>>,
     pub(super) presigned_upload_status: Option<presigned_upload::UploadStatus>,
     /// Request-local enable/disable override for `request.presigned-upload` plugins:
@@ -466,7 +466,7 @@ impl Workbench {
                     this.environment_name(value.parse::<usize>().unwrap_or(0))
                 );
                 this.sync_reference_inputs(cx);
-                this.ws_invalidate_titles();
+                this.ws_invalidate_titles(cx);
                 this.ws_select_sync(cx);
                 cx.notify();
             },
@@ -635,11 +635,16 @@ impl Workbench {
         let workspace =
             crate::workspace_service::ApiWorkspace::from_stored(storage, data, None, true);
         let available_plugins = plugin_host.read(cx).enabled_catalog();
-        let (ws, ws_subs) = websocket_ui::State::new(&available_plugins, cx);
-        subscriptions.extend(ws_subs);
+        let ws = cx.new(|cx| websocket_ui::WebSocketView::new(&available_plugins, cx));
+        subscriptions.push(cx.subscribe(
+            &ws,
+            |this: &mut Workbench, _, event: &websocket_ui::WebSocketEvent, cx| {
+                this.handle_ws_event(event, cx);
+            },
+        ));
         subscriptions.push(cx.observe(&plugin_host, |this, _, cx| {
             this.ws_refresh_decoder_select(cx);
-            this.ws_invalidate_titles();
+            this.ws_invalidate_titles(cx);
             this.ws_select_sync(cx);
             cx.notify();
         }));

@@ -155,7 +155,7 @@ impl Workbench {
     }
     fn mcp_select(&mut self, index: usize, cx: &mut Context<Self>) -> Result<(), String> {
         if index != self.active {
-            if !self.ws.active {
+            if !self.ws.read(cx).active {
                 self.mcp_idle()?;
             }
             self.choose(index, cx);
@@ -188,13 +188,14 @@ impl Workbench {
             path: path.into(),
         })
     }
-    fn mcp_status(&self, index: usize) -> Value {
+    fn mcp_status(&self, index: usize, cx: &App) -> Value {
         let active = index == self.active;
         let record = &self.workspace.entries[index];
         let response = record.response.as_ref();
         let background = self.background_tasks.ws_background.get(&record.request.id);
-        json!({"request_id":record.request.id,"active":active,"running":if active { self.sending.is_some() || self.ws.active } else { background.is_some_and(|state| state.active) },
-            "websocket_connected":if active { self.ws.connected } else { background.is_some_and(|state| state.connected) },"sse":response.is_some_and(HttpResponse::is_event_stream),
+        let ws = self.ws.read(cx);
+        json!({"request_id":record.request.id,"active":active,"running":if active { self.sending.is_some() || ws.active } else { background.is_some_and(|state| state.active) },
+            "websocket_connected":if active { ws.connected } else { background.is_some_and(|state| state.connected) },"sse":response.is_some_and(HttpResponse::is_event_stream),
             "status":response.map(|r| r.status),"bytes":response.map(|r| r.bytes),
             "notice":if active {Some(&self.notice)} else {None},"error":if active {self.error.as_ref()} else {None}})
     }

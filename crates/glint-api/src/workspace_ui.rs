@@ -476,7 +476,7 @@ mod tests {
             assert_eq!(host.snapshot(cx).body, "unsaved body");
             assert_ne!(host.oauth_namespace, second_namespace);
             // A live transport must prevent replacement of its workspace/editor state.
-            host.ws.active = true;
+            host.ws.update(cx, |ws, _| ws.active = true);
         });
         let trigger = window.debug_bounds("workspace-switcher").unwrap();
         window.simulate_click(trigger.center(), gpui::Modifiers::default());
@@ -495,7 +495,7 @@ mod tests {
                     .contains("先结束")
             );
             assert!(host.workspaces.read(cx).show);
-            host.ws.active = false;
+            host.ws.update(cx, |ws, _| ws.active = false);
         });
         let second = window
             .debug_bounds(Box::leak(format!("switch-{second_id}").into_boxed_str()))

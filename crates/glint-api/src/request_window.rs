@@ -430,7 +430,7 @@ mod tests {
             h
         });
         wait_for(window, |window| {
-            host.read_with(window, |h, _| h.ws.connected)
+            host.read_with(window, |h, cx| h.ws.read(cx).connected)
         });
         let ws = open(&host, 0, window);
         let ws_window = child_for(&ws, window);
@@ -459,8 +459,9 @@ mod tests {
             wait_for(window, |window| {
                 http.read_with(window, |h, _| {
                     h.sending.is_none() && h.response_data.as_ref().is_some_and(|r| r.status == 200)
-                }) && ws.read_with(window, |h, _| {
-                    h.ws.log
+                }) && ws.read_with(window, |h, cx| {
+                    h.ws.read(cx)
+                        .log
                         .iter()
                         .any(|message| message.log_text().contains(&format!("trigger-{event}")))
                 })
@@ -476,13 +477,14 @@ mod tests {
                     .update(window, |_, window, _| window.remove_window())
                     .unwrap();
                 window.run_until_parked();
-                assert!(ws.read_with(window, |h, _| h.ws.connected));
+                assert!(ws.read_with(window, |h, cx| h.ws.read(cx).connected));
                 assert_eq!(open(&host, 0, window).entity_id(), ws.entity_id());
             }
         }
-        ws.read_with(window, |h, _| {
+        ws.read_with(window, |h, cx| {
             assert_eq!(
-                h.ws.log
+                h.ws.read(cx)
+                    .log
                     .iter()
                     .filter(|event| event.was_connected())
                     .count(),
@@ -500,7 +502,7 @@ mod tests {
             .unwrap();
         });
         wait_for(window, |window| {
-            ws.read_with(window, |h, _| !h.ws.active && !h.ws.connected)
+            ws.read_with(window, |h, cx| !h.ws.read(cx).is_busy())
         });
         http_server.join().unwrap();
         ws_server.join().unwrap();
@@ -660,13 +662,15 @@ impl Workbench {
         if let Some(binding) = &mut self.request_binding {
             binding.detached = true;
         }
-        if let Some(commands) = self.ws.commands.take() {
-            let _ = commands.try_send(websocket::Command::Close);
-        }
+        self.ws.update(cx, |ws, _| {
+            if let Some(commands) = ws.commands.take() {
+                let _ = commands.try_send(websocket::Command::Close);
+            }
+            ws.decode_task = None;
+            ws.connected = false;
+            ws.active = false;
+        });
         self.sending = None;
-        self.ws.decode_task = None;
-        self.ws.connected = false;
-        self.ws.active = false;
         cx.notify();
     }
 
@@ -674,6 +678,16 @@ impl Workbench {
         &mut self,
         index: usize,
         window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let display_id = window.display(cx).map(|display| display.id());
+        self.open_request_window_on_display(index, display_id, cx);
+    }
+
+    pub(crate) fn open_request_window_on_display(
+        &mut self,
+        index: usize,
+        display_id: Option<gpui::DisplayId>,
         cx: &mut Context<Self>,
     ) {
         self.tab_menu = None;
@@ -736,16 +750,18 @@ impl Workbench {
             };
             let parent_plugin_host = self.plugin_host.clone();
             let mut ws = self.background_tasks.ws_background.remove(&id);
-            if index == self.active
-                && (self.ws.active || self.ws.commands.is_some() || !self.ws.log.is_empty())
-            {
-                let http = if !self.ws.active {
+            let ws_needs_park = {
+                let ws = self.ws.read(cx);
+                ws.active || ws.commands.is_some() || !ws.log.is_empty()
+            };
+            if index == self.active && ws_needs_park {
+                let http = if !self.ws.read(cx).active {
                     self.sending.take()
                 } else {
                     None
                 };
                 let mut state = background_tasks_ui::WsSessionState::empty(cx);
-                self.swap_ws_state(&mut state);
+                self.swap_ws_state(&mut state, cx);
                 self.sending = http;
                 ws = Some(state);
             }
@@ -800,7 +816,7 @@ impl Workbench {
                 editor.error = error;
                 editor.sending = http;
                 if let Some(mut ws) = ws {
-                    editor.swap_ws_state(&mut ws);
+                    editor.swap_ws_state(&mut ws, cx);
                     editor.ws_sync_detail(cx);
                 }
                 editor
@@ -828,13 +844,13 @@ impl Workbench {
                 // Publish execution transitions immediately. Ordinary keystrokes must
                 // not clone response bodies/history or serialize the workspace.
                 let current = editor.read(cx);
-                let running =
-                    current.sending.is_some() || current.ws.active || current.ws.connected;
+                let ws = current.ws.read(cx);
+                let running = current.sending.is_some() || ws.active || ws.connected;
                 let transition = owner
                     .request_editors
                     .get(&observed_id)
                     .is_some_and(|shared| {
-                        shared.running != running || shared.connected != current.ws.connected
+                        shared.running != running || shared.connected != ws.connected
                     });
                 if transition && owner.sync_request_editor(&observed_id, cx) {
                     cx.notify();
@@ -858,7 +874,6 @@ impl Workbench {
             self.sync_request_editor(&id, cx);
             editor
         };
-        let display_id = window.display(cx).map(|display| display.id());
         let bounds = Bounds::centered(display_id, size(px(1100.), px(850.)), cx);
         if let Err(error) = cx.open_window(
             WindowOptions {
@@ -905,6 +920,10 @@ impl Workbench {
         let mut request = child_record.request.clone();
         request.draft = editor.snapshot(cx);
         let selected_environment = editor.selected_environment(cx);
+        let (ws_active, ws_connected) = {
+            let ws = editor.ws.read(cx);
+            (ws.active, ws.connected)
+        };
         let signature = serde_json::to_string(&(
             &request,
             &child_record.response,
@@ -913,8 +932,8 @@ impl Workbench {
             &child_record.sent_curl,
             editor.current_versions[0],
             editor.sending.is_some(),
-            editor.ws.active,
-            editor.ws.connected,
+            ws_active,
+            ws_connected,
             &editor.error,
             editor
                 .workspace
@@ -997,9 +1016,9 @@ impl Workbench {
         let environment_changed = shared.selected_environment != selected_environment;
         shared.selected_environment = selected_environment;
         shared.signature = signature;
-        shared.running = editor.sending.is_some() || editor.ws.active || editor.ws.connected;
-        shared.websocket = editor.ws.active || editor.ws.connected;
-        shared.connected = editor.ws.connected;
+        shared.running = editor.sending.is_some() || ws_active || ws_connected;
+        shared.websocket = ws_active || ws_connected;
+        shared.connected = ws_connected;
         let entry = &mut self.workspace.entries[index];
         entry.request = request;
         entry.response = editor.response_data.clone();
@@ -1111,7 +1130,7 @@ impl Workbench {
         }
         let events = (draft.method == "WS").then(|| {
             let log = if active {
-                Some(&self.ws.log)
+                Some(&self.ws.read(cx).log)
             } else {
                 self.background_tasks
                     .ws_background

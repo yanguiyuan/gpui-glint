@@ -97,7 +97,7 @@ impl Workbench {
                 "selected_environment":self.environment_name(self.selected_environment(cx)),"environments":self.workspace.environment_names(),
                 "collections":self.workspace.collections.iter().map(|c| json!({"name":c.collection,"directories":c.names})).collect::<Vec<_>>(),
                 "requests":self.workspace.requests_iter().map(|r| json!({"id":r.id,"name":r.name,"collection":r.collection,"path":r.group,"method":r.draft.method,"url":r.draft.url})).collect::<Vec<_>>(),
-                "running":!self.running_request_tasks().is_empty(),"background_tasks":self.running_request_tasks().into_iter().map(|(request_id,label)|json!({"request_id":request_id,"label":label})).collect::<Vec<_>>(),"notice":self.notice,"error":self.error,"storage_error":self.workspace.storage_error,"mcp_error":self.mcp_server.server_error,
+                "running":!self.running_request_tasks(cx).is_empty(),"background_tasks":self.running_request_tasks(cx).into_iter().map(|(request_id,label)|json!({"request_id":request_id,"label":label})).collect::<Vec<_>>(),"notice":self.notice,"error":self.error,"storage_error":self.workspace.storage_error,"mcp_error":self.mcp_server.server_error,
                 "registry_running":self.plugin_workspace.read(cx).is_registry_running()})
             }
             "workspace_export" => {
@@ -118,9 +118,11 @@ impl Workbench {
                 }
                 self.sending = None;
                 self.background_tasks.ws_background.clear();
-                self.ws.commands = None;
-                self.ws.active = false;
-                self.ws.connected = false;
+                self.ws.update(cx, |ws, _| {
+                    ws.commands = None;
+                    ws.active = false;
+                    ws.connected = false;
+                });
                 let selected_environment = workspace.selected_environment;
                 self.workspace.replace_from_stored(workspace);
                 self.reset_proxy_profiles(cx);
@@ -395,7 +397,7 @@ impl Workbench {
             }
             "request_send" => {
                 let i = self.mcp_request_index(&args)?;
-                if i == self.active || !self.ws.active {
+                if i == self.active || !self.ws.read(cx).active {
                     self.mcp_idle()?;
                 }
                 if self
@@ -420,7 +422,7 @@ impl Workbench {
                 if self.sending.is_none() {
                     return Err(self.error.clone().unwrap_or_else(|| self.notice.clone()));
                 }
-                self.mcp_status(i)
+                self.mcp_status(i, cx)
             }
             "request_cancel" => {
                 let i = self.mcp_request_index(&args)?;
@@ -428,10 +430,10 @@ impl Workbench {
                     let id = self.workspace.entries[i].request.id.clone();
                     self.with_ws_request(&id, cx, |this, cx| this.disconnect_websocket(cx))
                         .ok_or("该请求没有正在执行的操作")?;
-                    return Ok(McpOutcome::EarlyReturn(self.mcp_status(i)));
+                    return Ok(McpOutcome::EarlyReturn(self.mcp_status(i, cx)));
                 }
                 if self.sending.is_some() {
-                    if self.ws.active {
+                    if self.ws.read(cx).active {
                         self.disconnect_websocket(cx);
                     } else {
                         self.sending = None;
@@ -440,11 +442,11 @@ impl Workbench {
                         self.notice = "已取消请求".into();
                     }
                 }
-                self.mcp_status(i)
+                self.mcp_status(i, cx)
             }
             "request_status" => {
                 let i = self.mcp_request_index(&args)?;
-                self.mcp_status(i)
+                self.mcp_status(i, cx)
             }
             "request_preview" => {
                 let i = self.mcp_request_index(&args)?;

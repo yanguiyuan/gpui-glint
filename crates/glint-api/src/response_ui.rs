@@ -594,8 +594,17 @@ impl Workbench {
     }
 
     pub(super) fn response_panel(&self, cx: &mut Context<Self>) -> gpui::Div {
-        if self.snapshot(cx).method == "WS" || self.ws.active {
-            return self.websocket_panel(cx);
+        if self.snapshot(cx).method == "WS" || self.ws.read(cx).active {
+            let host_context = self.ws_host_context();
+            self.ws
+                .update(cx, |view, _| view.sync_host_context(host_context));
+            return div()
+                .flex_1()
+                .min_h_0()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(self.ws.clone());
         }
         let p = self.theme(cx).palette();
         let mut head = div()

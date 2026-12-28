@@ -458,9 +458,9 @@ mod enable_tests {
             host.save_group(cx);host.add_request(cx);
             let decoder=host.plugin_host.read(cx).catalog().iter().find(|p|p.manifest.id=="com.wps.event-decrypt").unwrap().clone();
             host.workspace.entries[0].request.draft.event_decoder=Some(model::BeforeAction { environment_bindings: Default::default(),approval:gpui_glint::plugins::Approval::for_plugin(&decoder),action_id:"decrypt-event".into(),enabled:true});
-            host.ws.detail_tab=1;
+            host.ws.update(cx, |ws, _| ws.detail_tab=1);
             host.set_plugin_enabled("com.wps.event-decrypt",false,cx).unwrap();
-            assert!(host.ws.decrypted.as_ref().unwrap().as_ref().unwrap_err().contains("已禁用"));
+            assert!(host.ws.read(cx).decrypted.as_ref().unwrap().as_ref().unwrap_err().contains("已禁用"));
             assert!(host.workspace.entries[0].request.draft.event_decoder.is_some());
             assert!(websocket_ui::decoder_bindings(&host.enabled_plugin_catalog(cx)).is_empty());
             assert_eq!(host.plugin_host.read(cx).catalog().len(),plugins::catalog().0.len());

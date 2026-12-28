@@ -311,7 +311,7 @@ impl Workbench {
         self.plugin_host
             .update(cx, |host, cx| host.set_plugin_enabled(identity, enabled, cx))?;
         self.ws_refresh_decoder_select(cx);
-        self.ws_invalidate_titles();
+        self.ws_invalidate_titles(cx);
         self.ws_select_sync(cx);
         self.notice = format!("{name}已{}", if enabled { "启用" } else { "禁用" });
         cx.notify();

@@ -468,7 +468,7 @@ impl Workbench {
                 self.reset_environment_rows(index, cx);
                 let selected = self.selected_environment(cx);
                 self.mcp_environment_options(selected, cx);
-                self.ws_invalidate_titles();
+                self.ws_invalidate_titles(cx);
                 self.ws_select_sync(cx);
                 self.notice = format!(
                     "已保存{}的环境设置",

@@ -273,7 +273,11 @@ impl Workbench {
                 self.with_ws_request(&request_id, cx, |this, cx| -> Result<Value, String> {
                 Ok(match operation {
                     "websocket_send" => {
-                        if !this.ws.connected {
+                        let (connected, commands) = {
+                            let ws = this.ws.read(cx);
+                            (ws.connected, ws.commands.clone())
+                        };
+                        if !connected {
                             return Err("WebSocket 尚未连接".into());
                         }
                         let message = text(&args, "text")?;
@@ -289,7 +293,7 @@ impl Workbench {
                         if message.len() > 1024 * 1024 {
                             return Err("消息超过 1 MiB".into());
                         }
-                        this.ws.commands
+                        commands
                             .as_ref()
                             .ok_or("WebSocket 未连接")?
                             .try_send(websocket::Command::Text(message))
@@ -298,7 +302,8 @@ impl Workbench {
                     }
                     "websocket_read" => {
                         let after = args["after"].as_u64().unwrap_or(0);
-                        json!({"connected":this.ws.connected,"next_after":this.ws.sequence,"messages":this.ws.log.iter().filter(|event| event.id > after).map(|event| event.mcp_value()).collect::<Vec<_>>()})
+                        let ws = this.ws.read(cx);
+                        json!({"connected":ws.connected,"next_after":ws.sequence,"messages":ws.log.iter().filter(|event| event.id > after).map(|event| event.mcp_value()).collect::<Vec<_>>()})
                     }
                     _ => {
                         this.clear_websocket_messages(cx);

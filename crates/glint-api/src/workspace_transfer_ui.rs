@@ -455,7 +455,7 @@ mod tests {
         host.update(window, |host, cx| {
             host.set_workspace_import(file, loaded, cx);
             // Test that replacing a live workspace is rejected without creating one.
-            host.ws.active = true;
+            host.ws.update(cx, |ws, _| ws.active = true);
             let (archive, selected, name) = {
                 let transfer = host.workspace_transfer.read(cx);
                 let dialog = transfer.dialog.as_ref().unwrap();
@@ -478,7 +478,7 @@ mod tests {
                     .unwrap()
                     .contains("先结束")
             );
-            host.ws.active = false;
+            host.ws.update(cx, |ws, _| ws.active = false);
             assert_ne!(
                 host.workspace_transfer
                     .read(cx)

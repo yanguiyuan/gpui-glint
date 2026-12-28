@@ -415,7 +415,7 @@ impl Workbench {
                             .child(self.endpoint.clone()),
                     )
                     .child(
-                        Button::new(if self.ws.commands.is_some() {
+                        Button::new(if self.ws.read(cx).commands.is_some() {
                             "断开"
                         } else if self.sending.is_some() {
                             "取消  ×"
@@ -424,7 +424,7 @@ impl Workbench {
                         } else {
                             "发送  ↗"
                         })
-                        .when(self.ws.commands.is_some(), |button| {
+                        .when(self.ws.read(cx).commands.is_some(), |button| {
                             button.kind(ButtonKind::Danger)
                         })
                         .theme(self.theme(cx))
@@ -873,7 +873,7 @@ impl Render for Workbench {
                     && this.page != crate::Page::Environments
                     && this.directory_settings.is_none()
                 {
-                    if this.ws.connected {
+                    if this.ws.read(cx).connected {
                         this.send_websocket_message(cx);
                     } else {
                         this.send(cx);
