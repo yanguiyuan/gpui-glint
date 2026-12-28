@@ -37,7 +37,6 @@ struct CreateItemForm {
 
 pub struct ReqWorkspace {
     shell: Option<ShellRenderer>,
-    theme: ThemePreset,
     config_path: PathBuf,
     db_path: PathBuf,
     sources: Vec<SourceConfig>,
@@ -91,22 +90,12 @@ impl ReqWorkspace {
         cx: &mut Context<Self>,
     ) -> Self {
         let saved = storage::load_config(&config_path);
-        let theme = ThemePreset::Moonstone;
-        let search_input = cx.new(|cx| {
-            let mut e = TextEntry::new(cx, "搜索编号 / 标题 / 负责人 / 项目...", "");
-            e.set_theme(theme, cx);
-            e
-        });
-        let comment_input = cx.new(|cx| {
-            let mut e = TextEntry::new(cx, "添加评论...", "");
-            e.set_theme(theme, cx);
-            e
-        });
-        let toasts = cx.new(|_| ToastHost::new().theme(theme));
+        let search_input = cx.new(|cx| TextEntry::new(cx, "搜索编号 / 标题 / 负责人 / 项目...", ""));
+        let comment_input = cx.new(|cx| TextEntry::new(cx, "添加评论...", ""));
+        let toasts = cx.new(|_| ToastHost::new());
         let search_sub = cx.observe(&search_input, |_, _, cx| cx.notify());
         let mut ws = Self {
             shell,
-            theme,
             config_path,
             db_path,
             sources: saved.sources,
@@ -151,21 +140,8 @@ impl ReqWorkspace {
         ws
     }
 
-    pub fn host_theme(&self) -> ThemePreset {
-        self.theme
-    }
-
-    pub fn set_host_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        if self.theme == theme {
-            return;
-        }
-        self.theme = theme;
-        self.search_input
-            .update(cx, |e, cx| e.set_theme(theme, cx));
-        self.comment_input
-            .update(cx, |e, cx| e.set_theme(theme, cx));
-        self.toasts.update(cx, |t, cx| t.set_theme(theme, cx));
-        cx.notify();
+    pub(crate) fn theme(&self, cx: &gpui::App) -> ThemePreset {
+        gpui_glint::theme::active_theme(cx)
     }
 
     pub fn set_send_to_agent(&mut self, handler: SendToAgentHandler) {
@@ -551,34 +527,21 @@ impl ReqWorkspace {
         let mut cfg = SourceConfig::local_default();
         cfg.name.clear();
         cfg.kind = SourceKind::Plugin;
-        self.source_dialog = Some(SourceForm::from_config(&cfg, None, self.theme, cx));
+        self.source_dialog = Some(SourceForm::from_config(&cfg, None, cx));
         cx.notify();
     }
 
     fn open_edit_source_dialog(&mut self, id: Uuid, cx: &mut Context<Self>) {
         if let Some(cfg) = self.sources.iter().find(|s| s.id == id).cloned() {
-            self.source_dialog = Some(SourceForm::from_config(&cfg, Some(id), self.theme, cx));
+            self.source_dialog = Some(SourceForm::from_config(&cfg, Some(id), cx));
             cx.notify();
         }
     }
 
     fn open_create_item_dialog(&mut self, cx: &mut Context<Self>) {
-        let theme = self.theme;
-        let title = cx.new(|cx| {
-            let mut e = TextEntry::new(cx, "输入需求标题...", "");
-            e.set_theme(theme, cx);
-            e
-        });
-        let description = cx.new(|cx| {
-            let mut e = TextEntry::new(cx, "补充背景或验收标准（可选）", "");
-            e.set_theme(theme, cx);
-            e
-        });
-        let item_type = cx.new(|cx| {
-            let mut e = TextEntry::new(cx, "类型（如 需求 / 缺陷 / 任务）", "需求");
-            e.set_theme(theme, cx);
-            e
-        });
+        let title = cx.new(|cx| TextEntry::new(cx, "输入需求标题...", ""));
+        let description = cx.new(|cx| TextEntry::new(cx, "补充背景或验收标准（可选）", ""));
+        let item_type = cx.new(|cx| TextEntry::new(cx, "类型（如 需求 / 缺陷 / 任务）", "需求"));
         self.create_dialog = Some(CreateItemForm {
             title,
             description,
@@ -622,7 +585,8 @@ impl ReqWorkspace {
     }
 
     fn render_topbar(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let tokens = self.theme.tokens();
+        let theme = self.theme(cx);
+        let tokens = theme.tokens();
         let source_name = self
             .current_source()
             .map(|s| s.name.clone())
@@ -678,7 +642,7 @@ impl ReqWorkspace {
                     .icon(Icon::Plus)
                     .kind(ButtonKind::Primary)
                     .size(ButtonSize::Small)
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.open_create_item_dialog(cx);
@@ -688,7 +652,7 @@ impl ReqWorkspace {
         actions = actions.child(
             IconButton::new(Icon::Refresh, "刷新")
                 .plain()
-                .theme(self.theme)
+                .theme(self.theme(cx))
                 .render()
                 .on_click(cx.listener(|this, _, _, cx| {
                     if let Some(id) = this.active_source {
@@ -706,7 +670,8 @@ impl ReqWorkspace {
     }
 
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let tokens = self.theme.tokens();
+        let theme = self.theme(cx);
+        let tokens = theme.tokens();
         let mut list = div().flex().flex_col().gap_2().p_2();
 
         for source in &self.sources {
@@ -768,7 +733,7 @@ impl ReqWorkspace {
                             },
                         )
                         .plain()
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
@@ -847,7 +812,7 @@ impl ReqWorkspace {
                     .child(
                         IconButton::new(Icon::Plus, "添加数据源")
                             .plain()
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.open_new_source_dialog(cx);
@@ -858,7 +823,8 @@ impl ReqWorkspace {
     }
 
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let tokens = self.theme.tokens();
+        let theme = self.theme(cx);
+        let tokens = theme.tokens();
         let filter_idx = match self.status_filter {
             None => 0,
             Some(StatusCategory::Todo) => 1,
@@ -887,7 +853,7 @@ impl ReqWorkspace {
                     SearchInput::new("")
                         .pill()
                         .full_width()
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .control(self.search_input.clone())
                         .render(),
                 ),
@@ -910,7 +876,7 @@ impl ReqWorkspace {
                         .id("req-status-filter")
                         .compact()
                         .selected(filter_idx)
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .on_change(move |idx, _, cx| {
                             let _ = weak_filter.update(cx, |this, cx| {
                                 this.status_filter = match idx {
@@ -931,7 +897,7 @@ impl ReqWorkspace {
                         .id("req-layout-mode")
                         .compact()
                         .selected(layout_idx)
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .on_change(move |idx, _, cx| {
                             let _ = weak_layout.update(cx, |this, cx| {
                                 this.layout = if idx == 1 {
@@ -947,7 +913,8 @@ impl ReqWorkspace {
     }
 
     fn render_list_view(&self, items: &[&WorkItem], cx: &mut Context<Self>) -> impl IntoElement {
-        let tokens = self.theme.tokens();
+        let theme = self.theme(cx);
+        let tokens = theme.tokens();
         let mut container = div()
             .id("req-items-list-scroll")
             .flex_1()
@@ -1080,7 +1047,8 @@ impl ReqWorkspace {
     }
 
     fn render_kanban_view(&self, items: &[&WorkItem], cx: &mut Context<Self>) -> impl IntoElement {
-        let tokens = self.theme.tokens();
+        let theme = self.theme(cx);
+        let tokens = theme.tokens();
         let columns = [
             (StatusCategory::Todo, "未开始", "todo"),
             (StatusCategory::InProgress, "进行中", "in-progress"),
@@ -1174,7 +1142,8 @@ impl ReqWorkspace {
 
     fn render_detail_drawer(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let selected_id = self.selected_item_id.as_ref()?;
-        let tokens = self.theme.tokens();
+        let theme = self.theme(cx);
+        let tokens = theme.tokens();
         let fallback_item = self.items.iter().find(|i| &i.id == selected_id);
         let item = self.detail.as_ref().map(|d| &d.item).or(fallback_item)?;
 
@@ -1205,7 +1174,7 @@ impl ReqWorkspace {
                     .icon(Icon::Send)
                     .kind(ButtonKind::Glass)
                     .size(ButtonSize::Small)
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.web_links_menu_open = false;
@@ -1372,7 +1341,7 @@ impl ReqWorkspace {
                         Button::new(tr.name.clone())
                             .kind(ButtonKind::Glass)
                             .size(ButtonSize::Small)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.trigger_mutate(
@@ -1389,7 +1358,7 @@ impl ReqWorkspace {
                 }
                 body = body.child(
                     gpui_glint::components::SectionBlock::new("状态流转")
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .child(tr_row),
                 );
             }
@@ -1397,7 +1366,7 @@ impl ReqWorkspace {
             if !detail.description.trim().is_empty() {
                 body = body.child(
                     gpui_glint::components::SectionBlock::new("描述")
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .child(
                             div()
                                 .text_size(px(12.5))
@@ -1430,7 +1399,7 @@ impl ReqWorkspace {
                 }
                 body = body.child(
                     gpui_glint::components::SectionBlock::new("扩展属性")
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .child(fields_col),
                 );
             }
@@ -1460,7 +1429,7 @@ impl ReqWorkspace {
                 }
                 body = body.child(
                     gpui_glint::components::SectionBlock::new("子工作项")
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .child(children_col),
                 );
             }
@@ -1502,7 +1471,7 @@ impl ReqWorkspace {
                             Button::new("发送")
                                 .kind(ButtonKind::Primary)
                                 .size(ButtonSize::Small)
-                                .theme(self.theme)
+                                .theme(self.theme(cx))
                                 .render()
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     let text =
@@ -1525,7 +1494,7 @@ impl ReqWorkspace {
             }
             body = body.child(
                 gpui_glint::components::SectionBlock::new("动态与评论")
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .child(comments_col),
             );
         }
@@ -1535,7 +1504,7 @@ impl ReqWorkspace {
                 .width(420.)
                 .header_action(header_actions)
                 .close_tooltip("关闭详情")
-                .theme(self.theme)
+                .theme(self.theme(cx))
                 .on_close(move |_, cx| {
                     let _ = weak_close.update(cx, |this, cx| {
                         this.selected_item_id = None;
@@ -1556,7 +1525,7 @@ impl ReqWorkspace {
         Some(
             gpui_glint::components::FormDialog::new("req-create-dialog", "新建工作项")
                 .width(460.)
-                .theme(self.theme)
+                .theme(self.theme(cx))
                 .cancel_kind(ButtonKind::Glass)
                 .button_size(ButtonSize::Small)
                 .submit_label("创建")
@@ -1635,7 +1604,8 @@ fn meta_chip(label: &str, value: &str, tokens: gpui_glint::theme::ThemeTokens) -
 
 impl Render for ReqWorkspace {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let tokens = self.theme.tokens();
+        let theme = self.theme(cx);
+        let tokens = theme.tokens();
         let filtered = self.filtered_items(cx);
         let source = self
             .current_source()
@@ -1714,7 +1684,7 @@ impl Render for ReqWorkspace {
                     ) as Box<dyn Fn(&mut Self, &mut Window, &mut Context<Self>)>
                 });
             content = content.child(form.render(
-                self.theme,
+                self.theme(cx),
                 cx,
                 |this, kind, _, cx| {
                     if let Some(f) = &mut this.source_dialog {
@@ -1723,10 +1693,9 @@ impl Render for ReqWorkspace {
                     }
                 },
                 |this, _, cx| {
-                    let theme = this.theme;
                     if let Some(f) = &mut this.source_dialog {
                         let existing = f.collect_current_settings(cx);
-                        f.load_plugin_fields(&existing, theme, cx);
+                        f.load_plugin_fields(&existing, cx);
                         cx.notify();
                     }
                 },
@@ -1769,7 +1738,7 @@ impl Render for ReqWorkspace {
         let sidebar = self.render_sidebar(cx).into_any_element();
         let resize_handle = ResizableDivider::horizontal("req-sidebar-resize")
             .overlay(self.shell.is_some())
-            .theme(self.theme)
+            .theme(self.theme(cx))
             .dragging(self.sidebar_resize.is_some())
             .on_drag_start(cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
                 this.sidebar_resize = Some((event.position.x, this.sidebar_width));
@@ -1788,7 +1757,7 @@ impl Render for ReqWorkspace {
                 sidebar_visible: true,
                 sidebar_resize_handle: Some(resize_handle),
                 content_manages_islands: false,
-                theme: self.theme,
+                theme: self.theme(cx),
             })
         } else {
             let row = div()
@@ -1797,7 +1766,7 @@ impl Render for ReqWorkspace {
                 .child(sidebar)
                 .child(resize_handle)
                 .child(content);
-            status_bar.below(row, self.theme).into_any_element()
+            status_bar.below(row, self.theme(cx)).into_any_element()
         };
 
         div()

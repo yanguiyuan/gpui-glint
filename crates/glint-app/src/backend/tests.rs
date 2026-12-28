@@ -402,7 +402,6 @@ exit 3
                 std::rc::Rc::new(|slots| {
                     gpui_glint::components::AppLayout::from_slots(slots).into_any_element()
                 }),
-                gpui_glint::theme::ThemePreset::JetBrainsLight,
                 vec![crate::ManagedApp {
                     winget: None,
                     title: "Deno".into(),
@@ -486,7 +485,6 @@ exit 3
                 std::rc::Rc::new(|slots| {
                     gpui_glint::components::AppLayout::from_slots(slots).into_any_element()
                 }),
-                gpui_glint::theme::ThemePreset::JetBrainsLight,
                 vec![],
                 inventory,
                 cx,
@@ -550,7 +548,6 @@ exit 3
                 std::rc::Rc::new(|slots| {
                     gpui_glint::components::AppLayout::from_slots(slots).into_any_element()
                 }),
-                gpui_glint::theme::ThemePreset::JetBrainsLight,
                 vec![],
                 inventory,
                 cx,
@@ -619,7 +616,6 @@ exit 3
                 std::rc::Rc::new(|slots| {
                     gpui_glint::components::AppLayout::from_slots(slots).into_any_element()
                 }),
-                gpui_glint::theme::ThemePreset::JetBrainsLight,
                 vec![],
                 inventory,
                 cx,

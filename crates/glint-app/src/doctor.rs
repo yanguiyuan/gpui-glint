@@ -8,7 +8,8 @@ use gpui_glint::components::{Button, ButtonKind, ButtonSize, Dialog, Icon};
 
 impl Applications {
     pub(crate) fn render_doctor_view(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let t = self.theme.tokens();
+        let theme = self.theme(cx);
+        let t = theme.tokens();
         let conflicts = &self.cache.path_conflicts;
         let brew_old_count: usize = self
             .inventory
@@ -135,7 +136,7 @@ impl Applications {
                             .icon(Icon::Copy)
                             .kind(ButtonKind::Plain)
                             .size(ButtonSize::Mini)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .id("apps-doctor-copy-activate")
                             .on_click(move |_, _, cx| {
@@ -225,7 +226,7 @@ impl Applications {
                     .icon(Icon::Refresh)
                     .kind(ButtonKind::Tinted)
                     .size(ButtonSize::Mini)
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .id("apps-doctor-detect-proxy")
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -249,7 +250,7 @@ impl Applications {
                     ButtonKind::Tinted
                 })
                 .size(ButtonSize::Small)
-                .theme(self.theme)
+                .theme(self.theme(cx))
                 .render()
                 .id("apps-maint-brew-cleanup")
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -265,7 +266,7 @@ impl Applications {
                         .icon(Icon::Trash)
                         .kind(ButtonKind::Tinted)
                         .size(ButtonSize::Small)
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .id("apps-maint-mise-prune")
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -278,7 +279,7 @@ impl Applications {
                         .icon(Icon::Trash)
                         .kind(ButtonKind::Plain)
                         .size(ButtonSize::Small)
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .id("apps-maint-mise-cache")
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -365,7 +366,7 @@ impl Applications {
                                 )),
                         ),
                 )
-                .child(self.apple_buttons());
+                .child(self.apple_buttons(theme));
             scroll = scroll.child(card("Apple 开发工具 (Xcode & CLT)", apple_body));
         }
 
@@ -404,7 +405,7 @@ impl Applications {
                             .icon(Icon::Download)
                             .kind(ButtonKind::Tinted)
                             .size(ButtonSize::Small)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .id("apps-doctor-snapshot")
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -418,7 +419,8 @@ impl Applications {
     }
 
     pub(crate) fn render_workspace_view(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let t = self.theme.tokens();
+        let theme = self.theme(cx);
+        let t = theme.tokens();
         let report = &self.workspace_report;
         let missing = report.requirements.iter().filter(|r| !r.satisfied).count();
 
@@ -464,7 +466,7 @@ impl Applications {
                         ButtonKind::Tinted
                     })
                     .size(ButtonSize::Small)
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .id("apps-ws-sync")
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -649,7 +651,7 @@ impl Applications {
                         Button::new("安装")
                             .kind(ButtonKind::Primary)
                             .size(ButtonSize::Small)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .id(gpui::ElementId::Name(format!("apps-ws-inst-{idx}").into()))
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -673,7 +675,8 @@ impl Applications {
     }
 
     pub(crate) fn render_snapshot_dialog(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let t = self.theme.tokens();
+        let theme = self.theme(cx);
+        let t = theme.tokens();
         let mise_toml = workspace::export_mise_toml(&self.inventory);
         let brewfile = workspace::export_brewfile(&self.inventory);
         let mise_copy = mise_toml.clone();
@@ -699,7 +702,7 @@ impl Applications {
                             .icon(Icon::Close)
                             .kind(ButtonKind::Ghost)
                             .size(ButtonSize::Mini)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .id("apps-snap-close")
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -729,7 +732,7 @@ impl Applications {
                                     .icon(Icon::Copy)
                                     .kind(ButtonKind::Tinted)
                                     .size(ButtonSize::Mini)
-                                    .theme(self.theme)
+                                    .theme(self.theme(cx))
                                     .render()
                                     .id("apps-snap-copy-mise")
                                     .on_click(move |_, _, cx| {
@@ -774,7 +777,7 @@ impl Applications {
                                         .icon(Icon::Copy)
                                         .kind(ButtonKind::Tinted)
                                         .size(ButtonSize::Mini)
-                                        .theme(self.theme)
+                                        .theme(self.theme(cx))
                                         .render()
                                         .id("apps-snap-copy-brew")
                                         .on_click(move |_, _, cx| {
@@ -828,7 +831,7 @@ impl Applications {
                                     .icon(Icon::Upload)
                                     .kind(ButtonKind::Tinted)
                                     .size(ButtonSize::Small)
-                                    .theme(self.theme)
+                                    .theme(self.theme(cx))
                                     .render()
                                     .id("apps-snap-import-clip")
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -843,7 +846,7 @@ impl Applications {
                                 Button::new("解析输入框")
                                     .kind(ButtonKind::Primary)
                                     .size(ButtonSize::Small)
-                                    .theme(self.theme)
+                                    .theme(self.theme(cx))
                                     .render()
                                     .id("apps-snap-import-input")
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -865,7 +868,7 @@ impl Applications {
         let weak = cx.entity().downgrade();
         Dialog::new("apps-snapshot-dialog", body)
             .width(560.)
-            .theme(self.theme)
+            .theme(self.theme(cx))
             .on_close(move |_, _, cx| {
                 let _ = weak.update(cx, |this, cx| {
                     this.snapshot_open = false;

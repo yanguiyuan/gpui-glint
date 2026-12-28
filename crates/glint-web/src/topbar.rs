@@ -2,7 +2,8 @@ use super::*;
 
 impl WebWorkspace {
     pub(super) fn render_topbar(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let tokens = self.theme.tokens();
+        let theme = self.theme(cx);
+        let tokens = theme.tokens();
         let active_app = self.active_app();
         let current_url = {
             #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
@@ -48,7 +49,7 @@ impl WebWorkspace {
             .child(
                 IconButton::new(Icon::Sidebar, "切换侧边栏")
                     .plain()
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.sidebar_visible = !this.sidebar_visible;
@@ -59,7 +60,7 @@ impl WebWorkspace {
             .child(
                 IconButton::new(Icon::ArrowLeft, "后退")
                     .plain()
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .on_click(cx.listener(|this, _, _, cx| {
                         #[cfg(all(
@@ -80,7 +81,7 @@ impl WebWorkspace {
             .child(
                 IconButton::new(Icon::ChevronRight, "前进")
                     .plain()
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .on_click(cx.listener(|this, _, _, cx| {
                         #[cfg(all(
@@ -101,7 +102,7 @@ impl WebWorkspace {
             .child(
                 IconButton::new(Icon::Refresh, "刷新页面")
                     .plain()
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .on_click(cx.listener(|this, _, _, cx| {
                         #[cfg(all(
@@ -198,7 +199,7 @@ impl WebWorkspace {
             bar = bar.child(
                 Button::new("停止服务")
                     .kind(ButtonKind::Plain)
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .on_click(cx.listener(|this, _, _, cx| this.stop_harness(cx))),
             );
@@ -294,7 +295,7 @@ impl WebWorkspace {
             .child(
                 IconButton::new(Icon::External, "在系统浏览器中打开")
                     .plain()
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .on_click(cx.listener(move |_, _, _, cx| {
                         if external_url.starts_with("http://")
@@ -307,7 +308,7 @@ impl WebWorkspace {
             .child(
                 IconButton::new(Icon::Trash, "重置当前会话")
                     .plain()
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.reset_active_session(cx);
@@ -318,7 +319,8 @@ impl WebWorkspace {
     }
 
     pub(super) fn render_sidebar(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let tokens = self.theme.tokens();
+        let theme = self.theme(cx);
+        let tokens = theme.tokens();
         let mut list = div().flex_1().min_h_0().flex().flex_col().gap_1().p_2();
 
         for app in &self.apps {
@@ -470,7 +472,7 @@ impl WebWorkspace {
             .child(
                 IconButton::new(Icon::Plus, "添加自定义网页")
                     .plain()
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.open_add_dialog(cx);
@@ -497,7 +499,7 @@ impl WebWorkspace {
                         .icon(Icon::Puzzle)
                         .kind(ButtonKind::Plain)
                         .size(ButtonSize::Small)
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .on_click(move |_, window, cx| open_plugins(window, cx)),
                 )

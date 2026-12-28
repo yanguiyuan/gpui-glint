@@ -171,7 +171,6 @@ pub struct MarkdownWorkspace {
     documents: Vec<OpenDoc>,
     active: Option<u64>,
     next_id: u64,
-    theme: ThemePreset,
     toc_style: DocumentTocStyle,
     content_width: DocumentContentWidth,
     split_sync_scroll: bool,
@@ -217,12 +216,8 @@ impl MarkdownWorkspace {
         this
     }
 
-    pub fn host_theme(&self) -> ThemePreset {
-        self.theme
-    }
-
-    pub fn set_host_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        self.set_theme(theme, cx);
+    pub(super) fn theme(&self, cx: &gpui::App) -> ThemePreset {
+        gpui_glint::theme::active_theme(cx)
     }
 
     pub fn host_toc_style(&self) -> DocumentTocStyle {
@@ -269,7 +264,7 @@ impl MarkdownWorkspace {
         for id in ids {
             saved &= self.save(id);
         }
-        self.persist_session();
+        self.persist_session(cx);
         cx.notify();
         saved
     }
@@ -313,7 +308,6 @@ impl MarkdownWorkspace {
             gpui_glint::components::PathBreadcrumb::new("")
                 .above(true)
                 .compact(true)
-                .theme(ThemePreset::Sage)
         });
         let status_breadcrumb_subscription = cx.subscribe(
             &status_breadcrumb,
@@ -356,7 +350,6 @@ impl MarkdownWorkspace {
             documents: Vec::new(),
             active: None,
             next_id: 1,
-            theme: ThemePreset::Sage,
             toc_style: DocumentTocStyle::default(),
             content_width: DocumentContentWidth::default(),
             split_sync_scroll: true,
@@ -417,8 +410,10 @@ impl MarkdownWorkspace {
                 Some(2) => 2,
                 _ => 0,
             };
-            if let Some(theme) = session["theme"].as_str().and_then(ThemePreset::from_id) {
-                this.theme = theme;
+            if this.shell.is_none()
+                && let Some(theme) = session["theme"].as_str().and_then(ThemePreset::from_id)
+            {
+                gpui_glint::theme::set_active_theme(cx, theme);
             }
             if let Ok(toc_style) =
                 serde_json::from_value::<DocumentTocStyle>(session["toc_style"].clone())
@@ -486,12 +481,6 @@ impl MarkdownWorkspace {
         {
             this.open_path(path, cx);
         }
-        this.search
-            .update(cx, |entry, cx| entry.set_theme(this.theme, cx));
-        this.doc_search
-            .update(cx, |entry, cx| entry.set_theme(this.theme, cx));
-        this.more_menu
-            .update(cx, |menu, cx| menu.set_theme(this.theme, cx));
         let recent = this.recent.clone();
         for path in recent {
             this.refresh_modified(&path);
@@ -536,9 +525,9 @@ impl MarkdownWorkspace {
         self.recent.truncate(50);
     }
 
-    fn session_json(&self) -> String {
+    fn session_json(&self, cx: &gpui::App) -> String {
         serde_json::json!({
-            "theme": self.theme.id(),
+            "theme": self.theme(cx).id(),
             "toc_style": self.toc_style,
             "content_width": self.content_width,
             "sidebar_visible": self.sidebar_visible,
@@ -553,9 +542,9 @@ impl MarkdownWorkspace {
         .to_string()
     }
 
-    fn persist_session(&mut self) {
+    fn persist_session(&mut self, cx: &gpui::App) {
         if let Err(error) =
-            storage::atomic_write(&self.root.join("session.json"), &self.session_json())
+            storage::atomic_write(&self.root.join("session.json"), &self.session_json(cx))
         {
             self.notice = format!("保存工作区状态失败：{error}");
         }
@@ -563,7 +552,7 @@ impl MarkdownWorkspace {
 
     fn persist_session_async(&self, cx: &mut Context<Self>) {
         let path = self.root.join("session.json");
-        let payload = self.session_json();
+        let payload = self.session_json(cx);
         cx.background_executor()
             .spawn(async move {
                 let _ = storage::atomic_write(&path, &payload);
@@ -577,29 +566,6 @@ impl MarkdownWorkspace {
 
     pub fn set_register_default_app(&mut self, handler: RegisterDefaultAppHandler) {
         self.register_default_app = Some(handler);
-    }
-
-    fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        self.theme = theme;
-        self.search
-            .update(cx, |entry, cx| entry.set_theme(theme, cx));
-        self.doc_search
-            .update(cx, |entry, cx| entry.set_theme(theme, cx));
-        self.more_menu
-            .update(cx, |menu, cx| menu.set_theme(theme, cx));
-        self.status_breadcrumb
-            .update(cx, |breadcrumb, cx| breadcrumb.set_theme(theme, cx));
-        for doc in &self.documents {
-            doc.editor
-                .update(cx, |editor, cx| editor.set_theme(self.theme, cx));
-            doc.source
-                .update(cx, |source, cx| source.set_theme(theme, cx));
-            if let Some(preview) = &doc.split_preview {
-                preview.update(cx, |editor, cx| editor.set_theme(theme, cx));
-            }
-        }
-        self.persist_session();
-        cx.notify();
     }
 }
 

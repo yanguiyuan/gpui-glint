@@ -254,12 +254,6 @@ impl AgentWorkspace {
                             cx.notify();
                         }
                         *view.list_link.borrow_mut() = Some((link_state.clone(), index));
-                        if view.theme != this.theme {
-                            view.theme = this.theme;
-                            view.editor
-                                .update(cx, |editor, cx| editor.set_theme(this.theme, cx));
-                            cx.notify();
-                        }
                     });
                     return view.clone().into_any_element();
                 }
@@ -488,12 +482,6 @@ impl AgentWorkspace {
                         cx.notify();
                     }
                     view.list_link.borrow_mut().take();
-                    if view.theme != self.theme {
-                        view.theme = self.theme;
-                        view.editor
-                            .update(cx, |editor, cx| editor.set_theme(self.theme, cx));
-                        cx.notify();
-                    }
                 });
             }
             list = list
@@ -1087,19 +1075,13 @@ impl AgentWorkspace {
                 detail = detail.track_scroll(&scroll).pr(px(12.));
                 view.update(cx, |view, cx| {
                     view.reveal(scroll.clone(), self.edits_ui.reveal_revision, cx);
-                    if view.tree_depth.take().is_some()
-                        || !view.expanded
-                        || view.theme != self.theme
-                    {
+                    if view.tree_depth.take().is_some() || !view.expanded {
                         cx.notify();
                     }
                     view.list_link.borrow_mut().take();
                     view.expanded = true;
-                    view.theme = self.theme;
-                    view.editor
-                        .update(cx, |editor, cx| editor.set_theme(self.theme, cx));
                 });
-                conflict_header = Some(view.read(cx).file_header());
+                conflict_header = Some(view.read(cx).file_header(cx));
                 detail = detail.child(view.clone());
             } else if let Some(file) = files.iter().find(|file| &file.path == path) {
                 let group_scope = if grouped {

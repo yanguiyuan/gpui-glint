@@ -389,7 +389,8 @@ impl WebWorkspace {
     }
 
     pub(super) fn harness_panel(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let t = self.theme.tokens();
+        let theme = self.theme(cx);
+        let t = theme.tokens();
         let busy = self.harness.task.is_some();
         let mut panel = div()
             .min_w_0()
@@ -408,12 +409,9 @@ impl WebWorkspace {
                     .child("DeepSeek Harness"),
             );
         if !busy && self.harness.login_url.is_none() {
-            let theme = self.theme;
             let key = self.harness.key.get_or_insert_with(|| {
                 cx.new(|cx| {
-                    TextEntry::new(cx, "DeepSeek API Key（可选，仅本次启动）", "")
-                        .masked(true)
-                        .theme(theme)
+                    TextEntry::new(cx, "DeepSeek API Key（可选，仅本次启动）", "").masked(true)
                 })
             });
             panel = panel
@@ -435,7 +433,7 @@ impl WebWorkspace {
         if busy && self.harness.login_url.is_none() {
             panel = panel.child(
                 gpui_glint::components::IndeterminateProgressBar::new("harness-progress")
-                    .theme(self.theme),
+                    .theme(self.theme(cx)),
             );
         }
         if !self.harness.lines.is_empty() && self.harness.login_url.is_none() {
@@ -475,7 +473,7 @@ impl WebWorkspace {
             div().flex().child(
                 Button::new(label)
                     .kind(ButtonKind::Primary)
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .debug_selector(|| "harness-setup-action".into())
                     .on_click(cx.listener(|this, _, _, cx| {

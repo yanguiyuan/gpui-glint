@@ -360,7 +360,7 @@ impl ProjectFiles {
         Some(
             gpui_glint::components::ContextMenu::new("project-editor-tools-overlay", *position)
                 .width(224.)
-                .theme(self.theme)
+                .theme(self.theme(cx))
                 .priority(80)
                 .focus_handle(focus.clone())
                 .on_dismiss(move |_, cx| {
@@ -369,7 +369,7 @@ impl ProjectFiles {
                         cx.notify();
                     });
                 })
-                .children(items.into_iter().map(|entry| entry.render(self.theme)))
+                .children(items.into_iter().map(|entry| entry.render(self.theme(cx))))
                 .render(cx),
         )
     }
@@ -388,7 +388,7 @@ impl ProjectFiles {
         Some(
             gpui_glint::components::ContextMenu::new("project-document-tab-menu", state.position)
                 .width(196.)
-                .theme(self.theme)
+                .theme(self.theme(cx))
                 .priority(80)
                 .focus_handle(state.focus.clone())
                 .on_dismiss(move |_, cx| {
@@ -397,7 +397,7 @@ impl ProjectFiles {
                         cx.notify();
                     });
                 })
-                .children(items.into_iter().map(|entry| entry.render(self.theme)))
+                .children(items.into_iter().map(|entry| entry.render(self.theme(cx))))
                 .render(cx),
         )
     }

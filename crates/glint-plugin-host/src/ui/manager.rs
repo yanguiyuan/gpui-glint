@@ -34,7 +34,6 @@ struct SettingEntry {
 
 pub struct PluginWorkspace {
     pub(super) host: Entity<PluginHost>,
-    pub(super) theme: ThemePreset,
     pub(super) host_shell: Option<ShellRenderer>,
     pub(super) show_agent_approval: bool,
     pub(super) manager_tab: usize,
@@ -53,17 +52,15 @@ pub struct PluginWorkspace {
 impl PluginWorkspace {
     pub fn new(
         host: Entity<PluginHost>,
-        theme: ThemePreset,
         extensions: PluginWorkspaceExtensions,
         cx: &mut Context<Self>,
     ) -> Self {
-        let toasts = cx.new(|_| ToastHost::new().theme(theme));
+        let toasts = cx.new(|_| ToastHost::new());
         let (registry, registry_sub) = RegistryState::new(cx);
         let host_sub = cx.observe(&host, |_, _, cx| cx.notify());
         let focus = cx.focus_handle();
         Self {
             host,
-            theme,
             host_shell: None,
             show_agent_approval: false,
             manager_tab: 0,
@@ -92,12 +89,8 @@ impl PluginWorkspace {
         self.host_shell = Some(shell);
     }
 
-    pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        if self.theme != theme {
-            self.theme = theme;
-            self.toasts.update(cx, |host, cx| host.set_theme(theme, cx));
-            cx.notify();
-        }
+    pub(super) fn theme(&self, cx: &gpui::App) -> ThemePreset {
+        gpui_glint::theme::active_theme(cx)
     }
 
     pub fn set_show_agent_approval(&mut self, show: bool) {
@@ -337,8 +330,9 @@ impl PluginWorkspace {
     }
 
     fn build_header(&self, showing_detail: bool, cx: &mut Context<Self>) -> gpui::Div {
+        let theme = self.theme(cx);
         let owner = cx.entity().downgrade();
-        let p = self.theme.palette();
+        let p = theme.palette();
         div()
             .h(px(52.))
             .flex_shrink_0()
@@ -362,7 +356,7 @@ impl PluginWorkspace {
                     ])
                     .id("plugin-manager-sections")
                     .selected(self.manager_tab)
-                    .theme(self.theme)
+                    .theme(theme)
                     .on_change(move |index, _, cx| {
                         let _ = owner.update(cx, |this, cx| {
                             this.manager_tab = index;
@@ -380,7 +374,7 @@ impl PluginWorkspace {
                     Button::new(self.extensions.close_label.clone())
                         .kind(ButtonKind::Plain)
                         .size(ButtonSize::Mini)
-                        .theme(self.theme)
+                        .theme(theme)
                         .render()
                         .debug_selector(|| "close-plugin-manager".into())
                         .on_click(move |_, window, cx| on_close(window, cx)),
@@ -393,7 +387,8 @@ impl PluginWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (gpui::Div, bool) {
-        let p = self.theme.palette();
+        let theme = self.theme(cx);
+        let p = theme.palette();
         let host = self.host.read(cx);
         let catalog = host.catalog().to_vec();
         let errors = host.errors().to_vec();
@@ -434,7 +429,7 @@ impl PluginWorkspace {
                                             .icon(Icon::FolderOpen)
                                             .kind(ButtonKind::Plain)
                                             .size(ButtonSize::Small)
-                                            .theme(self.theme)
+                                            .theme(theme)
                                             .render()
                                             .debug_selector(|| "plugin-install-local".into())
                                             .on_click(cx.listener(|this, _, _, cx| {
@@ -445,7 +440,7 @@ impl PluginWorkspace {
                                         Button::new("刷新已安装插件")
                                             .kind(ButtonKind::Plain)
                                             .size(ButtonSize::Small)
-                                            .theme(self.theme)
+                                            .theme(theme)
                                             .render()
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.host
@@ -464,7 +459,7 @@ impl PluginWorkspace {
             } else {
                 body = body.child(
                     div().flex().child(
-                        plugin_details_back(self.theme)
+                        plugin_details_back(theme)
                             .debug_selector(|| "plugin-detail-back".into())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.selected_detail = None;
@@ -544,7 +539,7 @@ impl PluginWorkspace {
                     }
                     let toggle = Switch::new("")
                         .checked(enabled)
-                        .theme(self.theme)
+                        .theme(theme)
                         .on_change(move |enabled, _, cx| {
                             let _ = toggle_owner.update(cx, |this, cx| {
                                 let res = this.host.update(cx, |host, cx| {
@@ -598,7 +593,7 @@ impl PluginWorkspace {
                         plugin.manifest.name.clone(),
                         badges,
                         description,
-                        self.theme,
+                        theme,
                     );
                     if selected.is_none() {
                         has_rows = true;
@@ -640,7 +635,7 @@ impl PluginWorkspace {
                             .collect::<Vec<_>>()
                             .join(" · ")
                     };
-                    let metadata = plugin_card_details(self.theme)
+                    let metadata = plugin_card_details(theme)
                         .bg(rgb(p.surface_subtle))
                         .child(
                             div()
@@ -650,14 +645,14 @@ impl PluginWorkspace {
                                 .child("插件信息"),
                         )
                         .child(
-                            plugin_meta_item("插件 ID", plugin.manifest.id.clone(), self.theme)
+                            plugin_meta_item("插件 ID", plugin.manifest.id.clone(), theme)
                                 .debug_selector({
                                     let id = id.clone();
                                     move || format!("plugin-details-body-{id}")
                                 }),
                         )
-                        .child(plugin_meta_item("扩展点", extensions, self.theme))
-                        .child(plugin_meta_item("权限", capabilities, self.theme));
+                        .child(plugin_meta_item("扩展点", extensions, theme))
+                        .child(plugin_meta_item("权限", capabilities, theme));
                     let mut details = div().flex().flex_col().gap_5().child(metadata);
 
                     let generic_settings = plugin_setting_configs(plugin);
@@ -666,7 +661,7 @@ impl PluginWorkspace {
                             div().flex().flex_col().gap_3().child(plugin_section_title(
                                 "插件配置",
                                 "插件清单提供默认值；修改自动保存，脚本可通过 setting.get 读取最新值。",
-                                self.theme,
+                                theme,
                             ));
                         let mut any_customized = false;
                         let mut reset_targets = Vec::with_capacity(generic_settings.len());
@@ -691,7 +686,7 @@ impl PluginWorkspace {
                             let status = if customized {
                                 div()
                                     .text_size(px(11.))
-                                    .text_color(rgb(self.theme.color(0x258545)))
+                                    .text_color(rgb(theme.color(0x258545)))
                                     .child("已自动保存")
                             } else {
                                 div()
@@ -762,16 +757,16 @@ impl PluginWorkspace {
                             .border_b_1()
                             .border_color(rgb(p.border))
                             .child(if any_customized {
-                                Self::action_badge("已自定义", true, self.theme)
+                                Self::action_badge("已自定义", true, theme)
                             } else {
-                                Self::metadata_badge("插件默认", self.theme)
+                                Self::metadata_badge("插件默认", theme)
                             });
                         if any_customized {
                             head = head.child(
                                 Button::new("恢复默认")
                                     .kind(ButtonKind::Plain)
                                     .size(ButtonSize::Mini)
-                                    .theme(self.theme)
+                                    .theme(theme)
                                     .render()
                                     .on_click(cx.listener(move |_, _, _, cx| {
                                         for (entry, default) in &reset_targets {
@@ -782,7 +777,7 @@ impl PluginWorkspace {
                                     })),
                             );
                         }
-                        let mut card = plugin_setting_card(self.theme)
+                        let mut card = plugin_setting_card(theme)
                             .p_4()
                             .gap_4()
                             .min_w_0()
@@ -795,7 +790,7 @@ impl PluginWorkspace {
                     }
 
                     if let Some(extra_sections) = &self.extensions.extra_detail_sections {
-                        for section in extra_sections(plugin, self.theme, window, cx) {
+                        for section in extra_sections(plugin, theme, window, cx) {
                             details = details.child(section);
                         }
                     }
@@ -837,7 +832,7 @@ impl PluginWorkspace {
                             })
                             .kind(ButtonKind::Plain)
                             .size(ButtonSize::Small)
-                            .theme(self.theme)
+                            .theme(theme)
                             .render()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let res = this.host.update(cx, |host, cx| {
@@ -858,7 +853,7 @@ impl PluginWorkspace {
                             Button::new("卸载此版本")
                                 .kind(ButtonKind::Plain)
                                 .size(ButtonSize::Mini)
-                                .theme(self.theme)
+                                .theme(theme)
                                 .render()
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     let origin = origin.clone();
@@ -897,7 +892,7 @@ impl PluginWorkspace {
                             Button::new("卸载本地插件")
                                 .kind(ButtonKind::Plain)
                                 .size(ButtonSize::Mini)
-                                .theme(self.theme)
+                                .theme(theme)
                                 .render()
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     let res = this.host.update(cx, |host, cx| {
@@ -979,6 +974,7 @@ impl PluginWorkspace {
 
 impl Render for PluginWorkspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme(cx);
         let (body, showing_detail) = self.build_body(window, cx);
         let scroll = div()
             .id((
@@ -993,7 +989,7 @@ impl Render for PluginWorkspace {
             .child(body);
         let modal = self.registry_dialog(cx);
         let count = self.host.read(cx).catalog().len();
-        let p = self.theme.palette();
+        let p = theme.palette();
         let content = if let Some(shell) = self.host_shell.clone() {
             let owner = cx.entity().downgrade();
             let topbar = div()
@@ -1016,7 +1012,7 @@ impl Render for PluginWorkspace {
                         ])
                         .id("plugin-manager-sections")
                         .selected(self.manager_tab)
-                        .theme(self.theme)
+                        .theme(theme)
                         .on_change(move |index, _, cx| {
                             let _ = owner.update(cx, |this, cx| {
                                 this.manager_tab = index;
@@ -1030,7 +1026,7 @@ impl Render for PluginWorkspace {
                 })
                 .into_any_element();
             let layout = shell(WorkspaceSlots {
-                theme: self.theme,
+                theme: theme,
                 topbar,
                 sidebar: div().into_any_element(),
                 content: div()

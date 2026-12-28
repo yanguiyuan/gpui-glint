@@ -246,7 +246,8 @@ impl Applications {
         let Some(item) = self.visible_items.get(index) else {
             return div().into_any_element();
         };
-        let t = self.theme.tokens();
+        let theme = self.theme(cx);
+        let t = theme.tokens();
         match item {
             ListItem::Row {
                 row,
@@ -302,7 +303,7 @@ impl Applications {
                         Button::new(format!("{} 安装", mgr.short_name()))
                             .kind(ButtonKind::Tinted)
                             .size(ButtonSize::Mini)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .id(gpui::ElementId::Name(
                                 format!("apps-eco-quick-{:?}", mgr).into(),
@@ -361,7 +362,7 @@ impl Applications {
                         .icon(Icon::Search)
                         .kind(ButtonKind::Tinted)
                         .size(ButtonSize::Mini)
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .id("apps-brew-search")
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -374,7 +375,7 @@ impl Applications {
                 .w_full()
                 .px_2p5()
                 .py_2()
-                .child(IndeterminateProgressBar::new("apps-brew-search-bar").theme(self.theme))
+                .child(IndeterminateProgressBar::new("apps-brew-search-bar").theme(self.theme(cx)))
                 .into_any_element(),
             #[cfg(target_os = "macos")]
             ListItem::AppleXcodeCard => {
@@ -406,7 +407,7 @@ impl Applications {
                                     )),
                             ),
                     )
-                    .child(self.apple_buttons())
+                    .child(self.apple_buttons(theme))
                     .into_any_element()
             }
         }
@@ -418,7 +419,8 @@ impl Applications {
         row: &Row,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let t = self.theme.tokens();
+        let theme = self.theme(cx);
+        let t = theme.tokens();
         let installed = row.version.is_some();
         let (mgr_bg, mgr_fg) = match row.manager {
             Manager::BrewCask => (t.surface_subtle, t.text_secondary),
@@ -509,7 +511,7 @@ impl Applications {
                     .icon(Icon::External)
                     .kind(ButtonKind::Ghost)
                     .size(ButtonSize::Mini)
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .id(gpui::ElementId::Name(
                         format!("apps-store-url-{}", entry.id).into(),
@@ -522,7 +524,7 @@ impl Applications {
             actions = actions.child(
                 Button::new(format!("{}中 · 日志", job.label_action()))
                     .size(ButtonSize::Small)
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .kind(ButtonKind::Tinted)
                     .render()
                     .id(("apps-store-job", id))
@@ -545,7 +547,7 @@ impl Applications {
                                 ButtonKind::Tinted
                             })
                             .size(ButtonSize::Small)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .id(gpui::ElementId::Name(
                                 format!("apps-store-up-{}", entry.id).into(),
@@ -559,7 +561,7 @@ impl Applications {
                         Button::new("卸载")
                             .kind(ButtonKind::DangerTinted)
                             .size(ButtonSize::Small)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .id(gpui::ElementId::Name(
                                 format!("apps-store-rm-{}", entry.id).into(),
@@ -576,7 +578,7 @@ impl Applications {
                     Button::new("安装")
                         .kind(ButtonKind::Primary)
                         .size(ButtonSize::Small)
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .id(gpui::ElementId::Name(
                             format!("apps-store-inst-{eid}").into(),

@@ -82,6 +82,7 @@ impl VaultPage {
     }
     pub(super) fn browser_settings(&self, cx: &mut Context<Self>) -> gpui::Div {
         let weak = cx.entity().downgrade();
+        let theme = self.theme(cx);
         let match_owner = weak.clone();
         let master_owner = weak.clone();
         div()
@@ -92,7 +93,7 @@ impl VaultPage {
             .child(
                 Switch::new("无需主密码")
                     .checked(self.no_master_password)
-                    .theme(self.theme)
+                    .theme(theme)
                     .on_change(move |enabled, _, cx| {
                         let _ = master_owner.update(cx, |this, cx| {
                             this.set_no_master_password(enabled, cx);
@@ -104,7 +105,7 @@ impl VaultPage {
             .child(
                 Switch::new("浏览器操作免二次确认")
                     .checked(self.browser_auto_approve)
-                    .theme(self.theme)
+                    .theme(theme)
                     .on_change(move |enabled, _, cx| {
                         let _ =
                             weak.update(cx, |this, cx| this.set_browser_auto_approve(enabled, cx));
@@ -115,7 +116,7 @@ impl VaultPage {
             .child(
                 Switch::new("按当前网址匹配账号")
                     .checked(self.browser_match_website)
-                    .theme(self.theme)
+                    .theme(theme)
                     .on_change(move |enabled, _, cx| {
                         let _ = match_owner.update(cx, |this, cx| {
                             match this.store.set_browser_match_website(enabled) {
@@ -173,6 +174,7 @@ impl VaultPage {
             .find(|entry| Some(&entry.id) == pending.request.entry_id.as_ref())?
             .title
             .clone();
+        let theme = self.theme(cx);
         let weak = cx.entity().downgrade();
         Some(
             Dialog::new(
@@ -195,7 +197,7 @@ impl VaultPage {
                     .child(title)
                     .child(
                         div()
-                            .text_color(rgb(self.theme.palette().text_muted))
+                            .text_color(rgb(theme.palette().text_muted))
                             .child(if copying {
                                 "将所选账号的密码复制到系统剪贴板，随后可手动粘贴。"
                             } else {
@@ -212,7 +214,7 @@ impl VaultPage {
                                 } else {
                                     "允许本次填充"
                                 })
-                                .theme(self.theme)
+                                .theme(theme)
                                 .render()
                                 .on_click(
                                     cx.listener(|this, _, _, cx| this.reply_browser(true, cx)),
@@ -221,7 +223,7 @@ impl VaultPage {
                             .child(
                                 Button::new("取消")
                                     .kind(ButtonKind::Gray)
-                                    .theme(self.theme)
+                                    .theme(theme)
                                     .render()
                                     .on_click(
                                         cx.listener(|this, _, _, cx| this.reply_browser(false, cx)),
@@ -229,7 +231,7 @@ impl VaultPage {
                             ),
                     ),
             )
-            .theme(self.theme)
+            .theme(theme)
             .on_close(move |_, _, cx| {
                 let _ = weak.update(cx, |this, cx| this.reply_browser(false, cx));
             })

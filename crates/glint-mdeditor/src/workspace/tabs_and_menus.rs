@@ -23,7 +23,7 @@ impl MarkdownWorkspace {
             state.position,
         )
         .width(196.)
-        .theme(self.theme)
+        .theme(self.theme(cx))
         .priority(80)
         .debug_selector("markdown-sidebar-menu")
         .on_dismiss(move |_, cx| {
@@ -35,7 +35,7 @@ impl MarkdownWorkspace {
         .child(
             MenuItem::new("sidebar-menu-open", "打开")
                 .icon(Icon::Text)
-                .theme(self.theme)
+                .theme(self.theme(cx))
                 .render()
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.sidebar_menu = None;
@@ -52,7 +52,7 @@ impl MarkdownWorkspace {
                 },
             )
             .icon(Icon::Star)
-            .theme(self.theme)
+            .theme(self.theme(cx))
             .render()
             .debug_selector(|| "sidebar-menu-pin".into())
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -64,7 +64,7 @@ impl MarkdownWorkspace {
             menu = menu.child(
                 MenuItem::new("sidebar-menu-rename", "重命名")
                     .icon(Icon::Pencil)
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.sidebar_menu = None;
@@ -76,7 +76,7 @@ impl MarkdownWorkspace {
             .child(
                 MenuItem::new("sidebar-menu-copy", "复制 Markdown")
                     .icon(Icon::Copy)
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.sidebar_menu = None;
@@ -86,7 +86,7 @@ impl MarkdownWorkspace {
             .child(
                 MenuItem::new("sidebar-menu-copy-path", "复制路径")
                     .icon(Icon::Copy)
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .debug_selector(|| "sidebar-menu-copy-path".into())
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -98,7 +98,7 @@ impl MarkdownWorkspace {
             menu = menu.child(
                 MenuItem::new("sidebar-menu-send", "发给 Agent")
                     .icon(Icon::Sparkles)
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .debug_selector(|| "sidebar-menu-send-to-agent".into())
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -108,11 +108,11 @@ impl MarkdownWorkspace {
             );
         }
         menu = menu
-            .child(menu_separator(self.theme))
+            .child(menu_separator(self.theme(cx)))
             .child(
                 MenuItem::new("sidebar-menu-reveal", reveal_label)
                     .icon(Icon::FolderOpen)
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.sidebar_menu = None;
@@ -120,7 +120,7 @@ impl MarkdownWorkspace {
                         cx.notify();
                     })),
             )
-            .child(menu_separator(self.theme))
+            .child(menu_separator(self.theme(cx)))
             .child(if is_workspace {
                 MenuItem::new(
                     "sidebar-menu-delete",
@@ -131,11 +131,11 @@ impl MarkdownWorkspace {
                     },
                 )
                 .icon(Icon::Trash)
-                .theme(self.theme)
+                .theme(self.theme(cx))
                 .render()
                 .when(confirm_delete, |row| {
-                    let p = self.theme.palette();
-                    row.bg(rgb(if self.theme.is_dark() {
+                    let p = self.theme(cx).palette();
+                    row.bg(rgb(if self.theme(cx).is_dark() {
                         0x492b2d
                     } else {
                         0xffe9e7
@@ -157,7 +157,7 @@ impl MarkdownWorkspace {
             } else {
                 MenuItem::new("sidebar-menu-remove", "从列表移除")
                     .icon(Icon::Close)
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .debug_selector(|| "sidebar-menu-remove".into())
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -179,7 +179,7 @@ impl MarkdownWorkspace {
         let weak_action = cx.entity().downgrade();
         Some(
             gpui_glint::components::TabContextMenu::new("markdown-tab-menu", state.position)
-                .theme(self.theme)
+                .theme(self.theme(cx))
                 .availability(has_left, has_right, has_others)
                 .debug_selector("markdown-tab-menu")
                 .on_dismiss(move |_, cx| {
@@ -220,7 +220,7 @@ impl MarkdownWorkspace {
         )
         .width(224.)
         .max_height(320.)
-        .theme(self.theme)
+        .theme(self.theme(cx))
         .priority(80)
         .debug_selector("markdown-tabs-overflow-menu")
         .on_dismiss(move |_, cx| {
@@ -240,7 +240,7 @@ impl MarkdownWorkspace {
                     } else {
                         Icon::Text
                     })
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .debug_selector(move || format!("tabs-overflow-item:{idx}"))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -339,7 +339,7 @@ impl MarkdownWorkspace {
             }
         }
         self.refresh_search(cx);
-        self.persist_session();
+        self.persist_session(cx);
         cx.notify();
     }
 
@@ -369,7 +369,7 @@ impl MarkdownWorkspace {
                 self.sync_doc_search(false, cx);
             }
             self.refresh_search(cx);
-            self.persist_session();
+            self.persist_session(cx);
         }
         cx.notify();
     }

@@ -138,8 +138,7 @@ impl AgentWorkspace {
             let bottom_terminal = self
                 .show_bottom_terminal()
                 .then(|| self.project_terminal_sidebar(cx).into_any_element());
-            self.project_files.update(cx, |files, cx| {
-                files.set_theme(self.theme, cx);
+            self.project_files.update(cx, |files, _cx| {
                 files.set_external_status_bar(true);
                 files.set_bottom_panel(bottom_terminal);
             });

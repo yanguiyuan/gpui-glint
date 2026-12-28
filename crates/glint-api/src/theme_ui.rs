@@ -15,6 +15,7 @@ impl Workbench {
     }
 
     pub(super) fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
+        gpui_glint::theme::set_active_theme(cx, theme);
         self.mcp_history
             .update(cx, |view, cx| view.set_theme(theme, cx));
         self.update
@@ -40,8 +41,6 @@ impl Workbench {
         self.curl
             .update(cx, |dialog, cx| dialog.set_theme(theme, cx));
         self.toasts.update(cx, |host, cx| host.set_theme(theme, cx));
-        self.plugin_workspace
-            .update(cx, |ws, cx| ws.set_theme(theme, cx));
         self.sync_groups(cx);
         self.sync_pair_tables(cx);
         self.response_headers_table

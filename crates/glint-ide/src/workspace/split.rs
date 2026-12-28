@@ -64,7 +64,6 @@ impl ProjectFiles {
         })
         .detach();
         view.update(cx, |view, cx| {
-            view.set_theme(self.theme, cx);
             view.set_toc_style(self.toc_style, cx);
             view.set_content_width(self.md_content_width, cx);
             view.set_loading(path.clone(), cx);
@@ -125,7 +124,7 @@ impl ProjectFiles {
 
     pub(super) fn render_split_pane(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let split = self.split_pane.as_ref()?;
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let name = Path::new(&split.path)
             .file_name()
             .and_then(|n| n.to_str())
@@ -178,7 +177,7 @@ impl ProjectFiles {
                                 Button::new("保存")
                                     .size(ButtonSize::Small)
                                     .kind(ButtonKind::Tinted)
-                                    .theme(self.theme)
+                                    .theme(self.theme(cx))
                                     .render()
                                     .on_click(cx.listener(move |_, _, _, cx| {
                                         save_view.update(cx, |v, cx| v.request_save(cx));
@@ -203,7 +202,7 @@ impl ProjectFiles {
                         .child(
                             IconButton::new(Icon::Close, "关闭分屏")
                                 .plain()
-                                .theme(self.theme)
+                                .theme(self.theme(cx))
                                 .render()
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.close_split_pane(cx);

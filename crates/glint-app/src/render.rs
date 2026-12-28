@@ -11,7 +11,8 @@ use gpui_glint::components::{
 
 impl Render for Applications {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = self.theme.tokens();
+        let theme = self.theme(cx);
+        let t = theme.tokens();
         let viewport_width = window.viewport_size().width;
         let compact = viewport_width < px(780.);
         let wide_inspector = viewport_width >= px(960.);
@@ -53,7 +54,7 @@ impl Render for Applications {
                         .icon(Icon::Sidebar)
                         .kind(ButtonKind::Ghost)
                         .size(ButtonSize::Small)
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .id("apps-sidebar-toggle")
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -68,7 +69,7 @@ impl Render for Applications {
                         .pill()
                         .full_width()
                         .control(self.search.clone())
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render(),
                 ),
             )
@@ -81,7 +82,7 @@ impl Render for Applications {
                 .icon(Icon::Upload)
                 .kind(ButtonKind::Plain)
                 .size(ButtonSize::Small)
-                .theme(self.theme)
+                .theme(self.theme(cx))
                 .render()
                 .id("apps-check-outdated")
                 .on_click(cx.listener(|this, _, _, cx| this.check_outdated(cx))),
@@ -95,7 +96,7 @@ impl Render for Applications {
                 .icon(Icon::Refresh)
                 .kind(ButtonKind::Plain)
                 .size(ButtonSize::Small)
-                .theme(self.theme)
+                .theme(self.theme(cx))
                 .render()
                 .id("apps-refresh")
                 .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
@@ -147,7 +148,7 @@ impl Render for Applications {
                                 ButtonKind::Ghost
                             })
                             .size(ButtonSize::Mini)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .id(gpui::ElementId::Name(format!("apps-sc-{cat:?}").into()))
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -212,7 +213,7 @@ impl Render for Applications {
                                         .icon(Icon::Refresh)
                                         .kind(ButtonKind::Tinted)
                                         .size(ButtonSize::Small)
-                                        .theme(self.theme)
+                                        .theme(self.theme(cx))
                                         .render()
                                         .id("apps-store-sync")
                                         .on_click(cx.listener(|this, _, _, cx| {
@@ -224,7 +225,7 @@ impl Render for Applications {
                                             .icon(Icon::Link)
                                             .kind(ButtonKind::Plain)
                                             .size(ButtonSize::Small)
-                                            .theme(self.theme)
+                                            .theme(self.theme(cx))
                                             .render()
                                             .id("apps-store-sources")
                                             .on_click(cx.listener(|this, _, _, cx| {
@@ -237,7 +238,7 @@ impl Render for Applications {
                     .child(cat_pills);
                 if self.store_syncing {
                     header = header.child(
-                        IndeterminateProgressBar::new("apps-store-progress").theme(self.theme),
+                        IndeterminateProgressBar::new("apps-store-progress").theme(self.theme(cx)),
                     );
                 }
                 if let Some(err) = &self.store_error {
@@ -301,7 +302,7 @@ impl Render for Applications {
                         )
                         .child(
                             Scrollbar::vertical_list(&list_state, &self.list_scrollbar)
-                                .theme(self.theme)
+                                .theme(self.theme(cx))
                                 .render()
                                 .absolute()
                                 .top_0()
@@ -353,7 +354,7 @@ impl Render for Applications {
                             .icon(Icon::Upload)
                             .kind(ButtonKind::Primary)
                             .size(ButtonSize::Small)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .id("apps-batch-update")
                             .debug_selector(|| "apps-batch-update".into())
@@ -369,7 +370,7 @@ impl Render for Applications {
                             .icon(Icon::Download)
                             .kind(ButtonKind::Tinted)
                             .size(ButtonSize::Small)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .id("apps-open-snapshot")
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -408,7 +409,7 @@ impl Render for Applications {
                                 ButtonKind::Ghost
                             })
                             .size(ButtonSize::Mini)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .id(gpui::ElementId::Name(format!("apps-sf-{sf:?}").into()))
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -422,7 +423,7 @@ impl Render for Applications {
                         .icon(Icon::Sort)
                         .kind(ButtonKind::Ghost)
                         .size(ButtonSize::Mini)
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .id("apps-sort-toggle")
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -480,7 +481,7 @@ impl Render for Applications {
                                 Button::new("安装指南")
                                     .kind(ButtonKind::Tinted)
                                     .size(ButtonSize::Small)
-                                    .theme(self.theme)
+                                    .theme(self.theme(cx))
                                     .render()
                                     .on_click(|_, _, cx| {
                                         cx.open_url(if cfg!(windows) {
@@ -540,7 +541,7 @@ impl Render for Applications {
                         .child(div().flex_1().min_h_0().w_full().pr_2().flex().flex_col().child(vlist))
                         .child(
                             Scrollbar::vertical_list(&list_state, &self.list_scrollbar)
-                                .theme(self.theme)
+                                .theme(self.theme(cx))
                                 .render()
                                 .absolute()
                                 .top_0()
@@ -616,7 +617,7 @@ impl Render for Applications {
                     self.render_detail_inspector(tool, tool_rows, true, cx),
                 )
                 .width(440.)
-                .theme(self.theme)
+                .theme(self.theme(cx))
                 .on_close(move |_, _, cx| {
                     let _ = weak.update(cx, |this, cx| {
                         this.inspected_tool = None;
@@ -660,7 +661,7 @@ impl Render for Applications {
             sidebar_width: if show_sidebar { 212. } else { 0. },
             sidebar_resize_handle: None,
             content_manages_islands: false,
-            theme: self.theme,
+            theme: self.theme(cx),
         })
     }
 }

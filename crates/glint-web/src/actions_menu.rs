@@ -103,7 +103,6 @@ impl WebWorkspace {
         let popup_x = (win_bounds.origin.x + click_pos.x - popup_w + px(36.)).clamp(min_x, max_x);
         let popup_y = win_bounds.origin.y + px(42.);
 
-        let theme = self.theme;
         let parent = cx.entity().downgrade();
         let options = gpui::WindowOptions {
             window_bounds: Some(gpui::WindowBounds::Windowed(gpui::Bounds::new(
@@ -136,7 +135,6 @@ impl WebWorkspace {
                     }
                 });
                 ActionsMenuPopup {
-                    theme,
                     focus_handle,
                     plugin_actions,
                     can_send_to_agent,
@@ -153,7 +151,6 @@ impl WebWorkspace {
 }
 
 pub(super) struct ActionsMenuPopup {
-    theme: ThemePreset,
     focus_handle: gpui::FocusHandle,
     plugin_actions: Vec<(String, String, String, Icon)>,
     can_send_to_agent: bool,
@@ -174,7 +171,7 @@ impl ActionsMenuPopup {
 
 impl Render for ActionsMenuPopup {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let tokens = self.theme.tokens();
+        let tokens = gpui_glint::theme::active_theme(cx).tokens();
         let mut panel = div()
             .id("web-actions-popup-root")
             .track_focus(&self.focus_handle)

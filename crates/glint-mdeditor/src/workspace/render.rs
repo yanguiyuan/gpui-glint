@@ -7,9 +7,7 @@ impl Render for MarkdownWorkspace {
         {
             window.defer(cx, move |window, cx| handler(title, content, window, cx));
         }
-        self.toasts
-            .update(cx, |host, cx| host.set_theme(self.theme, cx));
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let active_doc = self.documents.iter().find(|d| Some(d.id) == self.active);
         let title = active_doc
             .map(|d| storage::title(&d.path))
@@ -109,7 +107,7 @@ impl Render for MarkdownWorkspace {
         let disk_conflict = active_doc.is_some_and(|d| d.disk_conflict);
         let active_id = active_doc.map(|d| d.id);
         let has_tabs = !self.documents.is_empty();
-        let is_jb_dark = self.theme == ThemePreset::JetBrainsDark;
+        let is_jb_dark = self.theme(cx) == ThemePreset::JetBrainsDark;
         let topbar = topbar
             .child(
                 Tooltip::new(
@@ -135,7 +133,7 @@ impl Render for MarkdownWorkspace {
                         "展开文档列表"
                     },
                 )
-                .theme(self.theme)
+                .theme(self.theme(cx))
                 .render(cx),
             )
             .child(
@@ -169,7 +167,7 @@ impl Render for MarkdownWorkspace {
                         })),
                     reveal_tooltip,
                 )
-                .theme(self.theme)
+                .theme(self.theme(cx))
                 .render(cx),
             )
             .when(has_tabs, |bar| {
@@ -211,7 +209,7 @@ impl Render for MarkdownWorkspace {
                                     ),
                                 "向左滚动标签",
                             )
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render(cx),
                         )
                     })
@@ -386,7 +384,7 @@ impl Render for MarkdownWorkspace {
                                                 .size(px(5.))
                                                 .rounded_full()
                                                 .flex_shrink_0()
-                                                .bg(rgb(self.theme.color(0xd97706))),
+                                                .bg(rgb(self.theme(cx).color(0xd97706))),
                                         )
                                     })
                                     .child(
@@ -415,7 +413,7 @@ impl Render for MarkdownWorkspace {
                                             }))
                                             .child(Icon::Close.render(10.)),
                                     );
-                                Tooltip::new(tab, path_tip).theme(self.theme).render(cx)
+                                Tooltip::new(tab, path_tip).theme(self.theme(cx)).render(cx)
                             })),
                             ),
                     )
@@ -442,7 +440,7 @@ impl Render for MarkdownWorkspace {
                                     .child(Icon::ChevronRight.render(13.)),
                                 "向右滚动标签",
                             )
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render(cx),
                         )
                     })
@@ -484,7 +482,7 @@ impl Render for MarkdownWorkspace {
                                     .child(Icon::ChevronDown.render(12.)),
                                 "查看全部已打开标签",
                             )
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render(cx),
                         )
                     })
@@ -511,7 +509,7 @@ impl Render for MarkdownWorkspace {
                                 .child(Icon::Plus.render(12.)),
                             "新建文档 · ⌘/Ctrl N",
                         )
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render(cx),
                     )
             })
@@ -593,7 +591,7 @@ impl Render for MarkdownWorkspace {
                         SegmentOption::new("分屏"),
                     ])
                     .id("markdown-editor-mode")
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .selected(editor_mode as usize)
                     .on_change(move |index, window, cx| {
                         let mode = match index {
@@ -612,7 +610,7 @@ impl Render for MarkdownWorkspace {
                             .icon(Icon::Refresh)
                             .kind(ButtonKind::Tinted)
                             .size(ButtonSize::Small)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .debug_selector(|| "markdown-reload-disk".into())
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -629,7 +627,7 @@ impl Render for MarkdownWorkspace {
                             .icon(Icon::Sparkles)
                             .kind(ButtonKind::Tinted)
                             .size(ButtonSize::Small)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .debug_selector(|| "markdown-send-to-agent".into())
                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -643,7 +641,7 @@ impl Render for MarkdownWorkspace {
             .child(self.more_menu.clone());
 
         let query = self.search.read(cx).value().trim().to_lowercase();
-        let dark = self.theme.is_dark();
+        let dark = self.theme(cx).is_dark();
         let mut list = div()
             .id("markdown-library-list")
             .flex_1()
@@ -849,7 +847,7 @@ impl Render for MarkdownWorkspace {
             .flex_col()
             .gap_3()
             .bg(if dark {
-                rgba(self.theme.panel_material())
+                rgba(self.theme(cx).panel_material())
             } else {
                 rgb(p.panel)
             })
@@ -864,7 +862,7 @@ impl Render for MarkdownWorkspace {
                     .child(
                         Tooltip::new(
                             IconButton::new(Icon::Plus, "新建文档")
-                                .theme(self.theme)
+                                .theme(self.theme(cx))
                                 .render()
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.create_document(cx);
@@ -877,7 +875,7 @@ impl Render for MarkdownWorkspace {
             )
             .child(
                 SearchInput::new("搜索文档")
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .control(self.search.clone())
                     .render()
                     .w_full(),
@@ -913,7 +911,7 @@ impl Render for MarkdownWorkspace {
                         ])
                         .id("markdown-sidebar-filter")
                         .compact()
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .selected(self.sidebar_filter)
                         .on_change(move |index, _, cx| {
                             workspace_entity.update(cx, |this, cx| {
@@ -931,7 +929,7 @@ impl Render for MarkdownWorkspace {
                 Button::new("打开 Markdown…")
                     .kind(ButtonKind::Glass)
                     .size(ButtonSize::Small)
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .on_click(cx.listener(|this, _, _, cx| this.open_local_documents(cx))),
             );
@@ -976,7 +974,7 @@ impl Render for MarkdownWorkspace {
                     row.child(
                         div()
                             .flex_shrink_0()
-                            .text_color(rgb(self.theme.tokens().text_muted))
+                            .text_color(rgb(self.theme(cx).tokens().text_muted))
                             .child(format!("·  {}", self.notice)),
                     )
                 });
@@ -996,7 +994,7 @@ impl Render for MarkdownWorkspace {
                 let split_divider = split_preview.is_some().then(|| {
                     ResizableDivider::horizontal("markdown-split-resize")
                         .debug_selector("markdown-split-resize")
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .dragging(self.split_resize.is_some())
                         .on_drag_start(cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
                             if event.click_count >= 2 {
@@ -1065,7 +1063,7 @@ impl Render for MarkdownWorkspace {
                                             .px_5()
                                             .py_4()
                                             .bg(if dark {
-                                                rgba(self.theme.panel_material())
+                                                rgba(self.theme(cx).panel_material())
                                             } else {
                                                 rgb(p.surface)
                                             })
@@ -1143,7 +1141,7 @@ impl Render for MarkdownWorkspace {
                                 .map(|(icon, label, previous)| {
                                     IconButton::new(icon, label)
                                         .plain()
-                                        .theme(self.theme)
+                                        .theme(self.theme(cx))
                                         .render()
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.step_doc_search(previous, cx)
@@ -1154,7 +1152,7 @@ impl Render for MarkdownWorkspace {
                         .child(
                             IconButton::new(Icon::Close, "关闭搜索")
                                 .plain()
-                                .theme(self.theme)
+                                .theme(self.theme(cx))
                                 .render()
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.close_doc_search(window, cx);
@@ -1182,7 +1180,7 @@ impl Render for MarkdownWorkspace {
                             .child("下一篇，从这里开始"),
                     )
                     .child("新建一篇文档，或从左侧打开已有 Markdown。")
-                    .child(Button::new("新建文档").theme(self.theme).render().on_click(
+                    .child(Button::new("新建文档").theme(self.theme(cx)).render().on_click(
                         cx.listener(|this, _, window, cx| {
                             this.create_document(cx);
                             this.focus_active_title(window, cx);
@@ -1192,7 +1190,7 @@ impl Render for MarkdownWorkspace {
         }
         let resize_handle = ResizableDivider::horizontal("markdown-sidebar-resize")
             .debug_selector("markdown-sidebar-resize")
-            .theme(self.theme)
+            .theme(self.theme(cx))
             .dragging(self.sidebar_resize.is_some())
             .on_drag_start(cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
                 this.sidebar_resize = Some((event.position.x, this.sidebar_width));
@@ -1306,7 +1304,7 @@ impl Render for MarkdownWorkspace {
                     sidebar_resize_handle: Some(resize_handle.into_any_element()),
                     content: content.into_any_element(),
                     content_manages_islands: false,
-                    theme: self.theme,
+                    theme: self.theme(cx),
                 })
             } else {
                 AppLayout::new(topbar, sidebar, content)
@@ -1314,7 +1312,7 @@ impl Render for MarkdownWorkspace {
                     .sidebar_width(self.sidebar_width)
                     .sidebar_visible(self.sidebar_visible)
                     .sidebar_resize_handle(resize_handle)
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .into_any_element()
             })
             .child(self.toasts.clone())

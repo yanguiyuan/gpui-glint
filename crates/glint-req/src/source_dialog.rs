@@ -27,22 +27,15 @@ impl SourceForm {
     pub fn from_config(
         config: &SourceConfig,
         editing_id: Option<Uuid>,
-        theme: ThemePreset,
         cx: &mut gpui::App,
     ) -> Self {
-        let name = cx.new(|cx| {
-            let mut e = TextEntry::new(cx, "例如：项目需求池 / Issue Tracker", &config.name);
-            e.set_theme(theme, cx);
-            e
-        });
+        let name = cx.new(|cx| TextEntry::new(cx, "例如：项目需求池 / Issue Tracker", &config.name));
         let plugin_dir = cx.new(|cx| {
-            let mut e = TextEntry::new(
+            TextEntry::new(
                 cx,
                 r"插件目录路径（包含 glint-plugin.json）",
                 &config.plugin_dir,
-            );
-            e.set_theme(theme, cx);
-            e
+            )
         });
         let mut form = Self {
             editing_id,
@@ -54,7 +47,7 @@ impl SourceForm {
             error: None,
         };
         if config.kind == SourceKind::Plugin && !config.plugin_dir.trim().is_empty() {
-            form.load_plugin_fields(&config.settings, theme, cx);
+            form.load_plugin_fields(&config.settings, cx);
         }
         form
     }
@@ -62,7 +55,6 @@ impl SourceForm {
     pub fn load_plugin_fields(
         &mut self,
         existing: &BTreeMap<String, String>,
-        theme: ThemePreset,
         cx: &mut gpui::App,
     ) {
         let dir = self.plugin_dir.read(cx).value().trim().to_owned();
@@ -89,7 +81,6 @@ impl SourceForm {
                         if is_secret {
                             e = e.masked(true);
                         }
-                        e.set_theme(theme, cx);
                         e
                     });
                     entries.push(SettingEntry {

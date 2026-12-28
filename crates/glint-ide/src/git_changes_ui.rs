@@ -38,7 +38,7 @@ pub enum GitCommitEvent {
 
 #[derive(Default)]
 pub struct GitCommitState {
-    drafts: HashMap<PathBuf, (Entity<PromptEditor>, ThemePreset)>,
+    drafts: HashMap<PathBuf, Entity<PromptEditor>>,
     amend_last_commit: bool,
     summary_root: Option<PathBuf>,
     last_commit: Option<git_project::LastCommitSummary>,
@@ -51,48 +51,28 @@ pub struct GitCommitState {
 impl EventEmitter<GitCommitEvent> for GitCommitState {}
 
 impl GitCommitState {
-    pub fn draft_with_theme(&self, root: &Path, theme: ThemePreset) -> Option<Entity<PromptEditor>> {
-        self.drafts
-            .get(root)
-            .and_then(|(entry, entry_theme)| (*entry_theme == theme).then(|| entry.clone()))
+    pub fn draft(&self, root: &Path) -> Option<Entity<PromptEditor>> {
+        self.drafts.get(root).cloned()
     }
 
-    pub fn ensure_draft(
-        &mut self,
-        root: &Path,
-        theme: ThemePreset,
-        cx: &mut Context<Self>,
-    ) -> Entity<PromptEditor> {
-        if let Some((entry, entry_theme)) = self.drafts.get_mut(root) {
-            if *entry_theme != theme {
-                *entry_theme = theme;
-                entry.update(cx, |entry, cx| entry.set_theme(theme, cx));
-            }
+    pub fn ensure_draft(&mut self, root: &Path, cx: &mut Context<Self>) -> Entity<PromptEditor> {
+        if let Some(entry) = self.drafts.get(root) {
             return entry.clone();
         }
-        let entry = cx.new(|cx| {
-            PromptEditor::new(cx, "输入提交信息…")
-                .theme(theme)
-                .min_rows(2)
-        });
+        let entry = cx.new(|cx| PromptEditor::new(cx, "输入提交信息…").min_rows(2));
         cx.observe(&entry, |_, _, cx| cx.notify()).detach();
-        self.drafts.insert(root.to_path_buf(), (entry.clone(), theme));
+        self.drafts.insert(root.to_path_buf(), entry.clone());
         entry
-    }
-
-    #[cfg(any(test, feature = "test-utils"))]
-    pub fn draft(&self, root: &Path) -> Option<Entity<PromptEditor>> {
-        self.drafts.get(root).map(|(entry, _)| entry.clone())
     }
 
     pub fn has_nonempty_draft(&self, root: &Path, cx: &App) -> bool {
         self.drafts
             .get(root)
-            .is_some_and(|(entry, _)| !entry.read(cx).value().trim().is_empty())
+            .is_some_and(|entry| !entry.read(cx).value().trim().is_empty())
     }
 
     pub fn draft_ready(&self, root: &Path, cx: &App) -> bool {
-        self.drafts.get(root).is_some_and(|(entry, _)| {
+        self.drafts.get(root).is_some_and(|entry| {
             let entry = entry.read(cx);
             !entry.is_composing() && !entry.value().trim().is_empty()
         })
@@ -189,7 +169,7 @@ impl GitCommitState {
     pub fn toggle_amend(&mut self, root: &Path, cx: &mut Context<Self>) {
         self.amend_last_commit = !self.amend_last_commit;
         if self.amend_last_commit
-            && let Some((entry, _)) = self.drafts.get(root)
+            && let Some(entry) = self.drafts.get(root)
             && entry.read(cx).value().trim().is_empty()
             && let Some(last) = self.last_commit_for(root)
         {
@@ -211,7 +191,7 @@ impl GitCommitState {
         {
             return;
         }
-        let Some((entry, _)) = self.drafts.get(&root) else {
+        let Some(entry) = self.drafts.get(&root) else {
             return;
         };
         let entry = entry.clone();
@@ -448,12 +428,8 @@ pub fn render_commit_footer<V: gpui::Render>(
     }
     let entry = commit
         .read(cx)
-        .draft_with_theme(&props.root, props.theme)
-        .unwrap_or_else(|| {
-            commit.update(cx, |state, cx| {
-                state.ensure_draft(&props.root, props.theme, cx)
-            })
-        });
+        .draft(&props.root)
+        .unwrap_or_else(|| commit.update(cx, |state, cx| state.ensure_draft(&props.root, cx)));
     let p = props.theme.palette();
     let ids = props.ids;
     let state = commit.read(cx);

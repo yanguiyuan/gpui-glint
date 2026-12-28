@@ -2,6 +2,7 @@ use super::*;
 
 impl VaultPage {
     fn enable_master_dialog(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let theme = self.theme(cx);
         if !self.enabling_master {
             return None;
         }
@@ -21,14 +22,14 @@ impl VaultPage {
                     )
                     .child(
                         div()
-                            .text_color(rgb(self.theme.palette().text_muted))
+                            .text_color(rgb(theme.palette().text_muted))
                             .child("开启后下次启动应用需输入主密码解锁。请妥善保管主密码，遗忘后无法恢复。"),
                     )
                     .child(
                         InputField::new("")
                             .label("新主密码 · 至少 12 个字符")
                             .control(self.new_master.clone())
-                            .theme(self.theme)
+                            .theme(theme)
                             .render()
                             .w_full(),
                     )
@@ -36,14 +37,14 @@ impl VaultPage {
                         InputField::new("")
                             .label("确认新主密码")
                             .control(self.new_master_confirm.clone())
-                            .theme(self.theme)
+                            .theme(theme)
                             .render()
                             .w_full(),
                     )
                     .when_some(self.notice.clone(), |dialog, notice| {
                         dialog.child(
                             div()
-                                .text_color(rgb(self.theme.tokens().danger))
+                                .text_color(rgb(theme.tokens().danger))
                                 .child(notice),
                         )
                     })
@@ -53,7 +54,7 @@ impl VaultPage {
                             .gap_3()
                             .child(
                                 Button::new("确认开启")
-                                    .theme(self.theme)
+                                    .theme(theme)
                                     .render()
                                     .debug_selector(|| "vault-confirm-enable-master".into())
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -99,7 +100,7 @@ impl VaultPage {
                             .child(
                                 Button::new("取消")
                                     .kind(ButtonKind::Gray)
-                                    .theme(self.theme)
+                                    .theme(theme)
                                     .render()
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.enabling_master = false;
@@ -113,7 +114,7 @@ impl VaultPage {
                             ),
                     ),
             )
-            .theme(self.theme)
+            .theme(theme)
             .on_close(move |_, _, cx| {
                 let _ = weak.update(cx, |this, cx| {
                     this.enabling_master = false;
@@ -125,16 +126,17 @@ impl VaultPage {
         )
     }
 
-    fn field(&self, index: usize, label: &str) -> gpui::Div {
+    fn field(&self, index: usize, label: &str, theme: ThemePreset) -> gpui::Div {
         InputField::new("")
             .label(SharedString::from(label.to_owned()))
             .control(self.fields[index].clone())
-            .theme(self.theme)
+            .theme(theme)
             .render()
             .w_full()
     }
     fn locked_page(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let p = self.theme.palette();
+        let theme = self.theme(cx);
+        let p = theme.palette();
         let busy = self.unlock_task.is_some();
         let passwordless_create = !self.initialized && self.no_master_password;
         let weak = cx.entity().downgrade();
@@ -186,7 +188,7 @@ impl VaultPage {
                                     .checked(
                                         self.no_master_password || self.pending_disable_master,
                                     )
-                                    .theme(self.theme)
+                                    .theme(theme)
                                     .on_change(move |enabled, _, cx| {
                                         let _ = weak.update(cx, |this, cx| {
                                             if this.initialized {
@@ -219,7 +221,7 @@ impl VaultPage {
                                     "主密码 · 至少 12 个字符"
                                 })
                                 .control(self.master.clone())
-                                .theme(self.theme)
+                                .theme(theme)
                                 .render()
                                 .w_full(),
                         )
@@ -228,7 +230,7 @@ impl VaultPage {
                                 InputField::new("")
                                     .label("确认主密码")
                                     .control(self.confirmation.clone())
-                                    .theme(self.theme)
+                                    .theme(theme)
                                     .render()
                                     .w_full(),
                             )
@@ -249,7 +251,7 @@ impl VaultPage {
                         } else {
                             "创建密码箱"
                         })
-                        .theme(self.theme)
+                        .theme(theme)
                         .when(busy || !self.storage_ok, |button| button.disabled())
                         .render()
                         .debug_selector(|| "vault-unlock".into())
@@ -260,10 +262,11 @@ impl VaultPage {
 }
 impl Render for VaultPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme(cx);
         if self.browser_pending.is_some() && !self.browser_focus.is_focused(window) {
             window.focus(&self.browser_focus, cx);
         }
-        let p = self.theme.palette();
+        let p = theme.palette();
         let content = match self.vault.as_ref() {
             None => self.locked_page(cx),
             Some(vault) => {
@@ -307,7 +310,7 @@ impl Render for VaultPage {
                         SearchInput::new("搜索密码箱")
                             .control(self.search.clone())
                             .width(224.)
-                            .theme(self.theme)
+                            .theme(theme)
                             .render(),
                     );
                 for (id, title, username) in entries {
@@ -341,10 +344,10 @@ impl Render for VaultPage {
                         .icon(Icon::Key)
                         .icon_size(28.)
                         .icon_color(p.text_muted)
-                        .theme(self.theme)
+                        .theme(theme)
                         .action(
                             Button::new("添加密码")
-                                .theme(self.theme)
+                                .theme(theme)
                                 .render()
                                 .debug_selector(|| "vault-add-empty".into())
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -364,7 +367,7 @@ impl Render for VaultPage {
                         .child(
                             Button::new("删除条目")
                                 .kind(ButtonKind::Danger)
-                                .theme(self.theme)
+                                .theme(theme)
                                 .render()
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     if let (Some(vault), Some(id)) =
@@ -408,9 +411,9 @@ impl Render for VaultPage {
                                         "添加密码"
                                     }),
                             )
-                            .child(self.field(0, "名称"))
-                            .child(self.field(1, "账号"))
-                            .child(self.field(2, "密码"))
+                            .child(self.field(0, "名称", theme))
+                            .child(self.field(1, "账号", theme))
+                            .child(self.field(2, "密码", theme))
                             .child(
                                 div()
                                     .flex()
@@ -424,7 +427,7 @@ impl Render for VaultPage {
                                         })
                                         .kind(ButtonKind::Gray)
                                         .size(ButtonSize::Small)
-                                        .theme(self.theme)
+                                        .theme(theme)
                                         .render()
                                         .on_click(
                                             cx.listener(|this, _, _, cx| {
@@ -440,7 +443,7 @@ impl Render for VaultPage {
                                         Button::new("复制密码")
                                             .kind(ButtonKind::Gray)
                                             .size(ButtonSize::Small)
-                                            .theme(self.theme)
+                                            .theme(theme)
                                             .render()
                                             .on_click(
                                                 cx.listener(|this, _, _, cx| {
@@ -452,7 +455,7 @@ impl Render for VaultPage {
                                         Button::new("生成密码 · 24 位")
                                             .kind(ButtonKind::Plain)
                                             .size(ButtonSize::Small)
-                                            .theme(self.theme)
+                                            .theme(theme)
                                             .render()
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 match generate_password(24) {
@@ -470,10 +473,10 @@ impl Render for VaultPage {
                                             })),
                                     ),
                             )
-                            .child(self.field(3, "网站"))
-                            .child(self.field(5, "环境变量标识（可选，自动转大写）"))
+                            .child(self.field(3, "网站", theme))
+                            .child(self.field(5, "环境变量标识（可选，自动转大写）", theme))
                             .child(div().text_size(px(12.)).child("解锁后注入新启动的本地 Agent 终端 / 命令：GLINT_标识_PWD。修改或锁定后，已启动的进程需重启。"))
-                            .child(self.field(4, "备注"))
+                            .child(self.field(4, "备注", theme))
                             .child(
                                 div()
                                     .flex()
@@ -481,7 +484,7 @@ impl Render for VaultPage {
                                     .gap_3()
                                     .child(
                                         Button::new("保存条目")
-                                            .theme(self.theme)
+                                            .theme(theme)
                                             .render()
                                             .debug_selector(|| "vault-save".into())
                                             .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
@@ -489,7 +492,7 @@ impl Render for VaultPage {
                                     .child(
                                         Button::new("取消修改")
                                             .kind(ButtonKind::Gray)
-                                            .theme(self.theme)
+                                            .theme(theme)
                                             .render()
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.select(this.selected.clone(), true, cx)
@@ -501,12 +504,12 @@ impl Render for VaultPage {
                                                 "vault-delete",
                                                 Button::new("删除")
                                                     .kind(ButtonKind::Plain)
-                                                    .theme(self.theme)
+                                                    .theme(theme)
                                                     .render(),
                                                 delete_confirmation,
                                             )
                                             .open(self.deleting)
-                                            .theme(self.theme)
+                                            .theme(theme)
                                             .on_open_change(move |open, _, cx| {
                                                 let _ = weak.update(cx, |this, cx| {
                                                     this.deleting = open;
@@ -546,7 +549,7 @@ impl Render for VaultPage {
                             .child(
                                 Button::new("添加密码")
                                     .kind(ButtonKind::Gray)
-                                    .theme(self.theme)
+                                    .theme(theme)
                                     .render()
                                     .debug_selector(|| "vault-add-toolbar".into())
                                     .on_click(
@@ -555,7 +558,7 @@ impl Render for VaultPage {
                             )
                             .child(
                                 IconButton::new(Icon::Refresh, "让浏览器连接这个窗口")
-                                    .theme(self.theme)
+                                    .theme(theme)
                                     .render()
                                     .on_click(
                                         cx.listener(|this, _, _, cx| this.connect_browser(cx)),
@@ -563,7 +566,7 @@ impl Render for VaultPage {
                             )
                             .child(
                                 IconButton::new(Icon::Shield, "立即锁定")
-                                    .theme(self.theme)
+                                    .theme(theme)
                                     .render()
                                     .on_click(cx.listener(|this, _, _, cx| this.lock(cx))),
                             ),

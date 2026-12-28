@@ -1310,7 +1310,6 @@ impl AgentWorkspace {
                 };
                 diff.set_result(
                     result.unwrap_or_else(|error| Err(error.into())),
-                    this.theme,
                     this.history.diff_style,
                     true,
                     false,

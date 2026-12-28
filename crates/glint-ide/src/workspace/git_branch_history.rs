@@ -91,15 +91,12 @@ impl ProjectFiles {
             return;
         };
         let current = view.read(cx).current_content(cx).to_string();
-        let theme = self.theme;
         let diff_style = self.diff_style;
         let lang = gpui_glint::syntax::global()
             .language_for_path(&doc.path)
             .unwrap_or_else(|| "text".to_owned());
         let card = cx.new(|cx| {
-            DiffCard::new(cx, lang, snap_content, current)
-                .theme(theme)
-                .diff_style(diff_style)
+            DiffCard::new(cx, lang, snap_content, current).diff_style(diff_style)
         });
         self.branch_history.selected_snapshot_id = Some(snapshot_id);
         self.branch_history.snapshot_diff_card = Some(card);
@@ -133,14 +130,13 @@ impl ProjectFiles {
     pub(super) fn toggle_branch_panel(&mut self, cx: &mut Context<Self>) {
         self.branch_history.branch_panel_open = !self.branch_history.branch_panel_open;
         if self.branch_history.branch_panel_open {
-            let theme = self.theme;
             if self.branch_history.new_branch_input.is_none() {
                 self.branch_history.new_branch_input =
-                    Some(cx.new(|cx| TextEntry::new(cx, "新分支名称…", "").theme(theme)));
+                    Some(cx.new(|cx| TextEntry::new(cx, "新分支名称…", "")));
             }
             if self.branch_history.cherry_pick_input.is_none() {
                 self.branch_history.cherry_pick_input =
-                    Some(cx.new(|cx| TextEntry::new(cx, "Commit 哈希…", "").theme(theme)));
+                    Some(cx.new(|cx| TextEntry::new(cx, "Commit 哈希…", "")));
             }
             self.refresh_branch_list(cx);
         }
@@ -219,7 +215,7 @@ impl ProjectFiles {
         if !self.branch_history.branch_panel_open {
             return None;
         }
-        let p = self.theme.tokens();
+        let p = self.theme(cx).tokens();
         let current = if self.branch_history.current_branch.is_empty() {
             "HEAD".to_owned()
         } else {
@@ -247,7 +243,7 @@ impl ProjectFiles {
                     Button::new("创建分支")
                         .size(ButtonSize::Small)
                         .kind(ButtonKind::Tinted)
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let name = input_ref.read(cx).value().trim().to_owned();
@@ -267,7 +263,7 @@ impl ProjectFiles {
                     Button::new("Cherry-pick")
                         .size(ButtonSize::Small)
                         .kind(ButtonKind::Ghost)
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let hash = input_ref.read(cx).value().trim().to_owned();
@@ -398,7 +394,7 @@ impl ProjectFiles {
         Some(
             gpui_glint::components::SideDrawer::bottom("project-branch-manager-drawer", "分支管理")
                 .height(210.)
-                .theme(self.theme)
+                .theme(self.theme(cx))
                 .header_extra(
                     div()
                         .px_1p5()
@@ -475,7 +471,7 @@ impl ProjectFiles {
         if !self.branch_history.history_panel_open {
             return None;
         }
-        let p = self.theme.tokens();
+        let p = self.theme(cx).tokens();
         let active_file = self.active.and_then(|idx| self.documents.get(idx)).and_then(|doc| {
             if let DocumentView::File(view) = &doc.view {
                 Some((
@@ -635,7 +631,7 @@ impl ProjectFiles {
                 "本地历史 (Local History)",
             )
             .height(230.)
-            .theme(self.theme)
+            .theme(self.theme(cx))
             .header_action(
                 div()
                     .id("local-history-close")

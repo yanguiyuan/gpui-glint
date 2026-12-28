@@ -390,9 +390,9 @@
             filter_bounds.right() <= sidebar_bounds.right(),
             "filter segmented control ({filter_bounds:?}) must stay inside sidebar ({sidebar_bounds:?}) at min width"
         );
-        workspace.update(window, |ws, _| {
+        workspace.update(window, |ws, cx| {
             ws.sidebar_width = 120.;
-            ws.persist_session();
+            ws.persist_session(cx);
         });
         window.run_until_parked();
         workspace.read_with(window, |ws, _| {

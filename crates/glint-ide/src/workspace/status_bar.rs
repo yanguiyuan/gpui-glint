@@ -11,7 +11,7 @@ impl ProjectFiles {
         &self,
         cx: &mut Context<Self>,
     ) -> gpui_glint::components::WorkspaceStatusBar {
-        let t = self.theme.tokens();
+        let t = self.theme(cx).tokens();
         let mut cursor_label: Option<String> = None;
         let mut eol_label: Option<&'static str> = None;
         let mut lang_label: Option<&'static str> = None;
@@ -240,7 +240,7 @@ impl ProjectFiles {
 
     pub(super) fn render_status_bar(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         self.status_bar(cx)
-            .render(self.theme)
+            .render(self.theme(cx))
             .id("project-status-bar")
     }
 

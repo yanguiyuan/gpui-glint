@@ -15,7 +15,8 @@ impl Applications {
         is_discover: bool,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let t = self.theme.tokens();
+        let theme = self.theme(cx);
+        let t = theme.tokens();
         let icon = tool_icon(&row.tool);
         let inspected = self.inspected_tool.as_deref() == Some(row.tool.id.as_str());
         let tool_id = row.tool.id.clone();
@@ -275,7 +276,7 @@ impl Applications {
             line = line.child(
                 Button::new(format!("{}中 · 日志", job.label_action()))
                     .size(ButtonSize::Small)
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .kind(ButtonKind::Tinted)
                     .render()
                     .id(("apps-show", id))
@@ -339,7 +340,7 @@ impl Applications {
             let btn = Button::new(action.label())
                 .kind(kind)
                 .size(ButtonSize::Small)
-                .theme(self.theme);
+                .theme(self.theme(cx));
             action_bar = action_bar.child(
                 btn.render()
                     .id(gpui::ElementId::Name(key.clone().into()))

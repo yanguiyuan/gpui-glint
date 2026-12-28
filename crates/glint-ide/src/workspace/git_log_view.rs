@@ -4,7 +4,7 @@ use super::*;
 
 impl ProjectFiles {
     pub(super) fn diff_context_bar(&self, diff: &CommitDiff, cx: &mut Context<Self>) -> gpui::Div {
-        let t = self.theme.tokens();
+        let t = self.theme(cx).tokens();
         let is_stash = diff.stash_untracked.is_some();
         let is_staged = diff.commit == "已暂存";
         let is_worktree = diff.commit == "工作区" || is_staged;
@@ -78,7 +78,7 @@ impl ProjectFiles {
                 .child(
                     IconButton::new(Icon::ChevronLeft, "上一个变更文件")
                         .plain()
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .debug_selector(|| "project-diff-prev-file".into())
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -99,7 +99,7 @@ impl ProjectFiles {
                 .child(
                     IconButton::new(Icon::ChevronRight, "下一个变更文件")
                         .plain()
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .debug_selector(|| "project-diff-next-file".into())
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -163,7 +163,7 @@ impl ProjectFiles {
                     .child(
                         IconButton::new(Icon::ChevronUp, "上一处变更")
                             .plain()
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .debug_selector(|| "diff-bridge-prev-change".into())
                             .on_click(cx.listener(move |_, _, _, cx| {
@@ -174,7 +174,7 @@ impl ProjectFiles {
                     .child(
                         IconButton::new(Icon::ChevronDown, "下一处变更")
                             .plain()
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .debug_selector(|| "diff-bridge-next-change".into())
                             .on_click(cx.listener(move |_, _, _, cx| {
@@ -338,9 +338,9 @@ impl ProjectFiles {
     pub(super) fn bottom_git_log_panel(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
         use gpui::AnimationExt as _;
         let graph = self.graph.clone()?;
-        let t = self.theme.tokens();
+        let t = self.theme(cx).tokens();
         let open = self.git_log_bottom;
-        let islands = self.theme.uses_floating_islands();
+        let islands = self.theme(cx).uses_floating_islands();
         let dragging = self.git_log_resize.is_some();
         let panel_height = self
             .git_log_height
@@ -467,14 +467,14 @@ impl ProjectFiles {
                     .child(
                         IconButton::new(Icon::Refresh, "刷新 Git 日志")
                             .plain()
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .on_click(cx.listener(|this, _, _, cx| this.refresh_graph(cx))),
                     )
                     .child(
                         IconButton::new(Icon::Close, "关闭底部 Git 日志")
                             .plain()
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .debug_selector(|| "project-bottom-git-log-close".into())
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -506,12 +506,12 @@ impl ProjectFiles {
             .when(islands, |el| {
                 gpui_glint::components::ThemeSurfaceExt::island_surface(
                     el,
-                    self.theme,
+                    self.theme(cx),
                     gpui_glint::components::IslandSurface::Panel,
                 )
             })
             .child(animated)
-            .when(islands, |el| el.child(island_corners(self.theme)));
+            .when(islands, |el| el.child(island_corners(self.theme(cx))));
         Some(
             div()
                 .w_full()

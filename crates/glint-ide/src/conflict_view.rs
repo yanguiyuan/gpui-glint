@@ -60,7 +60,6 @@ pub struct ConflictView {
     pub file: crate::merge_conflicts::Conflict,
     pub project: PathBuf,
     bridge: Option<crate::bridge::AgentBridgeHandle>,
-    pub theme: ThemePreset,
     language: &'static str,
     pub expanded: bool,
     expand_generation: u64,
@@ -112,8 +111,12 @@ pub fn conflict_submission(
 }
 
 impl ConflictView {
-    pub fn file_header(&self) -> gpui::Div {
-        let p = self.theme.palette();
+    fn theme(&self, cx: &gpui::App) -> ThemePreset {
+        gpui_glint::theme::active_theme(cx)
+    }
+
+    pub fn file_header(&self, cx: &gpui::App) -> gpui::Div {
+        let p = self.theme(cx).palette();
         div()
             .debug_selector(|| "current-conflict-file".into())
             .h(px(38.))
@@ -172,18 +175,13 @@ impl ConflictView {
         file: crate::merge_conflicts::Conflict,
         project: PathBuf,
         bridge: Option<crate::bridge::AgentBridgeHandle>,
-        theme: ThemePreset,
         cx: &mut Context<Self>,
     ) -> Self {
         let count = crate::merge_conflicts::hunks(&file.original)
             .map(|hunks| hunks.len())
             .unwrap_or(0);
         let language = crate::change::language(&file.path);
-        let editor = cx.new(|cx| {
-            CodeCard::new(cx, language, file.original.clone())
-                .theme(theme)
-                .show_header(false)
-        });
+        let editor = cx.new(|cx| CodeCard::new(cx, language, file.original.clone()).show_header(false));
         cx.subscribe(&editor, |this, _, event: &CodeCardEvent, cx| {
             if matches!(event, CodeCardEvent::Changed(_)) {
                 this.schedule_auto_resolve(cx);
@@ -197,7 +195,6 @@ impl ConflictView {
             file,
             project,
             bridge,
-            theme,
             language,
             expanded: false,
             expand_generation: 0,
@@ -222,14 +219,6 @@ impl ConflictView {
         self
     }
 
-    pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        if self.theme != theme {
-            self.theme = theme;
-            self.editor
-                .update(cx, |editor, cx| editor.set_theme(theme, cx));
-            cx.notify();
-        }
-    }
 
     pub fn reveal(
         &mut self,
@@ -454,7 +443,7 @@ impl ConflictView {
             })
             .find(|(_, line)| line.starts_with("======="))
             .map_or(raw.len(), |(offset, _)| offset);
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let mut actions = div()
             .flex()
             .flex_wrap()
@@ -480,8 +469,7 @@ impl ConflictView {
                 Button::new(label)
                     .size(ButtonSize::Small)
                     .kind(ButtonKind::Tinted)
-                    .theme(self.theme)
-                    .when(busy, |button| button.disabled())
+                        .when(busy, |button| button.disabled())
                     .render()
                     .debug_selector(move || format!("merge-choice:{index}:{choice}"))
                     .on_click(cx.listener(move |this, _, _, cx| this.choose(index, choice, cx))),
@@ -493,8 +481,7 @@ impl ConflictView {
                     .icon(Icon::Sparkles)
                     .size(ButtonSize::Small)
                     .kind(ButtonKind::Plain)
-                    .theme(self.theme)
-                    .when(busy, |button| button.disabled())
+                        .when(busy, |button| button.disabled())
                     .render()
                     .on_click(cx.listener(|this, _, _, cx| this.ask_agent(cx))),
             ),
@@ -504,7 +491,7 @@ impl ConflictView {
         ours.update(cx, |card, cx| {
             card.set_inline_preview(
                 first,
-                Some(if self.theme.is_dark() {
+                Some(if self.theme(cx).is_dark() {
                     0x193d32
                 } else {
                     0xd9efe3
@@ -515,7 +502,7 @@ impl ConflictView {
         theirs.update(cx, |card, cx| {
             card.set_inline_preview(
                 first + raw[..split].lines().count(),
-                Some(if self.theme.is_dark() {
+                Some(if self.theme(cx).is_dark() {
                     0x20384f
                 } else {
                     0xdcedfc
@@ -612,8 +599,8 @@ impl ConflictView {
         let start = top_keep + expansion.top;
         let end = lines.len() - bottom_keep - expansion.bottom;
         let hidden = end - start;
-        let p = self.theme.palette();
-        let diff_colors = DiffColors::for_theme(self.theme);
+        let p = self.theme(cx).palette();
+        let diff_colors = DiffColors::for_theme(self.theme(cx));
         let mut container = div().flex().flex_col();
         if start > 0 {
             let top_text = lines[..start].join("\n");
@@ -728,7 +715,6 @@ impl ConflictView {
     ) -> Entity<CodeCard> {
         let cached = self.sides.borrow_mut().get(&(index, side)).cloned();
         if let Some(card) = cached {
-            card.update(cx, |card, cx| card.set_theme(self.theme, cx));
             if card.read(cx).content() != text {
                 card.update(cx, |card, cx| card.sync_content(text, cx));
             }
@@ -736,7 +722,6 @@ impl ConflictView {
         }
         let card = cx.new(|cx| {
             CodeCard::new(cx, self.language, text)
-                .theme(self.theme)
                 .show_header(false)
                 .read_only(true)
         });
@@ -745,9 +730,9 @@ impl ConflictView {
     }
 
     /// Styled single-line status message.
-    fn notice_banner(&self, notice: String) -> gpui::AnyElement {
+    fn notice_banner(&self, notice: String, cx: &gpui::App) -> gpui::AnyElement {
         gpui_glint::components::InlineBanner::new(notice)
-            .theme(self.theme)
+            .theme(self.theme(cx))
             .render()
             .into_any_element()
     }
@@ -755,9 +740,9 @@ impl ConflictView {
 
 impl Render for ConflictView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.theme.palette();
-        let colors = DiffColors::for_theme(self.theme);
-        let (status_label, status_color) = conflict_status_style(self.file.kind(), self.theme);
+        let p = self.theme(cx).palette();
+        let colors = DiffColors::for_theme(self.theme(cx));
+        let (status_label, status_color) = conflict_status_style(self.file.kind(), self.theme(cx));
         let busy = self.task.is_some();
         let text = self.editor.read(cx).content().to_owned();
         let parsed_hunks = crate::merge_conflicts::hunks(&text);
@@ -828,8 +813,7 @@ impl Render for ConflictView {
                         row.child(
                             IconButton::new(Icon::Sparkles, "让 Agent 解决此文件冲突")
                                 .plain()
-                                .theme(self.theme)
-                                .render()
+                                                .render()
                                 .debug_selector(|| "agent-resolve-conflict".into())
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     cx.stop_propagation();
@@ -860,7 +844,7 @@ impl Render for ConflictView {
                         .child(reason.clone())
                         .child(div().child("可点击星芒图标让 Agent 按需读取并解决冲突。"))
                         .when_some(notice, |content, notice| {
-                            content.child(self.notice_banner(notice))
+                            content.child(self.notice_banner(notice, cx))
                         }),
                 );
             }
@@ -875,7 +859,7 @@ impl Render for ConflictView {
                     });
                     if hunks.is_empty() && has_markers {
                         content = content
-                            .child(self.notice_banner("冲突标记不完整，请手动编辑结果".into()));
+                            .child(self.notice_banner("冲突标记不完整，请手动编辑结果".into(), cx));
                     } else if hunks.is_empty() {
                         content = content.child(
                             div()
@@ -929,7 +913,7 @@ impl Render for ConflictView {
                     }
                 }
                 Err(ref error) => {
-                    content = content.child(self.notice_banner(error.clone()));
+                    content = content.child(self.notice_banner(error.clone(), cx));
                 }
             }
             let dirty = !busy && text != self.file.original;
@@ -955,8 +939,7 @@ impl Render for ConflictView {
                     result_header = result_header.child(div().flex_1()).child(
                         Button::new("重置草稿")
                             .kind(ButtonKind::Plain)
-                            .theme(self.theme)
-                            .render()
+                                        .render()
                             .debug_selector(|| "reset-merge-draft".into())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.editor.update(cx, |editor, cx| {
@@ -1006,8 +989,7 @@ impl Render for ConflictView {
                                     "保存"
                                 })
                                 .size(ButtonSize::Small)
-                                .theme(self.theme)
-                                .when(
+                                                .when(
                                     busy || has_markers,
                                     |button| button.disabled(),
                                 )
@@ -1040,8 +1022,7 @@ impl Render for ConflictView {
                     result_header = result_header.child(div().flex_1()).child(
                         Button::new("重置草稿")
                             .kind(ButtonKind::Plain)
-                            .theme(self.theme)
-                            .render()
+                                        .render()
                             .debug_selector(|| "reset-merge-draft".into())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.editor.update(cx, |editor, cx| {
@@ -1062,7 +1043,7 @@ impl Render for ConflictView {
                 );
             }
             if let Some(notice) = self.notice.clone() {
-                content = content.child(self.notice_banner(notice));
+                content = content.child(self.notice_banner(notice, cx));
             }
             if self.standalone {
                 self.editor.update(cx, |editor, cx| {
@@ -1071,12 +1052,12 @@ impl Render for ConflictView {
                 let hunk_total = parsed_hunks.as_ref().map(|h| h.len()).unwrap_or(0);
                 let busy = self.task.is_some();
                 let current_hunk = self.reveal_hunk.get().min(hunk_total.saturating_sub(1));
-                let pill_bg = if self.theme.is_dark() {
+                let pill_bg = if self.theme(cx).is_dark() {
                     gpui::rgba(0x26282deb)
                 } else {
                     gpui::rgba(0xf8f9fbeb)
                 };
-                let pill_border = if self.theme.is_dark() {
+                let pill_border = if self.theme(cx).is_dark() {
                     gpui::rgba(0xffffff1c)
                 } else {
                     gpui::rgba(0x00000018)
@@ -1120,8 +1101,7 @@ impl Render for ConflictView {
                         bar.child(
                             IconButton::new(Icon::ChevronUp, "上一处冲突")
                                 .plain()
-                                .theme(self.theme)
-                                .render()
+                                                .render()
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.jump_hunk(-1, hunk_total, cx);
                                 })),
@@ -1129,8 +1109,7 @@ impl Render for ConflictView {
                         .child(
                             IconButton::new(Icon::ChevronDown, "下一处冲突")
                                 .plain()
-                                .theme(self.theme)
-                                .render()
+                                                .render()
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.jump_hunk(1, hunk_total, cx);
                                 })),
@@ -1141,8 +1120,7 @@ impl Render for ConflictView {
                             Button::new("全部采用当前")
                                 .size(ButtonSize::Small)
                                 .kind(ButtonKind::Plain)
-                                .theme(self.theme)
-                                .render()
+                                                .render()
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.resolve_all_hunks(0, cx);
                                 })),
@@ -1151,8 +1129,7 @@ impl Render for ConflictView {
                             Button::new("全部采用传入")
                                 .size(ButtonSize::Small)
                                 .kind(ButtonKind::Plain)
-                                .theme(self.theme)
-                                .render()
+                                                .render()
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.resolve_all_hunks(1, cx);
                                 })),
@@ -1164,8 +1141,7 @@ impl Render for ConflictView {
                                 .icon(Icon::Sparkles)
                                 .size(ButtonSize::Small)
                                 .kind(ButtonKind::Plain)
-                                .theme(self.theme)
-                                .when(busy, |button| button.disabled())
+                                                .when(busy, |button| button.disabled())
                                 .render()
                                 .debug_selector(|| "agent-resolve-conflict".into())
                                 .on_click(cx.listener(|this, _, _, cx| this.ask_agent(cx))),
@@ -1176,8 +1152,7 @@ impl Render for ConflictView {
                             Button::new("重置草稿")
                                 .size(ButtonSize::Small)
                                 .kind(ButtonKind::Plain)
-                                .theme(self.theme)
-                                .render()
+                                                .render()
                                 .debug_selector(|| "reset-merge-draft".into())
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.editor.update(cx, |editor, cx| {
@@ -1192,8 +1167,7 @@ impl Render for ConflictView {
                         Button::new("保存")
                             .size(ButtonSize::Small)
                             .kind(ButtonKind::Tinted)
-                            .theme(self.theme)
-                            .when(busy || has_markers, |button| button.disabled())
+                                        .when(busy || has_markers, |button| button.disabled())
                             .render()
                             .debug_selector(|| "save-merge-conflict".into())
                             .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
@@ -1205,7 +1179,7 @@ impl Render for ConflictView {
                     .flex()
                     .flex_col()
                     .when_some(self.notice.clone(), |col, notice| {
-                        col.child(div().px_3().pt_2().child(self.notice_banner(notice)))
+                        col.child(div().px_3().pt_2().child(self.notice_banner(notice, cx)))
                     })
                     .child(
                         div()

@@ -70,7 +70,6 @@ struct WebSession {
 pub struct WebWorkspace {
     harness: harness::Harness,
     shell: Option<ShellRenderer>,
-    theme: ThemePreset,
     config_path: PathBuf,
     profiles_dir: PathBuf,
     apps: Vec<WebAppSpec>,
@@ -109,6 +108,7 @@ pub struct WebWorkspace {
     use_counter: u64,
     #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
     last_error: Option<String>,
+    _theme_sub: gpui::Subscription,
 }
 
 impl WebWorkspace {
@@ -128,8 +128,10 @@ impl WebWorkspace {
         cx: &mut Context<Self>,
     ) -> Self {
         let saved = storage::load_config(&config_path);
-        let theme = ThemePreset::Moonstone;
-        let toasts = cx.new(|_| ToastHost::new().theme(theme));
+        let toasts = cx.new(|_| ToastHost::new());
+        let theme_sub = cx.observe_global::<gpui_glint::theme::ActiveTheme>(|this, cx| {
+            this.sync_webview_theme(cx);
+        });
         cx.on_app_quit(|this, _| {
             this.harness = harness::Harness::default();
             async {}
@@ -138,7 +140,6 @@ impl WebWorkspace {
         Self {
             harness: harness::Harness::default(),
             shell,
-            theme,
             config_path,
             profiles_dir,
             apps: saved.apps,
@@ -178,39 +179,26 @@ impl WebWorkspace {
             use_counter: 0,
             #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
             last_error: None,
+            _theme_sub: theme_sub,
         }
     }
 
-    pub fn host_theme(&self) -> ThemePreset {
-        self.theme
+    pub(crate) fn theme(&self, cx: &gpui::App) -> ThemePreset {
+        gpui_glint::theme::active_theme(cx)
     }
 
-    pub fn set_host_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        if self.theme == theme {
-            return;
-        }
-        self.theme = theme;
-        if let Some(key) = &self.harness.key {
-            key.update(cx, |input, cx| input.set_theme(theme, cx));
-        }
-        self.toasts.update(cx, |host, cx| {
-            host.set_theme(theme, cx);
-        });
-        if let Some(form) = &self.add_dialog {
-            form.name.update(cx, |e, cx| e.set_theme(theme, cx));
-            form.url.update(cx, |e, cx| e.set_theme(theme, cx));
-            form.proxy.update(cx, |e, cx| e.set_theme(theme, cx));
-        }
+    fn sync_webview_theme(&mut self, cx: &mut Context<Self>) {
         #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
         {
-            let script = bridge::js_set_theme(theme.is_dark());
+            let script = bridge::js_set_theme(self.theme(cx).is_dark());
             for session in &self.sessions {
                 if session.applied_policy != TweakPolicy::Disabled {
                     let _ = session.webview.read(cx).evaluate_script(&script);
                 }
             }
         }
-        cx.notify();
+        #[cfg(not(all(feature = "webview", any(target_os = "macos", target_os = "windows"))))]
+        let _ = cx;
     }
 
     pub fn set_send_to_agent(&mut self, handler: SendToAgentHandler) {
@@ -447,7 +435,8 @@ impl WebWorkspace {
 
 
     fn render_content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let tokens = self.theme.tokens();
+        let theme = self.theme(cx);
+        let tokens = theme.tokens();
         if self.active_app_id.as_deref() == Some(harness::ID)
             && (self.harness.login_url.is_none()
                 || !cfg!(all(feature = "webview", any(target_os = "macos", target_os = "windows"))))
@@ -514,10 +503,10 @@ impl WebWorkspace {
                         .iter()
                         .find(|s| s.id == id && s.matches(active_id, &current_url))
                 }) {
-                    let is_islands = self.theme.is_jetbrains_islands();
-                    let palette = self.theme.palette();
+                    let is_islands = self.theme(cx).is_jetbrains_islands();
+                    let palette = self.theme(cx).palette();
                     let right_resize = ResizableDivider::horizontal("web-right-sidebar-resize")
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .overlay(is_islands)
                         .thickness(if is_islands { 6. } else { 5. })
                         .dragging(self.right_sidebar_resize.is_some())
@@ -539,11 +528,11 @@ impl WebWorkspace {
                             el.rounded(px(10.))
                                 .bg(rgb(palette.workspace))
                                 .border_1()
-                                .border_color(gpui::rgba(self.theme.glass_line()))
+                                .border_color(gpui::rgba(self.theme(cx).glass_line()))
                         })
                         .child(webview_box)
                         .when(is_islands, |el| {
-                            el.child(gpui_glint::components::island_corners(self.theme))
+                            el.child(gpui_glint::components::island_corners(self.theme(cx)))
                         });
                     let right_pane = div()
                         .relative()
@@ -556,11 +545,11 @@ impl WebWorkspace {
                             el.rounded(px(10.))
                                 .bg(rgb(palette.workspace))
                                 .border_1()
-                                .border_color(gpui::rgba(self.theme.glass_line()))
+                                .border_color(gpui::rgba(self.theme(cx).glass_line()))
                         })
                         .child(panel.view.clone())
                         .when(is_islands, |el| {
-                            el.child(gpui_glint::components::island_corners(self.theme))
+                            el.child(gpui_glint::components::island_corners(self.theme(cx)))
                         });
                     return div()
                         .size_full()
@@ -672,7 +661,7 @@ impl Render for WebWorkspace {
         let content = self.render_content(window, cx);
         let status_bar = self.render_status_bar();
         let resize_handle = ResizableDivider::horizontal("web-sidebar-resize")
-            .theme(self.theme)
+            .theme(self.theme(cx))
             .dragging(self.sidebar_resize.is_some())
             .on_drag_start(cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
                 this.sidebar_resize = Some((event.position.x, this.sidebar_width));
@@ -690,9 +679,9 @@ impl Render for WebWorkspace {
                 sidebar_width: self.sidebar_width,
                 sidebar_visible: self.sidebar_visible,
                 sidebar_resize_handle: Some(resize_handle),
-                content_manages_islands: self.theme.is_jetbrains_islands()
+                content_manages_islands: self.theme(cx).is_jetbrains_islands()
                     && self.has_active_right_sidebar(),
-                theme: self.theme,
+                theme: self.theme(cx),
             })
         } else {
             let row = div()
@@ -703,7 +692,7 @@ impl Render for WebWorkspace {
                         .child(resize_handle)
                 })
                 .child(div().flex_1().min_w_0().h_full().child(content));
-            status_bar.below(row, self.theme).into_any_element()
+            status_bar.below(row, self.theme(cx)).into_any_element()
         };
 
         let dialog = self.render_add_dialog(cx);

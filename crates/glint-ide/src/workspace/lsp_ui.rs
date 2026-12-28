@@ -714,8 +714,7 @@ impl ProjectFiles {
         self.lsp_ui.clear_overlays();
         let initial =
             extract_identifier_at(&symbol.source, symbol.range.start).unwrap_or_default();
-        let theme = self.theme;
-        let input = cx.new(|cx| TextEntry::new(cx, "输入新的符号名称…", initial).theme(theme));
+        let input = cx.new(|cx| TextEntry::new(cx, "输入新的符号名称…", initial));
         if let Some(window) = window {
             let handle = input.read(cx).focus_handle(cx);
             window.focus(&handle, cx);
@@ -798,7 +797,7 @@ impl ProjectFiles {
         if !self.lsp_ui.problems_open {
             return None;
         }
-        let p = self.theme.tokens();
+        let p = self.theme(cx).tokens();
         let (errors, warnings) = self.lsp_ui.diagnostics.counts();
         let entries = self.lsp_ui.diagnostics.all_entries();
         let root = self.root.clone();
@@ -890,7 +889,7 @@ impl ProjectFiles {
         Some(
             gpui_glint::components::SideDrawer::bottom("project-problems-drawer", "问题 (Problems)")
                 .height(190.)
-                .theme(self.theme)
+                .theme(self.theme(cx))
                 .header_extra(
                     div()
                         .text_size(px(11.))
@@ -926,11 +925,11 @@ impl ProjectFiles {
 
     pub(super) fn render_lsp_overlays(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         let mut out = Vec::new();
-        let p = self.theme.tokens();
+        let p = self.theme(cx).tokens();
 
         if let Some(info) = &self.lsp_ui.info_popup {
             let mono_font = gpui_glint::code_font::family();
-            let theme = self.theme;
+            let theme = self.theme(cx);
             let mut body_col = div()
                 .id("lsp-info-body")
                 .flex_1()
@@ -1506,7 +1505,7 @@ impl ProjectFiles {
                                         Button::new("取消")
                                             .size(ButtonSize::Small)
                                             .kind(ButtonKind::Ghost)
-                                            .theme(self.theme)
+                                            .theme(self.theme(cx))
                                             .render()
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.lsp_ui.rename_modal = None;
@@ -1517,7 +1516,7 @@ impl ProjectFiles {
                                         Button::new("应用重命名")
                                             .size(ButtonSize::Small)
                                             .kind(ButtonKind::Tinted)
-                                            .theme(self.theme)
+                                            .theme(self.theme(cx))
                                             .render()
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.submit_rename(cx);

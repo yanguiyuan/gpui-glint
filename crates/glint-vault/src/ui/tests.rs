@@ -7,7 +7,7 @@ fn environment_tracks_saved_edits_and_lock(cx: &mut gpui::TestAppContext) {
     let store = VaultStore::new(path.clone());
     let vault = store.create("a safe test master password").unwrap();
     let (page, window) =
-        cx.add_window_view(|_, cx| VaultPage::new(path, ThemePreset::Moonstone, cx));
+        cx.add_window_view(|_, cx| VaultPage::new(path, cx));
     page.update(window, |this, cx| {
         this.vault = Some(vault);
         let environment = this.environment();
@@ -57,7 +57,7 @@ fn browser_lists_all_entries_by_default_and_matching_is_optional(
     }
     store.set_browser_auto_approve(true).unwrap();
     let (page, window) =
-        cx.add_window_view(|_, cx| VaultPage::new(path.clone(), ThemePreset::Moonstone, cx));
+        cx.add_window_view(|_, cx| VaultPage::new(path.clone(), cx));
     page.update(window, |this, cx| {
         this.vault = Some(vault);
         let request = |op: &str, offset: Option<usize>| {
@@ -138,7 +138,7 @@ fn browser_auto_approval_is_persistent_and_respects_lock_origin_and_opt_out(
     entry.password = "test-password".into();
     let id = vault.upsert(entry).unwrap();
     let (page, window) =
-        cx.add_window_view(|_, cx| VaultPage::new(path.clone(), ThemePreset::Moonstone, cx));
+        cx.add_window_view(|_, cx| VaultPage::new(path.clone(), cx));
     page.update(window, |this, cx| {
         this.vault = Some(vault);
         cx.notify();
@@ -220,7 +220,7 @@ fn navigation_retains_unlock_explicit_lock_clears_secrets_and_browser_requires_a
     entry.website = "https://example.com/login".into();
     let id = vault.upsert(entry).unwrap();
     let (page, window) =
-        cx.add_window_view(|_, cx| VaultPage::new(path, ThemePreset::Moonstone, cx));
+        cx.add_window_view(|_, cx| VaultPage::new(path, cx));
     page.update(window, |this, cx| {
         this.vault = Some(vault);
         cx.notify();
@@ -337,13 +337,13 @@ fn navigation_retains_unlock_explicit_lock_clears_secrets_and_browser_requires_a
             cx.read_from_clipboard().unwrap().text().unwrap(),
             "test-password"
         );
-        this.set_host_state(false, ThemePreset::Moonstone, cx);
+        this.set_visible(false, cx);
         assert!(
             this.vault.is_some(),
             "navigation must preserve the unlock session"
         );
         assert_eq!(this.fields[2].read(cx).value(), "test-password");
-        this.set_host_state(true, ThemePreset::Moonstone, cx);
+        this.set_visible(true, cx);
         assert!(this.vault.is_some());
         assert_eq!(this.fields[2].read(cx).value(), "test-password");
         this.lock(cx);
@@ -378,7 +378,7 @@ fn passwordless_vault_auto_unlocks_on_startup_and_toggles_master_password(
     drop(vault);
 
     let (page, window) =
-        cx.add_window_view(|_, cx| VaultPage::new(path.clone(), ThemePreset::Moonstone, cx));
+        cx.add_window_view(|_, cx| VaultPage::new(path.clone(), cx));
     page.update(window, |this, cx| {
         assert!(!this.is_unlocked());
         assert!(!this.no_master_password_enabled());
@@ -399,7 +399,7 @@ fn passwordless_vault_auto_unlocks_on_startup_and_toggles_master_password(
 
     // Reopening a new VaultPage automatically unlocks without prompting for a master password.
     let (reopened, reopened_window) =
-        cx.add_window_view(|_, cx| VaultPage::new(path, ThemePreset::Moonstone, cx));
+        cx.add_window_view(|_, cx| VaultPage::new(path, cx));
     reopened.update(reopened_window, |this, cx| {
         assert!(this.is_unlocked());
         assert!(this.no_master_password_enabled());

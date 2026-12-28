@@ -39,7 +39,6 @@ pub struct VaultPage {
     storage_ok: bool,
     visible: bool,
     browser_focus: FocusHandle,
-    theme: ThemePreset,
     master: Entity<TextEntry>,
     confirmation: Entity<TextEntry>,
     new_master: Entity<TextEntry>,
@@ -205,7 +204,7 @@ impl VaultPage {
             .replace(self.vault.as_ref().map(Vault::entries).unwrap_or(&[]));
     }
 
-    pub fn new(path: PathBuf, theme: ThemePreset, cx: &mut Context<Self>) -> Self {
+    pub fn new(path: PathBuf, cx: &mut Context<Self>) -> Self {
         let store = VaultStore::new(path);
         let initialized = store.initialized();
         let browser_auto_approve = store.browser_auto_approve().unwrap_or(false);
@@ -294,16 +293,15 @@ impl VaultPage {
                 }
             }
         });
-        let mut page = Self {
+        let page = Self {
             environment: crate::Environment::default(),
-            toasts: cx.new(|_| ToastHost::new().theme(theme)),
+            toasts: cx.new(|_| ToastHost::new()),
             store,
             vault: initial_vault,
             initialized: initial_initialized,
             storage_ok: initial_notice.is_none() || initial_initialized,
             visible: true,
             browser_focus: cx.focus_handle(),
-            theme,
             master,
             confirmation,
             new_master,
@@ -329,11 +327,13 @@ impl VaultPage {
             _subscriptions: subscriptions,
         };
         page.sync_environment();
-        page.apply_theme(cx);
         page
     }
-    /// Call when host navigation/theme changes; navigation preserves this unlock session.
-    pub fn set_host_state(&mut self, visible: bool, theme: ThemePreset, cx: &mut Context<Self>) {
+    pub(super) fn theme(&self, cx: &gpui::App) -> ThemePreset {
+        gpui_glint::theme::active_theme(cx)
+    }
+    /// Call when host navigation changes; navigation preserves this unlock session.
+    pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
         if self.visible != visible {
             self.visible = visible;
             if !visible {
@@ -353,24 +353,6 @@ impl VaultPage {
                 }
                 cx.notify();
             }
-        }
-        if self.theme != theme {
-            self.theme = theme;
-            self.apply_theme(cx);
-            cx.notify();
-        }
-    }
-    fn apply_theme(&mut self, cx: &mut Context<Self>) {
-        self.toasts
-            .update(cx, |host, cx| host.set_theme(self.theme, cx));
-        for field in self.fields.iter().chain([
-            &self.master,
-            &self.confirmation,
-            &self.new_master,
-            &self.new_master_confirm,
-            &self.search,
-        ]) {
-            field.update(cx, |field, cx| field.set_theme(self.theme, cx));
         }
     }
     fn clear_clipboard(&mut self, cx: &mut App) {

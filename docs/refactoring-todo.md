@@ -11,23 +11,24 @@
 ### 近期已完成基建
 - [x] **`gpui-glint` 全局 `ActiveTheme`**：新增 `src/theme/global.rs`（`ActiveTheme`、`active_theme`、`resolve_theme`、`set_active_theme`、`GlintThemeExt`），统一 `src/desktop.rs` 委托导出，升级全部 52 个有状态 `Entity` 组件及 `RoundedCard`、`PhotoPreview`/`PdfPreview` 为 `Option<ThemePreset>`（默认跟随全局，`.theme(...)` / `.set_theme(...)` 保留为显式局部覆盖，新增 `.clear_theme(cx)`）。
 - [x] **`glint-db` 全局 Theme 试点迁移**：移除 `DbWorkspace` 的 `theme` 字段、`host_theme()` 与 65 行手工瀑布式 `set_host_theme`，并清理 `crates/glint-workbench/src/modules.rs` 中的 `db` 主题同步分支与多余监听。
+- [x] **P1-1 / P1-2 七个轻中型 crate 全局 Theme 迁移**：完成 `glint-vault`、`glint-plugin-host`、`glint-app`、`glint-web`（保留 `observe_global::<ActiveTheme>` 同步原生 WebView JS `bridge::js_set_theme`）、`glint-req`、`glint-mdeditor`、`glint-ide`（含 `ConflictView`、`CommitDiff`、`GitCommitState` 及各子面板有状态控件去锁定），并在 `glint-agent` / `glint-api` 桥接 `set_active_theme`，清理 `glint-workbench/src/modules.rs` 对应分发。
 
 ### 各 Crate 现状快照（2026-12-28 实测）
 
 | Crate | 行数 | 文件数 | 剩余 `set_theme` / `host_theme` | 核心上帝结构体 & `impl` 分散 | 非 `_ui` 含 `gpui` 文件 | 改造优先级 |
 | --- | ---: | ---: | --- | --- | ---: | --- |
-| `gpui-glint` | 103,078 | 192 | 123（内部/覆盖）/ 0 | 5 个 >1,500 行大文件；14 个无状态 `IntoElement` | 0 | P0 / P1 / P4 |
-| `glint-agent` | 106,965 | 168 | 109 / 7 | `AgentWorkspace`（85 字段，64 个 `impl` 文件共 41,770 行） | 36 | P1 / P2 / P3 |
-| `glint-api` | 60,849 | 94 | 110 / 2 | `Workbench`（131 字段，29 个 `impl` 文件共 19,267 行） | 13 | P1 / P2 / P3 |
-| `glint-ide` | 27,214 | 64 | 21 / 0 | `ProjectFiles`（92 字段，17 个 `impl` 文件共 10,465 行） | 23 | P1 / P2 / P3 |
-| `glint-app` | 11,647 | 21 | 5 / 0 | `Applications`（9 个 `impl` 文件） | 9 | P0 / P1 / P2 |
+| `gpui-glint` | 103,078 | 192 | 127（内部/覆盖）/ 0 | 5 个 >1,500 行大文件；14 个无状态 `IntoElement` | 0 | P0 / P1 / P4 |
+| `glint-agent` | 106,965 | 168 | 101 / 11 | `AgentWorkspace`（85 字段，64 个 `impl` 文件共 41,770 行） | 36 | P1 / P2 / P3 |
+| `glint-api` | 60,849 | 94 | 109 / 3 | `Workbench`（131 字段，29 个 `impl` 文件共 19,267 行） | 13 | P1 / P2 / P3 |
+| `glint-ide` | 27,214 | 64 | **0 / 0（已迁移）** | `ProjectFiles`（92 字段，17 个 `impl` 文件共 10,465 行） | 23 | P2 / P3 |
+| `glint-app` | 11,647 | 21 | **0 / 0（已迁移）** | `Applications`（9 个 `impl` 文件） | 9 | P2 |
 | `glint-db` | 7,009 | 14 | **0 / 0（已迁移）** | `DbWorkspace`（58 字段，6 个 `impl` 文件，含 `park/restore`） | 5 | P2（标杆试点） |
-| `glint-workbench` | 6,896 | 15 | 7 / 23 | `Workbench`（硬编码 `sync_theme` / `api_tools` 前缀路由） | 0 | P1 / P4 |
-| `glint-mdeditor` | 4,919 | 11 | 14 / 2 | `MarkdownWorkspace`（48 字段，5 个 `impl` 文件） | 6 | P1 / P2 |
-| `glint-plugin-host` | 4,412 | 10 | 2 / 0 | `ui/manager.rs`（1,102 行） | 1 | P1 / P3 |
-| `glint-web` | 3,951 | 9 | 8 / 2 | `WebWorkspace`（34 字段，6 个 `impl` 文件） | 5 | P1 / P2 |
-| `glint-req` | 3,789 | 5 | 11 / 2 | `lib.rs`（1,824 行单文件） | 1 | P1 / P2 |
-| `glint-vault` | 3,412 | 10 | 2 / 0 | `VaultPage`（3 个 `impl` 文件） | 0 | P1 |
+| `glint-workbench` | 6,896 | 15 | 5 / 14 | `Workbench`（硬编码 `sync_theme` / `api_tools` 前缀路由） | 0 | P1 / P4 |
+| `glint-mdeditor` | 4,919 | 11 | **0 / 0（已迁移）** | `MarkdownWorkspace`（48 字段，5 个 `impl` 文件） | 6 | P2 |
+| `glint-plugin-host` | 4,412 | 10 | **0 / 0（已迁移）** | `ui/manager.rs`（1,102 行） | 1 | P2 / P3 |
+| `glint-web` | 3,951 | 9 | **4（仅 WebView JS）/ 0（已迁移）** | `WebWorkspace`（34 字段，6 个 `impl` 文件） | 5 | P2 |
+| `glint-req` | 3,789 | 5 | **0 / 0（已迁移）** | `lib.rs`（1,824 行单文件） | 1 | P2 |
+| `glint-vault` | 3,412 | 10 | **0 / 0（已迁移）** | `VaultPage`（3 个 `impl` 文件） | 0 | 收口完成 |
 | `glint-plugin*` / `glint-runtime` | 3,977 | 21 | 0 / 0 | 纯 L3 基础库，结构健康 | 0 | 保持现状 |
 
 > 注：`glint-plugin*` / `glint-runtime` 包含 `glint-plugin`（977 行）、`glint-plugin-registry`（1,148 行）、`glint-plugin-server`（961 行）、`glint-plugin-cli`（307 行）和 `glint-runtime`（584 行）；`gpui-glint/src` 当前零业务前缀（`Proxy*`/`OAuth*`/`Env*`/`Mcp*`/`Agent*`/`Workbench*`）泄漏。
@@ -57,15 +58,15 @@
 
 - [x] `gpui-glint` 全局 `ActiveTheme` 核心 API 与有状态组件升级
 - [x] `glint-db` 全局 Theme 试点迁移（0 处残留 `set_theme` / `host_theme`）
-- [ ] **P1-1 轻量 crate 批量迁移**
-  - `glint-vault`（2 处 `set_theme`）
-  - `glint-plugin-host`（2 处 `set_theme`）
-  - `glint-app`（5 处 `set_theme`）
-- [ ] **P1-2 中型工作台迁移**
-  - `glint-web`（8 处 `set_theme` + `host_theme`/`set_host_theme` + `glint-workbench` 中的 `web_history_sidebars`）
-  - `glint-req`（11 处 `set_theme` + `host_theme`/`set_host_theme`）
-  - `glint-mdeditor`（14 处 `set_theme` + `host_theme`/`set_host_theme`）
-  - `glint-ide`（21 处 `set_theme`）
+- [x] **P1-1 轻量 crate 批量迁移**
+  - `glint-vault`（0 处 `set_theme`）
+  - `glint-plugin-host`（0 处 `set_theme`）
+  - `glint-app`（0 处 `set_theme`）
+- [x] **P1-2 中型工作台迁移**
+  - `glint-web`（仅保留原生 WebView JS 同步 `bridge::js_set_theme`，移除 GPUI `host_theme`/`set_host_theme`；`glint-workbench` 中的 `web_history_sidebars` 留待 P1-3）
+  - `glint-req`（0 处 `set_theme` / `host_theme`）
+  - `glint-mdeditor`（0 处 `set_theme` / `host_theme`）
+  - `glint-ide`（0 处 `set_theme` / `host_theme`）
 - [ ] **P1-3 大型工作台迁移**
   - `glint-api`（110 处 `set_theme` + `crates/glint-api/src/hosting.rs` 中的 `host_theme`/`set_host_theme`）
   - `glint-agent`（109 处 `set_theme` + `crates/glint-agent/src/hosting.rs` 中的 `host_theme`/`set_host_theme`）

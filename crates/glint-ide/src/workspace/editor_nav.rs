@@ -21,7 +21,6 @@ impl ProjectFiles {
         };
         self.tree.update(cx, |view, cx| {
             view.cancel_directory_requests(cx);
-            view.set_theme(self.theme, cx);
             view.set_loading(path.clone(), cx);
         });
         self.refresh_tree_git_status(cx);
@@ -486,7 +485,6 @@ impl ProjectFiles {
         .detach();
         view.update(cx, |view, cx| {
             view.set_external_formatter(self.external_formatter(&path), cx);
-            view.set_theme(self.theme, cx);
             view.set_toc_style(self.toc_style, cx);
             view.set_content_width(self.md_content_width, cx);
             view.set_loading(path.clone(), cx);
@@ -606,41 +604,4 @@ impl ProjectFiles {
         }
     }
 
-    pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        if self.theme == theme {
-            return;
-        }
-        self.theme = theme;
-        self.tree.update(cx, |view, cx| view.set_theme(theme, cx));
-        self.status_breadcrumb
-            .update(cx, |b, cx| b.set_theme(theme, cx));
-        self.search
-            .input
-            .update(cx, |input, cx| input.set_theme(theme, cx));
-        if let Some(graph) = &self.graph {
-            graph.update(cx, |graph, cx| graph.set_theme(theme, cx));
-        }
-        if let Some(changes) = &self.changes {
-            changes.update(cx, |changes, cx| changes.set_theme(theme, cx));
-        }
-        for document in &self.documents {
-            match &document.view {
-                DocumentView::File(view) => view.update(cx, |view, cx| view.set_theme(theme, cx)),
-                DocumentView::Diff(diff) => {
-                    if let Some(view) = &diff.fallback {
-                        view.update(cx, |view, cx| view.set_theme(theme, cx));
-                    }
-                    if let Some(card) = &diff.card {
-                        card.update(cx, |card, cx| card.set_theme(theme, cx));
-                    }
-                }
-                DocumentView::Conflict { editor, .. } => {
-                    if let Some(editor) = editor {
-                        editor.update(cx, |editor, cx| editor.set_theme(theme, cx));
-                    }
-                }
-            }
-        }
-        cx.notify();
-    }
 }

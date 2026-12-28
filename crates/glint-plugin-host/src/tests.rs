@@ -176,7 +176,6 @@ fn source_form_is_modal_keeps_drafts_and_validates_before_network(
         });
         let mut workspace = PluginWorkspace::new(
             host,
-            gpui_glint::theme::ThemePreset::default(),
             PluginWorkspaceExtensions::default(),
             cx,
         );

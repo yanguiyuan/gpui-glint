@@ -285,7 +285,6 @@ impl MarkdownWorkspace {
     }
 
     pub(super) fn set_editor_mode(&mut self, mode: EditorMode, cx: &mut Context<Self>) {
-        let theme = self.theme;
         let query = self.active_doc_query(cx);
         let sync_scroll = self.split_sync_scroll;
         let mut new_split_preview: Option<(u64, Entity<DocumentEditor>)> = None;
@@ -314,7 +313,6 @@ impl MarkdownWorkspace {
                 if let Some(preview) = &doc.split_preview {
                     preview.update(cx, |editor, cx| {
                         editor.sync_preview_markdown(&doc.markdown, cx);
-                        editor.set_theme(theme, cx);
                         editor.set_search_query(query, cx);
                         editor.set_split_sync_scroll(Some(sync_scroll), cx);
                     });
@@ -322,8 +320,7 @@ impl MarkdownWorkspace {
                     let markdown = doc.markdown.clone();
                     let send_enabled = self.send_to_agent.is_some();
                     let preview = cx.new(|cx| {
-                        let mut editor =
-                            DocumentEditor::virtualized_preview(cx, &markdown).theme(theme);
+                        let mut editor = DocumentEditor::virtualized_preview(cx, &markdown);
                         editor.set_preview(false, cx);
                         editor.set_split_sync_scroll(Some(sync_scroll), cx);
                         editor.set_send_to_agent_enabled(send_enabled, cx);

@@ -68,17 +68,9 @@ pub(crate) struct SearchPanelState {
 }
 
 impl SearchPanelState {
-    pub fn new(theme: ThemePreset, cx: &mut Context<ProjectFiles>) -> Self {
-        let input = cx.new(|cx| {
-            TextEntry::new(cx, "在项目中搜索文本…", "")
-                .font_size(12.)
-                .theme(theme)
-        });
-        let replace_input = cx.new(|cx| {
-            TextEntry::new(cx, "替换为…", "")
-                .font_size(12.)
-                .theme(theme)
-        });
+    pub fn new(cx: &mut Context<ProjectFiles>) -> Self {
+        let input = cx.new(|cx| TextEntry::new(cx, "在项目中搜索文本…", "").font_size(12.));
+        let replace_input = cx.new(|cx| TextEntry::new(cx, "替换为…", "").font_size(12.));
         cx.observe(&input, |this, input, cx| {
             let value = input.read(cx).value().to_owned();
             if value == this.search.last_input_value {
@@ -587,7 +579,7 @@ impl ProjectFiles {
         index: usize,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         match row {
             SearchRow::FileHeader {
                 rel_path,
@@ -884,7 +876,7 @@ impl ProjectFiles {
     }
 
     pub(super) fn search_sidebar_panel(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let file_count = self.search.file_count;
         let hit_count = self.search.hit_count;
         let all_collapsed = self.search.all_collapsed;
@@ -912,7 +904,7 @@ impl ProjectFiles {
                     .cursor_pointer()
                     .bg(rgb(if active {
                         p.accent_tint
-                    } else if self.theme.is_dark() {
+                    } else if self.theme(cx).is_dark() {
                         0x00000000
                     } else {
                         p.surface
@@ -931,7 +923,7 @@ impl ProjectFiles {
                         let query = this.search.last_input_value.clone();
                         this.run_sidebar_search(query, cx);
                     }));
-                Tooltip::new(button, tip).theme(self.theme).render(cx)
+                Tooltip::new(button, tip).theme(self.theme(cx)).render(cx)
             };
 
         let search_box = div().px_3().pt_2p5().pb_1p5().child(
@@ -1004,7 +996,7 @@ impl ProjectFiles {
                             .cursor_pointer()
                             .bg(rgb(if self.search.replace_open {
                                 p.accent_tint
-                            } else if self.theme.is_dark() {
+                            } else if self.theme(cx).is_dark() {
                                 0x00000000
                             } else {
                                 p.surface
@@ -1025,7 +1017,7 @@ impl ProjectFiles {
                             })),
                         "展开/折叠全局替换",
                     )
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render(cx),
                 ),
         );
@@ -1120,7 +1112,7 @@ impl ProjectFiles {
             .child(
                 IconButton::new(Icon::Refresh, "重新搜索")
                     .plain()
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .size(px(24.))
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -1144,7 +1136,7 @@ impl ProjectFiles {
                         },
                     )
                     .plain()
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .size(px(24.))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -1166,7 +1158,7 @@ impl ProjectFiles {
                     row.child(
                         IconButton::new(Icon::Close, "清空搜索")
                             .plain()
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .size(px(24.))
                             .on_click(cx.listener(|this, _, _, cx| {

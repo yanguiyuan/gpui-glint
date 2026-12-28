@@ -104,7 +104,6 @@ impl MarkdownWorkspace {
             let title_editable = path.starts_with(&self.root);
             let editor = cx.new(|cx| {
                 DocumentEditor::new(cx, &markdown)
-                    .theme(self.theme)
                     .status_bar_visible(false)
                     .rounded_corners(false)
                     .toc_collapsed(true)
@@ -117,7 +116,6 @@ impl MarkdownWorkspace {
                 CodeCard::new(cx, "markdown", "")
                     .show_header(false)
                     .viewport()
-                    .theme(self.theme)
             });
             let query = self.search.read(cx).value().trim().to_owned();
             let send_enabled = self.send_to_agent.is_some();
@@ -649,7 +647,7 @@ impl MarkdownWorkspace {
             self.refresh_modified(&new_path);
         }
         self.refresh_search(cx);
-        self.persist_session();
+        self.persist_session(cx);
         cx.notify();
     }
 }

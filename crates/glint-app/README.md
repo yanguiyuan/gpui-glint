@@ -1,6 +1,6 @@
 # glint-app
 
-应用管理页面通过 `Applications::new` 接收工作台外壳、主题和已启用的 `ManagedApp` 列表。宿主可调用 `sync_plugins` 同步插件、`set_theme` 切换主题、`set_workspace_root` 关联活跃项目目录，以及通过 `background_tasks` / `focus_background_task` 接入工作台全局后台任务菜单。运行 `cargo test -p glint-app` 可单独验证应用管理。
+应用管理页面通过 `Applications::new` 接收工作台外壳和已启用的 `ManagedApp` 列表。宿主可调用 `sync_plugins` 同步插件、`set_workspace_root` 关联活跃项目目录，以及通过 `background_tasks` / `focus_background_task` 接入工作台全局后台任务菜单。运行 `cargo test -p glint-app` 可单独验证应用管理。
 
 ## 应用管理
 

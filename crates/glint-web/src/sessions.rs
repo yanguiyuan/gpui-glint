@@ -115,7 +115,7 @@ impl WebWorkspace {
         } else {
             self.matching_tweaks(&app.id, &app.url)
         };
-        let is_dark = self.theme.is_dark();
+        let is_dark = self.theme(cx).is_dark();
         let profiles_dir = self.profiles_dir.clone();
         let contexts = self.contexts.clone();
         let weak = cx.entity().downgrade();

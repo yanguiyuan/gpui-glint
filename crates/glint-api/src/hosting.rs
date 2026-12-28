@@ -277,7 +277,7 @@ impl Workbench {
     /// Native child windows must be hidden when the API page is unmounted.
     pub fn deactivate(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.vault
-            .update(cx, |vault, cx| vault.set_host_state(false, self.theme, cx));
+            .update(cx, |vault, cx| vault.set_visible(false, cx));
         #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
         {
             self.activate_html_window(window, cx);

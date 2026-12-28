@@ -8,7 +8,8 @@ use gpui_glint::components::{Button, ButtonKind, ButtonSize, Icon, Indeterminate
 
 impl Applications {
     pub(crate) fn render_sources_view(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let t = self.theme.tokens();
+        let theme = self.theme(cx);
+        let t = theme.tokens();
 
         let card = |title: &str, body: gpui::Div| {
             div()
@@ -44,7 +45,7 @@ impl Applications {
         );
         if self.store_syncing {
             brew_api_body = brew_api_body
-                .child(IndeterminateProgressBar::new("apps-store-sync-bar").theme(self.theme));
+                .child(IndeterminateProgressBar::new("apps-store-sync-bar").theme(self.theme(cx)));
         }
         if let Some(err) = &self.store_error {
             brew_api_body = brew_api_body.child(
@@ -68,7 +69,7 @@ impl Applications {
                     .icon(Icon::Refresh)
                     .kind(ButtonKind::Primary)
                     .size(ButtonSize::Small)
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .id("apps-src-sync-brew")
                     .on_click(cx.listener(|this, _, _, cx| this.sync_store_catalog(cx))),
@@ -79,7 +80,7 @@ impl Applications {
                             .icon(Icon::Trash)
                             .kind(ButtonKind::Plain)
                             .size(ButtonSize::Small)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .id("apps-src-clear-brew")
                             .on_click(cx.listener(|this, _, _, cx| this.clear_store_cache(cx))),
@@ -132,7 +133,7 @@ impl Applications {
                                         .icon(Icon::Close)
                                         .kind(ButtonKind::Ghost)
                                         .size(ButtonSize::Mini)
-                                        .theme(self.theme)
+                                        .theme(self.theme(cx))
                                         .render()
                                         .id(gpui::ElementId::Name(
                                             format!("apps-untap-{tap_name}").into(),
@@ -164,7 +165,7 @@ impl Applications {
                                 .icon(Icon::Plus)
                                 .kind(ButtonKind::Tinted)
                                 .size(ButtonSize::Small)
-                                .theme(self.theme)
+                                .theme(self.theme(cx))
                                 .render()
                                 .id("apps-src-add-tap")
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -237,7 +238,7 @@ impl Applications {
                         Button::new(label)
                             .kind(ButtonKind::Tinted)
                             .size(ButtonSize::Mini)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .id(gpui::ElementId::Name(
                                 format!("apps-src-action-{:?}", mgr).into(),
@@ -348,7 +349,7 @@ impl Applications {
                                     Button::new(if is_syncing { "刷新中…" } else { "刷新" })
                                         .kind(ButtonKind::Tinted)
                                         .size(ButtonSize::Mini)
-                                        .theme(self.theme)
+                                        .theme(self.theme(cx))
                                         .render()
                                         .id(gpui::ElementId::Name(
                                             format!("apps-feed-refresh-{url_refresh}").into(),
@@ -361,7 +362,7 @@ impl Applications {
                                     Button::new("删除")
                                         .kind(ButtonKind::DangerTinted)
                                         .size(ButtonSize::Mini)
-                                        .theme(self.theme)
+                                        .theme(self.theme(cx))
                                         .render()
                                         .id(gpui::ElementId::Name(
                                             format!("apps-feed-rm-{url_rm}").into(),
@@ -387,7 +388,7 @@ impl Applications {
                             .icon(Icon::Plus)
                             .kind(ButtonKind::Primary)
                             .size(ButtonSize::Small)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .id("apps-src-add-feed")
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -404,7 +405,7 @@ impl Applications {
                             .icon(Icon::Copy)
                             .kind(ButtonKind::Plain)
                             .size(ButtonSize::Small)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .id("apps-src-copy-feed-tpl")
                             .on_click(|_, _, cx| {

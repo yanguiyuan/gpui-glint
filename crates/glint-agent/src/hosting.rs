@@ -270,6 +270,7 @@ impl AgentWorkspace {
 
     pub(crate) fn apply_theme_to_children(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
         self.theme = theme;
+        gpui_glint::theme::set_active_theme(cx, theme);
         self.set_git_theme(theme, cx);
         self.composer
             .update(cx, |editor, cx| editor.set_theme(theme, cx));
@@ -436,7 +437,7 @@ mod tests {
         )
         .unwrap();
         let vault = cx.new(|cx| {
-            glint_vault::VaultPage::new(directory.path().join("vault"), ThemePreset::Moonstone, cx)
+            glint_vault::VaultPage::new(directory.path().join("vault"), cx)
         });
         let (host, window) = cx.add_window_view(|_, cx| {
             let mut host = AgentWorkspace::with_path_vault(

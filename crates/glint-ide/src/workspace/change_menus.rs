@@ -112,7 +112,7 @@ impl ProjectFiles {
         let items = self.change_menu_entries(&state.path, &state.label, state.directory, cx);
         Some(render_change_context_menu(
             ChangeMenuIds::PROJECT.menu,
-            self.theme,
+            self.theme(cx),
             state.position,
             &state.focus,
             items,
@@ -125,7 +125,7 @@ impl ProjectFiles {
         let action = self.change_action.as_ref()?;
         Some(render_change_action_dialog(
             ChangeMenuIds::PROJECT,
-            self.theme,
+            self.theme(cx),
             action,
             &self.change_action_focus,
             |this: &mut Self, _, cx| {

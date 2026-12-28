@@ -2,7 +2,7 @@ use super::*;
 
 impl Render for ProjectFiles {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let weak_select = cx.entity().downgrade();
         let weak_close = cx.entity().downgrade();
         let weak_context = cx.entity().downgrade();
@@ -34,7 +34,7 @@ impl Render for ProjectFiles {
                     DocumentView::Conflict { .. } => {
                         gpui_glint::components::ClosableTab::new(document.id, name)
                             .icon(Icon::GitConflict)
-                            .icon_color(self.theme.tokens().danger)
+                            .icon_color(self.theme(cx).tokens().danger)
                             .badge("冲突")
                             .tooltip(full_path)
                     }
@@ -63,7 +63,7 @@ impl Render for ProjectFiles {
             }))
             .variant(gpui_glint::components::ClosableTabsVariant::DocumentPill)
             .selected(self.active.map(|index| self.documents[index].id))
-            .theme(self.theme)
+            .theme(self.theme(cx))
             .fill_height()
             .content_padding(0.)
             .on_select(move |id, _, cx| {
@@ -143,7 +143,7 @@ impl Render for ProjectFiles {
                                             .child(status.to_owned()),
                                         status.to_owned(),
                                     )
-                                    .theme(self.theme)
+                                    .theme(self.theme(cx))
                                     .render(cx),
                                 )
                             })
@@ -170,7 +170,7 @@ impl Render for ProjectFiles {
                                         .child("←"),
                                     "后退 (Alt+←)",
                                 )
-                                .theme(self.theme)
+                                .theme(self.theme(cx))
                                 .render(cx),
                             )
                             .child(
@@ -196,7 +196,7 @@ impl Render for ProjectFiles {
                                         .child("→"),
                                     "前进 (Alt+→)",
                                 )
-                                .theme(self.theme)
+                                .theme(self.theme(cx))
                                 .render(cx),
                             )
                             .when_some(
@@ -227,7 +227,7 @@ impl Render for ProjectFiles {
                                                 .child(format!("{short} · {author}")),
                                             "点击打开该行对应的 Commit Diff",
                                         )
-                                        .theme(self.theme)
+                                        .theme(self.theme(cx))
                                         .render(cx),
                                     )
                                 },
@@ -278,7 +278,7 @@ impl Render for ProjectFiles {
                                         .child(Icon::More.render(14.)),
                                     "更多工具（符号、问题、单测、Blame、分支、历史、分屏）",
                                 )
-                                .theme(self.theme)
+                                .theme(self.theme(cx))
                                 .render(cx),
                             )
                             .when(is_dirty, |row| {
@@ -286,7 +286,7 @@ impl Render for ProjectFiles {
                                     Button::new("保存")
                                         .size(ButtonSize::Small)
                                         .kind(ButtonKind::Tinted)
-                                        .theme(self.theme)
+                                        .theme(self.theme(cx))
                                         .render()
                                         .debug_selector(|| "project-file-save".into())
                                         .on_click(cx.listener(move |_, _, _, cx| {
@@ -360,7 +360,7 @@ impl Render for ProjectFiles {
                                 div().p_4().child(
                                     Skeleton::new("project-conflict-loading")
                                         .lines(5)
-                                        .theme(self.theme),
+                                        .theme(self.theme(cx)),
                                 ),
                             )
                         });
@@ -389,7 +389,7 @@ impl Render for ProjectFiles {
                                             .lines(12)
                                             .height(12.)
                                             .gap(14.)
-                                            .theme(self.theme),
+                                            .theme(self.theme(cx)),
                                     ),
                                 )
                             },
@@ -434,7 +434,7 @@ impl Render for ProjectFiles {
         .id("project-explorer-mode")
         .compact()
         .selected(self.mode.index())
-        .theme(self.theme)
+        .theme(self.theme(cx))
         .on_change(move |index, window, cx| {
             let _ = weak.update(cx, |this, cx| match ExplorerMode::from_index(index) {
                 ExplorerMode::Search => this.show_search(Some(window), cx),
@@ -466,8 +466,8 @@ impl Render for ProjectFiles {
             ExplorerMode::Tree => Some(self.tree.clone().into_any_element()),
         };
         let weak = cx.entity().downgrade();
-        let islands = self.theme.uses_floating_islands();
-        let island_gap = self.theme.island_gap();
+        let islands = self.theme(cx).uses_floating_islands();
+        let island_gap = self.theme(cx).island_gap();
         let explorer_width = self
             .explorer_width
             .clamp(EXPLORER_MIN_WIDTH, self.explorer_maximum.get());
@@ -650,7 +650,7 @@ impl Render for ProjectFiles {
                             .when(islands, |el| {
                                 gpui_glint::components::ThemeSurfaceExt::island_surface(
                                     el,
-                                    self.theme,
+                                    self.theme(cx),
                                     gpui_glint::components::IslandSurface::Panel,
                                 )
                             })
@@ -665,7 +665,7 @@ impl Render for ProjectFiles {
                                     .px_3()
                                     .border_b_1()
                                     .border_color(rgb(if islands {
-                                        self.theme.tokens().border_subtle
+                                        self.theme(cx).tokens().border_subtle
                                     } else {
                                         p.border
                                     }))
@@ -695,7 +695,7 @@ impl Render for ProjectFiles {
                                                     actions.child(
                                                         IconButton::new(Icon::Refresh, "刷新 Git")
                                                             .plain()
-                                                            .theme(self.theme)
+                                                            .theme(self.theme(cx))
                                                             .render()
                                                             .debug_selector(|| {
                                                                 "project-explorer-refresh".into()
@@ -720,7 +720,7 @@ impl Render for ProjectFiles {
                                     .children(self.stash_section(cx))
                                     .children(self.commit_footer(cx))
                             })
-                            .when(islands, |el| el.child(island_corners(self.theme))),
+                            .when(islands, |el| el.child(island_corners(self.theme(cx)))),
                     )
                     .child(
                         div()
@@ -796,22 +796,22 @@ impl Render for ProjectFiles {
                                     .when(islands, |el| {
                                         gpui_glint::components::ThemeSurfaceExt::island_surface(
                                             el,
-                                            self.theme,
+                                            self.theme(cx),
                                             gpui_glint::components::IslandSurface::Workspace,
                                         )
                                     })
                                     .child(document_pane)
-                                    .when(islands, |el| el.child(island_corners(self.theme))),
+                                    .when(islands, |el| el.child(island_corners(self.theme(cx)))),
                             )
                             .children(self.render_split_pane(cx).map(|split| {
                                 if islands {
                                     gpui_glint::components::ThemeSurfaceExt::island_surface(
                                         div().flex_1().min_w_0().min_h_0().h_full(),
-                                        self.theme,
+                                        self.theme(cx),
                                         gpui_glint::components::IslandSurface::Workspace,
                                     )
                                     .child(split)
-                                    .child(island_corners(self.theme))
+                                    .child(island_corners(self.theme(cx)))
                                     .into_any_element()
                                 } else {
                                     split.into_any_element()

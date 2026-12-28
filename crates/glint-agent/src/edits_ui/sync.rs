@@ -430,7 +430,6 @@ impl AgentWorkspace {
                                                         workspace.clone(),
                                                     ),
                                                 ),
-                                                this.theme,
                                                 cx,
                                             )
                                         });

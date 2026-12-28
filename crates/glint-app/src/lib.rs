@@ -218,7 +218,6 @@ impl Default for CatalogCache {
 /// Embeddable application manager with a host-provided shell and plugin catalog.
 pub struct Applications {
     shell: ShellRenderer,
-    theme: ThemePreset,
     tools: Vec<Tool>,
     inventory: Arc<Inventory>,
     cache: CatalogCache,
@@ -276,11 +275,10 @@ pub struct Applications {
 impl Applications {
     pub fn new(
         shell: ShellRenderer,
-        theme: ThemePreset,
         plugins: Vec<ManagedApp>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut page = Self::with_inventory(shell, theme, plugins, Inventory::default(), cx);
+        let mut page = Self::with_inventory(shell, plugins, Inventory::default(), cx);
         page.auto_outdated_checked = false;
         page.auto_store_sync_enabled = true;
         if let Some(cached) = store::load_cached_catalog() {
@@ -295,27 +293,23 @@ impl Applications {
 
     fn with_inventory(
         shell: ShellRenderer,
-        theme: ThemePreset,
         plugins: Vec<ManagedApp>,
         inventory: Inventory,
         cx: &mut Context<Self>,
     ) -> Self {
-        let search = cx.new(|cx| TextEntry::new(cx, "搜索工具、版本、描述或来源", "").theme(theme));
+        let search = cx.new(|cx| TextEntry::new(cx, "搜索工具、版本、描述或来源", ""));
         cx.observe(&search, |_, _, cx| cx.notify()).detach();
-        let snapshot_input = cx.new(|cx| {
-            TextEntry::new(cx, "输入如 node=22 python=3.13 或点击从剪贴板导入", "").theme(theme)
-        });
+        let snapshot_input =
+            cx.new(|cx| TextEntry::new(cx, "输入如 node=22 python=3.13 或点击从剪贴板导入", ""));
         cx.observe(&snapshot_input, |_, _, cx| cx.notify()).detach();
-        let tap_input = cx.new(|cx| TextEntry::new(cx, "例如 oven-sh/tap", "").theme(theme));
+        let tap_input = cx.new(|cx| TextEntry::new(cx, "例如 oven-sh/tap", ""));
         cx.observe(&tap_input, |_, _, cx| cx.notify()).detach();
         let feed_input = cx.new(|cx| {
             TextEntry::new(cx, "https://example.com/apps.json 或 file:///path/to/apps.json", "")
-                .theme(theme)
         });
         cx.observe(&feed_input, |_, _, cx| cx.notify()).detach();
         let mut page = Self {
             shell,
-            theme,
             tools: catalog(plugins),
             inventory: Arc::new(inventory),
             cache: CatalogCache::default(),
@@ -562,17 +556,8 @@ impl Applications {
     }
 
 
-    pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        self.theme = theme;
-        self.search
-            .update(cx, |field, cx| field.set_theme(theme, cx));
-        self.snapshot_input
-            .update(cx, |field, cx| field.set_theme(theme, cx));
-        self.tap_input
-            .update(cx, |field, cx| field.set_theme(theme, cx));
-        self.feed_input
-            .update(cx, |field, cx| field.set_theme(theme, cx));
-        cx.notify();
+    pub(crate) fn theme(&self, cx: &gpui::App) -> ThemePreset {
+        gpui_glint::theme::active_theme(cx)
     }
 
     pub fn sync_plugins(&mut self, plugins: Vec<ManagedApp>, cx: &mut Context<Self>) {
@@ -639,7 +624,7 @@ impl Applications {
 
 
     #[cfg(target_os = "macos")]
-    pub(crate) fn apple_buttons(&self) -> gpui::Div {
+    pub(crate) fn apple_buttons(&self, theme: ThemePreset) -> gpui::Div {
         use gpui::{ParentElement, Styled, div, prelude::*};
         use gpui_glint::components::{Button, ButtonKind, ButtonSize};
         let mut buttons = div().flex().flex_wrap().gap_2();
@@ -657,7 +642,7 @@ impl Applications {
                 Button::new(name)
                     .kind(ButtonKind::Tinted)
                     .size(ButtonSize::Small)
-                    .theme(self.theme)
+                    .theme(theme)
                     .render()
                     .on_click(move |_, _, cx| cx.open_url(url)),
             );

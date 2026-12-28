@@ -578,12 +578,6 @@ impl AgentWorkspace {
                             view.tree_depth = depth;
                             cx.notify();
                         }
-                        if view.theme != this.theme {
-                            view.theme = this.theme;
-                            view.editor
-                                .update(cx, |editor, cx| editor.set_theme(this.theme, cx));
-                            cx.notify();
-                        }
                     });
                     return view.clone().into_any_element();
                 }

@@ -14,7 +14,8 @@ impl Applications {
         in_dialog: bool,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let t = self.theme.tokens();
+        let theme = self.theme(cx);
+        let t = theme.tokens();
         let tool_id = tool.id.clone();
 
         let header = div()
@@ -65,7 +66,7 @@ impl Applications {
                     .icon(Icon::Close)
                     .kind(ButtonKind::Ghost)
                     .size(ButtonSize::Mini)
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .id("apps-detail-close")
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -102,7 +103,7 @@ impl Applications {
                             .icon(Icon::External)
                             .kind(ButtonKind::Tinted)
                             .size(ButtonSize::Mini)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .id("apps-detail-homepage")
                             .on_click(move |_, _, cx| cx.open_url(&url_clone)),
@@ -162,7 +163,7 @@ impl Applications {
                                     .icon(Icon::Copy)
                                     .kind(ButtonKind::Plain)
                                     .size(ButtonSize::Mini)
-                                    .theme(self.theme)
+                                    .theme(self.theme(cx))
                                     .render()
                                     .id("apps-detail-copy-path")
                                     .on_click(move |_, _, cx| {
@@ -207,7 +208,7 @@ impl Applications {
                             ButtonKind::Tinted
                         })
                         .size(ButtonSize::Mini)
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .id(gpui::ElementId::Name(
                             format!("apps-pref-{}-{:?}", tid, mgr).into(),
@@ -320,7 +321,7 @@ impl Applications {
                                     Button::new("清理旧版")
                                         .kind(ButtonKind::Tinted)
                                         .size(ButtonSize::Mini)
-                                        .theme(self.theme)
+                                        .theme(self.theme(cx))
                                         .render()
                                         .id(gpui::ElementId::Name(
                                             format!("apps-detail-cleanup-{idx}").into(),
@@ -351,7 +352,7 @@ impl Applications {
                             Button::new(format!("{}中 · 查看日志", job.label_action()))
                                 .kind(ButtonKind::Tinted)
                                 .size(ButtonSize::Mini)
-                                .theme(self.theme)
+                                .theme(self.theme(cx))
                                 .render()
                                 .id(gpui::ElementId::Name(format!("apps-detail-job-{id}").into()))
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -377,7 +378,7 @@ impl Applications {
                                         ButtonKind::Tinted
                                     })
                                     .size(ButtonSize::Mini)
-                                    .theme(self.theme)
+                                    .theme(self.theme(cx))
                                     .render()
                                     .id(gpui::ElementId::Name(
                                         format!("apps-detail-up-{idx}").into(),
@@ -391,7 +392,7 @@ impl Applications {
                                     Button::new("卸载")
                                         .kind(ButtonKind::DangerTinted)
                                         .size(ButtonSize::Mini)
-                                        .theme(self.theme)
+                                        .theme(self.theme(cx))
                                         .render()
                                         .id(gpui::ElementId::Name(
                                             format!("apps-detail-rm-{idx}").into(),
@@ -407,7 +408,7 @@ impl Applications {
                                 Button::new("安装")
                                     .kind(ButtonKind::Primary)
                                     .size(ButtonSize::Mini)
-                                    .theme(self.theme)
+                                    .theme(self.theme(cx))
                                     .render()
                                     .id(gpui::ElementId::Name(
                                         format!("apps-detail-inst-{idx}").into(),
@@ -444,7 +445,7 @@ impl Applications {
                                     .icon(Icon::Copy)
                                     .kind(ButtonKind::Ghost)
                                     .size(ButtonSize::Mini)
-                                    .theme(self.theme)
+                                    .theme(self.theme(cx))
                                     .render()
                                     .id(gpui::ElementId::Name(
                                         format!("apps-detail-copy-cmd-{idx}").into(),
@@ -516,7 +517,7 @@ impl Applications {
                                         Button::new("设为全局")
                                             .kind(ButtonKind::Tinted)
                                             .size(ButtonSize::Mini)
-                                            .theme(self.theme)
+                                            .theme(self.theme(cx))
                                             .render()
                                             .id(gpui::ElementId::Name(
                                                 format!("apps-local-use-{ver}").into(),
@@ -530,7 +531,7 @@ impl Applications {
                                         Button::new("删除")
                                             .kind(ButtonKind::DangerTinted)
                                             .size(ButtonSize::Mini)
-                                            .theme(self.theme)
+                                            .theme(self.theme(cx))
                                             .render()
                                             .id(gpui::ElementId::Name(
                                                 format!("apps-local-rm-{ver}").into(),
@@ -593,7 +594,7 @@ impl Applications {
                             })
                             .kind(ButtonKind::Tinted)
                             .size(ButtonSize::Mini)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .id("apps-detail-fetch-versions")
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -603,7 +604,7 @@ impl Applications {
                 );
             if loading {
                 section = section.child(
-                    IndeterminateProgressBar::new("apps-versions-progress").theme(self.theme),
+                    IndeterminateProgressBar::new("apps-versions-progress").theme(self.theme(cx)),
                 );
             } else if let Some(result) = cached {
                 match result {
@@ -618,7 +619,7 @@ impl Applications {
                                 Button::new(v.clone())
                                     .kind(ButtonKind::Plain)
                                     .size(ButtonSize::Mini)
-                                    .theme(self.theme)
+                                    .theme(self.theme(cx))
                                     .render()
                                     .id(gpui::ElementId::Name(
                                         format!("apps-remote-ver-{v}").into(),

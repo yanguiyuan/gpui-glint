@@ -15,10 +15,10 @@ use gpui_glint::{
 };
 struct Workspace {
     page: Entity<VaultPage>,
-    theme: ThemePreset,
 }
 impl Render for Workspace {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = gpui_glint::theme::active_theme(cx);
         let topbar = div()
             .size_full()
             .flex()
@@ -31,22 +31,20 @@ impl Render for Workspace {
             .child(window_drag_region())
             .child(
                 IconButton::new(Icon::HalfCircle, "切换明暗主题")
-                    .theme(self.theme)
+                    .theme(theme)
                     .render()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.theme = if this.theme.is_dark() {
+                    .on_click(cx.listener(|_, _, _, cx| {
+                        let next = if gpui_glint::theme::active_theme(cx).is_dark() {
                             ThemePreset::Moonstone
                         } else {
                             ThemePreset::DarkObsidian
                         };
-                        this.page
-                            .update(cx, |page, cx| page.set_host_state(true, this.theme, cx));
-                        cx.notify();
+                        gpui_glint::theme::set_active_theme(cx, next);
                     })),
             );
         AppLayout::new(topbar, div(), self.page.clone())
             .sidebar_visible(false)
-            .theme(self.theme)
+            .theme(theme)
     }
 }
 fn main() {
@@ -54,6 +52,7 @@ fn main() {
         .with_assets(GlintAssets)
         .run(|cx: &mut App| {
             bind_text_entry_keys(cx);
+            gpui_glint::theme::set_active_theme(cx, ThemePreset::Moonstone);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();
@@ -74,10 +73,7 @@ fn main() {
                 },
                 |_, cx| {
                     cx.new(|cx| Workspace {
-                        theme: ThemePreset::Moonstone,
-                        page: cx.new(|cx| {
-                            VaultPage::new(glint_vault::default_path(), ThemePreset::Moonstone, cx)
-                        }),
+                        page: cx.new(|cx| VaultPage::new(glint_vault::default_path(), cx)),
                     })
                 },
             )

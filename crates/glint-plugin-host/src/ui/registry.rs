@@ -133,7 +133,8 @@ impl PluginWorkspace {
     }
 
     pub(super) fn registry_configuration(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let p = self.theme.palette();
+        let theme = self.theme(cx);
+        let p = theme.palette();
         let mut panel = div()
             .flex()
             .flex_col()
@@ -147,7 +148,7 @@ impl PluginWorkspace {
                         div().flex().items_center().gap_2().child("插件源").child(
                             CountBadge::new(self.registry.sources.len().to_string())
                                 .kind(CountBadgeKind::Muted)
-                                .theme(self.theme),
+                                .theme(theme),
                         ),
                     )
                     .child(
@@ -162,14 +163,14 @@ impl PluginWorkspace {
                                 })
                                 .kind(ButtonKind::Plain)
                                 .size(ButtonSize::Small)
-                                .theme(self.theme)
+                                .theme(theme)
                                 .render()
                                 .on_click(cx.listener(|this, _, _, cx| this.refresh_registry(cx))),
                             )
                             .child(
                                 Button::new("添加插件源")
                                     .size(ButtonSize::Small)
-                                    .theme(self.theme)
+                                    .theme(theme)
                                     .render()
                                     .debug_selector(|| "open-registry-dialog".into())
                                     .on_click(cx.listener(|this, _, window, cx| {
@@ -235,7 +236,7 @@ impl PluginWorkspace {
                         Button::new("删除源")
                             .kind(ButtonKind::Plain)
                             .size(ButtonSize::Mini)
-                            .theme(self.theme)
+                            .theme(theme)
                             .render()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if this.registry.task.is_some() {
@@ -297,12 +298,12 @@ impl PluginWorkspace {
                 .child(
                     CountBadge::new(format!("v{}", release.manifest.version))
                         .kind(CountBadgeKind::Muted)
-                        .theme(self.theme),
+                        .theme(theme),
                 )
                 .child(
                     TagBadge::new(source.name.clone())
                         .kind(TagBadgeKind::Synced)
-                        .theme(self.theme),
+                        .theme(theme),
                 );
             let description = release.changelog.clone();
             let permissions = release
@@ -335,7 +336,7 @@ impl PluginWorkspace {
                                 Button::new("安装此版本")
                                     .kind(ButtonKind::Plain)
                                     .size(ButtonSize::Mini)
-                                    .theme(self.theme)
+                                    .theme(theme)
                                     .render()
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         let source = source.clone();
@@ -383,10 +384,11 @@ impl PluginWorkspace {
     }
 
     pub(super) fn registry_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let theme = self.theme(cx);
         if !self.registry.show_dialog {
             return None;
         }
-        let p = self.theme.palette();
+        let p = theme.palette();
         let busy = self.registry.adding_source;
         let weak_cancel = cx.entity().downgrade();
         let weak_submit = cx.entity().downgrade();
@@ -401,7 +403,7 @@ impl PluginWorkspace {
             .content_debug_selector("registry-source-dialog")
             .width(480.)
             .priority(110)
-            .theme(self.theme)
+            .theme(theme)
             .dismissible(!busy)
             .button_size(ButtonSize::Small)
             .submit_label(if busy { "验证中…" } else { "验证并添加" })

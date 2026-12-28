@@ -252,7 +252,7 @@ fn vault_mcp_tools_are_only_exposed_in_hosted_workbench_and_redact_audit(
         let mut store = storage::Store::open(&path).unwrap();
         let data = store.load().unwrap();
         let vault = cx.new(|cx| {
-            glint_vault::VaultPage::new(vault_path, ThemePreset::Moonstone, cx)
+            glint_vault::VaultPage::new(vault_path, cx)
         });
         vault.update(cx, |vault, cx| vault.lock(cx));
         Workbench::with_workspace_vault(store, data, Some(vault), cx)

@@ -140,13 +140,11 @@ impl Workbench {
         }
         let workbench = cx.entity().downgrade();
         let agent_handle = self.agent.clone();
-        let theme = self.theme;
         let toc_style = self.toc_style;
         let content_width = self.content_width;
         let shell = self.make_module_shell(ModuleKind::Markdown, cx);
         let markdown = cx.new(|cx| {
             let mut markdown = glint_mdeditor::MarkdownWorkspace::hosted(shell, cx);
-            markdown.set_host_theme(theme, cx);
             markdown.set_host_toc_style(toc_style, cx);
             markdown.set_host_content_width(content_width, cx);
             markdown.set_send_to_agent(std::rc::Rc::new(move |title, content, window, cx| {
@@ -177,23 +175,11 @@ impl Workbench {
         });
         let sub = cx.observe(&markdown, |this, _, cx| {
             if let Some(markdown) = &this.markdown {
-                let (theme, content_width) = {
-                    let md = markdown.read(cx);
-                    (md.host_theme(), md.host_content_width())
-                };
-                let mut changed = false;
-                if theme != this.theme {
-                    this.sync_theme(theme, cx);
-                    this.sync_navigation(cx);
-                    changed = true;
-                }
+                let content_width = markdown.read(cx).host_content_width();
                 if content_width != this.content_width {
                     this.content_width = content_width;
                     this.agent
                         .update(cx, |agent, cx| agent.set_host_content_width(content_width, cx));
-                    changed = true;
-                }
-                if changed {
                     cx.notify();
                 }
             }
@@ -210,14 +196,12 @@ impl Workbench {
         let workbench = cx.entity().downgrade();
         let workbench_for_plugins = workbench.clone();
         let agent_handle = self.agent.clone();
-        let theme = self.theme;
         let shell = self.make_module_shell(ModuleKind::Requirements, cx);
         let host_ref = self.plugin_host.read(cx);
         let providers = host_ref.requirements_provider_plugins();
         let enrichers = host_ref.requirements_enricher_plugins();
         let req = cx.new(|cx| {
             let mut req = glint_req::ReqWorkspace::hosted(shell, cx);
-            req.set_host_theme(theme, cx);
             req.set_send_to_agent(std::rc::Rc::new(move |title, content, window, cx| {
                 let _ = workbench.update(cx, |this, cx| {
                     this.dispatch(
@@ -243,17 +227,6 @@ impl Workbench {
             req.sync_managed_enrichers(enrichers, cx);
             req
         });
-        let sub = cx.observe(&req, |this, _, cx| {
-            if let Some(req) = &this.req {
-                let theme = req.read(cx).host_theme();
-                if theme != this.theme {
-                    this.sync_theme(theme, cx);
-                    this.sync_navigation(cx);
-                    cx.notify();
-                }
-            }
-        });
-        self._subscriptions.push(sub);
         self.req = Some(req.clone());
         req
     }
@@ -473,9 +446,8 @@ impl Workbench {
         let shell = self.make_module_shell(ModuleKind::Plugins, cx);
         let extensions = glint_api::Workbench::plugin_manager_extensions(&self.api);
         let host = self.plugin_host.clone();
-        let theme = self.theme;
         let page = cx.new(|cx| {
-            let mut ws = glint_plugin_host::PluginWorkspace::new(host, theme, extensions, cx);
+            let mut ws = glint_plugin_host::PluginWorkspace::new(host, extensions, cx);
             ws.set_host_shell(shell);
             ws.set_show_agent_approval(true);
             ws
@@ -510,7 +482,7 @@ impl Workbench {
         let shell = self.make_module_shell(ModuleKind::Apps, cx);
         let tools = self.plugin_host.read(cx).managed_app_plugins();
         let active_project = self.agent.read(cx).active_project_path();
-        let apps = cx.new(|cx| glint_app::Applications::new(shell, self.theme, tools, cx));
+        let apps = cx.new(|cx| glint_app::Applications::new(shell, tools, cx));
         apps.update(cx, |page, cx| page.set_workspace_root(active_project, cx));
         if let Some(tasks) = self.task_menu_slot.get() {
             tasks.update(cx, |tasks, cx| tasks.set_apps(apps.clone(), cx));
@@ -526,12 +498,10 @@ impl Workbench {
         let workbench = cx.entity().downgrade();
         let workbench_for_plugins = workbench.clone();
         let agent_handle = self.agent.clone();
-        let theme = self.theme;
         let shell = self.make_module_shell(ModuleKind::Web, cx);
         let tweaks = self.resolve_web_tweaks(cx);
         let web = cx.new(|cx| {
             let mut web = glint_web::WebWorkspace::hosted(shell, cx);
-            web.set_host_theme(theme, cx);
             web.set_send_to_agent(std::rc::Rc::new(move |title, content, window, cx| {
                 let _ = workbench.update(cx, |this, cx| {
                     this.dispatch(
@@ -556,17 +526,6 @@ impl Workbench {
             web.sync_managed_tweaks(tweaks, cx);
             web
         });
-        let sub = cx.observe(&web, |this, _, cx| {
-            if let Some(web) = &this.web {
-                let theme = web.read(cx).host_theme();
-                if theme != this.theme {
-                    this.sync_theme(theme, cx);
-                    this.sync_navigation(cx);
-                    cx.notify();
-                }
-            }
-        });
-        self._subscriptions.push(sub);
         self.web = Some(web.clone());
         self.synced_web_sidebars.clear();
         self.sync_web_sidebars(cx);
@@ -662,7 +621,7 @@ impl Workbench {
 
     pub(super) fn sync_navigation(&self, cx: &mut Context<Self>) {
         self.vault.update(cx, |vault, cx| {
-            vault.set_host_state(
+            vault.set_visible(
                 matches!(
                     self.route,
                     Route::Api(glint_api::Page::Vault) | Route::Agent(glint_agent::Page::Vault)
@@ -671,7 +630,6 @@ impl Workbench {
                     Some(Route::Api(glint_api::Page::Vault))
                         | Some(Route::Agent(glint_agent::Page::Vault))
                 ),
-                self.theme,
                 cx,
             );
         });
@@ -720,33 +678,6 @@ impl Workbench {
                 agent.set_host_theme(theme, cx);
             }
         });
-        if let Some(markdown) = &self.markdown {
-            markdown.update(cx, |md, cx| {
-                if md.host_theme() != theme {
-                    md.set_host_theme(theme, cx);
-                }
-            });
-        }
-        if let Some(req) = &self.req {
-            req.update(cx, |req, cx| {
-                if req.host_theme() != theme {
-                    req.set_host_theme(theme, cx);
-                }
-            });
-        }
-        if let Some(apps) = &self.apps {
-            apps.update(cx, |page, cx| page.set_theme(theme, cx));
-        }
-        if let Some(plugins_page) = &self.plugins_page {
-            plugins_page.update(cx, |page, cx| page.set_theme(theme, cx));
-        }
-        if let Some(web) = &self.web {
-            web.update(cx, |web, cx| {
-                if web.host_theme() != theme {
-                    web.set_host_theme(theme, cx);
-                }
-            });
-        }
         for sidebar in self.web_history_sidebars.values() {
             sidebar.update(cx, |s, cx| s.set_theme(theme, cx));
         }

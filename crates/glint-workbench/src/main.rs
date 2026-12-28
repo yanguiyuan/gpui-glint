@@ -188,7 +188,7 @@ impl Workbench {
 
         gpui_glint::desktop::set_active_theme(cx, ThemePreset::Moonstone);
         let vault = cx.new(|cx| {
-            glint_vault::VaultPage::new(glint_vault::default_path(), ThemePreset::Moonstone, cx)
+            glint_vault::VaultPage::new(glint_vault::default_path(), cx)
         });
         let plugin_host =
             cx.new(|_| glint_plugin_host::PluginHost::from_preloaded(preloaded_plugins));

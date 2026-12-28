@@ -7,7 +7,8 @@ use gpui_glint::components::{Button, ButtonKind, ButtonSize, Icon, Indeterminate
 
 impl Applications {
     pub(crate) fn render_jobs_drawer(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let t = self.theme.tokens();
+        let theme = self.theme(cx);
+        let t = theme.tokens();
         let running = self.jobs.iter().filter(|j| j.result.is_none()).count();
         let has_done = self.jobs.iter().any(|j| j.result.is_some());
 
@@ -81,7 +82,7 @@ impl Applications {
                     Button::new("清理已完成")
                         .kind(ButtonKind::Ghost)
                         .size(ButtonSize::Mini)
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .id("apps-jobs-clear-done")
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -105,7 +106,7 @@ impl Applications {
                     })
                     .kind(ButtonKind::Ghost)
                     .size(ButtonSize::Mini)
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .id("apps-jobs-toggle")
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -161,7 +162,7 @@ impl Applications {
                         .icon(Icon::Copy)
                         .kind(ButtonKind::Plain)
                         .size(ButtonSize::Mini)
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .id(("apps-job-copy", id))
                         .on_click(move |_, _, cx| {
@@ -173,7 +174,7 @@ impl Applications {
                     Button::new("取消")
                         .kind(ButtonKind::DangerTinted)
                         .size(ButtonSize::Mini)
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .id(("apps-job-cancel", id))
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -188,7 +189,7 @@ impl Applications {
                             .icon(Icon::Refresh)
                             .kind(ButtonKind::Tinted)
                             .size(ButtonSize::Mini)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .render()
                             .id(("apps-job-retry", id))
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -200,7 +201,7 @@ impl Applications {
                     Button::new("清除")
                         .kind(ButtonKind::Plain)
                         .size(ButtonSize::Mini)
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .id(("apps-job-rm", id))
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -217,7 +218,7 @@ impl Applications {
                 Button::new(if self.drawer_tall { "还原" } else { "展开" })
                     .kind(ButtonKind::Plain)
                     .size(ButtonSize::Mini)
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .render()
                     .id("apps-job-height")
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -227,7 +228,7 @@ impl Applications {
             );
 
             if is_running {
-                area = area.child(IndeterminateProgressBar::new("apps-progress").theme(self.theme));
+                area = area.child(IndeterminateProgressBar::new("apps-progress").theme(self.theme(cx)));
             }
             area = area.child(controls);
             if let Some(Err(err)) = &job.result {
@@ -239,7 +240,7 @@ impl Applications {
                 );
                 #[cfg(target_os = "macos")]
                 if err.contains("Xcode") {
-                    area = area.child(self.apple_buttons());
+                    area = area.child(self.apple_buttons(theme));
                 }
             }
             area = area.child(
@@ -262,7 +263,8 @@ impl Applications {
     }
 
     pub(crate) fn render_confirm_dialog(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        let t = self.theme.tokens();
+        let theme = self.theme(cx);
+        let t = theme.tokens();
         let weak = cx.entity().downgrade();
 
         if let Some(op) = self.pending.clone() {
@@ -356,7 +358,7 @@ impl Applications {
                         .icon(Icon::Copy)
                         .kind(ButtonKind::Ghost)
                         .size(ButtonSize::Mini)
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .id("apps-confirm-copy")
                         .on_click(move |_, _, cx| {
@@ -373,7 +375,7 @@ impl Applications {
                     .cancel_debug_selector("apps-cancel")
                     .confirm_debug_selector("apps-confirm-ok")
                     .width(460.)
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .on_cancel(move |_, cx| {
                         let _ = weak.update(cx, |this, cx| {
                             this.pending = None;
@@ -409,7 +411,7 @@ impl Applications {
                     .button_size(ButtonSize::Small)
                     .cancel_debug_selector("apps-cancel")
                     .width(460.)
-                    .theme(self.theme)
+                    .theme(self.theme(cx))
                     .on_cancel(move |_, cx| {
                         let _ = weak_cancel.update(cx, |this, cx| {
                             this.pending_maintenance = None;
@@ -459,7 +461,7 @@ impl Applications {
                 .button_size(ButtonSize::Small)
                 .cancel_debug_selector("apps-cancel")
                 .width(500.)
-                .theme(self.theme)
+                .theme(self.theme(cx))
                 .on_cancel(move |_, cx| {
                     let _ = weak_cancel.update(cx, |this, cx| {
                         this.pending_batch = None;

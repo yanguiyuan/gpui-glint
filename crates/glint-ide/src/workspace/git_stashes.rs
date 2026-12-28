@@ -212,7 +212,7 @@ impl ProjectFiles {
         if self.stashes.is_empty() && !has_changes && self.stash_error.is_none() {
             return None;
         }
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let expanded = self.stashes_expanded;
         let busy = self.stash_action_task.is_some();
         let mut section = div()
@@ -257,7 +257,7 @@ impl ProjectFiles {
                         row.child(
                             IconButton::new(Icon::Plus, "储藏当前更改")
                                 .plain()
-                                .theme(self.theme)
+                                .theme(self.theme(cx))
                                 .render()
                                 .size(px(20.))
                                 .debug_selector(|| "project-stash-push".into())
@@ -281,7 +281,7 @@ impl ProjectFiles {
                     .px_2()
                     .py_1()
                     .text_size(px(11.))
-                    .text_color(rgb(self.theme.tokens().danger))
+                    .text_color(rgb(self.theme(cx).tokens().danger))
                     .child(error.clone()),
             );
         }
@@ -292,7 +292,7 @@ impl ProjectFiles {
             } else {
                 280.
             };
-            let diff_colors = self.theme.diff_colors();
+            let diff_colors = self.theme(cx).diff_colors();
             let mut list = div()
                 .id("project-stash-list")
                 .max_h(px(list_max_h))
@@ -408,7 +408,7 @@ impl ProjectFiles {
                                     .child(
                                         IconButton::new(Icon::More, "储藏操作")
                                             .plain()
-                                            .theme(self.theme)
+                                            .theme(self.theme(cx))
                                             .render()
                                             .size(px(20.))
                                             .on_click(|_, _, cx| cx.stop_propagation())
@@ -449,7 +449,7 @@ impl ProjectFiles {
                                 .pl_5()
                                 .py_1()
                                 .text_size(px(11.))
-                                .text_color(rgb(self.theme.tokens().danger))
+                                .text_color(rgb(self.theme(cx).tokens().danger))
                                 .child(err.clone()),
                         );
                     } else if let Some(files) = self.stash_files_cache.get(&entry.reference) {
@@ -602,7 +602,7 @@ impl ProjectFiles {
         Some(
             gpui_glint::components::ContextMenu::new("project-stash-context-menu", position)
                 .width(168.)
-                .theme(self.theme)
+                .theme(self.theme(cx))
                 .priority(60)
                 .on_dismiss(move |_, cx| {
                     let _ = weak_dismiss.update(cx, |this, cx| {
@@ -613,7 +613,7 @@ impl ProjectFiles {
                 })
                 .child(
                     gpui_glint::components::MenuItem::new("stash-apply", "应用（保留储藏）")
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.run_stash_action("apply", Some(ref_apply.clone()), cx);
@@ -621,19 +621,19 @@ impl ProjectFiles {
                 )
                 .child(
                     gpui_glint::components::MenuItem::new("stash-pop", "弹出（应用并删除）")
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.run_stash_action("pop", Some(ref_pop.clone()), cx);
                         })),
                 )
-                .child(gpui_glint::components::menu_separator(self.theme))
+                .child(gpui_glint::components::menu_separator(self.theme(cx)))
                 .child(
                     gpui_glint::components::MenuItem::new("stash-drop", "删除储藏")
                         .icon(Icon::Trash)
-                        .theme(self.theme)
+                        .theme(self.theme(cx))
                         .render()
-                        .text_color(rgb(self.theme.tokens().danger))
+                        .text_color(rgb(self.theme(cx).tokens().danger))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.run_stash_action("drop", Some(ref_drop.clone()), cx);
                         })),

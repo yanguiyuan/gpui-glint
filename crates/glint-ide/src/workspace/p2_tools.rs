@@ -395,7 +395,7 @@ impl ProjectFiles {
         if !self.p2.test_panel_open {
             return None;
         }
-        let p = self.theme.tokens();
+        let p = self.theme(cx).tokens();
         let discovered = self.active_file_tests(cx);
         let summary = self.p2.test_summary.as_ref();
         let failed_names = summary.map(|s| s.failed_names()).unwrap_or_default();
@@ -404,7 +404,7 @@ impl ProjectFiles {
         let mut drawer =
             gpui_glint::components::SideDrawer::bottom("project-test-runner-drawer", "测试运行器 (Tests)")
                 .height(210.)
-                .theme(self.theme);
+                .theme(self.theme(cx));
         if self.p2.test_running {
             drawer = drawer.header_extra(
                 div()

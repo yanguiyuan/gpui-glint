@@ -51,22 +51,10 @@ impl WebWorkspace {
 
     pub(super) fn open_add_dialog(&mut self, cx: &mut Context<Self>) {
         self.close_actions_menu(cx);
-        let theme = self.theme;
-        let name = cx.new(|cx| {
-            let mut e = TextEntry::new(cx, "例如：Claude / Perplexity / 内部文档", "");
-            e.set_theme(theme, cx);
-            e
-        });
-        let url = cx.new(|cx| {
-            let mut e = TextEntry::new(cx, "https://...", "");
-            e.set_theme(theme, cx);
-            e
-        });
-        let proxy = cx.new(|cx| {
-            let mut e = TextEntry::new(cx, "留空跟随系统代理，如 http://127.0.0.1:7890", "");
-            e.set_theme(theme, cx);
-            e
-        });
+        let name = cx.new(|cx| TextEntry::new(cx, "例如：Claude / Perplexity / 内部文档", ""));
+        let url = cx.new(|cx| TextEntry::new(cx, "https://...", ""));
+        let proxy =
+            cx.new(|cx| TextEntry::new(cx, "留空跟随系统代理，如 http://127.0.0.1:7890", ""));
         self.add_dialog = Some(AddAppForm {
             name,
             url,
@@ -160,27 +148,27 @@ impl WebWorkspace {
         Some(
             gpui_glint::components::FormDialog::new("web-add-app-dialog", "添加 Web 应用")
                 .width(440.)
-                .theme(self.theme)
+                .theme(self.theme(cx))
                 .submit_label("添加")
                 .error(form.error.clone())
                 .child(
                     gpui_glint::components::FieldRow::new("名称", form.name.clone())
-                        .theme(self.theme),
+                        .theme(self.theme(cx)),
                 )
                 .child(
                     gpui_glint::components::FieldRow::new("网址", form.url.clone())
-                        .theme(self.theme),
+                        .theme(self.theme(cx)),
                 )
                 .child(
                     gpui_glint::components::FieldRow::new("代理（可选）", form.proxy.clone())
-                        .theme(self.theme),
+                        .theme(self.theme(cx)),
                 )
                 .child(
                     gpui_glint::components::SettingRow::new(
                         "独立登录配置目录",
                         Switch::new("")
                             .checked(isolated)
-                            .theme(self.theme)
+                            .theme(self.theme(cx))
                             .on_change(move |checked, _, cx| {
                                 let _ = weak_toggle.update(cx, |this, cx| {
                                     if let Some(f) = this.add_dialog.as_mut() {
@@ -192,7 +180,7 @@ impl WebWorkspace {
                             .render(),
                     )
                     .description("开启后 Cookie 与默认站点隔离，适合多账号场景")
-                    .theme(self.theme),
+                    .theme(self.theme(cx)),
                 )
                 .on_cancel(move |_, cx| {
                     let _ = weak_close.update(cx, |this, cx| {
@@ -211,7 +199,8 @@ impl WebWorkspace {
     pub(super) fn render_remove_dialog(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let app_id = self.pending_remove_app_id.as_deref()?;
         let app = self.apps.iter().find(|a| a.id == app_id)?;
-        let tokens = self.theme.tokens();
+        let theme = self.theme(cx);
+        let tokens = theme.tokens();
         let weak_close = cx.entity().downgrade();
 
         let weak_confirm = cx.entity().downgrade();
@@ -249,7 +238,7 @@ impl WebWorkspace {
                 .confirm_label("删除")
                 .danger(true)
                 .width(420.)
-                .theme(self.theme)
+                .theme(self.theme(cx))
                 .on_cancel(move |_, cx| {
                     let _ = weak_close.update(cx, |this, cx| {
                         this.close_remove_dialog(cx);

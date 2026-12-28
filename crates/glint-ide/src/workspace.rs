@@ -265,7 +265,6 @@ pub struct ProjectFiles {
     tree_git_debounce: Option<Task<()>>,
     has_git_changes: bool,
     directories: std::collections::HashMap<u64, Task<()>>,
-    pub(super) theme: ThemePreset,
     diff_style: gpui_glint::components::DiffStyle,
     diff_soft_wrap: bool,
     toc_style: gpui_glint::components::DocumentTocStyle,
@@ -295,6 +294,10 @@ async fn read(target: Target) -> Result<(String, Option<String>, Loaded), String
 }
 
 impl ProjectFiles {
+    pub(super) fn theme(&self, cx: &gpui::App) -> ThemePreset {
+        gpui_glint::theme::active_theme(cx)
+    }
+
     pub fn root(&self) -> Option<&Path> {
         self.root.as_deref()
     }
@@ -428,13 +431,12 @@ impl ProjectFiles {
             _ => {}
         })
         .detach();
-        let search = project_search_panel::SearchPanelState::new(ThemePreset::Moonstone, cx);
+        let search = project_search_panel::SearchPanelState::new(cx);
         let commit_state = cx.new(|_| GitCommitState::default());
         let status_breadcrumb = cx.new(|_| {
             gpui_glint::components::PathBreadcrumb::new("")
                 .above(true)
                 .compact(true)
-                .theme(ThemePreset::Moonstone)
         });
         let status_breadcrumb_subscription = cx.subscribe(
             &status_breadcrumb,
@@ -528,7 +530,6 @@ impl ProjectFiles {
             tree_git_debounce: None,
             has_git_changes: false,
             directories: Default::default(),
-            theme: ThemePreset::Moonstone,
             diff_style: gpui_glint::components::DiffStyle::default(),
             diff_soft_wrap: false,
             toc_style: gpui_glint::components::DocumentTocStyle::default(),

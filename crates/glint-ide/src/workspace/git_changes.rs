@@ -4,10 +4,9 @@ impl ProjectFiles {
     pub(super) fn ensure_git_graph(&mut self, cx: &mut Context<Self>) {
         if self.graph.is_none() {
             let graph = cx.new(|cx| {
-                let mut graph = GitGraph::new(cx)
+                let graph = GitGraph::new(cx)
                     .header_visible(false)
                     .background_visible(false);
-                graph.set_theme(self.theme, cx);
                 graph
             });
             cx.subscribe(&graph, |this, _, event: &GitGraphEvent, cx| match event {
@@ -133,10 +132,9 @@ impl ProjectFiles {
         self.mode = ExplorerMode::Changes;
         if self.changes.is_none() {
             let changes = cx.new(|cx| {
-                let mut panel = ChangeNavigation::new(cx)
+                let panel = ChangeNavigation::new(cx)
                     .stage_controls(true)
                     .background_visible(false);
-                panel.set_theme(self.theme, cx);
                 panel
             });
             cx.subscribe(
@@ -216,7 +214,7 @@ impl ProjectFiles {
             if let Some(root) = self.root.clone() {
                 if !ssh_project::is_remote(&root) {
                     self.commit_state.update(cx, |state, cx| {
-                        state.ensure_draft(&root, self.theme, cx);
+                        state.ensure_draft(&root, cx);
                     });
                 }
                 self.publish_changes(&root, true, cx);
@@ -568,7 +566,6 @@ impl ProjectFiles {
                             }
                             diff.set_result(
                                 result,
-                                this.theme,
                                 this.diff_style,
                                 this.diff_soft_wrap,
                                 true,
@@ -983,7 +980,7 @@ impl ProjectFiles {
 
     pub(super) fn commit_footer(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let root = self.root.clone()?;
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let (staged, has_conflicts) = self.changes.as_ref().map_or((0, false), |changes| {
             let changes = changes.read(cx);
             (changes.staged_count(), changes.has_conflicts())
@@ -993,14 +990,14 @@ impl ProjectFiles {
             .as_ref()
             .is_some_and(|bridge| bridge.is_commit_generating(&root, cx));
         let model_picker = self.bridge.as_ref().and_then(|bridge| {
-            bridge.render_commit_model_picker(CommitFooterIds::PROJECT.model_picker, self.theme, cx)
+            bridge.render_commit_model_picker(CommitFooterIds::PROJECT.model_picker, self.theme(cx), cx)
         });
         render_commit_footer(
             &self.commit_state,
             CommitFooterProps {
                 ids: CommitFooterIds::PROJECT,
                 root,
-                theme: self.theme,
+                theme: self.theme(cx),
                 can_commit: self.can_commit_changes(cx),
                 has_changes: staged > 0 || has_conflicts,
                 generating,
@@ -1082,7 +1079,6 @@ impl ProjectFiles {
                     {
                         diff.set_result(
                             result.unwrap_or_else(|error| Err(error.into())),
-                            this.theme,
                             this.diff_style,
                             this.diff_soft_wrap,
                             true,
@@ -1159,7 +1155,6 @@ impl ProjectFiles {
                     {
                         diff.set_result(
                             result.unwrap_or_else(|error| Err(error.into())),
-                            this.theme,
                             this.diff_style,
                             this.diff_soft_wrap,
                             true,
@@ -1311,7 +1306,7 @@ impl ProjectFiles {
                         let bridge = this.bridge.clone();
                         let scroll_handle = scroll.clone();
                         let view = cx.new(|cx| {
-                            let mut view = ConflictView::new(file, root, bridge, this.theme, cx)
+                            let mut view = ConflictView::new(file, root, bridge, cx)
                                 .standalone(true);
                             view.reveal(scroll_handle, 0, cx);
                             view

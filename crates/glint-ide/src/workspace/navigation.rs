@@ -140,11 +140,8 @@ impl ProjectFiles {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let theme = self.theme;
         let input = cx.new(|cx| {
-            gpui_glint::components::TextEntry::new(cx, placeholder, "")
-                .font_size(13.)
-                .theme(theme)
+            gpui_glint::components::TextEntry::new(cx, placeholder, "").font_size(13.)
         });
         cx.observe(&input, |this, _, cx| {
             if let Some(picker) = this.quick_picker.as_mut() {
@@ -194,7 +191,7 @@ impl ProjectFiles {
 
     pub(super) fn render_quick_picker(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let picker = self.quick_picker.as_ref()?;
-        let p = self.theme.palette();
+        let p = self.theme(cx).palette();
         let filtered = self.filtered_quick_picker_items(cx);
         let selected = picker.selected.min(filtered.len().saturating_sub(1));
         let heading = match picker.mode {

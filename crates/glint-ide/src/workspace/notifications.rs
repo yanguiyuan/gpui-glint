@@ -411,7 +411,7 @@ impl ProjectFiles {
         if !self.notifications.store.open {
             return None;
         }
-        let p = self.theme.tokens();
+        let p = self.theme(cx).tokens();
         let has_items = !self.notifications.store.items.is_empty();
         let can_check_defender = cfg!(windows)
             && self
@@ -608,7 +608,7 @@ impl ProjectFiles {
             gpui_glint::components::SideDrawer::bottom("project-notifications-drawer", "通知")
                 .subtitle("时间线")
                 .height(240.)
-                .theme(self.theme)
+                .theme(self.theme(cx))
                 .body(list);
         if can_check_defender {
             drawer = drawer.header_action(

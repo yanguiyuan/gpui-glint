@@ -548,6 +548,9 @@ impl AgentWorkspace {
             .commit_prompt
             .update(cx, |editor, cx| editor.set_value(commit_prompt, cx));
         let theme = history.theme_preferences.active_theme();
+        if cx.try_global::<gpui_glint::theme::ActiveTheme>().is_none() {
+            gpui_glint::theme::set_active_theme(cx, theme);
+        }
         let memory = memory::Repository::new(path.clone());
         let initial_memory_project = history.active().project.clone();
         let memory_ui = cx.new(|cx| {
@@ -1009,7 +1012,7 @@ impl AgentWorkspace {
             host_owns_vault: vault.is_some(),
             vault: {
                 let vault = vault.unwrap_or_else(|| {
-                    cx.new(|cx| glint_vault::VaultPage::new(glint_vault::default_path(), theme, cx))
+                    cx.new(|cx| glint_vault::VaultPage::new(glint_vault::default_path(), cx))
                 });
                 subscriptions.push(cx.observe(&vault, |this, _, cx| {
                     if this.page == Page::Vault {
@@ -1128,7 +1131,7 @@ impl AgentWorkspace {
             this.notify_finished_background_tasks(cx);
             if !this.host_owns_vault {
                 this.vault.update(cx, |vault, cx| {
-                    vault.set_host_state(this.page == crate::Page::Vault, this.theme, cx);
+                    vault.set_visible(this.page == crate::Page::Vault, cx);
                 });
             }
         }));

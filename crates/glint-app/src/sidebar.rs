@@ -25,7 +25,8 @@ impl Applications {
         counts: &SidebarCounts,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let t = self.theme.tokens();
+        let theme = self.theme(cx);
+        let t = theme.tokens();
         let active = self.nav_view;
 
         let nav_item = |id: &'static str,

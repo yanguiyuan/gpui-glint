@@ -681,12 +681,7 @@ impl Workbench {
         });
         let extensions = plugin_ui::build_api_plugin_extensions(&cx.entity(), Some(on_close));
         let plugin_workspace = cx.new(|cx| {
-            glint_plugin_host::PluginWorkspace::new(
-                plugin_host.clone(),
-                ThemePreset::Moonstone,
-                extensions,
-                cx,
-            )
+            glint_plugin_host::PluginWorkspace::new(plugin_host.clone(), extensions, cx)
         });
         let plugins = plugin_ui::State::default();
         let proxy = cx.new(|cx| {
@@ -711,7 +706,7 @@ impl Workbench {
             cx.new(|cx| environment_ui::EnvironmentSidebar::new(variables.clone(), cx));
         let host_owns_vault = vault.is_some();
         let vault = vault.unwrap_or_else(|| {
-            cx.new(|cx| glint_vault::VaultPage::new(glint_vault::default_path(), ThemePreset::Moonstone, cx))
+            cx.new(|cx| glint_vault::VaultPage::new(glint_vault::default_path(), cx))
         });
         subscriptions.push(cx.observe(&vault, |this, _, cx| {
             if this.page == crate::Page::Vault {
@@ -1106,7 +1101,7 @@ impl Workbench {
         this.subscriptions.push(cx.observe_self(|this, cx| {
             if !this.host_owns_vault {
                 this.vault.update(cx, |vault, cx| {
-                    vault.set_host_state(this.page == crate::Page::Vault, this.theme, cx);
+                    vault.set_visible(this.page == crate::Page::Vault, cx);
                 });
             }
         }));

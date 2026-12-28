@@ -225,7 +225,6 @@ impl AgentWorkspace {
         let md_width = self.history.content_width;
         let definition_modifier = self.history.definition_modifier;
         let commit_state = self.git_commit.clone();
-        let theme = self.theme;
         let tools = self.project_files.read(cx).language_tools().clone();
         let extra_actions = self.editor_context_actions.clone();
         let entity = cx.new(|cx| {
@@ -243,7 +242,6 @@ impl AgentWorkspace {
             files.set_md_content_width(md_width, cx);
             files.set_definition_modifier(definition_modifier, cx);
             files.set_extra_context_actions(extra_actions, cx);
-            files.set_theme(theme, cx);
             files
         });
         let sub = cx.subscribe(
@@ -332,7 +330,6 @@ impl AgentWorkspace {
             }
             self.project_files.update(cx, |files, cx| {
                 files.set_definition_modifier(self.history.definition_modifier, cx);
-                files.set_theme(self.theme, cx);
                 files.set_visible(visible, cx);
             });
             self.sync_open_project_workspaces_history(cx);
@@ -401,7 +398,6 @@ impl AgentWorkspace {
 
         self.project_files.update(cx, |files, cx| {
             files.set_definition_modifier(self.history.definition_modifier, cx);
-            files.set_theme(self.theme, cx);
             files.set_visible(visible, cx);
         });
         self.evict_idle_project_workspaces(&root, cx);

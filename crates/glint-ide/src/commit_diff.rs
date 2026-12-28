@@ -1,7 +1,6 @@
 use crate::git_project;
 use gpui::{App, AppContext as _, Entity};
 use gpui_glint::components::DiffCard;
-use gpui_glint::theme::ThemePreset;
 use std::path::PathBuf;
 
 pub struct CommitDiff {
@@ -66,7 +65,6 @@ impl CommitDiff {
     pub fn set_result(
         &mut self,
         result: DiffResult,
-        theme: ThemePreset,
         diff_style: gpui_glint::components::DiffStyle,
         soft_wrap: bool,
         fill_height: bool,
@@ -83,7 +81,6 @@ impl CommitDiff {
                         card.set_lines(lines, cx);
                         card.set_diff_style(diff_style, cx);
                         card.set_soft_wrap(soft_wrap, cx);
-                        card.set_theme(theme, cx);
                     });
                     self.card = Some(card);
                     return;
@@ -122,11 +119,10 @@ impl CommitDiff {
                         .header_visible(false)
                         .bridge_topbar_visible(!fill_height)
                         .fill_height(fill_height)
-                        .theme(theme)
                 }));
             }
             Err(error) => {
-                let mut view = match error {
+                let view = match error {
                     LoadError::Binary(source) => source.fallback(true),
                     LoadError::LargeFile(source) => source.fallback(false),
                     LoadError::Other(error) => {
@@ -134,10 +130,7 @@ impl CommitDiff {
                         return;
                     }
                 };
-                self.fallback = Some(cx.new(|cx| {
-                    view.set_theme(theme, cx);
-                    view
-                }));
+                self.fallback = Some(cx.new(|_| view));
             }
         }
     }
