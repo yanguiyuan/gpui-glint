@@ -1,31 +1,132 @@
 mod hosts_and_sidebar;
+mod listener;
 mod settings_view;
 #[cfg(test)]
 mod tests;
 
 use super::*;
+use gpui::EventEmitter;
+use std::path::PathBuf;
+use std::sync::Arc;
 
-pub(super) struct State {
-    pub(super) inputs: Vec<ProxyBindingInput>,
+pub(crate) enum ProxyEvent {
+    ProfilesChanged {
+        profiles: Vec<environment::ProxyProfile>,
+        notice: Option<String>,
+    },
+    ProfileDeleted {
+        id: String,
+        profiles: Vec<environment::ProxyProfile>,
+    },
+    Notice(String),
+    Toast {
+        message: String,
+        kind: ToastKind,
+    },
+}
+
+pub(crate) struct ProxyView {
+    pub(super) theme: ThemePreset,
+    pub(super) directory: PathBuf,
+    pub(super) profiles: Vec<environment::ProxyProfile>,
+    pub(super) bound_environments: HashMap<String, Vec<String>>,
     pub(super) profile_inputs: Vec<ProxyInput>,
     pub(super) profile_names: Vec<Entity<TextEntry>>,
     pub(super) editing: usize,
     pub(super) tab: usize,
     pub(super) settings_scroll: gpui::ScrollHandle,
-    pub(super) services: std::collections::HashMap<String, proxy_service::RunningProxy>,
-    pub(super) captures:
-        std::collections::HashMap<String, std::sync::Arc<proxy_service::CaptureStore>>,
+    pub(super) services: HashMap<String, proxy_service::RunningProxy>,
+    pub(super) captures: HashMap<String, Arc<proxy_service::CaptureStore>>,
     pub(super) capture_panel: Entity<proxy_capture_ui::CapturePanel>,
     pub(super) app_menu: bool,
     pub(super) browsers: Vec<proxy_service::browser::Browser>,
     pub(super) certificate_status: String,
     pub(super) certificate_task: Option<Task<()>>,
+    pub(super) next_row: u64,
+    pub(super) error: Option<String>,
 }
 
-impl State {
-    pub(super) fn new(storage: &storage::Store, cx: &mut Context<Workbench>) -> Self {
+impl EventEmitter<ProxyEvent> for ProxyView {}
+
+impl Render for ProxyView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.render_workspace(cx)
+    }
+}
+
+pub(crate) struct ProxySidebar {
+    view: Entity<ProxyView>,
+    _subscription: Subscription,
+}
+
+impl ProxySidebar {
+    pub(crate) fn new(view: Entity<ProxyView>, cx: &mut Context<Self>) -> Self {
+        let subscription = cx.observe(&view, |_, _, cx| cx.notify());
         Self {
-            inputs: vec![],
+            view,
+            _subscription: subscription,
+        }
+    }
+}
+
+impl Render for ProxySidebar {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.view.update(cx, |view, cx| view.render_sidebar(cx))
+    }
+}
+
+pub(super) struct ProxyInput {
+    pub(super) url: Entity<TextEntry>,
+    pub(super) enabled: bool,
+    pub(super) built_in: bool,
+    pub(super) skip_tls_verification: bool,
+    pub(super) mappings: Vec<MappingInput>,
+    pub(super) table: Entity<DataTable>,
+    pub(super) delete_mapping: Option<u64>,
+    pub(super) delete_profile: bool,
+    pub(super) hosts_menu_open: bool,
+    pub(super) search: Entity<TextEntry>,
+    _search_subscription: Subscription,
+    _table_subscription: Subscription,
+    _subscription: Subscription,
+    pub(super) listener_port: Entity<TextEntry>,
+    pub(super) allow_lan: bool,
+    _listener_subscription: Subscription,
+}
+
+pub(super) struct MappingInput {
+    pub(super) id: u64,
+    pub(super) name: Entity<TextEntry>,
+    pub(super) value: Entity<TextEntry>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl MappingInput {
+    pub(super) fn draft(&self, cx: &App) -> environment::HostMapping {
+        environment::HostMapping {
+            domain: self.name.read(cx).value().trim().into(),
+            ip: self.value.read(cx).value().trim().into(),
+        }
+    }
+}
+
+fn entry(value: &str, placeholder: &str, cx: &mut Context<ProxyView>) -> Entity<TextEntry> {
+    cx.new(|cx| TextEntry::new(cx, placeholder.to_owned(), value.to_owned()).font_size(12.))
+}
+
+impl ProxyView {
+    pub(crate) fn new(
+        storage: &storage::Store,
+        theme: ThemePreset,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let directory = listener::proxy_directory_for(storage);
+        let certificate_status = listener::certificate_status_in(&directory.join("ca"));
+        Self {
+            theme,
+            directory,
+            profiles: vec![],
+            bound_environments: HashMap::new(),
             profile_inputs: vec![],
             profile_names: vec![],
             editing: 0,
@@ -36,77 +137,114 @@ impl State {
             capture_panel: cx.new(proxy_capture_ui::CapturePanel::new),
             app_menu: false,
             browsers: proxy_service::browser::discover(),
-            certificate_status: proxy_listener_ui::certificate_status(storage),
+            certificate_status,
             certificate_task: None,
+            next_row: 0,
+            error: None,
         }
     }
-}
 
-pub(super) struct ProxyInput {
-    pub(super) url: Entity<TextEntry>,
-    enabled: bool,
-    built_in: bool,
-    skip_tls_verification: bool,
-    pub(super) mappings: Vec<MappingInput>,
-    pub(super) table: Entity<DataTable>,
-    delete_mapping: Option<u64>,
-    delete_profile: bool,
-    hosts_menu_open: bool,
-    pub(super) search: Entity<TextEntry>,
-    _search_subscription: Subscription,
-    _table_subscription: Subscription,
-    _subscription: Subscription,
-    pub(super) listener_port: Entity<TextEntry>,
-    pub(super) allow_lan: bool,
-    _listener_subscription: Subscription,
-}
-pub(super) struct MappingInput {
-    id: u64,
-    pub(super) name: Entity<TextEntry>,
-    pub(super) value: Entity<TextEntry>,
-    _subscriptions: Vec<Subscription>,
-}
-
-impl MappingInput {
-    fn draft(&self, cx: &App) -> environment::HostMapping {
-        environment::HostMapping {
-            domain: self.name.read(cx).value().trim().into(),
-            ip: self.value.read(cx).value().trim().into(),
-        }
-    }
-}
-
-impl Workbench {
-    pub(super) fn validate_proxy_binding(&self, index: usize) -> Result<(), String> {
-        if let Some(id) = &self.proxy.inputs[index].binding {
-            if index == 0 {
-                return Err("不使用环境时不能绑定代理".into());
-            }
-            if !self.workspace.proxies.iter().any(|p| &p.id == id) {
-                return Err("绑定的代理不存在".into());
+    pub(crate) fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
+        self.theme = theme;
+        for proxy in &self.profile_inputs {
+            proxy
+                .table
+                .update(cx, |table, cx| table.set_theme(theme, cx));
+            proxy.url.update(cx, |entry, cx| entry.set_theme(theme, cx));
+            proxy
+                .listener_port
+                .update(cx, |entry, cx| entry.set_theme(theme, cx));
+            proxy
+                .search
+                .update(cx, |entry, cx| entry.set_theme(theme, cx));
+            for row in &proxy.mappings {
+                row.name.update(cx, |entry, cx| entry.set_theme(theme, cx));
+                row.value.update(cx, |entry, cx| entry.set_theme(theme, cx));
             }
         }
-        Ok(())
+        for index in 0..self.profile_inputs.len() {
+            self.sync_proxy_table(index, cx);
+        }
+        for name in &self.profile_names {
+            name.update(cx, |entry, cx| entry.set_theme(theme, cx));
+        }
+        self.capture_panel
+            .update(cx, |panel, cx| panel.set_theme(theme, cx));
+        cx.notify();
     }
 
-    fn mapping_input(&mut self, domain: &str, ip: &str, cx: &mut Context<Self>) -> MappingInput {
-        let id = self.variables.next_row;
-        self.variables.next_row += 1;
-        let name = Self::entry(domain, "api.example.com", cx);
-        let value = Self::entry(ip, "127.0.0.1 或 ::1", cx);
+    pub(crate) fn reset_profiles(
+        &mut self,
+        profiles: Vec<environment::ProxyProfile>,
+        bound_environments: HashMap<String, Vec<String>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.profiles = profiles;
+        self.bound_environments = bound_environments;
+        self.profile_inputs.clear();
+        self.profile_names.clear();
+        for profile in self.profiles.clone() {
+            let input = self.new_proxy_input(&profile.settings, cx);
+            self.profile_inputs.push(input);
+            let name = entry(&profile.name, "代理名称", cx);
+            name.update(cx, |entry, cx| entry.set_theme(self.theme, cx));
+            self.profile_names.push(name);
+        }
+        self.editing = self.editing.min(self.profiles.len().saturating_sub(1));
+        cx.notify();
+    }
+
+    pub(crate) fn set_bound_environments(
+        &mut self,
+        bound_environments: HashMap<String, Vec<String>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.bound_environments = bound_environments;
+        cx.notify();
+    }
+
+    pub(crate) fn running_service(&self, id: &str) -> Option<&proxy_service::RunningProxy> {
+        self.services.get(id)
+    }
+
+    pub(crate) fn select_editing(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.editing = index.min(self.profiles.len().saturating_sub(1));
+        self.error = None;
+        cx.notify();
+    }
+
+    pub(crate) fn certificate_busy(&self) -> bool {
+        self.certificate_task.is_some()
+    }
+
+    pub(crate) fn stop_all_services(&mut self, cx: &mut Context<Self>) {
+        self.services.clear();
+        cx.notify();
+    }
+
+    pub(super) fn mapping_input(
+        &mut self,
+        domain: &str,
+        ip: &str,
+        cx: &mut Context<Self>,
+    ) -> MappingInput {
+        let id = self.next_row;
+        self.next_row += 1;
+        let name = entry(domain, "api.example.com", cx);
+        let value = entry(ip, "127.0.0.1 或 ::1", cx);
         let mut subscriptions = vec![];
-        for entry in [&name, &value] {
-            entry.update(cx, |entry, cx| entry.set_theme(self.theme, cx));
-            let mut previous = entry.read(cx).value().to_owned();
-            subscriptions.push(cx.observe(entry, move |this, entry, cx| {
-                let value = entry.read(cx).value();
+        for field in [&name, &value] {
+            field.update(cx, |entry, cx| entry.set_theme(self.theme, cx));
+            let mut previous = field.read(cx).value().to_owned();
+            subscriptions.push(cx.observe(field, move |this, field, cx| {
+                let value = field.read(cx).value();
                 if previous == value {
                     return;
                 }
                 previous = value.to_owned();
-                this.variables.error = None;
-                for index in 0..this.proxy.profile_inputs.len() {
-                    if !this.proxy.profile_inputs[index]
+                this.error = None;
+                for index in 0..this.profile_inputs.len() {
+                    if !this.profile_inputs[index]
                         .search
                         .read(cx)
                         .value()
@@ -126,15 +264,16 @@ impl Workbench {
             _subscriptions: subscriptions,
         }
     }
-    fn new_proxy_input(
+
+    pub(super) fn new_proxy_input(
         &mut self,
         saved: &environment::ProxySettings,
         cx: &mut Context<Self>,
     ) -> ProxyInput {
-        let url = Self::entry(&saved.url, "http://127.0.0.1:7890", cx);
+        let url = entry(&saved.url, "http://127.0.0.1:7890", cx);
         url.update(cx, |entry, cx| entry.set_theme(self.theme, cx));
         let subscription = cx.observe(&url, |this, _, cx| {
-            this.variables.error = None;
+            this.error = None;
             cx.notify();
         });
         let mappings = saved
@@ -162,7 +301,7 @@ impl Workbench {
         });
         let rows = self.proxy_table_rows(&mappings, table.entity_id(), None, cx);
         table.update(cx, |table, cx| table.set_rows(rows, cx));
-        let search = Self::entry("", "搜索域名或 IP", cx);
+        let search = entry("", "搜索域名或 IP", cx);
         search.update(cx, |entry, cx| entry.set_theme(theme, cx));
         let search_table = table.clone();
         let mut previous_query = String::new();
@@ -172,12 +311,7 @@ impl Workbench {
                 return;
             }
             previous_query = query.clone();
-            if let Some(index) = this
-                .proxy
-                .profile_inputs
-                .iter()
-                .position(|p| p.search == search)
-            {
+            if let Some(index) = this.profile_inputs.iter().position(|p| p.search == search) {
                 this.sync_proxy_table(index, cx);
             }
             search_table.update(cx, |table, cx| table.set_search_query(query, cx));
@@ -185,19 +319,14 @@ impl Workbench {
         });
         let table_subscription = cx.subscribe(&table, |this, table, event, cx| {
             if let TableEvent::AddRow = event {
-                if let Some(index) = this
-                    .proxy
-                    .profile_inputs
-                    .iter()
-                    .position(|p| p.table == table)
-                {
-                    this.proxy.profile_inputs[index]
+                if let Some(index) = this.profile_inputs.iter().position(|p| p.table == table) {
+                    this.profile_inputs[index]
                         .search
                         .update(cx, |entry, cx| entry.set_value("", cx));
                     let row = this.mapping_input("", "", cx);
-                    this.proxy.profile_inputs[index].mappings.push(row);
+                    this.profile_inputs[index].mappings.push(row);
                     this.sync_proxy_table(index, cx);
-                    this.variables.error = None;
+                    this.error = None;
                     cx.notify();
                 }
             }
@@ -207,10 +336,10 @@ impl Workbench {
         } else {
             saved.listener.port.to_string()
         };
-        let listener_port = Self::entry(&configured_port, "自动分配", cx);
+        let listener_port = entry(&configured_port, "自动分配", cx);
         listener_port.update(cx, |entry, cx| entry.set_theme(theme, cx));
         let listener_subscription = cx.observe(&listener_port, |this, _, cx| {
-            this.variables.error = None;
+            this.error = None;
             cx.notify();
         });
         ProxyInput {
@@ -232,6 +361,7 @@ impl Workbench {
             _subscription: subscription,
         }
     }
+
     fn proxy_table_rows(
         &self,
         mappings: &[MappingInput],
@@ -285,12 +415,11 @@ impl Workbench {
                                     move |open, _, cx| {
                                         let _ = toggle_owner.update(cx, |this, cx| {
                                             if let Some(index) = this
-                                                .proxy
                                                 .profile_inputs
                                                 .iter()
                                                 .position(|p| p.table.entity_id() == table_id)
                                             {
-                                                this.proxy.profile_inputs[index].delete_mapping =
+                                                this.profile_inputs[index].delete_mapping =
                                                     open.then_some(id);
                                                 this.sync_proxy_table(index, cx);
                                                 cx.notify();
@@ -300,23 +429,21 @@ impl Workbench {
                                     move |_, _, cx| {
                                         let _ = confirm_owner.update(cx, |this, cx| {
                                             if let Some(index) = this
-                                                .proxy
                                                 .profile_inputs
                                                 .iter()
                                                 .position(|p| p.table.entity_id() == table_id)
                                             {
-                                                if this.proxy.profile_inputs[index].delete_mapping
+                                                if this.profile_inputs[index].delete_mapping
                                                     != Some(id)
                                                 {
                                                     return;
                                                 }
-                                                this.proxy.profile_inputs[index]
+                                                this.profile_inputs[index]
                                                     .mappings
                                                     .retain(|row| row.id != id);
-                                                this.proxy.profile_inputs[index].delete_mapping =
-                                                    None;
+                                                this.profile_inputs[index].delete_mapping = None;
                                                 this.sync_proxy_table(index, cx);
-                                                this.variables.error = None;
+                                                this.error = None;
                                                 cx.notify();
                                             }
                                         });
@@ -333,8 +460,9 @@ impl Workbench {
             })
             .collect()
     }
+
     pub(super) fn sync_proxy_table(&mut self, index: usize, cx: &mut Context<Self>) {
-        let input = &self.proxy.profile_inputs[index];
+        let input = &self.profile_inputs[index];
         let rows = self.proxy_table_rows(
             &input.mappings,
             input.table.entity_id(),
@@ -343,42 +471,13 @@ impl Workbench {
         );
         input.table.update(cx, |table, cx| table.set_rows(rows, cx));
     }
-    pub(super) fn effective_proxy(&self, index: usize) -> environment::ProxySettings {
-        let variables = &self.workspace.environments[index].variables;
-        variables
-            .proxy_id
-            .as_ref()
-            .and_then(|id| {
-                self.workspace
-                    .proxies
-                    .iter()
-                    .find(|profile| &profile.id == id)
-            })
-            .map(|profile| profile.settings.clone())
-            .unwrap_or_else(|| variables.proxy.clone())
-    }
-    pub(super) fn reset_proxy_profiles(&mut self, cx: &mut Context<Self>) {
-        self.proxy.profile_inputs.clear();
-        self.proxy.profile_names.clear();
-        for profile in self.workspace.proxies.clone() {
-            let input = self.new_proxy_input(&profile.settings, cx);
-            self.proxy.profile_inputs.push(input);
-            let name = Self::entry(&profile.name, "代理名称", cx);
-            name.update(cx, |entry, cx| entry.set_theme(self.theme, cx));
-            self.proxy.profile_names.push(name);
-        }
-        self.proxy.editing = self
-            .proxy
-            .editing
-            .min(self.workspace.proxies.len().saturating_sub(1));
-        self.sync_proxy_binding_options(cx);
-    }
-    pub(super) fn profile_draft(
+
+    pub(crate) fn profile_draft(
         &self,
         index: usize,
         cx: &App,
     ) -> Result<environment::ProxySettings, String> {
-        let input = &self.proxy.profile_inputs[index];
+        let input = &self.profile_inputs[index];
         let configured_port = input.listener_port.read(cx).value().trim();
         let port = if configured_port.is_empty() {
             0
@@ -399,14 +498,14 @@ impl Workbench {
             mappings: input.mappings.iter().map(|row| row.draft(cx)).collect(),
         })
     }
-    pub(super) fn proxy_drafts(&self, cx: &App) -> Result<Vec<environment::ProxyProfile>, String> {
+
+    pub(crate) fn proxy_drafts(&self, cx: &App) -> Result<Vec<environment::ProxyProfile>, String> {
         let mut names = HashSet::new();
-        self.workspace
-            .proxies
+        self.profiles
             .iter()
             .enumerate()
             .map(|(index, saved)| {
-                let name = self.proxy.profile_names[index]
+                let name = self.profile_names[index]
                     .read(cx)
                     .value()
                     .trim()
@@ -424,15 +523,17 @@ impl Workbench {
             })
             .collect()
     }
-    pub(super) fn has_unsaved_proxies(&self, cx: &App) -> bool {
-        self.workspace.proxies.iter().enumerate().any(|(i, p)| {
-            self.proxy.profile_names[i].read(cx).value().trim() != p.name
+
+    pub(crate) fn has_unsaved_proxies(&self, cx: &App) -> bool {
+        self.profiles.iter().enumerate().any(|(i, p)| {
+            self.profile_names[i].read(cx).value().trim() != p.name
                 || self.profile_draft(i, cx).as_ref().ok() != Some(&p.settings)
         })
     }
-    fn save_proxy_profile(&mut self, cx: &mut Context<Self>) {
-        let index = self.proxy.editing;
-        let name = self.proxy.profile_names[index]
+
+    pub(super) fn save_proxy_profile(&mut self, cx: &mut Context<Self>) {
+        let index = self.editing;
+        let name = self.profile_names[index]
             .read(cx)
             .value()
             .trim()
@@ -441,8 +542,7 @@ impl Workbench {
             settings.validate()?;
             if name.is_empty()
                 || self
-                    .workspace
-                    .proxies
+                    .profiles
                     .iter()
                     .enumerate()
                     .any(|(i, p)| i != index && p.name == name)
@@ -453,61 +553,33 @@ impl Workbench {
         });
         match result {
             Ok(settings) => {
-                self.workspace.proxies[index].name = name;
-                self.workspace.proxies[index].settings = settings;
-                self.sync_proxy_binding_options(cx);
-                self.variables.error = None;
-                self.workspace.storage_dirty = true;
-                self.persist(cx);
-                self.notice = "代理已保存，所有绑定环境立即生效".into();
+                self.profiles[index].name = name;
+                self.profiles[index].settings = settings;
+                self.error = None;
+                cx.emit(ProxyEvent::ProfilesChanged {
+                    profiles: self.profiles.clone(),
+                    notice: Some("代理已保存，所有绑定环境立即生效".into()),
+                });
             }
-            Err(error) => self.variables.error = Some(error),
+            Err(error) => self.error = Some(error),
         }
-        cx.notify();
-    }
-    fn delete_proxy_profile(&mut self, cx: &mut Context<Self>) {
-        let index = self.proxy.editing;
-        let id = self.workspace.proxies.remove(index).id;
-        self.proxy.services.remove(&id);
-        self.proxy.captures.remove(&id);
-        self.proxy.profile_inputs.remove(index);
-        self.proxy.profile_names.remove(index);
-        for env in &mut self.workspace.environments {
-            if env.variables.proxy_id.as_ref() == Some(&id) {
-                env.variables.proxy_id = None;
-            }
-        }
-        for input in &mut self.proxy.inputs {
-            if input.binding.as_ref() == Some(&id) {
-                input.binding = None;
-            }
-        }
-        self.proxy.editing = index.min(self.workspace.proxies.len().saturating_sub(1));
-        self.sync_proxy_binding_options(cx);
-        self.variables.error = None;
-        self.workspace.storage_dirty = true;
-        self.persist(cx);
         cx.notify();
     }
 
-    pub(super) fn proxy_binding_options(&self) -> Vec<SelectOption> {
-        std::iter::once(SelectOption::new("", "不使用代理"))
-            .chain(
-                self.workspace
-                    .proxies
-                    .iter()
-                    .map(|p| SelectOption::new(p.id.clone(), p.name.clone())),
-            )
-            .collect()
-    }
-    pub(super) fn sync_proxy_binding_options(&mut self, cx: &mut Context<Self>) {
-        let options = self.proxy_binding_options();
-        for input in &self.proxy.inputs {
-            input.select.update(cx, |select, cx| {
-                select.set_options(options.clone(), cx);
-                select.set_selected(Some(input.binding.clone().unwrap_or_default().into()), cx);
-                select.close(cx);
-            });
-        }
+    pub(super) fn delete_proxy_profile(&mut self, cx: &mut Context<Self>) {
+        let index = self.editing;
+        let id = self.profiles.remove(index).id;
+        self.services.remove(&id);
+        self.captures.remove(&id);
+        self.bound_environments.remove(&id);
+        self.profile_inputs.remove(index);
+        self.profile_names.remove(index);
+        self.editing = index.min(self.profiles.len().saturating_sub(1));
+        self.error = None;
+        cx.emit(ProxyEvent::ProfileDeleted {
+            id,
+            profiles: self.profiles.clone(),
+        });
+        cx.notify();
     }
 }

@@ -145,7 +145,7 @@ impl Workbench {
                 self.variables.rows = (0..self.workspace.environments.len())
                     .map(|_| vec![])
                     .collect();
-                self.proxy.inputs.clear();
+                self.variables.proxy_inputs.clear();
                 self.variables.parent_inputs.clear();
                 self.variables.editing_environment = 0;
                 self.reset_variable_rows(cx);

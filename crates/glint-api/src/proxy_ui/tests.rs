@@ -1,4 +1,5 @@
 use super::super::*;
+
 fn reveal(
     window: &mut gpui::VisualTestContext,
     selector: impl Into<String>,
@@ -26,6 +27,7 @@ fn reveal(
     }
     bounds
 }
+
 fn click(window: &mut gpui::VisualTestContext, selector: impl Into<String>) {
     let bounds = reveal(window, selector);
     window.simulate_mouse_move(bounds.center(), None, gpui::Modifiers::default());
@@ -73,8 +75,8 @@ fn proxy_settings_scroll_inside_panel_and_keep_tabs_fixed(cx: &mut gpui::TestApp
         delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-10000.))),
         ..Default::default()
     });
-    host.read_with(window, |host, _| {
-        assert!(host.proxy.settings_scroll.offset().y < px(-100.))
+    host.read_with(window, |host, cx| {
+        assert!(host.proxy.read(cx).settings_scroll.offset().y < px(-100.))
     });
     let ca_install = window.debug_bounds("proxy-ca-install").unwrap();
     assert!(
@@ -86,6 +88,7 @@ fn proxy_settings_scroll_inside_panel_and_keep_tabs_fixed(cx: &mut gpui::TestApp
     assert_eq!(window.debug_bounds("proxy-workspace-tabs").unwrap(), tabs);
     assert_eq!(window.debug_bounds("proxy-open-application").unwrap(), apps);
 }
+
 #[gpui::test]
 fn deleting_proxy_requires_confirmation_and_persists_only_on_confirm(
     cx: &mut gpui::TestAppContext,
@@ -167,16 +170,17 @@ fn mapping_search_filters_domain_and_ip_and_keeps_row_actions_correct(
         host.page = crate::Page::Proxies;
         host
     });
-    let (search, table, id) = host.read_with(window, |host, _| {
-        let input = &host.proxy.profile_inputs[0];
+    let (search, table, id) = host.read_with(window, |host, cx| {
+        let proxy = host.proxy.read(cx);
+        let input = &proxy.profile_inputs[0];
         (
             input.search.clone(),
             input.table.clone(),
             input.mappings.last().unwrap().id,
         )
     });
-    let edited = host.read_with(window, |host, _| {
-        host.proxy.profile_inputs[0].mappings[0].name.clone()
+    let edited = host.read_with(window, |host, cx| {
+        host.proxy.read(cx).profile_inputs[0].mappings[0].name.clone()
     });
     edited.update(window, |entry, cx| {
         entry.set_value("edited-before-search.test", cx)
@@ -200,19 +204,19 @@ fn mapping_search_filters_domain_and_ip_and_keeps_row_actions_correct(
     search.update(window, |entry, cx| entry.set_value("10.20.30.40", cx));
     table.read_with(window, |table, _| assert_eq!(table.matching_row_count(), 1));
     click(window, format!("proxy-mapping-delete-{id}"));
-    host.read_with(window, |host, _| {
-        assert_eq!(host.proxy.profile_inputs[0].mappings.len(), 442)
+    host.read_with(window, |host, cx| {
+        assert_eq!(host.proxy.read(cx).profile_inputs[0].mappings.len(), 442)
     });
     click(window, format!("proxy-mapping-delete-{id}-confirm"));
     table.read_with(window, |table, _| assert_eq!(table.matching_row_count(), 0));
-    host.read_with(window, |host, _| {
-        assert_eq!(host.proxy.profile_inputs[0].mappings.len(), 441);
+    host.read_with(window, |host, cx| {
+        assert_eq!(host.proxy.read(cx).profile_inputs[0].mappings.len(), 441);
         assert_eq!(host.workspace.proxies[0].settings.mappings.len(), 442);
     });
     assert!(window.debug_bounds("table-empty-state").is_some());
     search.update(window, |entry, cx| entry.set_value("host-0.test", cx));
-    let name = host.read_with(window, |host, _| {
-        host.proxy.profile_inputs[0].mappings[0].name.clone()
+    let name = host.read_with(window, |host, cx| {
+        host.proxy.read(cx).profile_inputs[0].mappings[0].name.clone()
     });
     name.update(window, |entry, cx| entry.set_value("changed.test", cx));
     table.read_with(window, |table, _| assert_eq!(table.matching_row_count(), 0));
@@ -221,8 +225,8 @@ fn mapping_search_filters_domain_and_ip_and_keeps_row_actions_correct(
     table.read_with(window, |table, _| {
         assert_eq!(table.matching_row_count(), 442)
     });
-    let name = host.read_with(window, |host, _| {
-        host.proxy.profile_inputs[0]
+    let name = host.read_with(window, |host, cx| {
+        host.proxy.read(cx).profile_inputs[0]
             .mappings
             .last()
             .unwrap()
@@ -233,6 +237,7 @@ fn mapping_search_filters_domain_and_ip_and_keeps_row_actions_correct(
     window.simulate_input("new.test");
     name.read_with(window, |entry, _| assert_eq!(entry.value(), "new.test"));
 }
+
 #[gpui::test]
 fn shared_proxy_binding_save_discard_restart_and_delete(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
@@ -252,34 +257,46 @@ fn shared_proxy_binding_save_discard_restart_and_delete(cx: &mut gpui::TestAppCo
     assert!(window.debug_bounds("environment-proxy-built-in").is_some());
     let bounds = window.debug_bounds("table-add-row").unwrap();
     window.simulate_click(bounds.center(), gpui::Modifiers::default());
-    host.update(window, |host, cx| {
-        host.proxy.profile_inputs[0].enabled = true;
-        host.save_proxy_profile(cx);
-        assert!(host.variables.error.is_some());
+    let proxy = host.read_with(window, |host, _| host.proxy.clone());
+    proxy.update(window, |view, cx| {
+        view.profile_inputs[0].enabled = true;
+        view.save_proxy_profile(cx);
+        assert!(view.error.is_some());
+    });
+    host.read_with(window, |host, _| {
         assert!(host.workspace.proxies[0].settings.mappings.is_empty());
-        let row = &host.proxy.profile_inputs[0].mappings[0];
+    });
+    proxy.update(window, |view, cx| {
+        let row = &view.profile_inputs[0].mappings[0];
         row.name.update(cx, |e, cx| e.set_value("api.test", cx));
         row.value.update(cx, |e, cx| e.set_value("127.0.0.1", cx));
-        host.save_proxy_profile(cx);
-        assert!(host.variables.error.is_none());
+        view.save_proxy_profile(cx);
+        assert!(view.error.is_none());
+    });
+    host.update(window, |host, cx| {
         let id = host.workspace.proxies[0].id.clone();
         for index in [1, 2] {
             host.variables.editing_environment = index;
-            host.proxy.inputs[index].binding = Some(id.clone());
+            host.variables.proxy_inputs[index].binding = Some(id.clone());
             assert!(host.environment_dirty(cx));
             host.save_environment_variables(cx);
             assert!(!host.environment_dirty(cx));
             assert!(host.effective_proxy(index).built_in);
         }
-        host.proxy.profile_names[0].update(cx, |e, cx| e.set_value("共享代理", cx));
-        host.save_proxy_profile(cx);
+    });
+    proxy.update(window, |view, cx| {
+        view.profile_names[0].update(cx, |e, cx| e.set_value("共享代理", cx));
+        view.save_proxy_profile(cx);
+    });
+    host.update(window, |host, cx| {
+        let id = host.workspace.proxies[0].id.clone();
         assert_eq!(
             host.workspace.environments[1].variables.proxy_id,
             host.workspace.environments[2].variables.proxy_id
         );
-        host.proxy.inputs[2].binding = None;
+        host.variables.proxy_inputs[2].binding = None;
         host.reset_environment_rows(2, cx);
-        assert_eq!(host.proxy.inputs[2].binding.as_ref(), Some(&id));
+        assert_eq!(host.variables.proxy_inputs[2].binding.as_ref(), Some(&id));
         host.persist(cx);
     });
     host.update(window, |host, cx| {
@@ -292,17 +309,20 @@ fn shared_proxy_binding_save_discard_restart_and_delete(cx: &mut gpui::TestAppCo
     window.simulate_keystrokes("home");
     window.simulate_keystrokes("enter");
     host.update(window, |host, cx| {
-        assert!(host.proxy.inputs[2].binding.is_none());
+        assert!(host.variables.proxy_inputs[2].binding.is_none());
         assert!(host.workspace.environments[2].variables.proxy_id.is_some());
         host.reset_environment_rows(2, cx);
     });
     let reopened =
         window.new(|cx| Workbench::with_store(storage::Store::open(&path).unwrap(), cx));
-    reopened.update(window, |host, cx| {
+    let reopened_proxy = reopened.read_with(window, |host, _| {
         assert_eq!(host.workspace.proxies[0].name, "共享代理");
         assert_eq!(host.effective_proxy(1), host.effective_proxy(2));
         assert_eq!(host.effective_proxy(1).mappings[0].domain, "api.test");
-        host.delete_proxy_profile(cx);
+        host.proxy.clone()
+    });
+    reopened_proxy.update(window, |view, cx| view.delete_proxy_profile(cx));
+    reopened.update(window, |host, _| {
         assert!(host.workspace.proxies.is_empty());
         assert!(
             host.workspace
@@ -315,6 +335,7 @@ fn shared_proxy_binding_save_discard_restart_and_delete(cx: &mut gpui::TestAppCo
         assert!(saved.proxies.is_empty());
     });
 }
+
 #[gpui::test]
 fn hosts_clipboard_import_merges_atomically_and_saves_explicitly(
     cx: &mut gpui::TestAppContext,
@@ -343,13 +364,20 @@ fn hosts_clipboard_import_merges_atomically_and_saves_explicitly(
             },
         });
         host.reset_proxy_profiles(cx);
-        let empty = host.mapping_input("", "", cx);
-        host.proxy.profile_inputs[0].mappings.push(empty);
+        host.proxy.update(cx, |view, cx| {
+            let empty = view.mapping_input("", "", cx);
+            view.profile_inputs[0].mappings.push(empty);
+        });
         host.page = crate::Page::Proxies;
         host
     });
-    host.update(window, |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(
-        "# copied hosts\n127.0.0.1 api.test alias.test\n::1 ipv6.test # local\n10.0.0.3 API.test".into())));
+    let proxy = host.read_with(window, |host, _| host.proxy.clone());
+    host.update(window, |_, cx| {
+        cx.write_to_clipboard(ClipboardItem::new_string(
+            "# copied hosts\n127.0.0.1 api.test alias.test\n::1 ipv6.test # local\n10.0.0.3 API.test"
+                .into(),
+        ))
+    });
     let click_hosts = |window: &mut gpui::VisualTestContext, item| {
         let bounds = window.debug_bounds("proxy-hosts-menu").unwrap();
         window.simulate_click(bounds.center(), gpui::Modifiers::default());
@@ -360,7 +388,7 @@ fn hosts_clipboard_import_merges_atomically_and_saves_explicitly(
     };
     click_hosts(window, "proxy-hosts-import");
     let draft = host.update(window, |host, cx| {
-        let draft = host.profile_draft(0, cx).unwrap();
+        let draft = host.proxy.read(cx).profile_draft(0, cx).unwrap();
         assert_eq!(draft.mappings.len(), 4);
         assert_eq!(draft.mappings[0].domain, "api.test");
         assert_eq!(draft.mappings[0].ip, "10.0.0.3");
@@ -372,8 +400,8 @@ fn hosts_clipboard_import_merges_atomically_and_saves_explicitly(
         ));
         draft
     });
-    let row_ids = host.read_with(window, |host, _| {
-        host.proxy.profile_inputs[0]
+    let row_ids = proxy.read_with(window, |view, _| {
+        view.profile_inputs[0]
             .mappings
             .iter()
             .map(|r| r.id)
@@ -389,8 +417,8 @@ fn hosts_clipboard_import_merges_atomically_and_saves_explicitly(
         );
     }
     let output = dir.path().join("hosts");
-    host.update(window, |host, cx| {
-        host.proxy.profile_inputs[0]
+    proxy.update(window, |view, cx| {
+        view.profile_inputs[0]
             .search
             .update(cx, |search, cx| search.set_value("ipv6", cx));
     });
@@ -411,17 +439,20 @@ fn hosts_clipboard_import_merges_atomically_and_saves_explicitly(
         draft.mappings
     );
     click_hosts(window, "proxy-hosts-import");
-    host.update(window, |host, cx| {
-        assert!(host.variables.error.as_ref().unwrap().contains("第 2 行"));
-        assert_eq!(host.profile_draft(0, cx).unwrap(), draft);
-        host.save_proxy_profile(cx);
-        assert!(host.variables.error.is_none());
+    proxy.update(window, |view, cx| {
+        assert!(view.error.as_ref().unwrap().contains("第 2 行"));
+        assert_eq!(view.profile_draft(0, cx).unwrap(), draft);
+        view.save_proxy_profile(cx);
+        assert!(view.error.is_none());
+    });
+    host.update(window, |host, _| {
         assert_eq!(
             host.workspace.storage.load().unwrap().proxies[0].settings,
             draft
         );
     });
 }
+
 #[gpui::test]
 fn compact_proxy_layout_aligns_columns_and_switches_modes(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
@@ -446,9 +477,8 @@ fn compact_proxy_layout_aligns_columns_and_switches_modes(cx: &mut gpui::TestApp
         host.page = crate::Page::Proxies;
         host
     });
-    let row_id = host.read_with(window, |host, _| {
-        host.proxy.profile_inputs[0].mappings[0].id
-    });
+    let proxy = host.read_with(window, |host, _| host.proxy.clone());
+    let row_id = proxy.read_with(window, |view, _| view.profile_inputs[0].mappings[0].id);
     let domain = window
         .debug_bounds(Box::leak(
             format!("proxy-domain-cell-{row_id}").into_boxed_str(),
@@ -476,11 +506,11 @@ fn compact_proxy_layout_aligns_columns_and_switches_modes(cx: &mut gpui::TestApp
         window.debug_bounds("table-add-row").unwrap().size.width > table.size.width - px(4.)
     );
     assert!(window.debug_bounds("proxy-save").unwrap().top() > table.bottom());
-    host.update(window, |host, cx| {
-        host.proxy.profile_inputs[0].mappings = (0..60)
-            .map(|index| host.mapping_input(&format!("host-{index}.test"), "127.0.0.1", cx))
+    proxy.update(window, |view, cx| {
+        view.profile_inputs[0].mappings = (0..60)
+            .map(|index| view.mapping_input(&format!("host-{index}.test"), "127.0.0.1", cx))
             .collect();
-        host.sync_proxy_table(0, cx);
+        view.sync_proxy_table(0, cx);
     });
     reveal(window, "proxy-mapping-table");
     let table = window.debug_bounds("proxy-mapping-table").unwrap();
@@ -501,8 +531,8 @@ fn compact_proxy_layout_aligns_columns_and_switches_modes(cx: &mut gpui::TestApp
         gpui::point(rail.center().x, rail.bottom() - px(2.)),
         gpui::Modifiers::default(),
     );
-    let last_id = host.read_with(window, |host, _| {
-        host.proxy.profile_inputs[0].mappings.last().unwrap().id
+    let last_id = proxy.read_with(window, |view, _| {
+        view.profile_inputs[0].mappings.last().unwrap().id
     });
     let domain = window
         .debug_bounds(Box::leak(
@@ -527,11 +557,12 @@ fn compact_proxy_layout_aligns_columns_and_switches_modes(cx: &mut gpui::TestApp
         gpui::point(mode.right() - px(16.), mode.center().y),
         gpui::Modifiers::default(),
     );
-    host.update(window, |host, _| {
-        assert!(!host.proxy.profile_inputs[0].built_in)
+    proxy.read_with(window, |view, _| {
+        assert!(!view.profile_inputs[0].built_in)
     });
     assert!(window.debug_bounds("proxy-mapping-table").is_none());
 }
+
 #[gpui::test]
 fn add_mapping_is_fixed_and_focuses_new_last_row_in_a_large_table(
     cx: &mut gpui::TestAppContext,
@@ -560,6 +591,7 @@ fn add_mapping_is_fixed_and_focuses_new_last_row_in_a_large_table(
         host.page = crate::Page::Proxies;
         host
     });
+    let proxy = host.read_with(window, |host, _| host.proxy.clone());
     reveal(window, "proxy-mapping-table");
     let add = window.debug_bounds("table-add-row").unwrap();
     let viewport = window.debug_bounds("table-body-scroll").unwrap();
@@ -571,9 +603,9 @@ fn add_mapping_is_fixed_and_focuses_new_last_row_in_a_large_table(
     });
     assert_eq!(window.debug_bounds("table-add-row").unwrap(), add);
     window.simulate_click(add.center(), gpui::Modifiers::default());
-    let (id, entry) = host.read_with(window, |host, _| {
-        assert_eq!(host.proxy.profile_inputs[0].mappings.len(), 443);
-        let row = host.proxy.profile_inputs[0].mappings.last().unwrap();
+    let (id, entry) = proxy.read_with(window, |view, _| {
+        assert_eq!(view.profile_inputs[0].mappings.len(), 443);
+        let row = view.profile_inputs[0].mappings.last().unwrap();
         (row.id, row.name.clone())
     });
     let last = window
@@ -614,21 +646,22 @@ fn standard_table_add_and_delete_follow_proxy_and_row_identity(cx: &mut gpui::Te
         host.page = crate::Page::Proxies;
         host
     });
-    let (table, row_id) = host.read_with(window, |host, _| {
+    let proxy = host.read_with(window, |host, _| host.proxy.clone());
+    let (table, row_id) = proxy.read_with(window, |view, _| {
         (
-            host.proxy.profile_inputs[0].table.clone(),
-            host.proxy.profile_inputs[0].mappings[0].id,
+            view.profile_inputs[0].table.clone(),
+            view.profile_inputs[0].mappings[0].id,
         )
     });
-    host.update(window, |host, cx| {
-        host.proxy.editing = 1;
+    proxy.update(window, |view, cx| {
+        view.editing = 1;
         cx.notify();
     });
     table.update(window, |_, cx| cx.emit(TableEvent::AddRow));
-    host.update(window, |host, cx| {
-        assert_eq!(host.proxy.profile_inputs[0].mappings.len(), 2);
-        assert_eq!(host.proxy.profile_inputs[1].mappings.len(), 1);
-        host.proxy.editing = 0;
+    proxy.update(window, |view, cx| {
+        assert_eq!(view.profile_inputs[0].mappings.len(), 2);
+        assert_eq!(view.profile_inputs[1].mappings.len(), 1);
+        view.editing = 0;
         cx.notify();
     });
     let bounds = window
@@ -638,9 +671,9 @@ fn standard_table_add_and_delete_follow_proxy_and_row_identity(cx: &mut gpui::Te
         .unwrap();
     window.simulate_mouse_move(bounds.center(), None, gpui::Modifiers::default());
     window.simulate_click(bounds.center(), gpui::Modifiers::default());
-    host.read_with(window, |host, _| {
-        assert_eq!(host.proxy.profile_inputs[0].mappings.len(), 2);
-        assert_eq!(host.proxy.profile_inputs[0].delete_mapping, Some(row_id));
+    proxy.read_with(window, |view, _| {
+        assert_eq!(view.profile_inputs[0].mappings.len(), 2);
+        assert_eq!(view.profile_inputs[0].delete_mapping, Some(row_id));
     });
     let cancel = window
         .debug_bounds(Box::leak(
@@ -648,8 +681,8 @@ fn standard_table_add_and_delete_follow_proxy_and_row_identity(cx: &mut gpui::Te
         ))
         .unwrap();
     window.simulate_click(cancel.center(), gpui::Modifiers::default());
-    host.read_with(window, |host, _| {
-        assert_eq!(host.proxy.profile_inputs[0].mappings.len(), 2)
+    proxy.read_with(window, |view, _| {
+        assert_eq!(view.profile_inputs[0].mappings.len(), 2)
     });
     window.simulate_click(bounds.center(), gpui::Modifiers::default());
     let confirm = window
@@ -658,9 +691,226 @@ fn standard_table_add_and_delete_follow_proxy_and_row_identity(cx: &mut gpui::Te
         ))
         .unwrap();
     window.simulate_click(confirm.center(), gpui::Modifiers::default());
-    host.update(window, |host, _| {
-        assert_eq!(host.proxy.profile_inputs[0].mappings.len(), 1);
-        assert_ne!(host.proxy.profile_inputs[0].mappings[0].id, row_id);
-        assert_eq!(host.proxy.profile_inputs[1].mappings.len(), 1);
+    proxy.read_with(window, |view, _| {
+        assert_eq!(view.profile_inputs[0].mappings.len(), 1);
+        assert_ne!(view.profile_inputs[0].mappings[0].id, row_id);
+        assert_eq!(view.profile_inputs[1].mappings.len(), 1);
     });
+}
+
+fn oauth_proxy_workspace(
+    directory: &std::path::Path,
+    cx: &mut Context<Workbench>,
+) -> Workbench {
+    let profile = environment::ProxyProfile {
+        id: model::new_id(),
+        name: "环境代理".into(),
+        settings: environment::ProxySettings {
+            enabled: true,
+            built_in: true,
+            ..Default::default()
+        },
+    };
+    let other = environment::ProxyProfile {
+        id: model::new_id(),
+        name: "另一个代理".into(),
+        settings: profile.settings.clone(),
+    };
+    let mut data = storage::Workspace::default();
+    data.environments.push("Dev".into());
+    let mut variables = EnvironmentVariables::default();
+    variables.proxy_id = Some(profile.id.clone());
+    data.variables.push(variables);
+    data.proxies = vec![profile, other];
+    data.selected_environment = 1;
+    Workbench::with_workspace(
+        storage::Store::open(&directory.join("proxy-oauth.sqlite3")).unwrap(),
+        data,
+        cx,
+    )
+}
+
+#[gpui::test]
+fn oauth_proxy_uses_environment_binding_and_reuses_running_listener(
+    cx: &mut gpui::TestAppContext,
+) {
+    let directory = tempfile::tempdir().unwrap();
+    let host = cx.new(|cx| oauth_proxy_workspace(directory.path(), cx));
+    host.update(cx, |host, cx| {
+        host.proxy.update(cx, |view, _| view.editing = 1);
+        let port = host.prepare_oauth_proxy(1, directory.path(), cx).unwrap();
+        assert_eq!(
+            host.prepare_oauth_proxy(1, directory.path(), cx).unwrap(),
+            port
+        );
+        {
+            let proxy = host.proxy.read(cx);
+            assert_eq!(proxy.editing, 1);
+            assert_eq!(proxy.services.len(), 1);
+            assert!(proxy.services.contains_key(&host.workspace.proxies[0].id));
+        }
+        host.workspace.proxies[0].settings.skip_tls_verification = true;
+        assert!(
+            host.prepare_oauth_proxy(1, directory.path(), cx)
+                .unwrap_err()
+                .contains("重新启动")
+        );
+    });
+}
+
+#[gpui::test]
+fn oauth_proxy_browser_failure_cancels_authorization_and_releases_callback(
+    cx: &mut gpui::TestAppContext,
+) {
+    let directory = tempfile::tempdir().unwrap();
+    let host = cx.new(|cx| oauth_proxy_workspace(directory.path(), cx));
+    let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+    let called = calls.clone();
+    host.update(cx, |host, cx| {
+        host.workspace
+            .collections
+            .push(RequestGroups::create_collection("API", &[]).unwrap());
+        host.add_request(cx);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        drop(listener);
+        host.oauth.load(
+            oauth::Config {
+                client_id: "test-app".into(),
+                redirect_uri: format!("http://{address}/oauth/callback"),
+                manual_callback: false,
+                ..plugins::test_oauth_config()
+            },
+            cx,
+        );
+        host.authentication.update(cx, |field, cx| {
+            field.set_selected(Some("oauth2".into()), cx)
+        });
+        host.oauth_browser_opener = Some(std::rc::Rc::new(move |environment, url, _| {
+            assert_eq!(environment, 1);
+            assert!(url.starts_with("https://"));
+            called.set(called.get() + 1);
+            Err("代理浏览器启动失败".into())
+        }));
+        host.oauth_authorize(cx);
+        assert_eq!(calls.get(), 1);
+        assert!(host.oauth.error.as_ref().unwrap().contains("代理浏览器"));
+        assert!(host.oauth.pending.is_none());
+        assert!(!host.oauth.is_busy());
+        assert!(std::net::TcpListener::bind(address).is_ok());
+        host.workspace.proxies[0].settings.enabled = false;
+        host.open_oauth_browser("https://auth.example.test/authorize", cx)
+            .unwrap();
+        assert_eq!(calls.get(), 1);
+    });
+}
+
+#[gpui::test]
+fn proxy_listener_starts_on_configured_port_captures_and_stops_on_workspace_switch(
+    cx: &mut gpui::TestAppContext,
+) {
+    use std::io::{Read, Write};
+    let directory = tempfile::tempdir().unwrap();
+    let origin = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin_port = origin.local_addr().unwrap().port();
+    let origin_task = std::thread::spawn(move || {
+        let (mut socket, _) = origin.accept().unwrap();
+        let mut request = [0u8; 4096];
+        let _ = socket.read(&mut request).unwrap();
+        socket
+            .write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\ncaptured",
+            )
+            .unwrap();
+    });
+    let (host, window) = cx.add_window_view(|_, cx| {
+        let mut host = Workbench::with_store(
+            storage::Store::open(&directory.path().join("listener.sqlite3")).unwrap(),
+            cx,
+        );
+        host.workspace.proxies.push(environment::ProxyProfile {
+            id: uuid::Uuid::new_v4().to_string(),
+            name: "端口测试".into(),
+            settings: environment::ProxySettings {
+                built_in: true,
+                mappings: vec![environment::HostMapping {
+                    domain: "captured.test".into(),
+                    ip: "127.0.0.1".into(),
+                }],
+                ..Default::default()
+            },
+        });
+        host.reset_proxy_profiles(cx);
+        host.page = crate::Page::Proxies;
+        host
+    });
+    let proxy = host.read_with(window, |host, _| host.proxy.clone());
+    let (endpoint, port) = proxy.update(window, |view, cx| {
+        assert!(view.services.is_empty());
+        view.profile_inputs[0]
+            .listener_port
+            .update(cx, |entry, cx| entry.set_value("invalid", cx));
+        assert!(view.start_proxy_service(cx).unwrap_err().contains("端口"));
+        view.profile_inputs[0]
+            .listener_port
+            .update(cx, |entry, cx| entry.set_value("", cx));
+        view.start_proxy_service(cx).unwrap();
+        assert!(view.certificate_status.contains("SHA-256"));
+        let service = &view.services[&view.profiles[0].id];
+        assert_ne!(service.address.port(), 0);
+        assert_eq!(view.profile_draft(0, cx).unwrap().listener.port, 0);
+        assert!(service.address.ip().is_loopback());
+        (service.endpoint(), service.address.port())
+    });
+    host.read_with(window, |host, cx| {
+        let tasks = host.background_tasks(cx);
+        assert!(tasks.iter().any(|task| task.id
+            == format!("proxy:{}", host.workspace.proxies[0].id)
+            && task.detail == endpoint));
+    });
+    let result = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .proxy(reqwest::Proxy::all(endpoint).unwrap())
+        .timeout(std::time::Duration::from_secs(5))
+        .build()
+        .unwrap()
+        .get(format!("http://captured.test:{origin_port}/test"))
+        .send()
+        .unwrap()
+        .text()
+        .unwrap();
+    assert_eq!(result, "captured");
+    origin_task.join().unwrap();
+    proxy.update(window, |view, cx| {
+        view.tab = 1;
+        cx.notify();
+    });
+    assert!(window.debug_bounds("proxy-capture-page").is_some());
+    assert!(window.debug_bounds("table-empty-state").is_none());
+    let captures = proxy.read_with(window, |view, _| {
+        view.captures[&view.profiles[0].id].clone()
+    });
+    assert_eq!(captures.summaries().len(), 1);
+    let other = host.update(window, |host, _| {
+        host.workspace
+            .storage
+            .create_workspace("另一工作区")
+            .unwrap()
+    });
+    window.update(|window, cx| {
+        host.update(cx, |host, cx| {
+            host.switch_workspace(&other, window, cx).unwrap()
+        })
+    });
+    host.read_with(window, |host, cx| {
+        assert!(host.proxy.read(cx).services.is_empty())
+    });
+    // Drop requests asynchronously on the proxy runtime; eventually no listener remains.
+    for _ in 0..100 {
+        if std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
 }

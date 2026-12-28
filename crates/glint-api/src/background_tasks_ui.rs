@@ -232,8 +232,9 @@ impl Workbench {
                 state: gpui_glint::components::BackgroundTaskState::Running,
             })
             .collect();
+        let proxy = self.proxy.read(cx);
         tasks.extend(self.workspace.proxies.iter().filter_map(|profile| {
-            let service = self.proxy.services.get(&profile.id)?;
+            let service = proxy.running_service(&profile.id)?;
             Some(BackgroundTask {
                 id: format!("proxy:{}", profile.id),
                 label: profile.name.clone(),
@@ -268,7 +269,8 @@ impl Workbench {
         self.background_tasks.show = false;
         if let Some(id) = id.strip_prefix("proxy:") {
             if let Some(index) = self.workspace.proxies.iter().position(|p| p.id == id) {
-                self.proxy.editing = index;
+                self.proxy
+                    .update(cx, |view, cx| view.select_editing(index, cx));
                 self.page = crate::Page::Proxies;
                 opened = true;
             }

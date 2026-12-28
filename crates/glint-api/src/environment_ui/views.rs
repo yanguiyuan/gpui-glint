@@ -1,6 +1,20 @@
 use crate::*;
 
 impl Workbench {
+    pub(crate) fn environment_proxy_binding(&self, _: &mut Context<Self>) -> gpui::Div {
+        self.request_setting_row(
+            "绑定代理",
+            "代理在左侧代理管理中配置，可由多个环境共用；保存环境后生效。",
+            div()
+                .id("environment-proxy-binding")
+                .debug_selector(|| "environment-proxy-binding".into())
+                .child(
+                    self.variables.proxy_inputs[self.variables.editing_environment]
+                        .select
+                        .clone(),
+                ),
+        )
+    }
     pub(crate) fn environment_workspace(&self, cx: &mut Context<Self>) -> gpui::Div {
         let p = self.theme.palette();
         if self.workspace.environments.len() <= 1 && self.workspace.collections.is_empty() {

@@ -1,6 +1,9 @@
 use super::*;
 use std::sync::{Arc, atomic::Ordering};
 
+pub(super) type OAuthBrowserOpener =
+    std::rc::Rc<dyn Fn(usize, &str, &mut App) -> Result<(), String>>;
+
 pub(super) struct Inputs {
     pub inheritance: Entity<Select>,
     pub inherited_fields: [Entity<TextEntry>; 2],
@@ -683,6 +686,55 @@ impl Workbench {
             }));
         }
         cx.notify();
+    }
+    pub(super) fn prepare_oauth_proxy(
+        &mut self,
+        environment: usize,
+        directory: &std::path::Path,
+        cx: &mut Context<Self>,
+    ) -> Result<u16, String> {
+        let settings = self.effective_proxy(environment);
+        settings.validate()?;
+        if !settings.enabled {
+            return Err("当前环境未启用代理".into());
+        }
+        let id = self.workspace.environments[environment]
+            .variables
+            .proxy_id
+            .clone()
+            .unwrap_or_else(|| format!("oauth-environment-{environment}"));
+        self.proxy
+            .update(cx, |view, cx| view.prepare_oauth_proxy_with(id, settings, directory, cx))
+    }
+    pub(super) fn open_oauth_browser(
+        &mut self,
+        url: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let environment = self.selected_environment(cx);
+        if !self.effective_proxy(environment).enabled {
+            cx.open_url(url);
+            return Ok(());
+        }
+        if let Some(open) = self.oauth_browser_opener.clone() {
+            return open(environment, url, cx);
+        }
+        self.open_oauth_proxy_browser(environment, url, cx)
+    }
+    pub(super) fn open_oauth_proxy_browser(
+        &mut self,
+        environment: usize,
+        url: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let browser = self
+            .proxy
+            .read(cx)
+            .chrome_browser()
+            .ok_or("当前环境已启用代理，但未找到 Google Chrome，请安装后重试")?;
+        let directory = proxy_ui::ProxyView::browser_directory()?;
+        let port = self.prepare_oauth_proxy(environment, &directory, cx)?;
+        proxy_service::browser::launch_oauth(&browser, &directory, port, url)
     }
     fn oauth_exchange_manual(&mut self, cx: &mut Context<Self>) {
         if self.oauth.task.is_some() || self.sending.is_some() {

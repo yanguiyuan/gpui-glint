@@ -5,7 +5,7 @@ use super::*;
 impl Workbench {
     pub(super) fn sidebar(&self, cx: &mut Context<Self>) -> gpui::Div {
         if self.page == crate::Page::Proxies {
-            return self.proxy_sidebar(cx);
+            return div().size_full().child(self.proxy_sidebar.clone());
         }
         if self.page == crate::Page::Mcp {
             return div()

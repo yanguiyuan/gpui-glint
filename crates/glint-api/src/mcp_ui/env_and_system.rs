@@ -94,7 +94,7 @@ impl Workbench {
                     self.mcp_idle()?;
                     self.workspace.delete_environment(i)?;
                     self.variables.rows.remove(i);
-                    self.proxy.inputs.remove(i);
+                    self.variables.proxy_inputs.remove(i);
                     if i < self.variables.parent_inputs.len() {
                         self.variables.parent_inputs.remove(i);
                     }

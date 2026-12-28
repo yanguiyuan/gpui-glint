@@ -19,6 +19,7 @@ pub(super) struct State {
     pub(super) error: Option<String>,
     pub(super) rows: Vec<Vec<VariableInput>>,
     pub(super) parent_inputs: Vec<ParentBindingInput>,
+    pub(super) proxy_inputs: Vec<ProxyBindingInput>,
     pub(super) table: Entity<DataTable>,
     pub(super) next_row: u64,
 }
@@ -97,6 +98,7 @@ impl State {
                 error: None,
                 rows: vec![vec![]; environment_count],
                 parent_inputs: Vec::new(),
+                proxy_inputs: Vec::new(),
                 table,
                 next_row: 0,
             },
@@ -305,7 +307,7 @@ impl Workbench {
                 })
             })
             .collect::<Vec<_>>();
-        let binding = &self.proxy.inputs[index].binding;
+        let binding = &self.variables.proxy_inputs[index].binding;
         let proxy = binding
             .as_ref()
             .and_then(|id| self.workspace.proxies.iter().find(|p| &p.id == id))

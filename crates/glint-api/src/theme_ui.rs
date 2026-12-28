@@ -69,7 +69,7 @@ impl Workbench {
             row.kind
                 .update(cx, |select, cx| select.set_theme(theme, cx));
         }
-        for input in &self.proxy.inputs {
+        for input in &self.variables.proxy_inputs {
             input
                 .select
                 .update(cx, |select, cx| select.set_theme(theme, cx));
@@ -79,28 +79,7 @@ impl Workbench {
                 .select
                 .update(cx, |select, cx| select.set_theme(theme, cx));
         }
-        for proxy in &self.proxy.profile_inputs {
-            proxy
-                .table
-                .update(cx, |table, cx| table.set_theme(theme, cx));
-            proxy.url.update(cx, |entry, cx| entry.set_theme(theme, cx));
-            proxy
-                .listener_port
-                .update(cx, |entry, cx| entry.set_theme(theme, cx));
-            proxy
-                .search
-                .update(cx, |entry, cx| entry.set_theme(theme, cx));
-            for row in &proxy.mappings {
-                row.name.update(cx, |entry, cx| entry.set_theme(theme, cx));
-                row.value.update(cx, |entry, cx| entry.set_theme(theme, cx));
-            }
-        }
-        for index in 0..self.proxy.profile_inputs.len() {
-            self.sync_proxy_table(index, cx);
-        }
-        for name in &self.proxy.profile_names {
-            name.update(cx, |entry, cx| entry.set_theme(theme, cx));
-        }
+        self.proxy.update(cx, |view, cx| view.set_theme(theme, cx));
         self.sync_variable_table(cx);
         for row in self
             .params

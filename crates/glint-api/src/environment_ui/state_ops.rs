@@ -2,6 +2,54 @@ use super::*;
 use crate::*;
 
 impl Workbench {
+    pub(crate) fn validate_proxy_binding(&self, index: usize) -> Result<(), String> {
+        if let Some(id) = &self.variables.proxy_inputs[index].binding {
+            if index == 0 {
+                return Err("不使用环境时不能绑定代理".into());
+            }
+            if !self.workspace.proxies.iter().any(|p| &p.id == id) {
+                return Err("绑定的代理不存在".into());
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn effective_proxy(&self, index: usize) -> environment::ProxySettings {
+        let variables = &self.workspace.environments[index].variables;
+        variables
+            .proxy_id
+            .as_ref()
+            .and_then(|id| {
+                self.workspace
+                    .proxies
+                    .iter()
+                    .find(|profile| &profile.id == id)
+            })
+            .map(|profile| profile.settings.clone())
+            .unwrap_or_else(|| variables.proxy.clone())
+    }
+
+    pub(crate) fn proxy_binding_options(&self) -> Vec<SelectOption> {
+        std::iter::once(SelectOption::new("", "不使用代理"))
+            .chain(
+                self.workspace
+                    .proxies
+                    .iter()
+                    .map(|p| SelectOption::new(p.id.clone(), p.name.clone())),
+            )
+            .collect()
+    }
+
+    pub(crate) fn sync_proxy_binding_options(&mut self, cx: &mut Context<Self>) {
+        let options = self.proxy_binding_options();
+        for input in &self.variables.proxy_inputs {
+            input.select.update(cx, |select, cx| {
+                select.set_options(options.clone(), cx);
+                select.set_selected(Some(input.binding.clone().unwrap_or_default().into()), cx);
+                select.close(cx);
+            });
+        }
+    }
     pub(super) fn variable_input(
         &mut self,
         name: &str,
@@ -59,7 +107,7 @@ impl Workbench {
         }
     }
     pub(crate) fn reset_variable_rows(&mut self, cx: &mut Context<Self>) {
-        while self.proxy.inputs.len() < self.workspace.environments.len() {
+        while self.variables.proxy_inputs.len() < self.workspace.environments.len() {
             self.add_proxy_input(cx);
         }
         self.sync_parent_binding_options(cx);
@@ -197,7 +245,7 @@ impl Workbench {
         }
     }
     pub(crate) fn add_proxy_input(&mut self, cx: &mut Context<Self>) {
-        let binding = self.workspace.environments[self.proxy.inputs.len()]
+        let binding = self.workspace.environments[self.variables.proxy_inputs.len()]
             .variables
             .proxy_id
             .clone();
@@ -221,8 +269,8 @@ impl Workbench {
                 return;
             }
             if let Some(input) = this
-                .proxy
-                .inputs
+                .variables
+                .proxy_inputs
                 .iter_mut()
                 .find(|input| input.select == select)
             {
@@ -234,12 +282,12 @@ impl Workbench {
                 cx.notify();
             }
         });
-        self.proxy.inputs.push(ProxyBindingInput {
+        self.variables.proxy_inputs.push(ProxyBindingInput {
             binding,
             select,
             _subscription: subscription,
         });
-        while self.variables.parent_inputs.len() < self.proxy.inputs.len()
+        while self.variables.parent_inputs.len() < self.variables.proxy_inputs.len()
             && self.variables.parent_inputs.len() < self.workspace.environments.len()
         {
             self.add_parent_input(cx);
@@ -271,12 +319,12 @@ impl Workbench {
         self.sync_variable_table(cx);
     }
     pub(crate) fn reset_environment_rows(&mut self, index: usize, cx: &mut Context<Self>) {
-        self.proxy.inputs[index].binding = self.workspace.environments[index]
+        self.variables.proxy_inputs[index].binding = self.workspace.environments[index]
             .variables
             .proxy_id
             .clone();
-        let binding = self.proxy.inputs[index].binding.clone().unwrap_or_default();
-        self.proxy.inputs[index].select.update(cx, |select, cx| {
+        let binding = self.variables.proxy_inputs[index].binding.clone().unwrap_or_default();
+        self.variables.proxy_inputs[index].select.update(cx, |select, cx| {
             select.set_selected(Some(binding.into()), cx);
             select.close(cx);
         });
@@ -331,7 +379,7 @@ impl Workbench {
                 .get(index)
                 .is_some_and(|input| input.parent != self.workspace.environments[index].variables.parent);
         self.variable_draft(cx) != saved
-            || self.proxy.inputs[index].binding
+            || self.variables.proxy_inputs[index].binding
                 != self.workspace.environments[index].variables.proxy_id
             || parent_dirty
     }
@@ -360,7 +408,7 @@ impl Workbench {
                     .iter()
                     .map(|v| (v.name.clone(), v.value.clone(), v.secret))
                     .collect();
-                let proxy = &self.proxy.inputs[index];
+                let proxy = &self.variables.proxy_inputs[index];
                 let parent_dirty = self.variables.editing_collection.is_none()
                     && self
                         .variables
@@ -398,7 +446,7 @@ impl Workbench {
                 let result = environment.replace(&self.variable_draft(cx)).and_then(|_| {
                     if scope.is_none() {
                         self.validate_proxy_binding(index)?;
-                        environment.proxy_id = self.proxy.inputs[index].binding.clone();
+                        environment.proxy_id = self.variables.proxy_inputs[index].binding.clone();
                         if let Some(parent_input) = self.variables.parent_inputs.get(index) {
                             environment.parent = parent_input.parent.clone();
                         }
@@ -427,6 +475,7 @@ impl Workbench {
         self.workspace.storage_dirty = true;
         self.variables.error = None;
         self.reset_variable_rows(cx);
+        self.sync_proxy_bound_environments(cx);
         let selected = self.selected_environment(cx);
         self.mcp_environment_options(selected, cx);
         Ok(())
@@ -452,10 +501,11 @@ impl Workbench {
             Ok(()) => {
                 if scope.is_none() {
                     self.workspace.environments[index].variables.proxy_id =
-                        self.proxy.inputs[index].binding.clone();
+                        self.variables.proxy_inputs[index].binding.clone();
                 }
                 self.workspace.storage_dirty = true;
                 self.sync_parent_binding_options(cx);
+                self.sync_proxy_bound_environments(cx);
                 self.reset_environment_rows(index, cx);
                 let selected = self.selected_environment(cx);
                 self.mcp_environment_options(selected, cx);

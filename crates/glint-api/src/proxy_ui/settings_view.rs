@@ -1,25 +1,24 @@
 use super::super::*;
+use super::ProxyView;
 
-impl Workbench {
-    pub(crate) fn proxy_settings_workspace(&self, cx: &mut Context<Self>) -> gpui::Div {
-        if self.workspace.proxies.is_empty() {
+impl ProxyView {
+    pub(super) fn proxy_settings_workspace(&self, cx: &mut Context<Self>) -> gpui::Div {
+        if self.profiles.is_empty() {
             return div()
                 .p_6()
                 .child("新建代理后，可在环境设置中绑定；多个环境可以共用同一代理。");
         }
-        let index = self.proxy.editing;
-        let profile = &self.workspace.proxies[index];
-        let input = &self.proxy.profile_inputs[index];
+        let index = self.editing;
+        let profile = &self.profiles[index];
+        let input = &self.profile_inputs[index];
         let p = self.theme.palette();
         let bound = self
-            .workspace
-            .environments
-            .iter()
-            .filter(|env| env.variables.proxy_id.as_ref() == Some(&profile.id))
-            .map(|env| env.name.clone())
-            .collect::<Vec<_>>();
+            .bound_environments
+            .get(&profile.id)
+            .cloned()
+            .unwrap_or_default();
         let owner = cx.entity().downgrade();
-        let dirty = self.proxy.profile_names[index].read(cx).value().trim() != profile.name
+        let dirty = self.profile_names[index].read(cx).value().trim() != profile.name
             || self.profile_draft(index, cx).as_ref().ok() != Some(&profile.settings);
         let type_owner = owner.clone();
         let basic_card = div()
@@ -59,8 +58,8 @@ impl Workbench {
                                     .theme(self.theme)
                                     .on_change(move |enabled, _, cx| {
                                         let _ = owner.update(cx, |this, cx| {
-                                            this.proxy.profile_inputs[index].enabled = enabled;
-                                            this.variables.error = None;
+                                            this.profile_inputs[index].enabled = enabled;
+                                            this.error = None;
                                             cx.notify();
                                         });
                                     })
@@ -90,7 +89,7 @@ impl Workbench {
                             )
                             .child(
                                 gpui_glint::components::InputField::new("代理名称")
-                                    .control(self.proxy.profile_names[index].clone())
+                                    .control(self.profile_names[index].clone())
                                     .width(260.)
                                     .theme(self.theme)
                                     .render(),
@@ -118,8 +117,8 @@ impl Workbench {
                                 .theme(self.theme)
                                 .on_change(move |mode, _, cx| {
                                     let _ = type_owner.update(cx, |this, cx| {
-                                        this.proxy.profile_inputs[index].built_in = mode == 0;
-                                        this.variables.error = None;
+                                        this.profile_inputs[index].built_in = mode == 0;
+                                        this.error = None;
                                         cx.notify();
                                     });
                                 })
@@ -172,7 +171,7 @@ impl Workbench {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .when_some(self.variables.error.clone(), |body, error| {
+                    .when_some(self.error.clone(), |body, error| {
                         body.child(
                             div()
                                 .text_size(px(11.))
@@ -204,13 +203,13 @@ impl Workbench {
                                     .theme(self.theme)
                                     .render()
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        let profile = this.workspace.proxies[index].clone();
-                                        this.proxy.profile_inputs[index] =
+                                        let profile = this.profiles[index].clone();
+                                        this.profile_inputs[index] =
                                             this.new_proxy_input(&profile.settings, cx);
-                                        this.proxy.profile_names[index].update(cx, |entry, cx| {
+                                        this.profile_names[index].update(cx, |entry, cx| {
                                             entry.set_value(profile.name, cx)
                                         });
-                                        this.variables.error = None;
+                                        this.error = None;
                                         cx.notify();
                                     })),
                             )
@@ -242,7 +241,7 @@ impl Workbench {
                     .w_full()
                     .flex_1()
                     .min_h_0()
-                    .track_scroll(&self.proxy.settings_scroll)
+                    .track_scroll(&self.settings_scroll)
                     .overflow_y_scroll()
                     .px_6()
                     .py_5()
@@ -266,23 +265,9 @@ impl Workbench {
             .child(footer)
     }
 
-    pub(crate) fn environment_proxy_binding(&self, _: &mut Context<Self>) -> gpui::Div {
-        self.request_setting_row(
-            "绑定代理",
-            "代理在左侧代理管理中配置，可由多个环境共用；保存环境后生效。",
-            div()
-                .id("environment-proxy-binding")
-                .debug_selector(|| "environment-proxy-binding".into())
-                .child(
-                    self.proxy.inputs[self.variables.editing_environment]
-                        .select
-                        .clone(),
-                ),
-        )
-    }
-    pub(crate) fn proxy_profile_settings(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let index = self.proxy.editing;
-        let input = &self.proxy.profile_inputs[index];
+    pub(super) fn proxy_profile_settings(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let index = self.editing;
+        let input = &self.profile_inputs[index];
         let p = self.theme.palette();
         let tls_owner = cx.entity().downgrade();
         let table = div()
@@ -327,7 +312,7 @@ impl Workbench {
                             .theme(self.theme)
                             .on_change(move |skip, _, cx| {
                                 let _ = tls_owner.update(cx, |this, cx| {
-                                    this.proxy.profile_inputs[index].skip_tls_verification = skip;
+                                    this.profile_inputs[index].skip_tls_verification = skip;
                                     cx.notify();
                                 });
                             })

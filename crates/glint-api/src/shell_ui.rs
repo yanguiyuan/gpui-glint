@@ -687,7 +687,7 @@ impl Render for Workbench {
             .child(if self.page == crate::Page::Vault {
                 div().size_full().child(self.vault.clone())
             } else if self.page == crate::Page::Proxies {
-                self.proxy_workspace(cx)
+                div().size_full().child(self.proxy.clone())
             } else if self.page == crate::Page::Mcp {
                 div().size_full().child(self.mcp_history.clone())
             } else if self.page == crate::Page::Plugins {

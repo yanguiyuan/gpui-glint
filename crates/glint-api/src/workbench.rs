@@ -83,7 +83,8 @@ pub struct Workbench {
     pub(super) activity: usize,
     pub(super) show_activity: bool,
     pub(super) variables: environment_ui::State,
-    pub(super) proxy: proxy_ui::State,
+    pub(super) proxy: Entity<proxy_ui::ProxyView>,
+    pub(super) proxy_sidebar: Entity<proxy_ui::ProxySidebar>,
     pub(super) history_filter: usize,
     pub(super) selected_history: Option<(usize, usize)>,
     pub(super) history_delete: Option<(usize, usize)>,
@@ -94,7 +95,7 @@ pub struct Workbench {
     pub(super) authentication: Entity<SelectField>,
     pub(super) oauth: oauth_ui::Inputs,
     pub(super) oauth_namespace: String,
-    pub(super) oauth_browser_opener: Option<super::proxy_listener_ui::OAuthBrowserOpener>,
+    pub(super) oauth_browser_opener: Option<super::oauth_ui::OAuthBrowserOpener>,
     pub(super) skip_tls_verification: bool,
     pub(super) endpoint: Entity<SelectField>,
     pub(super) environment: Entity<Select>,
@@ -692,7 +693,10 @@ impl Workbench {
             )
         });
         let plugins = plugin_ui::State::default();
-        let proxy = proxy_ui::State::new(&workspace.storage, cx);
+        let proxy = cx.new(|cx| {
+            proxy_ui::ProxyView::new(&workspace.storage, ThemePreset::Moonstone, cx)
+        });
+        let proxy_sidebar = cx.new(|cx| proxy_ui::ProxySidebar::new(proxy.clone(), cx));
         let host_owns_vault = vault.is_some();
         let vault = vault.unwrap_or_else(|| {
             cx.new(|cx| glint_vault::VaultPage::new(glint_vault::default_path(), ThemePreset::Moonstone, cx))
@@ -776,6 +780,7 @@ impl Workbench {
             show_activity: false,
             variables,
             proxy,
+            proxy_sidebar,
             history_filter: 0,
             selected_history: None,
             history_delete: None,
@@ -882,6 +887,55 @@ impl Workbench {
                 }
             },
         ));
+        let proxy_entity = this.proxy.clone();
+        this.subscriptions
+            .push(cx.observe(&proxy_entity, |this, _, cx| {
+                if this.page == crate::Page::Proxies {
+                    cx.notify();
+                }
+            }));
+        this.subscriptions.push(cx.subscribe(
+            &proxy_entity,
+            |this, _, event: &proxy_ui::ProxyEvent, cx| match event {
+                proxy_ui::ProxyEvent::ProfilesChanged { profiles, notice } => {
+                    this.workspace.proxies = profiles.clone();
+                    this.sync_proxy_binding_options(cx);
+                    this.workspace.storage_dirty = true;
+                    this.persist(cx);
+                    if let Some(msg) = notice {
+                        this.notice = msg.clone();
+                    }
+                    cx.notify();
+                }
+                proxy_ui::ProxyEvent::ProfileDeleted { id, profiles } => {
+                    this.workspace.proxies = profiles.clone();
+                    for env in &mut this.workspace.environments {
+                        if env.variables.proxy_id.as_ref() == Some(id) {
+                            env.variables.proxy_id = None;
+                        }
+                    }
+                    for input in &mut this.variables.proxy_inputs {
+                        if input.binding.as_ref() == Some(id) {
+                            input.binding = None;
+                        }
+                    }
+                    this.sync_proxy_binding_options(cx);
+                    this.sync_proxy_bound_environments(cx);
+                    this.workspace.storage_dirty = true;
+                    this.persist(cx);
+                    cx.notify();
+                }
+                proxy_ui::ProxyEvent::Notice(msg) => {
+                    this.notice = msg.clone();
+                    cx.notify();
+                }
+                proxy_ui::ProxyEvent::Toast { message, kind } => {
+                    this.toasts.update(cx, |host, cx| {
+                        host.push(Toast::new(message.clone()).kind(*kind), cx)
+                    });
+                }
+            },
+        ));
         this.reload_tool_sources(cx);
         this.reset_proxy_profiles(cx);
         this.workspace.storage_dirty |= migrated_proxies;
@@ -922,5 +976,40 @@ impl Workbench {
             },
         ));
         this
+    }
+
+    pub(super) fn proxy_bound_environments(&self) -> HashMap<String, Vec<String>> {
+        let mut bound: HashMap<String, Vec<String>> = HashMap::new();
+        for env in &self.workspace.environments {
+            if let Some(proxy_id) = &env.variables.proxy_id {
+                bound
+                    .entry(proxy_id.clone())
+                    .or_default()
+                    .push(env.name.clone());
+            }
+        }
+        bound
+    }
+
+    pub(super) fn sync_proxy_bound_environments(&mut self, cx: &mut Context<Self>) {
+        let bound = self.proxy_bound_environments();
+        self.proxy
+            .update(cx, |view, cx| view.set_bound_environments(bound, cx));
+    }
+
+    pub(super) fn reset_proxy_profiles(&mut self, cx: &mut Context<Self>) {
+        let profiles = self.workspace.proxies.clone();
+        let bound = self.proxy_bound_environments();
+        self.proxy
+            .update(cx, |view, cx| view.reset_profiles(profiles, bound, cx));
+        self.sync_proxy_binding_options(cx);
+    }
+
+    pub(super) fn proxy_drafts(&self, cx: &App) -> Result<Vec<environment::ProxyProfile>, String> {
+        self.proxy.read(cx).proxy_drafts(cx)
+    }
+
+    pub(super) fn has_unsaved_proxies(&self, cx: &App) -> bool {
+        self.proxy.read(cx).has_unsaved_proxies(cx)
     }
 }

@@ -95,7 +95,7 @@ impl Workbench {
         if self.plugin_workspace.read(cx).is_registry_running() {
             return Err("插件操作完成后可切换工作区".into());
         }
-        if self.proxy.certificate_task.is_some() {
+        if self.proxy.read(cx).certificate_busy() {
             return Err("代理证书操作完成后可切换工作区".into());
         }
         if self.directory_settings.is_some()
@@ -175,6 +175,7 @@ impl Workbench {
         next.show_activity = self.show_activity;
         next.set_theme(self.theme, cx);
         next.workspace.storage_dirty = true;
+        self.proxy.update(cx, |view, cx| view.stop_all_services(cx));
         *self = next;
         self.persist(cx);
         window.focus(&self.focus, cx);

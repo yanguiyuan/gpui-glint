@@ -38,7 +38,6 @@ pub use plugins::{bundled_plugins, validate_manifest as validate_plugin_manifest
 mod post_actions;
 mod presigned_upload;
 mod proxy_capture_ui;
-mod proxy_listener_ui;
 mod proxy_service;
 mod proxy_ui;
 mod request_config_ui;
@@ -76,7 +75,6 @@ pub use workbench::Workbench;
 use workbench::{GroupEdit, PairInput, TabCloseMode, TraceEntry};
 
 use environment::EnvironmentVariables;
-use environment_ui::ProxyBindingInput;
 use gpui::{
     App, AppContext, Bounds, ClipboardItem, Context, Entity, FocusHandle, Focusable, FontWeight,
     KeyBinding, Subscription, Task, TitlebarOptions, Window, WindowBounds, WindowOptions, div, img,
