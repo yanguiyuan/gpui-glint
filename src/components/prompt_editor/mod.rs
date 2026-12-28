@@ -95,7 +95,7 @@ pub fn bind_prompt_editor_keys(cx: &mut App) {
 /// A multi-line, auto-wrapping native text editor with IME composition,
 /// selection, clipboard, and caret support. Used by [`super::Composer`].
 pub struct PromptEditor {
-    theme: ThemePreset,
+    theme: Option<ThemePreset>,
     font_size: f32,
     min_rows: usize,
     placeholder: SharedString,
@@ -136,13 +136,19 @@ impl PromptEditor {
         self
     }
     pub fn theme(mut self, theme: ThemePreset) -> Self {
-        self.theme = theme;
+        self.theme = Some(theme);
         self
     }
 
     pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        if self.theme != theme {
-            self.theme = theme;
+        if self.theme != Some(theme) {
+            self.theme = Some(theme);
+            cx.notify();
+        }
+    }
+
+    pub fn clear_theme(&mut self, cx: &mut Context<Self>) {
+        if self.theme.take().is_some() {
             cx.notify();
         }
     }
@@ -291,7 +297,7 @@ impl PromptEditor {
 
     pub fn new(cx: &mut Context<Self>, placeholder: impl Into<SharedString>) -> Self {
         Self {
-            theme: ThemePreset::default(),
+            theme: None,
             font_size: 13.,
             min_rows: 1,
             placeholder: placeholder.into(),

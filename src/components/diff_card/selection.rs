@@ -195,6 +195,7 @@ impl DiffCard {
         hits: &DiffTextHits,
         colors: CodeColors,
         palette: DiffColors,
+        theme: ThemePreset,
         window: &Window,
         owner: gpui::EntityId,
     ) -> gpui::Div {
@@ -206,19 +207,19 @@ impl DiffCard {
             .flex()
             .overflow_hidden();
         let Some(index) = index else {
-            let fill = if self.theme == ThemePreset::DarkMidnight {
+            let fill = if theme == ThemePreset::DarkMidnight {
                 if old {
                     crate::theme::midnight::OPPOSITE_ADDITION
                 } else {
                     crate::theme::midnight::OPPOSITE_DELETION
                 }
-            } else if self.theme == ThemePreset::JetBrainsDark {
+            } else if theme == ThemePreset::JetBrainsDark {
                 if old {
                     crate::theme::jetbrains::OPPOSITE_ADDITION
                 } else {
                     crate::theme::jetbrains::OPPOSITE_DELETION
                 }
-            } else if self.theme == ThemePreset::JetBrainsLight {
+            } else if theme == ThemePreset::JetBrainsLight {
                 if old {
                     crate::theme::jetbrains::LIGHT_OPPOSITE_ADDITION
                 } else {

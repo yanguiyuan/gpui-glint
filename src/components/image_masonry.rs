@@ -70,7 +70,7 @@ pub enum ImageMasonryEvent {
 /// height. IDs must be unique; keep this entity alive to retain scroll position.
 pub struct ImageMasonry {
     items: Vec<ImageMasonryItem>,
-    theme: ThemePreset,
+    theme: Option<ThemePreset>,
     min_column_width: f32,
     max_columns: usize,
     gap: f32,
@@ -94,7 +94,7 @@ impl ImageMasonry {
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
             items: vec![],
-            theme: ThemePreset::default(),
+            theme: None,
             min_column_width: 200.,
             max_columns: 6,
             gap: 12.,
@@ -144,8 +144,14 @@ impl ImageMasonry {
         cx.notify();
     }
     pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        self.theme = theme;
+        self.theme = Some(theme);
         cx.notify();
+    }
+
+    pub fn clear_theme(&mut self, cx: &mut Context<Self>) {
+        if self.theme.take().is_some() {
+            cx.notify();
+        }
     }
     /// Minimum desired column width, maximum column count, and both horizontal and vertical gap.
     pub fn set_layout(
@@ -372,8 +378,9 @@ fn placeholder(theme: ThemePreset, failed: bool) -> gpui::Div {
 
 impl Render for ImageMasonry {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.theme.palette();
-        let theme = self.theme;
+        let theme = crate::theme::resolve_theme(self.theme, cx);
+        let p = theme.palette();
+        let theme = crate::theme::resolve_theme(self.theme, cx);
         self.ensure_geometry();
         let paint_offset = self.scroll.offset();
         let geometry = self.geometry.as_ref().unwrap();
@@ -609,7 +616,7 @@ impl Render for ImageMasonry {
             .child(
                 div().absolute().top_0().bottom_0().right_0().child(
                     Scrollbar::vertical(&self.scroll, &self.scrollbar)
-                        .theme(self.theme)
+                        .theme(crate::theme::resolve_theme(self.theme, cx))
                         .render(),
                 ),
             )

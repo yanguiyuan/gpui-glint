@@ -52,7 +52,7 @@ pub enum ThumbnailListEvent {
 pub struct ThumbnailList {
     items: Vec<ThumbnailItem>,
     selected: Option<SharedString>,
-    theme: ThemePreset,
+    theme: Option<ThemePreset>,
     scroll: UniformListScrollHandle,
     has_more: bool,
     requested: bool,
@@ -64,7 +64,7 @@ impl ThumbnailList {
         Self {
             items: vec![],
             selected: None,
-            theme: ThemePreset::default(),
+            theme: None,
             scroll: UniformListScrollHandle::default(),
             has_more: false,
             requested: false,
@@ -86,8 +86,14 @@ impl ThumbnailList {
         cx.notify();
     }
     pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        self.theme = theme;
+        self.theme = Some(theme);
         cx.notify();
+    }
+
+    pub fn clear_theme(&mut self, cx: &mut Context<Self>) {
+        if self.theme.take().is_some() {
+            cx.notify();
+        }
     }
     pub fn set_scroll_handle(&mut self, handle: UniformListScrollHandle, cx: &mut Context<Self>) {
         self.scroll = handle;
@@ -108,7 +114,8 @@ impl ThumbnailList {
     }
     fn row(&self, index: usize, cx: &mut Context<Self>) -> gpui::AnyElement {
         let item = &self.items[index];
-        let p = self.theme.palette();
+        let theme = crate::theme::resolve_theme(self.theme, cx);
+        let p = theme.palette();
         let selected = self.selected.as_ref() == Some(&item.id);
         let id = item.id.clone();
         let selector = format!("thumbnail-{}", item.id);

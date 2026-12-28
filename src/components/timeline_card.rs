@@ -333,7 +333,7 @@ pub struct TimelineCard {
     view_mode: TimelineViewMode,
     show_source: bool,
     collapsed_details: HashSet<usize>,
-    theme: ThemePreset,
+    theme: Option<ThemePreset>,
     source_editor: Option<Entity<CodeCard>>,
     copied: bool,
     hovered: bool,
@@ -350,7 +350,7 @@ impl TimelineCard {
             view_mode,
             show_source: false,
             collapsed_details: HashSet::new(),
-            theme: ThemePreset::default(),
+            theme: None,
             source_editor: None,
             copied: false,
             hovered: false,
@@ -358,7 +358,7 @@ impl TimelineCard {
     }
 
     pub fn theme(mut self, theme: ThemePreset) -> Self {
-        self.theme = theme;
+        self.theme = Some(theme);
         self
     }
 
@@ -381,8 +381,14 @@ impl TimelineCard {
     }
 
     pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        if self.theme != theme {
-            self.theme = theme;
+        if self.theme != Some(theme) {
+            self.theme = Some(theme);
+            cx.notify();
+        }
+    }
+
+    pub fn clear_theme(&mut self, cx: &mut Context<Self>) {
+        if self.theme.take().is_some() {
             cx.notify();
         }
     }
@@ -399,7 +405,7 @@ impl TimelineCard {
     }
 
     fn render_vertical(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let theme = self.theme;
+        let theme = crate::theme::resolve_theme(self.theme, cx);
         let t = theme.tokens();
         let count = self.spec.items.len();
         let mut container = div().w_full().flex().flex_col().p_4();
@@ -532,8 +538,7 @@ impl TimelineCard {
         container
     }
 
-    fn render_waterfall(&self) -> gpui::Div {
-        let theme = self.theme;
+    fn render_waterfall(&self, theme: ThemePreset) -> gpui::Div {
         let t = theme.tokens();
         let mut min_start = f64::INFINITY;
         let mut max_end = 0.0_f64;
@@ -657,7 +662,7 @@ impl TimelineCard {
 
 impl Render for TimelineCard {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = crate::theme::resolve_theme(self.theme, cx);
         let t = theme.tokens();
         let p = theme.palette();
         let has_waterfall = self.has_waterfall_data();
@@ -837,7 +842,7 @@ impl Render for TimelineCard {
         }
 
         if self.view_mode == TimelineViewMode::Waterfall && has_waterfall {
-            frame = frame.child(self.render_waterfall());
+            frame = frame.child(self.render_waterfall(theme));
         } else {
             frame = frame.child(self.render_vertical(cx));
         }

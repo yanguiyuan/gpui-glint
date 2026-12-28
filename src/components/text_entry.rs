@@ -70,7 +70,7 @@ pub struct TextEntry {
     reference_resolver: Option<TextReferenceResolver>,
     focus_subscriptions: Vec<Subscription>,
     search_query: SharedString,
-    theme: ThemePreset,
+    theme: Option<ThemePreset>,
     font_size: f32,
     focus_handle: FocusHandle,
     content: SharedString,
@@ -223,13 +223,19 @@ impl TextEntry {
     }
 
     pub fn theme(mut self, theme: ThemePreset) -> Self {
-        self.theme = theme;
+        self.theme = Some(theme);
         self
     }
 
     pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        if self.theme != theme {
-            self.theme = theme;
+        if self.theme != Some(theme) {
+            self.theme = Some(theme);
+            cx.notify();
+        }
+    }
+
+    pub fn clear_theme(&mut self, cx: &mut Context<Self>) {
+        if self.theme.take().is_some() {
             cx.notify();
         }
     }
@@ -293,7 +299,7 @@ impl TextEntry {
             reference_resolver: None,
             focus_subscriptions: vec![],
             search_query: "".into(),
-            theme: ThemePreset::default(),
+            theme: None,
             font_size: 13.,
             focus_handle: cx.focus_handle(),
             content,
@@ -752,7 +758,7 @@ impl Element for TextEntryElement {
         cx: &mut App,
     ) -> Self::PrepaintState {
         let input = self.input.read(cx);
-        let theme = input.theme;
+        let theme = crate::theme::resolve_theme(input.theme, cx);
         let placeholder = input.content.is_empty();
         let display_text = if placeholder {
             input.placeholder.clone()
@@ -1056,7 +1062,7 @@ impl Element for TextEntryElement {
 impl Render for TextEntry {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.activate_window(window, cx);
-        let theme = self.theme;
+        let theme = crate::theme::resolve_theme(self.theme, cx);
 
         if self.focus_subscriptions.is_empty() {
             self.focus_subscriptions

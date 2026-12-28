@@ -106,7 +106,7 @@ pub struct RangePicker<T: TemporalValue> {
     max: Option<T>,
     disabled: bool,
     clearable: bool,
-    theme: ThemePreset,
+    theme: Option<ThemePreset>,
     labels: [SharedString; 2],
     placeholder: SharedString,
     width: f32,
@@ -155,7 +155,7 @@ impl<T: TemporalValue> RangePicker<T> {
             max: None,
             disabled: false,
             clearable: true,
-            theme: ThemePreset::default(),
+            theme: None,
             labels: ["开始".into(), "结束".into()],
             placeholder: "请选择范围".into(),
             width: if T::HAS_DATE && T::HAS_TIME {
@@ -190,7 +190,7 @@ impl<T: TemporalValue> RangePicker<T> {
         self.width = value.max(160.);
     }
     pub fn theme(mut self, theme: ThemePreset) -> Self {
-        self.theme = theme;
+        self.theme = Some(theme);
         self
     }
     pub fn disabled(mut self, disabled: bool) -> Self {
@@ -225,8 +225,14 @@ impl<T: TemporalValue> RangePicker<T> {
         self.value
     }
     pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        if self.theme != theme {
-            self.theme = theme;
+        if self.theme != Some(theme) {
+            self.theme = Some(theme);
+            cx.notify();
+        }
+    }
+
+    pub fn clear_theme(&mut self, cx: &mut Context<Self>) {
+        if self.theme.take().is_some() {
             cx.notify();
         }
     }
@@ -480,7 +486,8 @@ impl<T: TemporalValue> RangePicker<T> {
         true
     }
     fn calendar_panel(&self, index: usize, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.theme.palette();
+        let theme = crate::theme::resolve_theme(self.theme, cx);
+        let p = theme.palette();
         let month = self.month[index];
         let mut panel = div().w(px(252.)).flex().flex_col().child(
             div()
@@ -586,7 +593,8 @@ impl<T: TemporalValue> RangePicker<T> {
         panel
     }
     fn time_panel(&self, index: usize, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.theme.palette();
+        let theme = crate::theme::resolve_theme(self.theme, cx);
+        let p = theme.palette();
         let values = time_parts(self.base(index).1);
         let mut columns = div().flex().gap_2();
         for (column, label) in ["时", "分", "秒"].into_iter().enumerate() {
@@ -661,8 +669,8 @@ impl<T: TemporalValue> RangePicker<T> {
 }
 impl<T: TemporalValue> Render for RangePicker<T> {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
-        let p = self.theme.palette();
+        let theme = crate::theme::resolve_theme(self.theme, cx);
+        let p = theme.palette();
         let display = self
             .value
             .map(|v| {

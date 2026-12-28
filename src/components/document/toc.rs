@@ -6,7 +6,7 @@ impl DocumentEditor {
         toc_items: &[(u64, u8, usize, SharedString)],
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let theme = self.theme;
+        let theme = self.resolved_theme(cx);
         let query = self.toc_filter.read(cx).value().trim().to_lowercase();
         let classic_items: Vec<_> = toc_items
             .iter()
@@ -116,7 +116,7 @@ impl DocumentEditor {
         &self,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let theme = self.theme;
+        let theme = self.resolved_theme(cx);
         div()
             .id("document-expand-toc")
             .debug_selector(|| "document-expand-toc".into())
@@ -126,7 +126,7 @@ impl DocumentEditor {
             .px_2()
             .py_1()
             .rounded(px(5.))
-            .bg(rgb(self.theme.palette().canvas))
+            .bg(rgb(theme.palette().canvas))
             .text_size(px(11.))
             .text_color(rgb(theme.tokens().text_muted))
             .cursor_pointer()
@@ -164,8 +164,9 @@ impl DocumentEditor {
         if self.embedded_preview || self.scroll_ratio_y() <= 0.08 {
             return None;
         }
-        let p = self.theme.palette();
-        let t = self.theme.tokens();
+        let theme = self.resolved_theme(cx);
+        let p = theme.palette();
+        let t = theme.tokens();
         Some(
             div()
                 .id("document-back-to-top")
@@ -203,8 +204,9 @@ impl DocumentEditor {
         first_match: Option<(u64, usize)>,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let p = self.theme.palette();
-        let t = self.theme.tokens();
+        let theme = self.resolved_theme(cx);
+        let p = theme.palette();
+        let t = theme.tokens();
         div()
             .h(px(26.))
             .w_full()
@@ -285,7 +287,7 @@ impl DocumentEditor {
         active_heading: Option<u64>,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let theme = self.theme;
+        let theme = self.resolved_theme(cx);
         let p = theme.palette();
         let muted_bar = theme.tokens().border_strong;
         let secondary_text = theme.tokens().text_secondary;
@@ -374,7 +376,7 @@ impl DocumentEditor {
     }
 
     pub(super) fn render_floating_toc_pin(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
-        let p = self.theme.palette();
+        let p = self.resolved_theme(cx).palette();
         let pinned = self.toc_pinned;
         div()
             .id("document-floating-toc-pin")
@@ -445,7 +447,7 @@ impl DocumentEditor {
         active_heading: Option<u64>,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let theme = self.theme;
+        let theme = self.resolved_theme(cx);
         let p = theme.palette();
         let animate = self.toc_anim_version > 0 && !cx.reduce_motion();
         let muted_bar = theme.tokens().border_strong;

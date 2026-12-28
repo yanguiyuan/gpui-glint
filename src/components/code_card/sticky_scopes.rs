@@ -129,7 +129,7 @@ impl CodeCard {
             return None;
         }
         let gutter_pr = if folding { 5. } else { 9. };
-        let reference_theme = self.reference_theme();
+        let reference_theme = self.reference_theme(cx);
         let input = cx.entity();
         let rows = scopes
             .iter()

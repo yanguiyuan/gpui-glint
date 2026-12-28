@@ -318,7 +318,7 @@ pub struct GitGraph {
     data_version: u64,
     lanes: Vec<LaneRow>,
     filtered_cache: std::cell::RefCell<Option<FilteredHistoryCache>>,
-    theme: ThemePreset,
+    theme: Option<ThemePreset>,
     compare: Entity<Select>,
     search: Entity<TextEntry>,
     branch_search: Entity<TextEntry>,
@@ -466,7 +466,7 @@ impl GitGraph {
             data_version: 0,
             lanes: Vec::new(),
             filtered_cache: std::cell::RefCell::new(None),
-            theme: ThemePreset::default(),
+            theme: None,
             compare,
             search,
             branch_search,
@@ -482,11 +482,11 @@ impl GitGraph {
             selected: None,
             details: None,
             commit_details: None,
-            detail_hash: Self::selectable_detail_text(cx, ThemePreset::default()),
-            detail_subject: Self::selectable_detail_text(cx, ThemePreset::default()),
-            detail_body: Self::selectable_detail_text(cx, ThemePreset::default()),
-            detail_author: Self::selectable_detail_text(cx, ThemePreset::default()),
-            detail_committer: Self::selectable_detail_text(cx, ThemePreset::default()),
+            detail_hash: Self::selectable_detail_text(cx),
+            detail_subject: Self::selectable_detail_text(cx),
+            detail_body: Self::selectable_detail_text(cx),
+            detail_author: Self::selectable_detail_text(cx),
+            detail_committer: Self::selectable_detail_text(cx),
             copied_hash: false,
             copied_message: false,
             copied_commit: None,
@@ -510,10 +510,9 @@ impl GitGraph {
             _files_subscription: files_subscription,
         }
     }
-    fn selectable_detail_text(cx: &mut Context<Self>, theme: ThemePreset) -> Entity<CodeCard> {
+    fn selectable_detail_text(cx: &mut Context<Self>) -> Entity<CodeCard> {
         cx.new(|cx| {
             CodeCard::new(cx, "text", "")
-                .theme(theme)
                 .read_only(true)
                 .show_header(false)
                 .prose(true)
@@ -538,8 +537,8 @@ impl GitGraph {
     }
 
     pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        if self.theme != theme {
-            self.theme = theme;
+        if self.theme != Some(theme) {
+            self.theme = Some(theme);
             self.compare.update(cx, |s, cx| s.set_theme(theme, cx));
             self.search.update(cx, |s, cx| s.set_theme(theme, cx));
             self.branch_search
@@ -557,6 +556,27 @@ impl GitGraph {
                 &self.detail_committer,
             ] {
                 field.update(cx, |card, cx| card.set_theme(theme, cx));
+            }
+            cx.notify();
+        }
+    }
+    pub fn clear_theme(&mut self, cx: &mut Context<Self>) {
+        if self.theme.take().is_some() {
+            self.compare.update(cx, |s, cx| s.clear_theme(cx));
+            self.search.update(cx, |s, cx| s.clear_theme(cx));
+            self.branch_search.update(cx, |s, cx| s.clear_theme(cx));
+            self.author_select.update(cx, |s, cx| s.clear_theme(cx));
+            self.date_select.update(cx, |s, cx| s.clear_theme(cx));
+            self.branch_files
+                .update(cx, |files, cx| files.clear_theme(cx));
+            for field in [
+                &self.detail_hash,
+                &self.detail_subject,
+                &self.detail_body,
+                &self.detail_author,
+                &self.detail_committer,
+            ] {
+                field.update(cx, |card, cx| card.clear_theme(cx));
             }
             cx.notify();
         }

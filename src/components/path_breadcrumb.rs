@@ -36,7 +36,7 @@ pub struct PathBreadcrumb {
     path: String,
     is_leaf_file: bool,
     root_prefix: Option<String>,
-    theme: ThemePreset,
+    theme: Option<ThemePreset>,
     above: bool,
     leading_chevron: bool,
     compact: bool,
@@ -58,7 +58,7 @@ impl PathBreadcrumb {
             path,
             is_leaf_file,
             root_prefix: None,
-            theme: ThemePreset::default(),
+            theme: None,
             above: false,
             leading_chevron: false,
             compact: false,
@@ -72,7 +72,7 @@ impl PathBreadcrumb {
     }
 
     pub fn theme(mut self, theme: ThemePreset) -> Self {
-        self.theme = theme;
+        self.theme = Some(theme);
         self
     }
 
@@ -124,8 +124,14 @@ impl PathBreadcrumb {
     }
 
     pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        if self.theme != theme {
-            self.theme = theme;
+        if self.theme != Some(theme) {
+            self.theme = Some(theme);
+            cx.notify();
+        }
+    }
+
+    pub fn clear_theme(&mut self, cx: &mut Context<Self>) {
+        if self.theme.take().is_some() {
             cx.notify();
         }
     }
@@ -328,7 +334,8 @@ impl PathBreadcrumb {
     }
 
     fn dropdown(&self, idx: usize, seg: &BreadcrumbSegment, cx: &mut Context<Self>) -> gpui::Div {
-        let p = self.theme.palette();
+        let theme = crate::theme::resolve_theme(self.theme, cx);
+        let p = theme.palette();
         let folder_name = Path::new(&seg.dir_path)
             .file_name()
             .map(|s| s.to_string_lossy().into_owned())
@@ -563,7 +570,8 @@ impl PathBreadcrumb {
         hidden_segments: &[BreadcrumbSegment],
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let p = self.theme.palette();
+        let theme = crate::theme::resolve_theme(self.theme, cx);
+        let p = theme.palette();
         let weak = cx.entity().downgrade();
 
         let mut list = div()
@@ -634,7 +642,8 @@ impl PathBreadcrumb {
 impl Render for PathBreadcrumb {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let segments = self.visible_segments();
-        let p = self.theme.palette();
+        let theme = crate::theme::resolve_theme(self.theme, cx);
+        let p = theme.palette();
         let font_size = if self.compact { 11. } else { 12. };
         let trigger_h = if self.compact { 20. } else { 24. };
 
@@ -723,7 +732,7 @@ impl Render for PathBreadcrumb {
             .trigger_height(trigger_h)
             .gap(4.)
             .padding(6.)
-            .theme(self.theme)
+            .theme(crate::theme::resolve_theme(self.theme, cx))
             .on_open_change(move |open, _window, cx| {
                 let _ = weak_ell.update(cx, |this, cx| {
                     if open {
@@ -817,7 +826,7 @@ impl Render for PathBreadcrumb {
             .trigger_height(trigger_h)
             .gap(4.)
             .padding(6.)
-            .theme(self.theme)
+            .theme(crate::theme::resolve_theme(self.theme, cx))
             .on_open_change(move |open, _window, cx| {
                 let _ = weak.update(cx, |this, cx| {
                     if open {

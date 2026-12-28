@@ -38,7 +38,7 @@ pub struct CollapsePanel {
     /// default, so a single result lines up with the trigger icon.
     guard_line: bool,
     expandable: bool,
-    theme: ThemePreset,
+    theme: Option<ThemePreset>,
     /// Bumped per toggle so each height animation restarts from zero.
     toggle_generation: u64,
     /// While set and in the future, the body is clipped to the animated height.
@@ -63,7 +63,7 @@ impl CollapsePanel {
             compact: false,
             guard_line: false,
             expandable: true,
-            theme: ThemePreset::default(),
+            theme: None,
             toggle_generation: 0,
             animating_until: None,
             animation_task: None,
@@ -129,7 +129,7 @@ impl CollapsePanel {
     }
 
     pub fn theme(mut self, theme: ThemePreset) -> Self {
-        self.theme = theme;
+        self.theme = Some(theme);
         self
     }
 
@@ -228,8 +228,14 @@ impl CollapsePanel {
     }
 
     pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        if self.theme != theme {
-            self.theme = theme;
+        if self.theme != Some(theme) {
+            self.theme = Some(theme);
+            cx.notify();
+        }
+    }
+
+    pub fn clear_theme(&mut self, cx: &mut Context<Self>) {
+        if self.theme.take().is_some() {
             cx.notify();
         }
     }
@@ -237,7 +243,7 @@ impl CollapsePanel {
 
 impl Render for CollapsePanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = crate::theme::resolve_theme(self.theme, cx);
         let p = theme.palette();
         let dark = theme.is_dark();
         let hover_bg = if dark {

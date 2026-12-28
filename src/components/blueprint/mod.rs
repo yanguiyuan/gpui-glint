@@ -670,7 +670,7 @@ pub(crate) struct ContextMenuState {
 pub struct BlueprintGraph {
     pub(crate) data: BlueprintData,
     pub(crate) templates: Vec<BlueprintNodeTemplate>,
-    pub(crate) theme: ThemePreset,
+    pub(crate) theme: Option<ThemePreset>,
     pub(crate) read_only: bool,
     pub(crate) pan: (f32, f32),
     pub(crate) zoom: f32,
@@ -697,7 +697,7 @@ impl BlueprintGraph {
         Self {
             data: BlueprintData::default(),
             templates: Vec::new(),
-            theme: ThemePreset::default(),
+            theme: None,
             read_only: false,
             pan: (40.0, 40.0),
             zoom: 1.0,
@@ -745,8 +745,14 @@ impl BlueprintGraph {
     }
 
     pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        if self.theme != theme {
-            self.theme = theme;
+        if self.theme != Some(theme) {
+            self.theme = Some(theme);
+            cx.notify();
+        }
+    }
+
+    pub fn clear_theme(&mut self, cx: &mut Context<Self>) {
+        if self.theme.take().is_some() {
             cx.notify();
         }
     }

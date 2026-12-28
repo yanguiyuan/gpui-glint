@@ -102,7 +102,7 @@ impl DocumentEditor {
     }
 
     pub fn theme(mut self, theme: ThemePreset) -> Self {
-        self.theme = theme;
+        self.theme = Some(theme);
         self
     }
     /// Current keyword used to decorate document text, without modifying Markdown.
@@ -286,50 +286,73 @@ impl DocumentEditor {
         }
     }
     pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        if self.theme == theme && self.applied_theme == theme {
+        if self.theme == Some(theme) && self.applied_theme == Some(theme) {
             return;
         }
-        self.theme = theme;
-        self.title_input
-            .update(cx, |input, cx| input.set_theme(theme, cx));
+        self.theme = Some(theme);
+        self.sync_child_themes(cx);
+        cx.notify();
+    }
+    pub fn clear_theme(&mut self, cx: &mut Context<Self>) {
+        if self.theme.take().is_some() || self.applied_theme.is_some() {
+            self.sync_child_themes(cx);
+            cx.notify();
+        }
+    }
+    pub(super) fn resolved_theme(&self, cx: &gpui::App) -> ThemePreset {
+        crate::theme::resolve_theme(self.theme, cx)
+    }
+    pub(super) fn sync_child_themes(&mut self, cx: &mut Context<Self>) {
+        let theme = self.theme;
+        macro_rules! sync_ent {
+            ($ent:expr) => {
+                match theme {
+                    Some(t) => $ent.update(cx, |v, cx| v.set_theme(t, cx)),
+                    None => $ent.update(cx, |v, cx| v.clear_theme(cx)),
+                }
+            };
+        }
+        sync_ent!(self.title_input);
         for view in self.views.values() {
-            view.source
-                .update(cx, |editor, cx| editor.set_theme(theme, cx));
+            sync_ent!(view.source);
             for editor in view.inline.iter().chain(&view.cell_editors) {
-                editor.update(cx, |editor, cx| editor.set_theme(theme, cx));
+                sync_ent!(editor);
             }
             if let Some(table) = &view.table {
-                table.update(cx, |t, cx| t.set_theme(theme, cx));
+                sync_ent!(table);
             }
             #[cfg(feature = "mermaid")]
             if let Some(diagram) = &view.mermaid {
-                diagram.update(cx, |diagram, cx| diagram.set_theme(theme, cx));
+                sync_ent!(diagram);
             }
             if let Some(metric) = &view.metric {
-                metric.update(cx, |metric, cx| metric.set_theme(theme, cx));
+                sync_ent!(metric);
             }
             if let Some(timeline) = &view.timeline {
-                timeline.update(cx, |timeline, cx| timeline.set_theme(theme, cx));
+                sync_ent!(timeline);
             }
             if let Some(chart) = &view.chart {
-                chart.update(cx, |chart, cx| chart.set_theme(theme, cx));
+                sync_ent!(chart);
             }
             if let Some(extra) = &view.extra {
-                extra.set_theme(theme, cx);
+                match theme {
+                    Some(t) => extra.set_theme(t, cx),
+                    None => extra.clear_theme(cx),
+                }
             }
         }
         #[cfg(feature = "mermaid")]
         for diagram in self.embedded_mermaids.borrow().values() {
-            diagram.update(cx, |diagram, cx| diagram.set_theme(theme, cx));
+            sync_ent!(diagram);
         }
         for metric in self.embedded_metrics.borrow().values() {
-            metric.update(cx, |metric, cx| metric.set_theme(theme, cx));
+            sync_ent!(metric);
         }
         for timeline in self.embedded_timelines.borrow().values() {
-            timeline.update(cx, |timeline, cx| timeline.set_theme(theme, cx));
+            sync_ent!(timeline);
         }
         for chart in self.embedded_charts.borrow().values() {
-            chart.update(cx, |chart, cx| chart.set_theme(theme, cx));
+            sync_ent!(chart);
         }
         let extras: Vec<_> = self
             .embedded_extras
@@ -338,13 +361,15 @@ impl DocumentEditor {
             .map(ExtraCard::clone_handle)
             .collect();
         for extra in extras {
-            extra.set_theme(theme, cx);
+            match theme {
+                Some(t) => extra.set_theme(t, cx),
+                None => extra.clear_theme(cx),
+            }
         }
         for code in self.embedded_codes.borrow().values() {
-            code.update(cx, |code, cx| code.set_theme(theme, cx));
+            sync_ent!(code);
         }
         self.applied_theme = theme;
-        cx.notify();
     }
     /// Whether the document is currently in read-only preview mode.
     pub fn is_preview(&self) -> bool {
@@ -386,8 +411,10 @@ impl DocumentEditor {
         self.menu = None;
         self.slash = None;
         self.edit_group = None;
-        self.title_input
-            .update(cx, |input, cx| input.set_theme(self.theme, cx));
+        match self.theme {
+            Some(t) => self.title_input.update(cx, |input, cx| input.set_theme(t, cx)),
+            None => self.title_input.update(cx, |input, cx| input.clear_theme(cx)),
+        }
         self.ensure_views(cx);
         cx.notify();
     }

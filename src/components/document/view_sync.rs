@@ -151,8 +151,7 @@ impl DocumentEditor {
             ("text".to_owned(), block.markdown.clone())
         };
         let editor = cx.new(|cx| {
-            CodeCard::new(cx, language, source)
-                .theme(self.theme)
+            crate::components::document::with_opt_theme(CodeCard::new(cx, language, source), self.theme)
                 .prose(!code)
                 .document_managed(true)
                 .shared_caret(self.shared_caret.clone())
@@ -194,8 +193,7 @@ impl DocumentEditor {
             for (index, leaf) in leaves.into_iter().enumerate() {
                 let text = format!("{}\n\n{}", leaf.source, references);
                 let editor = cx.new(|cx| {
-                    CodeCard::new(cx, "text", "")
-                        .theme(self.theme)
+                    crate::components::document::with_opt_theme(CodeCard::new(cx, "text", ""), self.theme)
                         .rich_text(&text)
                         .link_root(self.link_root.clone())
                         .link_fallback_roots(self.link_fallback_roots.clone())
@@ -217,8 +215,7 @@ impl DocumentEditor {
             let mut rows = Vec::new();
             for (col, name) in data.cells.first().into_iter().flatten().enumerate() {
                 let header = cx.new(|cx| {
-                    CodeCard::new(cx, "text", "")
-                        .theme(self.theme)
+                    crate::components::document::with_opt_theme(CodeCard::new(cx, "text", ""), self.theme)
                         .rich_text(name)
                         .link_root(self.link_root.clone())
                         .link_fallback_roots(self.link_fallback_roots.clone())
@@ -251,8 +248,7 @@ impl DocumentEditor {
                 let mut values = Vec::new();
                 for (col, value) in cells.iter().enumerate() {
                     let cell = cx.new(|cx| {
-                        CodeCard::new(cx, "text", "")
-                            .theme(self.theme)
+                        crate::components::document::with_opt_theme(CodeCard::new(cx, "text", ""), self.theme)
                             .rich_text(value)
                             .link_root(self.link_root.clone())
                             .link_fallback_roots(self.link_fallback_roots.clone())
@@ -278,9 +274,10 @@ impl DocumentEditor {
                 rows.push(TableRow::new(format!("{id}-row-{row}"), values));
             }
             view.table = Some(cx.new(|cx| {
-                DataTable::new(cx, columns, rows)
-                    .document()
-                    .theme(self.theme)
+                crate::components::document::with_opt_theme(
+                    DataTable::new(cx, columns, rows).document(),
+                    self.theme,
+                )
             }));
         }
         for editor in std::iter::once(&view.source)

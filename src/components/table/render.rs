@@ -2,8 +2,16 @@ use super::*;
 
 impl Render for DataTable {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
-        let palette = self.theme.palette();
+        let theme = crate::theme::resolve_theme(self.theme, cx);
+        if self
+            .last_theme
+            .replace(theme)
+            .is_some_and(|prev| prev != theme)
+        {
+            self.row_list.remeasure();
+            self.list_width.set(px(-1.));
+        }
+        let palette = theme.palette();
         let width = self.columns.iter().map(|column| column.width).sum::<f32>()
             + if self.document { 0. } else { 80. };
         let outer_radius = if self.document { 10. } else { 12. };
@@ -99,7 +107,7 @@ impl Render for DataTable {
             .flex()
             .flex_col();
         if visible.is_empty() && self.fill_height {
-            body = body.flex_1().child(self.render_empty());
+            body = body.flex_1().child(self.render_empty(theme));
         } else if self.max_height.is_some() || self.fill_height {
             self.sync_list(&visible, item_count, cx);
             if self.pending_focus.is_some() {
@@ -144,7 +152,7 @@ impl Render for DataTable {
                     .absolute()
                     .inset_0(),
                 )
-                .child(self.render_scrollbar());
+                .child(self.render_scrollbar(theme));
         } else {
             for position in 0..item_count {
                 body = body.child(self.render_item(position, &visible, cx));
@@ -315,7 +323,7 @@ impl Render for DataTable {
                                     &self.horizontal_scroll,
                                     &self.horizontal_scrollbar_drag,
                                 )
-                                .theme(self.theme)
+                                .theme(theme)
                                 .render(),
                             ),
                     )

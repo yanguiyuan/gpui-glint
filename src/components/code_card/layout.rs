@@ -519,7 +519,9 @@ impl Element for CodeLine {
             .unwrap_or(&input.selected_range);
         let selection_start = selected.start.max(self.start);
         let selection_end = selected.end.min(end);
-        let colors = CodeColors::for_theme(input.effective_theme());
+        let theme = input.effective_theme(cx);
+        let dark = theme.is_dark();
+        let colors = CodeColors::for_theme(theme);
         #[cfg(feature = "markdown")]
         let inline_code_backgrounds = input
             .rich
@@ -587,7 +589,7 @@ impl Element for CodeLine {
                     let pos = self
                         .line
                         .position_for_index(extra.start - self.start, self.line_height);
-                    let caret_color = gpui::rgb_to_hsla(rgb(input.theme.tokens().accent));
+                    let caret_color = gpui::rgb_to_hsla(rgb(theme.tokens().accent));
                     extra_cursors.push(gpui::quad(
                         Bounds::new(
                             point(bounds.left() + pos.x, bounds.top() + pos.y + px(1.)),
@@ -611,8 +613,8 @@ impl Element for CodeLine {
             && let Some((left_b, right_b)) =
                 find_matching_bracket(&input.content, input.cursor_offset())
         {
-            let bracket_fill = rgba(if input.dark { 0x38bdf833 } else { 0x0284c722 });
-            let bracket_border = rgba(if input.dark { 0x38bdf888 } else { 0x0284c777 });
+            let bracket_fill = rgba(if dark { 0x38bdf833 } else { 0x0284c722 });
+            let bracket_border = rgba(if dark { 0x38bdf888 } else { 0x0284c777 });
             for pos in [left_b, right_b] {
                 if pos >= self.start && pos < end {
                     for rect in self.line.selection_rects(
@@ -659,7 +661,7 @@ impl Element for CodeLine {
                         top: px(1.),
                         ..Default::default()
                     },
-                    rgb(file_link_color(input.dark)),
+                    rgb(file_link_color(dark)),
                     gpui::BorderStyle::Dashed,
                 ));
                 if start == range.start
@@ -718,7 +720,7 @@ impl Element for CodeLine {
                 if needs_frame {
                     window.request_animation_frame();
                 }
-                let mut color = gpui::rgb_to_hsla(rgb(input.theme.tokens().accent));
+                let mut color = gpui::rgb_to_hsla(rgb(theme.tokens().accent));
                 color.alpha *= alpha;
                 gpui::quad(
                     visual,
@@ -734,8 +736,8 @@ impl Element for CodeLine {
             let end = range.end.min(end);
             (start < end).then_some(start..end)
         });
-        let occurrence_fill = rgba(if input.dark { 0x60a5fa2e } else { 0x4c8bf522 });
-        let occurrence_border = rgba(if input.dark { 0x60a5fa5e } else { 0x4c8bf54e });
+        let occurrence_fill = rgba(if dark { 0x60a5fa2e } else { 0x4c8bf522 });
+        let occurrence_border = rgba(if dark { 0x60a5fa5e } else { 0x4c8bf54e });
         let occurrence_highlights = self
             .occurrence_matches
             .iter()
@@ -771,13 +773,13 @@ impl Element for CodeLine {
                     .as_ref()
                     .is_some_and(|active| active.start < hit.end && hit.start < active.end)
                 {
-                    gpui::rgb_to_hsla(gpui::rgba(if input.dark {
+                    gpui::rgb_to_hsla(gpui::rgba(if dark {
                         0xffa733aa
                     } else {
                         0xffa733bb
                     }))
                 } else {
-                    crate::components::search_highlight::color(input.dark)
+                    crate::components::search_highlight::color(dark)
                 };
                 self.line
                     .selection_rects(
@@ -834,13 +836,13 @@ impl Element for CodeLine {
                     }
                     let color = match diag.severity {
                         CodeDiagnosticSeverity::Error => {
-                            rgba(if input.dark { 0xf87171ee } else { 0xdc2626ee })
+                            rgba(if dark { 0xf87171ee } else { 0xdc2626ee })
                         }
                         CodeDiagnosticSeverity::Warning => {
-                            rgba(if input.dark { 0xfbbf24ee } else { 0xd97706ee })
+                            rgba(if dark { 0xfbbf24ee } else { 0xd97706ee })
                         }
                         CodeDiagnosticSeverity::Info => {
-                            rgba(if input.dark { 0x60a5facc } else { 0x2563ebcc })
+                            rgba(if dark { 0x60a5facc } else { 0x2563ebcc })
                         }
                     };
                     for rect in self.line.selection_rects(
@@ -928,7 +930,7 @@ impl Element for CodeLine {
         }
         #[cfg(feature = "markdown")]
         {
-            let link_color = gpui::rgb_to_hsla(rgb(file_link_color(self.input.read(cx).dark)));
+            let link_color = gpui::rgb_to_hsla(rgb(file_link_color(self.input.read(cx).effective_dark(cx))));
             for icon in paint.link_icons.drain(..) {
                 let _ = window.paint_svg(
                     icon.bounds,

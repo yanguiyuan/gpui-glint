@@ -267,58 +267,30 @@ impl ConnectionForm {
     pub fn from_config(
         config: &ConnectionConfig,
         editing_id: Option<Uuid>,
-        theme: ThemePreset,
         cx: &mut gpui::App,
     ) -> Self {
         let dsn = cx.new(|cx| {
-            let mut e = TextEntry::new(
+            TextEntry::new(
                 cx,
                 "粘贴 DSN 自动解析：mysql:// / postgres:// / tcp(...)",
                 "",
-            );
-            e.set_theme(theme, cx);
-            e
+            )
         });
-        let name = cx.new(|cx| {
-            let mut e = TextEntry::new(cx, "例如：本地测试库", &config.name);
-            e.set_theme(theme, cx);
-            e
-        });
-        let file_path = cx.new(|cx| {
-            let mut e = TextEntry::new(cx, "/path/to/database.sqlite", &config.file_path);
-            e.set_theme(theme, cx);
-            e
-        });
-        let host = cx.new(|cx| {
-            let mut e = TextEntry::new(cx, "127.0.0.1", &config.host);
-            e.set_theme(theme, cx);
-            e
-        });
+        let name = cx.new(|cx| TextEntry::new(cx, "例如：本地测试库", &config.name));
+        let file_path = cx.new(|cx| TextEntry::new(cx, "/path/to/database.sqlite", &config.file_path));
+        let host = cx.new(|cx| TextEntry::new(cx, "127.0.0.1", &config.host));
         let port = cx.new(|cx| {
             let port_val = if config.port > 0 {
                 config.port.to_string()
             } else {
                 String::new()
             };
-            let mut e = TextEntry::new(cx, "3306", &port_val);
-            e.set_theme(theme, cx);
-            e
+            TextEntry::new(cx, "3306", &port_val)
         });
-        let database = cx.new(|cx| {
-            let mut e = TextEntry::new(cx, "数据库名（可选）", &config.database);
-            e.set_theme(theme, cx);
-            e
-        });
-        let username = cx.new(|cx| {
-            let mut e = TextEntry::new(cx, "用户名", &config.username);
-            e.set_theme(theme, cx);
-            e
-        });
-        let password = cx.new(|cx| {
-            let mut e = TextEntry::new(cx, "密码（可选）", &config.password).masked(true);
-            e.set_theme(theme, cx);
-            e
-        });
+        let database = cx.new(|cx| TextEntry::new(cx, "数据库名（可选）", &config.database));
+        let username = cx.new(|cx| TextEntry::new(cx, "用户名", &config.username));
+        let password =
+            cx.new(|cx| TextEntry::new(cx, "密码（可选）", &config.password).masked(true));
         Self {
             editing_id,
             kind: config.kind,
@@ -460,21 +432,6 @@ impl ConnectionForm {
         };
         cfg.validate()?;
         Ok(cfg)
-    }
-
-    pub fn set_theme(&self, theme: ThemePreset, cx: &mut gpui::App) {
-        for entry in [
-            &self.dsn,
-            &self.name,
-            &self.file_path,
-            &self.host,
-            &self.port,
-            &self.database,
-            &self.username,
-            &self.password,
-        ] {
-            entry.update(cx, |e, cx| e.set_theme(theme, cx));
-        }
     }
 }
 

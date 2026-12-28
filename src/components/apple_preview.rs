@@ -17,11 +17,11 @@ pub(super) struct PhotoPreview {
     failed: bool,
     zoom: f32,
     scroll: ScrollHandle,
-    theme: ThemePreset,
+    theme: Option<ThemePreset>,
 }
 
 impl PhotoPreview {
-    pub fn new(source: Source, theme: ThemePreset, cx: &mut Context<Self>) -> Self {
+    pub fn new(source: Source, theme: Option<ThemePreset>, cx: &mut Context<Self>) -> Self {
         cx.on_release(|this: &mut Self, cx| {
             if let Some(image) = this.raster.take() {
                 cx.drop_image(image, None);
@@ -41,8 +41,16 @@ impl PhotoPreview {
     }
 
     pub fn theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        self.theme = theme;
-        cx.notify();
+        if self.theme != Some(theme) {
+            self.theme = Some(theme);
+            cx.notify();
+        }
+    }
+
+    pub fn clear_theme(&mut self, cx: &mut Context<Self>) {
+        if self.theme.take().is_some() {
+            cx.notify();
+        }
     }
 
     fn request(&mut self, edge: u32, cx: &mut Context<Self>) {
@@ -85,7 +93,7 @@ impl PhotoPreview {
 
 impl Render for PhotoPreview {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = crate::theme::resolve_theme(self.theme, cx);
         let measured = self.scroll.clone();
         let view = cx.entity();
         let zoom = self.zoom;
@@ -151,17 +159,19 @@ impl Render for PhotoPreview {
 
 pub(super) struct PdfPreview {
     stream: Entity<ImageStream>,
-    theme: ThemePreset,
+    theme: Option<ThemePreset>,
     zoom: f32,
     status: Option<String>,
     _load: Task<()>,
 }
 
 impl PdfPreview {
-    pub fn new(source: Source, theme: ThemePreset, cx: &mut Context<Self>) -> Self {
+    pub fn new(source: Source, theme: Option<ThemePreset>, cx: &mut Context<Self>) -> Self {
         let stream = cx.new(|cx| {
             let mut stream = ImageStream::new(cx);
-            stream.set_theme(theme, cx);
+            if let Some(theme) = theme {
+                stream.set_theme(theme, cx);
+            }
             stream
         });
         let task = cx.spawn(async move |weak, cx| {
@@ -188,15 +198,25 @@ impl PdfPreview {
     }
 
     pub fn theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        self.theme = theme;
-        self.stream
-            .update(cx, |stream, cx| stream.set_theme(theme, cx));
-        cx.notify();
+        if self.theme != Some(theme) {
+            self.theme = Some(theme);
+            self.stream
+                .update(cx, |stream, cx| stream.set_theme(theme, cx));
+            cx.notify();
+        }
+    }
+
+    pub fn clear_theme(&mut self, cx: &mut Context<Self>) {
+        if self.theme.take().is_some() {
+            self.stream.update(cx, |stream, cx| stream.clear_theme(cx));
+            cx.notify();
+        }
     }
 }
 
 impl Render for PdfPreview {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = crate::theme::resolve_theme(self.theme, cx);
         div()
             .size_full()
             .flex()
@@ -207,7 +227,7 @@ impl Render for PdfPreview {
             .when(self.status.is_none(), |root| {
                 root.child(zoom_controls(
                     self.zoom,
-                    self.theme,
+                    theme,
                     cx.listener(|this, step, _, cx| {
                         this.zoom = change_zoom(this.zoom, *step);
                         this.stream

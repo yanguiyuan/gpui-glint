@@ -39,7 +39,7 @@ pub struct TimePicker {
     clearable: bool,
     placeholder: SharedString,
     width: f32,
-    theme: ThemePreset,
+    theme: Option<ThemePreset>,
     focus: FocusHandle,
     active: usize,
     scroll: [ScrollHandle; 3],
@@ -64,7 +64,7 @@ impl TimePicker {
             clearable: true,
             placeholder: "请选择时间".into(),
             width: 160.,
-            theme: ThemePreset::default(),
+            theme: None,
             focus: cx.focus_handle(),
             active: 0,
             scroll: std::array::from_fn(|_| ScrollHandle::new()),
@@ -104,7 +104,7 @@ impl TimePicker {
         self
     }
     pub fn theme(mut self, theme: ThemePreset) -> Self {
-        self.theme = theme;
+        self.theme = Some(theme);
         self
     }
     pub fn is_disabled(&self) -> bool {
@@ -132,8 +132,14 @@ impl TimePicker {
         cx.notify();
     }
     pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        if self.theme != theme {
-            self.theme = theme;
+        if self.theme != Some(theme) {
+            self.theme = Some(theme);
+            cx.notify();
+        }
+    }
+
+    pub fn clear_theme(&mut self, cx: &mut Context<Self>) {
+        if self.theme.take().is_some() {
             cx.notify();
         }
     }
@@ -251,7 +257,8 @@ impl TimePicker {
 }
 impl Render for TimePicker {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.theme.palette();
+        let theme = crate::theme::resolve_theme(self.theme, cx);
+        let p = theme.palette();
         let mut root = div()
             .id("glass-time-picker")
             .relative()

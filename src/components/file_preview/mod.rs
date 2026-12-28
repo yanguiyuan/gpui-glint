@@ -391,7 +391,7 @@ pub struct FilePreview {
     markdown_available: bool,
     #[cfg(feature = "markdown")]
     markdown_task: Option<gpui::Task<()>>,
-    theme: ThemePreset,
+    theme: Option<ThemePreset>,
     #[cfg(feature = "markdown")]
     markdown: Option<Entity<DocumentEditor>>,
     markdown_preview: bool,
@@ -480,7 +480,7 @@ impl FilePreview {
             markdown_available: false,
             #[cfg(feature = "markdown")]
             markdown_task: None,
-            theme: ThemePreset::default(),
+            theme: None,
             #[cfg(feature = "markdown")]
             markdown: None,
             markdown_preview: false,
@@ -863,8 +863,8 @@ impl FilePreview {
     }
 
     pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        if self.theme != theme {
-            self.theme = theme;
+        if self.theme != Some(theme) {
+            self.theme = Some(theme);
             self.breadcrumb.update(cx, |b, cx| b.set_theme(theme, cx));
             if let Page::Fallback(view) = &self.page {
                 view.update(cx, |view, cx| view.set_theme(theme, cx));
@@ -883,6 +883,29 @@ impl FilePreview {
             #[cfg(feature = "markdown")]
             if let Some(markdown) = &self.markdown {
                 markdown.update(cx, |view, cx| view.set_theme(theme, cx));
+            }
+            cx.notify();
+        }
+    }
+    pub fn clear_theme(&mut self, cx: &mut Context<Self>) {
+        if self.theme.take().is_some() {
+            self.breadcrumb.update(cx, |b, cx| b.clear_theme(cx));
+            if let Page::Fallback(view) = &self.page {
+                view.update(cx, |view, cx| view.clear_theme(cx));
+            }
+            self.search.update(cx, |entry, cx| entry.clear_theme(cx));
+            if let Page::File(Some(editor)) = &self.page {
+                editor.update(cx, |editor, cx| editor.clear_theme(cx));
+            }
+            #[cfg(target_os = "macos")]
+            match &self.page {
+                Page::Photo(preview) => preview.update(cx, |view, cx| view.clear_theme(cx)),
+                Page::Pdf(preview) => preview.update(cx, |view, cx| view.clear_theme(cx)),
+                _ => (),
+            }
+            #[cfg(feature = "markdown")]
+            if let Some(markdown) = &self.markdown {
+                markdown.update(cx, |view, cx| view.clear_theme(cx));
             }
             cx.notify();
         }
@@ -1085,7 +1108,10 @@ impl FilePreview {
         cx: &mut Context<Self>,
     ) {
         let view = cx.new(|cx| {
-            fallback.set_theme(self.theme, cx);
+            match self.theme {
+                Some(t) => fallback.set_theme(t, cx),
+                None => fallback.clear_theme(cx),
+            }
             fallback
         });
         self.set_media_page(path, parent, Page::Fallback(view), cx);
@@ -1290,7 +1316,7 @@ impl FilePreview {
         let history_action = self.history_action;
         let reveal_in_project_action = self.reveal_in_project_action;
         let editor = cx.new(|cx| {
-            let mut editor = CodeCard::new(cx, language, text)
+            let editor = CodeCard::new(cx, language, text)
                 .read_only(!editable)
                 .quote_context(true)
                 .track_selected_line(true)
@@ -1299,8 +1325,12 @@ impl FilePreview {
                 .history_action(history_action || reveal_in_project_action)
                 .show_header(false)
                 .viewport()
-                .soft_wrap(true)
-                .theme(self.theme);
+                .soft_wrap(true);
+            let mut editor = if let Some(t) = self.theme {
+                editor.theme(t)
+            } else {
+                editor
+            };
             editor.external_formatter = self.external_formatter;
             editor.symbol_handler = self.symbol_handler.clone();
             let editor = editor.extra_context_actions(self.extra_context_actions.clone());
@@ -1398,7 +1428,7 @@ impl FilePreview {
                         row.child(
                             IconButton::new(Icon::Search, "搜索文件内容")
                                 .plain()
-                                .theme(self.theme)
+                                .theme(crate::theme::resolve_theme(self.theme, cx))
                                 .render()
                                 .debug_selector(|| "file-preview-search-trigger".into())
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -1422,7 +1452,7 @@ impl FilePreview {
                 row.child(
                     SegmentedControl::new([SegmentOption::new("源码"), SegmentOption::new("预览")])
                         .selected(usize::from(self.markdown_preview))
-                        .theme(self.theme)
+                        .theme(crate::theme::resolve_theme(self.theme, cx))
                         .on_change(move |index, _, cx| {
                             entity.update(cx, |this, cx| {
                                 this.set_rendered_preview(index == 1, cx);
@@ -1494,7 +1524,8 @@ impl FilePreview {
     }
 
     fn search_controls(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let p = self.theme.palette();
+        let theme = crate::theme::resolve_theme(self.theme, cx);
+        let p = theme.palette();
         let status = self.search_match.map_or_else(
             || "无匹配".to_owned(),
             |(index, count)| format!("{} / {count}", index + 1),
@@ -1540,7 +1571,7 @@ impl FilePreview {
                     .map(|(icon, label, previous)| {
                         IconButton::new(icon, label)
                             .plain()
-                            .theme(self.theme)
+                            .theme(theme)
                             .render()
                             .on_click(
                                 cx.listener(move |this, _, _, cx| this.step_search(previous, cx)),
@@ -1573,7 +1604,8 @@ impl FilePreview {
     }
 
     fn replace_controls(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let p = self.theme.palette();
+        let theme = crate::theme::resolve_theme(self.theme, cx);
+        let p = theme.palette();
         let has_match = self.search_match.is_some();
         div()
             .debug_selector(|| "file-preview-replace".into())
@@ -1700,11 +1732,16 @@ impl FilePreview {
                         }
                         let toc_style = this.toc_style;
                         let content_width = this.content_width;
+                        let override_theme = this.theme;
                         let editor = cx.new(|cx| {
-                            DocumentEditor::file_preview(cx, parsed)
+                            let ed = DocumentEditor::file_preview(cx, parsed)
                                 .toc_style(toc_style)
-                                .content_width(content_width)
-                                .theme(this.theme)
+                                .content_width(content_width);
+                            if let Some(t) = override_theme {
+                                ed.theme(t)
+                            } else {
+                                ed
+                            }
                         });
                         let sub = cx.subscribe(
                             &editor,

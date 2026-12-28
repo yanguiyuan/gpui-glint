@@ -2,7 +2,7 @@ use super::*;
 
 impl DocumentEditor {
     pub(super) fn popup(&self, id: u64, slash: bool, cx: &mut Context<Self>) -> gpui::Div {
-        let theme = self.theme;
+        let theme = self.resolved_theme(cx);
         let p = theme.palette();
         if slash {
             let mut popup = div()

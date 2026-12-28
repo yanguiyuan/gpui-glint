@@ -55,7 +55,7 @@ impl DbWorkspace {
     pub fn open_new_connection(&mut self, kind: DbKind, cx: &mut Context<Self>) {
         let n = self.connections.len() + 1;
         let config = ConnectionConfig::new_default(kind, format!("{} 连接 {n}", kind.label()));
-        self.dialog = Some(ConnectionForm::from_config(&config, None, self.theme, cx));
+        self.dialog = Some(ConnectionForm::from_config(&config, None, cx));
         cx.notify();
     }
 
@@ -63,7 +63,7 @@ impl DbWorkspace {
         let Some(cfg) = self.connections.iter().find(|c| c.id == id).cloned() else {
             return;
         };
-        self.dialog = Some(ConnectionForm::from_config(&cfg, Some(id), self.theme, cx));
+        self.dialog = Some(ConnectionForm::from_config(&cfg, Some(id), cx));
         cx.notify();
     }
 

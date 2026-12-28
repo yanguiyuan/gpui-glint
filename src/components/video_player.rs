@@ -143,10 +143,11 @@ pub struct VideoPlayer {
     ready: bool,
     visible: bool,
     looped: bool,
-    theme: ThemePreset,
+    theme: Option<ThemePreset>,
     state: VideoState,
     pending_seek: Option<f64>,
     _messages: Task<()>,
+    _theme_sub: gpui::Subscription,
 }
 impl EventEmitter<VideoPlayerEvent> for VideoPlayer {}
 impl VideoPlayer {
@@ -192,6 +193,12 @@ impl VideoPlayer {
                 }
             }
         });
+        let theme_sub = cx.observe_global::<crate::theme::ActiveTheme>(|this, cx| {
+            if this.theme.is_none() {
+                let theme = crate::theme::active_theme(cx);
+                let _ = this.command("theme", theme_config(theme), cx);
+            }
+        });
         Self {
             browser,
             local,
@@ -201,10 +208,11 @@ impl VideoPlayer {
             ready: false,
             visible: true,
             looped: false,
-            theme: ThemePreset::default(),
+            theme: None,
             state: VideoState::default(),
             pending_seek: None,
             _messages: messages,
+            _theme_sub: theme_sub,
         }
     }
     pub fn state(&self) -> &VideoState {
@@ -324,8 +332,15 @@ impl VideoPlayer {
         self.command("loop", json!(looped), cx)
     }
     pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) -> Result<(), String> {
-        self.theme = theme;
+        self.theme = Some(theme);
         self.command("theme", theme_config(theme), cx)
+    }
+    pub fn clear_theme(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+        if self.theme.take().is_some() {
+            let theme = crate::theme::active_theme(cx);
+            return self.command("theme", theme_config(theme), cx);
+        }
+        Ok(())
     }
     /// Hiding pauses playback. Showing again does not automatically resume.
     pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) -> Result<(), String> {
@@ -357,7 +372,8 @@ impl VideoPlayer {
         if !self.ready {
             return Ok(());
         }
-        let config = json!({"generation":self.generation,"source":self.source,"position":self.pending_seek,"title":self.title,"volume":self.state.volume,"muted":self.state.muted,"rate":self.state.playback_rate,"looped":self.looped,"playing":self.state.playing,"visible":self.visible,"theme":theme_config(self.theme)});
+        let theme = crate::theme::resolve_theme(self.theme, cx);
+        let config = json!({"generation":self.generation,"source":self.source,"position":self.pending_seek,"title":self.title,"volume":self.state.volume,"muted":self.state.muted,"rate":self.state.playback_rate,"looped":self.looped,"playing":self.state.playing,"visible":self.visible,"theme":theme_config(theme)});
         self.browser
             .read(cx)
             .raw()

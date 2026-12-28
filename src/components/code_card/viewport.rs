@@ -31,7 +31,8 @@ impl CodeCard {
         colors: CodeColors,
     ) -> gpui::Div {
         let refs = self.resolved_references();
-        let reference_theme = self.reference_theme();
+        let reference_theme = self.reference_theme(cx);
+        let dark = reference_theme.is_dark();
         let mut font = window.text_style().font();
         font.family = crate::code_font::family();
         let font_size = px(13.);
@@ -44,8 +45,8 @@ impl CodeCard {
             color: window.text_style().color,
             font_size,
             wrap_width: px(0.),
-            dark: self.dark,
-            theme: self.effective_theme(),
+            dark,
+            theme: reference_theme,
             prose: false,
             inherit_style: false,
             rich: false,
@@ -366,31 +367,31 @@ impl CodeCard {
                         let row_bg = match &conflict_role {
                             Some((_, s, m, e, _, _)) => {
                                 if index == *s {
-                                    Some(if this.dark {
+                                    Some(if dark {
                                         rgba(0x2563eb45)
                                     } else {
                                         rgb(0xc7dcff)
                                     })
                                 } else if index > *s && index < *m {
-                                    Some(if this.dark {
+                                    Some(if dark {
                                         rgba(0x2563eb1f)
                                     } else {
                                         rgb(0xeff5ff)
                                     })
                                 } else if index == *m {
-                                    Some(if this.dark {
+                                    Some(if dark {
                                         rgba(0x16a34a40)
                                     } else {
                                         rgb(0xccebd6)
                                     })
                                 } else if index > *m && index < *e {
-                                    Some(if this.dark {
+                                    Some(if dark {
                                         rgba(0x16a34a1c)
                                     } else {
                                         rgb(0xedf9f0)
                                     })
                                 } else {
-                                    Some(if this.dark {
+                                    Some(if dark {
                                         rgba(0x16a34a28)
                                     } else {
                                         rgb(0xdaf2e1)
@@ -474,8 +475,8 @@ impl CodeCard {
                         if let Some((h, s, m, e, ours_lbl, theirs_lbl)) = conflict_role
                             && (index == s || index == m || index == e)
                         {
-                            let accent_text = if this.dark { 0x93c5fd } else { 0x1d4ed8 };
-                            let incoming_text = if this.dark { 0x86efac } else { 0x15803d };
+                            let accent_text = if dark { 0x93c5fd } else { 0x1d4ed8 };
+                            let incoming_text = if dark { 0x86efac } else { 0x15803d };
                             let bar = if index == s {
                                 let label = if ours_lbl.is_empty() {
                                     "当前".to_owned()
@@ -839,6 +840,7 @@ impl CodeCard {
         occurrence_matches: &[Range<usize>],
         pending_reveal: Option<(Range<usize>, usize)>,
     ) -> gpui::Div {
+        let dark = reference_theme.is_dark();
         let resolved_font = window.text_system().resolve_font(&font);
         let advance = window
             .text_system()
@@ -1075,31 +1077,31 @@ impl CodeCard {
             let row_bg = match &conflict_role {
                 Some((_, s, m, e, _, _)) => {
                     if index == *s {
-                        Some(if self.dark {
+                        Some(if dark {
                             rgba(0x2563eb45)
                         } else {
                             rgb(0xc7dcff)
                         })
                     } else if index > *s && index < *m {
-                        Some(if self.dark {
+                        Some(if dark {
                             rgba(0x2563eb1f)
                         } else {
                             rgb(0xeff5ff)
                         })
                     } else if index == *m {
-                        Some(if self.dark {
+                        Some(if dark {
                             rgba(0x16a34a40)
                         } else {
                             rgb(0xccebd6)
                         })
                     } else if index > *m && index < *e {
-                        Some(if self.dark {
+                        Some(if dark {
                             rgba(0x16a34a1c)
                         } else {
                             rgb(0xedf9f0)
                         })
                     } else {
-                        Some(if self.dark {
+                        Some(if dark {
                             rgba(0x16a34a28)
                         } else {
                             rgb(0xdaf2e1)
@@ -1191,8 +1193,8 @@ impl CodeCard {
             if let Some((h, s, m, e, ours_lbl, theirs_lbl)) = conflict_role
                 && (index == s || index == m || index == e)
             {
-                let accent_text = if self.dark { 0x93c5fd } else { 0x1d4ed8 };
-                let incoming_text = if self.dark { 0x86efac } else { 0x15803d };
+                let accent_text = if dark { 0x93c5fd } else { 0x1d4ed8 };
+                let incoming_text = if dark { 0x86efac } else { 0x15803d };
                 let bar = if index == s {
                     let label = if ours_lbl.is_empty() {
                         "当前".to_owned()

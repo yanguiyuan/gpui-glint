@@ -359,7 +359,7 @@ impl DbWorkspace {
                     Ok((rows, cols, edits)) => {
                         this.cell_menu = None;
                         this.browse_edits = edits;
-                        let browse_table = Self::build_result_table(&rows, this.theme, cx);
+                        let browse_table = Self::build_result_table(&rows, cx);
                         if (this.applied_filter.exact || !this.applied_filter.keyword.is_empty())
                             && rows.rows.is_empty()
                         {
@@ -370,7 +370,7 @@ impl DbWorkspace {
                                 )
                             });
                         }
-                        let structure_table = Self::build_structure_table(&cols, this.theme, cx);
+                        let structure_table = Self::build_structure_table(&cols, cx);
                         this.subscribe_table(&browse_table, CellMenuSource::Browse, cx);
                         this.subscribe_table(&structure_table, CellMenuSource::Structure, cx);
                         this.browse_table = Some(browse_table);
@@ -432,7 +432,7 @@ impl DbWorkspace {
                         this.query_table = if res.columns.is_empty() {
                             None
                         } else {
-                            let table = Self::build_result_table(&res, this.theme, cx);
+                            let table = Self::build_result_table(&res, cx);
                             this.subscribe_table(&table, CellMenuSource::Query, cx);
                             Some(table)
                         };

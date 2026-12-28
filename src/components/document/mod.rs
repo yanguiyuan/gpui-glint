@@ -32,6 +32,55 @@ pub fn bind_document_editor_keys(cx: &mut gpui::App) {
         gpui::KeyBinding::new("ctrl-shift-z", DocumentRedo, Some("GlassDocumentEditor")),
     ]);
 }
+pub(super) trait ThemeBuilder: Sized {
+    fn apply_theme(self, theme: ThemePreset) -> Self;
+}
+
+macro_rules! impl_theme_builder {
+    ($($ty:ty),* $(,)?) => {
+        $(
+            impl ThemeBuilder for $ty {
+                fn apply_theme(self, theme: ThemePreset) -> Self {
+                    self.theme(theme)
+                }
+            }
+        )*
+    };
+}
+
+impl_theme_builder!(
+    CodeCard,
+    DataTable,
+    MetricGrid,
+    TimelineCard,
+    ChartCard,
+    TabsCard,
+    FileTreeCard,
+    StepsCard,
+    KvCard,
+    HttpCard,
+    CompareCard,
+    ReviewCard,
+    HeatmapCard,
+    FunnelCard,
+    LogCard,
+    SchemaCard,
+    CalcCard,
+    FormCard,
+    KanbanCard,
+    BeforeAfterCard,
+);
+
+#[cfg(feature = "mermaid")]
+impl_theme_builder!(MermaidDiagram);
+
+pub(super) fn with_opt_theme<T: ThemeBuilder>(widget: T, theme: Option<ThemePreset>) -> T {
+    match theme {
+        Some(t) => widget.apply_theme(t),
+        None => widget,
+    }
+}
+
 use super::rich_text;
 use std::{
     cell::{Cell, RefCell},
@@ -353,8 +402,8 @@ pub struct DocumentEditor {
     toc_hovered: bool,
     toc_pinned: bool,
     toc_anim_version: u64,
-    theme: ThemePreset,
-    applied_theme: ThemePreset,
+    theme: Option<ThemePreset>,
+    applied_theme: Option<ThemePreset>,
     scroll: ScrollHandle,
     rendering_block: Option<u64>,
     leaf_cursor: Cell<usize>,
@@ -501,8 +550,8 @@ impl DocumentEditor {
             toc_hovered: false,
             toc_pinned: false,
             toc_anim_version: 0,
-            theme: ThemePreset::default(),
-            applied_theme: ThemePreset::default(),
+            theme: None,
+            applied_theme: None,
             scroll: ScrollHandle::new(),
             rendering_block: None,
             leaf_cursor: Cell::new(0),

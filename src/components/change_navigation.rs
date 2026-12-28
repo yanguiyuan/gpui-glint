@@ -121,7 +121,7 @@ pub enum ChangeNavigationEvent {
 
 pub struct ChangeNavigation {
     rows: Vec<ChangeRow>,
-    theme: ThemePreset,
+    theme: Option<ThemePreset>,
     selected: Option<(String, bool)>,
     /// Staging is only offered where the host can actually move files between layers.
     stage_controls: bool,
@@ -144,7 +144,7 @@ impl ChangeNavigation {
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
             rows: Vec::new(),
-            theme: ThemePreset::default(),
+            theme: None,
             selected: None,
             stage_controls: false,
             blocked_files: HashSet::new(),
@@ -241,8 +241,14 @@ impl ChangeNavigation {
     }
 
     pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        if self.theme != theme {
-            self.theme = theme;
+        if self.theme != Some(theme) {
+            self.theme = Some(theme);
+            cx.notify();
+        }
+    }
+
+    pub fn clear_theme(&mut self, cx: &mut Context<Self>) {
+        if self.theme.take().is_some() {
             cx.notify();
         }
     }
@@ -487,7 +493,8 @@ impl ChangeNavigation {
             Some(layer) => format!("change-directory:{path}:{layer}"),
             None => format!("change-directory:{path}"),
         };
-        let mut row = Self::directory_element(selector, label, depth, count, collapsed, self.theme);
+        let theme = crate::theme::resolve_theme(self.theme, cx);
+        let mut row = Self::directory_element(selector, label, depth, count, collapsed, theme);
         if self.stage_controls
             && let Some(layer) = staged
         {
@@ -535,8 +542,9 @@ impl ChangeNavigation {
         binary: bool,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let p = self.theme.palette();
-        let color = status.map_or(p.text, |status| status.color(self.theme));
+        let theme = crate::theme::resolve_theme(self.theme, cx);
+        let p = theme.palette();
+        let color = status.map_or(p.text, |status| status.color(theme));
         let conflict = status == Some(ChangeStatus::Conflict);
         let icon = if conflict {
             Icon::GitConflict
@@ -624,14 +632,14 @@ impl ChangeNavigation {
             if let Some(count) = add {
                 stats = stats.child(
                     div()
-                        .text_color(rgb(self.theme.tokens().success))
+                        .text_color(rgb(theme.tokens().success))
                         .child(format!("+{count}")),
                 );
             }
             if let Some(count) = del {
                 stats = stats.child(
                     div()
-                        .text_color(rgb(self.theme.tokens().danger))
+                        .text_color(rgb(theme.tokens().danger))
                         .child(format!("−{count}")),
                 );
             }
@@ -684,7 +692,7 @@ impl ChangeNavigation {
         event: ChangeNavigationEvent,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let mut checkbox = Checkbox::new("").checked(checked).theme(self.theme);
+        let mut checkbox = Checkbox::new("").checked(checked).theme(crate::theme::resolve_theme(self.theme, cx));
         if available {
             let weak = cx.entity().downgrade();
             checkbox = checkbox.on_change(move |_, _, cx| {
@@ -932,7 +940,8 @@ impl Focusable for ChangeNavigation {
 
 impl Render for ChangeNavigation {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.theme.palette();
+        let theme = crate::theme::resolve_theme(self.theme, cx);
+        let p = theme.palette();
         let count = self.rows.len();
         let state = self.state.clone();
         let list = gpui::list(
@@ -981,10 +990,10 @@ impl Render for ChangeNavigation {
                             .p_2()
                             .rounded(px(8.))
                             .border_1()
-                            .border_color(rgb(self.theme.tokens().danger_tint_hover))
-                            .bg(rgb(self.theme.tokens().danger_tint))
+                            .border_color(rgb(theme.tokens().danger_tint_hover))
+                            .bg(rgb(theme.tokens().danger_tint))
                             .text_size(px(11.5))
-                            .text_color(rgb(self.theme.tokens().danger))
+                            .text_color(rgb(theme.tokens().danger))
                             .child(error.clone())
                     }))
                     .when(self.loading && count == 0, |body| {
@@ -992,7 +1001,7 @@ impl Render for ChangeNavigation {
                             (0..SKELETON_ROWS).map(|index| {
                                 Skeleton::new(("change-navigation-loading", index))
                                     .height(10.)
-                                    .theme(self.theme)
+                                    .theme(theme)
                             }),
                         ))
                     })
@@ -1021,7 +1030,7 @@ impl Render for ChangeNavigation {
                     )
                     .child(
                         Scrollbar::vertical_list(&state, &self.bar)
-                            .theme(self.theme)
+                            .theme(theme)
                             .render()
                             .absolute()
                             .right_0()

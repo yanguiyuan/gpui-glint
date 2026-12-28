@@ -81,7 +81,7 @@ pub struct CommandPalette {
     items: Vec<CommandItem>,
     search: Entity<TextEntry>,
     active: Option<usize>,
-    theme: ThemePreset,
+    theme: Option<ThemePreset>,
     scroll: UniformListScrollHandle,
     search_terms: Vec<(String, String)>,
     matches: std::cell::RefCell<Option<(String, Vec<usize>)>>,
@@ -142,7 +142,7 @@ impl CommandPalette {
             items,
             search,
             active,
-            theme: ThemePreset::default(),
+            theme: None,
             scroll: UniformListScrollHandle::new(),
             scroll_pending: true,
             open: false,
@@ -153,14 +153,20 @@ impl CommandPalette {
         }
     }
     pub fn theme(mut self, theme: ThemePreset) -> Self {
-        self.theme = theme;
+        self.theme = Some(theme);
         self
     }
     pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        self.theme = theme;
+        self.theme = Some(theme);
         self.search
             .update(cx, |input, cx| input.set_theme(theme, cx));
         cx.notify();
+    }
+    pub fn clear_theme(&mut self, cx: &mut Context<Self>) {
+        if self.theme.take().is_some() {
+            self.search.update(cx, |input, cx| input.clear_theme(cx));
+            cx.notify();
+        }
     }
     pub fn set_items(
         &mut self,
@@ -390,7 +396,7 @@ impl CommandPalette {
         row_height: f32,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let p = self.theme.palette();
+        let p = crate::theme::resolve_theme(self.theme, cx).palette();
         let PaletteRow::Command(i) = row else {
             let PaletteRow::Heading(label) = row else {
                 unreachable!()
@@ -484,10 +490,13 @@ impl CommandPalette {
 }
 impl Render for CommandPalette {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.search
-            .update(cx, |input, cx| input.set_theme(self.theme, cx));
-        let theme = self.theme;
-        let p = self.theme.palette();
+        let override_theme = self.theme;
+        self.search.update(cx, |input, cx| match override_theme {
+            Some(t) => input.set_theme(t, cx),
+            None => input.clear_theme(cx),
+        });
+        let theme = crate::theme::resolve_theme(override_theme, cx);
+        let p = theme.palette();
         let visible = self.visible(cx);
         // Group by first appearance, preserving input order within each group.
         let mut groups: Vec<SharedString> = vec![];

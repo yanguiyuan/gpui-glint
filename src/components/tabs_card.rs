@@ -194,7 +194,7 @@ pub struct TabsCard {
     active_tab: usize,
     show_source: bool,
     code_views: HashMap<usize, Entity<CodeCard>>,
-    theme: ThemePreset,
+    theme: Option<ThemePreset>,
     source_editor: Option<Entity<CodeCard>>,
     copied: bool,
     hovered: bool,
@@ -210,7 +210,7 @@ impl TabsCard {
             active_tab: 0,
             show_source: false,
             code_views: HashMap::new(),
-            theme: ThemePreset::default(),
+            theme: None,
             source_editor: None,
             copied: false,
             hovered: false,
@@ -218,7 +218,7 @@ impl TabsCard {
     }
 
     pub fn theme(mut self, theme: ThemePreset) -> Self {
-        self.theme = theme;
+        self.theme = Some(theme);
         self
     }
 
@@ -255,10 +255,19 @@ impl TabsCard {
     }
 
     pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        if self.theme != theme {
-            self.theme = theme;
+        if self.theme != Some(theme) {
+            self.theme = Some(theme);
             for code in self.code_views.values() {
                 code.update(cx, |card, cx| card.set_theme(theme, cx));
+            }
+            cx.notify();
+        }
+    }
+
+    pub fn clear_theme(&mut self, cx: &mut Context<Self>) {
+        if self.theme.take().is_some() {
+            for code in self.code_views.values() {
+                code.update(cx, |card, cx| card.clear_theme(cx));
             }
             cx.notify();
         }
@@ -272,27 +281,34 @@ impl TabsCard {
         let panel = self.spec.tabs.get(idx)?;
         let lang = panel.lang.clone()?;
         let content = panel.content.clone();
-        let theme = self.theme;
+        let override_theme = self.theme;
         let view = self
             .code_views
             .entry(idx)
             .or_insert_with(|| {
                 cx.new(|cx| {
-                    CodeCard::new(cx, lang.clone(), content.clone())
+                    let card = CodeCard::new(cx, lang.clone(), content.clone())
                         .read_only(true)
-                        .show_header(false)
-                        .theme(theme)
+                        .show_header(false);
+                    if let Some(theme) = override_theme {
+                        card.theme(theme)
+                    } else {
+                        card
+                    }
                 })
             })
             .clone();
-        view.update(cx, |card, cx| card.set_theme(theme, cx));
+        view.update(cx, |card, cx| match override_theme {
+            Some(theme) => card.set_theme(theme, cx),
+            None => card.clear_theme(cx),
+        });
         Some(view)
     }
 }
 
 impl Render for TabsCard {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = crate::theme::resolve_theme(self.theme, cx);
         let t = theme.tokens();
         let p = theme.palette();
         let has_editor = self.source_editor.is_some();

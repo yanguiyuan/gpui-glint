@@ -3,7 +3,17 @@ use super::*;
 impl Render for DiffCard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let selection_focus = self.focus.get_or_insert_with(|| cx.focus_handle()).clone();
-        let theme = self.theme;
+        let theme = crate::theme::resolve_theme(self.theme, cx);
+        if self
+            .last_theme
+            .replace(theme)
+            .is_some_and(|prev| prev != theme)
+        {
+            self.runs.clear();
+            self.shaped_lines.clear();
+            self.measured_visual_lines.clear();
+            self.wrap_width_px = 0;
+        }
         let p = theme.palette();
         let colors = CodeColors::for_theme(theme);
         let diff_colors = DiffColors::for_theme(theme);
@@ -461,6 +471,7 @@ impl Render for DiffCard {
                             &hits,
                             colors,
                             diff_colors,
+                            theme,
                             window,
                             cx.entity_id(),
                         );
@@ -472,6 +483,7 @@ impl Render for DiffCard {
                             &hits,
                             colors,
                             diff_colors,
+                            theme,
                             window,
                             cx.entity_id(),
                         );

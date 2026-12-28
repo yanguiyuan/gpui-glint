@@ -263,7 +263,7 @@ impl CodeCard {
         if owner != window.window_handle().window_id() {
             return None;
         }
-        let theme = self.reference_theme();
+        let theme = self.reference_theme(cx);
         let menu =
             crate::components::context_menu_surface_with_preferences("code-card-context-menu", theme, 220., cx)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

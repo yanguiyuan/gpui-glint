@@ -1,23 +1,23 @@
 use super::*;
 
 impl GitGraph {
-    pub(super) fn ref_chip(&self, label: &str, kind: RefKind) -> gpui::Div {
-        let p = self.theme.palette();
+    pub(super) fn ref_chip(&self, label: &str, kind: RefKind, theme: ThemePreset) -> gpui::Div {
+        let p = theme.palette();
         let (background, foreground, border) = match kind {
             RefKind::Head => (
-                self.theme.tokens().accent_tint,
-                self.theme.tokens().accent,
-                self.theme.tokens().accent_tint,
+                theme.tokens().accent_tint,
+                theme.tokens().accent,
+                theme.tokens().accent_tint,
             ),
             RefKind::Local => (
-                self.theme.tokens().surface_hover,
-                self.theme.tokens().text_secondary,
-                self.theme.tokens().border_subtle,
+                theme.tokens().surface_hover,
+                theme.tokens().text_secondary,
+                theme.tokens().border_subtle,
             ),
             RefKind::Remote => (p.surface, p.text_muted, p.border),
             RefKind::Tag => (
-                self.theme.tokens().surface_hover,
-                self.theme.tokens().warning,
+                theme.tokens().surface_hover,
+                theme.tokens().warning,
                 p.border,
             ),
         };
@@ -35,15 +35,16 @@ impl GitGraph {
             .text_size(px(9.5))
             .child(div().min_w_0().truncate().child(label.to_owned()))
     }
-    pub(super) fn reference_row(&self, chips: &[(String, RefKind)]) -> gpui::Div {
+    pub(super) fn reference_row(&self, chips: &[(String, RefKind)], theme: ThemePreset) -> gpui::Div {
         let mut row = div().flex().items_center().gap_1().overflow_hidden();
         for (label, kind) in chips.iter().take(VISIBLE_REFERENCE_CHIPS) {
-            row = row.child(self.ref_chip(label, *kind));
+            row = row.child(self.ref_chip(label, *kind, theme));
         }
         if chips.len() > VISIBLE_REFERENCE_CHIPS {
             row = row.child(self.ref_chip(
                 &format!("+{}", chips.len() - VISIBLE_REFERENCE_CHIPS),
                 RefKind::Remote,
+                theme,
             ));
         }
         row
@@ -56,7 +57,8 @@ impl GitGraph {
         toggle: fn(&mut Self),
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let p = self.theme.palette();
+        let theme = crate::theme::resolve_theme(self.theme, cx);
+        let p = theme.palette();
         div()
             .id(SharedString::from(format!("git-filter:{selector}")))
             .debug_selector(move || selector.to_string())
@@ -68,17 +70,17 @@ impl GitGraph {
             .rounded(px(6.))
             .border_1()
             .border_color(rgb(if active {
-                self.theme.tokens().accent
+                theme.tokens().accent
             } else {
                 p.border
             }))
             .bg(rgb(if active {
-                self.theme.tokens().accent_tint
+                theme.tokens().accent_tint
             } else {
                 p.surface
             }))
             .text_color(rgb(if active {
-                self.theme.tokens().accent
+                theme.tokens().accent
             } else {
                 p.text_muted
             }))
@@ -92,17 +94,19 @@ impl GitGraph {
             }))
     }
     pub(super) fn load_more_button(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let theme = crate::theme::resolve_theme(self.theme, cx);
         Button::new("加载更多")
             .kind(ButtonKind::Glass)
             .size(ButtonSize::Small)
-            .theme(self.theme)
+            .theme(theme)
             .render()
             .debug_selector(|| "git-load-more".into())
             .on_click(cx.listener(|_, _, _, cx| cx.emit(GitGraphEvent::LoadMore)))
     }
     pub(super) fn refresh_button(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let theme = crate::theme::resolve_theme(self.theme, cx);
         let button = IconButton::new(Icon::Refresh, "刷新 Git")
-            .theme(self.theme)
+            .theme(theme)
             .render()
             .debug_selector(|| "git-refresh".into());
         if self.loading {
@@ -112,7 +116,8 @@ impl GitGraph {
         }
     }
     pub(super) fn details_panel(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
-        let p = self.theme.palette();
+        let theme = crate::theme::resolve_theme(self.theme, cx);
+        let p = theme.palette();
         let mut panel = div()
             .id("git-commit-details")
             .debug_selector(|| "git-commit-details".into())
@@ -170,7 +175,7 @@ impl GitGraph {
                                 "复制提交 Hash"
                             },
                         )
-                        .theme(self.theme)
+                        .theme(theme)
                         .render()
                         .id("copy-commit-hash")
                         .debug_selector(|| "copy-commit-hash".into())
@@ -209,7 +214,7 @@ impl GitGraph {
                                 "复制提交信息"
                             },
                         )
-                        .theme(self.theme)
+                        .theme(theme)
                         .render()
                         .id("copy-commit-message")
                         .debug_selector(|| "copy-commit-message".into())
@@ -263,12 +268,12 @@ impl GitGraph {
                 .child(format!("{} 个改动文件", details.files.len()))
                 .child(
                     div()
-                        .text_color(rgb(self.theme.tokens().success))
+                        .text_color(rgb(theme.tokens().success))
                         .child(format!("+{additions}")),
                 )
                 .child(
                     div()
-                        .text_color(rgb(self.theme.tokens().danger))
+                        .text_color(rgb(theme.tokens().danger))
                         .child(format!("−{deletions}")),
                 )
                 .when(!all_dir_paths.is_empty(), |row| {
@@ -326,7 +331,7 @@ impl GitGraph {
                             depth,
                             count,
                             collapsed,
-                            self.theme,
+                            theme,
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if !this.commit_file_tree_collapsed.remove(&toggle_path) {
@@ -390,7 +395,7 @@ impl GitGraph {
                                         .flex_shrink_0()
                                         .font_family(crate::code_font::family())
                                         .text_size(px(10.))
-                                        .text_color(rgb(self.theme.tokens().success))
+                                        .text_color(rgb(theme.tokens().success))
                                         .child(format!("+{count}")),
                                 )
                             })
@@ -400,7 +405,7 @@ impl GitGraph {
                                         .flex_shrink_0()
                                         .font_family(crate::code_font::family())
                                         .text_size(px(10.))
-                                        .text_color(rgb(self.theme.tokens().danger))
+                                        .text_color(rgb(theme.tokens().danger))
                                         .child(format!("−{count}")),
                                 )
                             })
@@ -431,7 +436,8 @@ impl GitGraph {
         if self.horizontal {
             return self.horizontal_commit_row(commit, lane, cx);
         }
-        let p = self.theme.palette();
+        let theme = crate::theme::resolve_theme(self.theme, cx);
+        let p = theme.palette();
         let id = commit.id.clone();
         let selected = self.selected.as_ref() == Some(&id);
         let chips = reference_chips(&commit.references);
@@ -449,7 +455,7 @@ impl GitGraph {
             .child(
                 div()
                     .truncate()
-                    .child(highlighted(&commit.summary, &self.query, self.theme)),
+                    .child(highlighted(&commit.summary, &self.query, theme)),
             )
             .child(
                 div()
@@ -464,7 +470,7 @@ impl GitGraph {
                     )),
             );
         if !chips.is_empty() {
-            text = text.child(self.reference_row(&chips));
+            text = text.child(self.reference_row(&chips, theme));
         }
         let copy_hash = commit.id.clone();
         let copied = self.copied_commit.as_deref() == Some(commit.id.as_str());
@@ -548,13 +554,13 @@ impl GitGraph {
                     .justify_center()
                     .rounded(px(5.))
                     .text_color(rgb(if copied {
-                        self.theme.tokens().accent
+                        theme.tokens().accent
                     } else {
                         p.text_muted
                     }))
                     .hover(|s| s.bg(rgb(p.border)))
                     .child(Icon::Copy.render(12.).text_color(rgb(if copied {
-                        self.theme.tokens().accent
+                        theme.tokens().accent
                     } else {
                         p.text_muted
                     })))
@@ -577,7 +583,8 @@ impl GitGraph {
 
 impl Render for GitGraph {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.theme.palette();
+        let theme = crate::theme::resolve_theme(self.theme, cx);
+        let p = theme.palette();
         let tab = if self.comparison_available() {
             self.tab
         } else {
@@ -643,12 +650,12 @@ impl Render for GitGraph {
                     .p_2()
                     .rounded(px(8.))
                     .border_1()
-                    .border_color(rgb(self.theme.tokens().danger_tint_hover))
-                    .bg(rgb(self.theme.tokens().danger_tint))
+                    .border_color(rgb(theme.tokens().danger_tint_hover))
+                    .bg(rgb(theme.tokens().danger_tint))
                     .child(
                         div()
                             .text_size(px(11.5))
-                            .text_color(rgb(self.theme.tokens().danger))
+                            .text_color(rgb(theme.tokens().danger))
                             .child(error.clone()),
                     )
                     .child(self.refresh_button(cx)),
@@ -676,7 +683,7 @@ impl Render for GitGraph {
                                     .width(12.)
                                     .height(12.)
                                     .rounded(6.)
-                                    .theme(self.theme),
+                                    .theme(theme),
                             )
                             .child(
                                 div()
@@ -688,13 +695,13 @@ impl Render for GitGraph {
                                     .child(
                                         Skeleton::new(("git-title-loading", index))
                                             .height(12.)
-                                            .theme(self.theme),
+                                            .theme(theme),
                                     )
                                     .child(
                                         Skeleton::new(("git-meta-loading", index))
                                             .width(140.)
                                             .height(10.)
-                                            .theme(self.theme),
+                                            .theme(theme),
                                     ),
                             )
                     })),
@@ -939,7 +946,7 @@ impl Render for GitGraph {
                         .child(self.refresh_button(cx))
                         .child(
                             IconButton::new(Icon::Close, "关闭 GitGraph")
-                                .theme(self.theme)
+                                .theme(theme)
                                 .render()
                                 .on_click(cx.listener(|_, _, _, cx| {
                                     cx.emit(GitGraphEvent::CloseRequested)

@@ -370,8 +370,8 @@ pub struct ChartCard {
     hidden_series: HashSet<usize>,
     hovered_index: Option<usize>,
     data_table: Option<Entity<DataTable>>,
-    data_table_theme: ThemePreset,
-    theme: ThemePreset,
+    data_table_theme: Option<ThemePreset>,
+    theme: Option<ThemePreset>,
     source_editor: Option<Entity<CodeCard>>,
     copied: bool,
     hovered: bool,
@@ -408,7 +408,6 @@ impl ChartCard {
         let source = source.into();
         let spec = parse_chart(&source);
         let (categories, matrix) = build_chart_index(&spec);
-        let theme = ThemePreset::default();
         Self {
             source,
             spec,
@@ -418,8 +417,8 @@ impl ChartCard {
             hidden_series: HashSet::new(),
             hovered_index: None,
             data_table: None,
-            data_table_theme: theme,
-            theme,
+            data_table_theme: None,
+            theme: None,
             source_editor: None,
             copied: false,
             hovered: false,
@@ -427,7 +426,7 @@ impl ChartCard {
     }
 
     pub fn theme(mut self, theme: ThemePreset) -> Self {
-        self.theme = theme;
+        self.theme = Some(theme);
         self
     }
 
@@ -452,11 +451,21 @@ impl ChartCard {
     }
 
     pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        if self.theme != theme {
-            self.theme = theme;
+        if self.theme != Some(theme) {
+            self.theme = Some(theme);
             if let Some(table) = &self.data_table {
                 table.update(cx, |table, cx| table.set_theme(theme, cx));
-                self.data_table_theme = theme;
+                self.data_table_theme = Some(theme);
+            }
+            cx.notify();
+        }
+    }
+
+    pub fn clear_theme(&mut self, cx: &mut Context<Self>) {
+        if self.theme.take().is_some() {
+            if let Some(table) = &self.data_table {
+                table.update(cx, |table, cx| table.clear_theme(cx));
+                self.data_table_theme = None;
             }
             cx.notify();
         }
@@ -469,7 +478,10 @@ impl ChartCard {
     fn ensure_data_table(&mut self, cx: &mut Context<Self>) -> Entity<DataTable> {
         if let Some(table) = &self.data_table {
             if self.data_table_theme != self.theme {
-                table.update(cx, |t, cx| t.set_theme(self.theme, cx));
+                match self.theme {
+                    Some(t) => table.update(cx, |tbl, cx| tbl.set_theme(t, cx)),
+                    None => table.update(cx, |tbl, cx| tbl.clear_theme(cx)),
+                }
                 self.data_table_theme = self.theme;
             }
             return table.clone();
@@ -504,14 +516,16 @@ impl ChartCard {
                 TableRow::new(format!("row-{row_idx}"), cells)
             })
             .collect();
-        let theme = self.theme;
+        let override_theme = self.theme;
         let table = cx.new(|cx| {
-            DataTable::new(cx, columns, rows)
-                .compact()
-                .document()
-                .theme(theme)
+            let tbl = DataTable::new(cx, columns, rows).compact().document();
+            if let Some(theme) = override_theme {
+                tbl.theme(theme)
+            } else {
+                tbl
+            }
         });
-        self.data_table_theme = theme;
+        self.data_table_theme = override_theme;
         self.data_table = Some(table.clone());
         table
     }
@@ -526,8 +540,9 @@ impl ChartCard {
     }
 
     fn render_legend(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let palette = series_palette(self.theme);
-        let t = self.theme.tokens();
+        let theme = crate::theme::resolve_theme(self.theme, cx);
+        let palette = series_palette(theme);
+        let t = theme.tokens();
         let mut row = div().flex().flex_wrap().flex_shrink_0().items_center().gap_2();
         for (idx, series) in self.spec.series.iter().enumerate() {
             let color = palette[idx % palette.len()];
@@ -562,11 +577,11 @@ impl ChartCard {
         row
     }
 
-    fn render_hover_readout(&self, categories: &[String]) -> Option<gpui::Div> {
+    fn render_hover_readout(&self, categories: &[String], theme: ThemePreset) -> Option<gpui::Div> {
         let idx = self.hovered_index?;
         let label = categories.get(idx)?;
-        let t = self.theme.tokens();
-        let palette = series_palette(self.theme);
+        let t = theme.tokens();
+        let palette = series_palette(theme);
         let mut bar = div()
             .flex_shrink_0()
             .flex()
@@ -633,8 +648,9 @@ impl ChartCard {
     }
 
     fn render_bar(&self, categories: &[String], cx: &mut Context<Self>) -> gpui::Div {
-        let t = self.theme.tokens();
-        let palette = series_palette(self.theme);
+        let theme = crate::theme::resolve_theme(self.theme, cx);
+        let t = theme.tokens();
+        let palette = series_palette(theme);
         let visible = self.visible_series();
         let max_val = visible
             .iter()
@@ -765,8 +781,9 @@ impl ChartCard {
     }
 
     fn render_hbar(&self, categories: &[String], cx: &mut Context<Self>) -> gpui::Div {
-        let t = self.theme.tokens();
-        let palette = series_palette(self.theme);
+        let theme = crate::theme::resolve_theme(self.theme, cx);
+        let t = theme.tokens();
+        let palette = series_palette(theme);
         let visible = self.visible_series();
         let max_val = visible
             .iter()
@@ -859,8 +876,9 @@ impl ChartCard {
     }
 
     fn render_line_or_area(&self, categories: &[String], area: bool, cx: &mut Context<Self>) -> gpui::Div {
-        let t = self.theme.tokens();
-        let palette = series_palette(self.theme);
+        let theme = crate::theme::resolve_theme(self.theme, cx);
+        let t = theme.tokens();
+        let palette = series_palette(theme);
         let visible = self.visible_series();
         let max_val = visible
             .iter()
@@ -1038,8 +1056,9 @@ impl ChartCard {
     }
 
     fn render_donut(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let t = self.theme.tokens();
-        let palette = series_palette(self.theme);
+        let theme = crate::theme::resolve_theme(self.theme, cx);
+        let t = theme.tokens();
+        let palette = series_palette(theme);
         let Some(series) = self.spec.series.first() else {
             return div();
         };
@@ -1230,7 +1249,7 @@ impl ChartCard {
 
 impl Render for ChartCard {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = crate::theme::resolve_theme(self.theme, cx);
         let t = theme.tokens();
         let p = theme.palette();
         let has_editor = self.source_editor.is_some();
@@ -1424,7 +1443,7 @@ impl Render for ChartCard {
                 div()
             };
             let right = self
-                .render_hover_readout(&categories)
+                .render_hover_readout(&categories, theme)
                 .unwrap_or_else(div);
             body = body.child(
                 div()

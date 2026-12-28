@@ -3,7 +3,9 @@ use super::*;
 impl Render for CodeCard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.activate_window(window, cx);
-        let colors = CodeColors::for_theme(self.effective_theme());
+        let theme = self.effective_theme(cx);
+        let dark = theme.is_dark();
+        let colors = CodeColors::for_theme(theme);
         let context_menu = self.context_menu_view(window, cx);
         if self.viewport && !self.prose {
             return self
@@ -72,7 +74,7 @@ impl Render for CodeCard {
                                 active,
                                 self.completions.selected,
                                 position,
-                                self.effective_theme(),
+                                theme,
                                 move |index, window, cx| {
                                     let _ = owner.update(cx, |this, cx| {
                                         this.choose_completion(index, window, cx)
@@ -104,8 +106,8 @@ impl Render for CodeCard {
             color: window.text_style().color,
             font_size,
             wrap_width: self.wrap_width,
-            dark: self.dark,
-            theme: self.effective_theme(),
+            dark,
+            theme,
             prose: self.prose,
             inherit_style: self.inherit_style,
             rich: rich_mode,
@@ -161,7 +163,7 @@ impl Render for CodeCard {
                                 wrap_start..wrap_start + logical.len(),
                                 &font,
                                 window.text_style().color,
-                                self.dark,
+                                dark,
                             )
                         })
                         .unwrap_or_else(|| vec![run]);
@@ -239,7 +241,7 @@ impl Render for CodeCard {
                 } else {
                     #[cfg(feature = "markdown")]
                     let runs = if let Some(rich) = &self.rich {
-                        rich.runs(start..end, &font, window.text_style().color, self.dark)
+                        rich.runs(start..end, &font, window.text_style().color, dark)
                     } else if self.inherit_style {
                         let runs = if start < end {
                             vec![TextRun {
@@ -254,7 +256,7 @@ impl Render for CodeCard {
                         } else {
                             Vec::new()
                         };
-                        reference_runs(runs, start, &refs, self.reference_theme())
+                        reference_runs(runs, start, &refs, self.reference_theme(cx))
                     } else {
                         let runs: Vec<TextRun> = token_slice(&all_tokens, start..end)
                             .iter()
@@ -280,7 +282,7 @@ impl Render for CodeCard {
                                 })
                             })
                             .collect();
-                        reference_runs(runs, start, &refs, self.reference_theme())
+                        reference_runs(runs, start, &refs, self.reference_theme(cx))
                     };
                     #[cfg(not(feature = "markdown"))]
                     let runs = if self.inherit_style {
@@ -297,7 +299,7 @@ impl Render for CodeCard {
                         } else {
                             Vec::new()
                         };
-                        reference_runs(runs, start, &refs, self.reference_theme())
+                        reference_runs(runs, start, &refs, self.reference_theme(cx))
                     } else {
                         let runs: Vec<TextRun> = token_slice(&all_tokens, start..end)
                             .iter()
@@ -323,7 +325,7 @@ impl Render for CodeCard {
                                 })
                             })
                             .collect();
-                        reference_runs(runs, start, &refs, self.reference_theme())
+                        reference_runs(runs, start, &refs, self.reference_theme(cx))
                     };
                     EditorLine::shape(
                         window,
@@ -414,7 +416,7 @@ impl Render for CodeCard {
             let background = if let Some((_, Some(color))) = self.inline_preview {
                 color
             } else if self.prose {
-                if self.dark {
+                if dark {
                     colors.surface
                 } else {
                     0xffffff
@@ -456,7 +458,7 @@ impl Render for CodeCard {
             }
             let reference_tooltips = Self::reference_tooltips(
                 &self.content,
-                self.reference_theme(),
+                self.reference_theme(cx),
                 &refs,
                 (start, &line),
                 px(if inherit_style { 0. } else { 8. }),
@@ -538,7 +540,7 @@ impl Render for CodeCard {
                 "markdown",
                 "mermaid",
             ];
-            let theme = self.effective_theme();
+            let theme = self.effective_theme(cx);
             let p = theme.palette();
             let trigger = div()
                 .id("code-card-language-trigger")
@@ -550,7 +552,7 @@ impl Render for CodeCard {
                 .items_center()
                 .gap(px(6.))
                 .cursor_pointer()
-                .hover(|style| style.bg(rgba(if self.dark { 0xffffff14 } else { 0x0000000a })))
+                .hover(|style| style.bg(rgba(if dark { 0xffffff14 } else { 0x0000000a })))
                 .child(
                     crate::components::Icon::for_language(&self.language)
                         .render(13.)
@@ -856,10 +858,11 @@ impl Render for CodeCard {
                         .child("链接")
                         .on_click(cx.listener(|this, _, window, cx| {
                             cx.stop_propagation();
+                            let is_dark = this.effective_dark(cx);
                             let field = cx.new(|cx| {
                                 CodeCard::new(cx, "text", "https://")
                                     .prose(true)
-                                    .dark(this.dark)
+                                    .dark(is_dark)
                             });
                             window.focus(&field.focus_handle(cx), cx);
                             this.link_editor = Some(field);

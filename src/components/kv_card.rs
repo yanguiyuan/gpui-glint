@@ -217,7 +217,7 @@ pub struct KvCard {
     copied_idx: Option<usize>,
     copied_all: bool,
     show_source: bool,
-    theme: ThemePreset,
+    theme: Option<ThemePreset>,
     source_editor: Option<Entity<CodeCard>>,
     hovered: bool,
     cols: usize,
@@ -254,7 +254,7 @@ impl KvCard {
             copied_idx: None,
             copied_all: false,
             show_source: false,
-            theme: ThemePreset::default(),
+            theme: None,
             source_editor: None,
             hovered: false,
             cols: 3,
@@ -262,7 +262,7 @@ impl KvCard {
     }
 
     pub fn theme(mut self, theme: ThemePreset) -> Self {
-        self.theme = theme;
+        self.theme = Some(theme);
         self
     }
 
@@ -282,8 +282,14 @@ impl KvCard {
     }
 
     pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        if self.theme != theme {
-            self.theme = theme;
+        if self.theme != Some(theme) {
+            self.theme = Some(theme);
+            cx.notify();
+        }
+    }
+
+    pub fn clear_theme(&mut self, cx: &mut Context<Self>) {
+        if self.theme.take().is_some() {
             cx.notify();
         }
     }
@@ -295,7 +301,7 @@ impl KvCard {
 
 impl Render for KvCard {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = crate::theme::resolve_theme(self.theme, cx);
         let t = theme.tokens();
         let p = theme.palette();
         let has_editor = self.source_editor.is_some();

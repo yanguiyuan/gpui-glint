@@ -43,7 +43,6 @@ impl DbWorkspace {
         let set_null = original.is_none();
         let input = cx.new(|cx| {
             let mut editor = CodeCard::new(cx, "text", original.unwrap_or_default());
-            editor.set_theme(self.theme, cx);
             editor.set_show_header(false, cx);
             editor.set_read_only(set_null, cx);
             editor
@@ -120,11 +119,12 @@ impl DbWorkspace {
     }
 
     pub(super) fn render_cell_editor(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let theme = self.theme(cx);
         let editor = self.cell_editor.as_ref()?;
-        let palette = self.theme.palette();
+        let palette = theme.palette();
         let mut null_checkbox = Checkbox::new("设为 NULL")
             .checked(editor.set_null)
-            .theme(self.theme);
+            .theme(theme);
         if !editor.saving {
             let weak = cx.entity().downgrade();
             null_checkbox = null_checkbox.on_change(move |checked, _, cx| {
@@ -144,7 +144,7 @@ impl DbWorkspace {
         let weak_cancel = cx.entity().downgrade();
         let weak_submit = cx.entity().downgrade();
         let mut dialog = gpui_glint::components::FormDialog::new("db-edit-cell-dialog", "编辑单元格")
-            .theme(self.theme)
+            .theme(theme)
             .width(520.)
             .dismissible(!editor.saving)
             .submit_label(if editor.saving { "保存中…" } else { "保存" })
@@ -247,12 +247,7 @@ impl DbWorkspace {
         } else {
             ("text", value.clone())
         };
-        let theme = self.theme;
-        let viewer = cx.new(|cx| {
-            let mut card = CodeCard::new(cx, lang, display).read_only(true).viewport();
-            card.set_theme(theme, cx);
-            card
-        });
+        let viewer = cx.new(|cx| CodeCard::new(cx, lang, display).read_only(true).viewport());
         self.cell_detail = Some(CellDetailModal {
             title,
             raw_value: value,
@@ -365,7 +360,6 @@ impl DbWorkspace {
 
     pub(super) fn build_result_table(
         result: &QueryResult,
-        theme: ThemePreset,
         cx: &mut Context<Self>,
     ) -> Entity<DataTable> {
         let layout = Self::compute_column_layout(result);
@@ -407,13 +401,11 @@ impl DbWorkspace {
                 .empty_row("暂无记录")
                 .fill_height()
                 .page_size(page_size)
-                .theme(theme)
         })
     }
 
     pub(super) fn build_structure_table(
         columns: &[ColumnInfo],
-        theme: ThemePreset,
         cx: &mut Context<Self>,
     ) -> Entity<DataTable> {
         let table_cols = vec![
@@ -451,7 +443,6 @@ impl DbWorkspace {
                 .embedded()
                 .fill_height()
                 .page_size(page_size)
-                .theme(theme)
         })
     }
 

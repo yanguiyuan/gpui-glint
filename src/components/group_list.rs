@@ -267,7 +267,7 @@ pub struct GroupList {
     collapsed: HashSet<SharedString>,
     body_heights: HashMap<SharedString, Rc<Cell<f32>>>,
     fold_animations: HashMap<SharedString, GroupFoldAnimation>,
-    theme: ThemePreset,
+    theme: Option<ThemePreset>,
     width: Option<f32>,
     hide_single_group_header: bool,
 }
@@ -285,7 +285,7 @@ impl GroupList {
             collapsed: HashSet::new(),
             body_heights: HashMap::new(),
             fold_animations: HashMap::new(),
-            theme: ThemePreset::default(),
+            theme: None,
             width: None,
             hide_single_group_header: false,
         }
@@ -339,13 +339,19 @@ impl GroupList {
     }
 
     pub fn theme(mut self, theme: ThemePreset) -> Self {
-        self.theme = theme;
+        self.theme = Some(theme);
         self
     }
 
     pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        if self.theme != theme {
-            self.theme = theme;
+        if self.theme != Some(theme) {
+            self.theme = Some(theme);
+            cx.notify();
+        }
+    }
+
+    pub fn clear_theme(&mut self, cx: &mut Context<Self>) {
+        if self.theme.take().is_some() {
             cx.notify();
         }
     }
@@ -523,7 +529,7 @@ impl GroupList {
         depth: usize,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let theme = self.theme;
+        let theme = crate::theme::resolve_theme(self.theme, cx);
         let p = theme.palette();
         let dark = theme.is_dark();
         let hover_bg = if dark {
@@ -597,7 +603,7 @@ impl GroupList {
                 }),
             );
         if let Some(avatar) = &group.header.avatar {
-            header = header.child(avatar.clone().size(18.).theme(self.theme).render());
+            header = header.child(avatar.clone().size(18.).theme(crate::theme::resolve_theme(self.theme, cx)).render());
         } else if let Some(icon) = group.header.icon {
             // Folder headers follow the expand state like the directory
             // tree: closed folder while collapsed, open folder once shown.
@@ -662,7 +668,7 @@ impl GroupList {
                                 .gap_2()
                                 .cursor_pointer()
                                 .text_color(rgb(if *menu_icon == Icon::Trash {
-                                    self.theme.tokens().danger
+                                    crate::theme::resolve_theme(self.theme, cx).tokens().danger
                                 } else {
                                     p.text
                                 }))
@@ -695,7 +701,7 @@ impl GroupList {
                         .trigger_height(22.)
                         .width(190.)
                         .padding(4.)
-                        .theme(self.theme)
+                        .theme(crate::theme::resolve_theme(self.theme, cx))
                         .on_open_change(move |open, _, cx| {
                             let _ = weak.update(cx, |this, cx| {
                                 this.header_menu = open.then(|| menu_group.clone());

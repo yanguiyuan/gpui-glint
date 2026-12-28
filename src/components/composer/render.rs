@@ -2,7 +2,7 @@ use super::*;
 
 impl Render for Composer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = crate::theme::resolve_theme(self.theme, cx);
         self.editor
             .update(cx, |editor, cx| editor.set_theme(theme, cx));
         if let Some((_, editor)) = &self.queue_editor {
@@ -800,7 +800,7 @@ impl Composer {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let theme = self.theme;
+        let theme = crate::theme::resolve_theme(self.theme, cx);
         let p = theme.palette();
         let dark = theme.is_dark();
         let style = window.text_style();
@@ -1178,7 +1178,7 @@ impl Composer {
     /// Thumbnail strip of pasted images above the input; each thumb can be
     /// removed before submitting.
     pub(super) fn attachments_element(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let theme = self.theme;
+        let theme = crate::theme::resolve_theme(self.theme, cx);
         let p = theme.palette();
         let dark = theme.is_dark();
         let thumbs = self.attachments.iter().enumerate().map(|(index, image)| {
@@ -1304,7 +1304,7 @@ impl Composer {
         if entry.insert_mention {
             self.add_mention(
                 entry.label.clone(),
-                entry.color.unwrap_or(self.theme.palette().accent),
+                entry.color.unwrap_or(crate::theme::resolve_theme(self.theme, cx).palette().accent),
                 cx,
             );
         }
@@ -1327,7 +1327,7 @@ impl Composer {
 
     /// Builds the context panel (添加 / at-mention panel) anchored above the card.
     pub(super) fn context_panel_element(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let theme = self.theme;
+        let theme = crate::theme::resolve_theme(self.theme, cx);
         let p = theme.palette();
         let dark = theme.is_dark();
         let glass_blur = theme.uses_glass_blur() && !crate::desktop::reduce_transparency(cx);

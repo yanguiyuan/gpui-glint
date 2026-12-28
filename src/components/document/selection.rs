@@ -372,7 +372,7 @@ impl DocumentEditor {
         index: usize,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let control = checkbox_control_themed(done, false, self.theme).mt(px(4.));
+        let control = checkbox_control_themed(done, false, self.resolved_theme(cx)).mt(px(4.));
         if let Some(id) = id {
             control
                 .id(SharedString::from(format!("document-task-{id}-{index}")))

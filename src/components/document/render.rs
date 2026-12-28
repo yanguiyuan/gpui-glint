@@ -14,11 +14,11 @@ impl Render for DocumentEditor {
 impl DocumentEditor {
     pub(super) fn render_file_preview(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
         if self.applied_theme != self.theme {
-            self.set_theme(self.theme, cx);
+            self.sync_child_themes(cx);
         }
         let list = self.file_preview_list.as_ref().unwrap().clone();
         let entity = cx.entity();
-        let theme = self.theme;
+        let theme = self.resolved_theme(cx);
         let selected_blocks = self
             .ordered_selection()
             .and_then(|(start, end)| Some((self.index(start.block)?, self.index(end.block)?)));
@@ -146,11 +146,11 @@ impl DocumentEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let theme = self.theme;
+        let theme = self.resolved_theme(cx);
         // new() builds the initial child entities before the builder can set a
         // theme. Synchronize those existing views once, before their first paint.
-        if self.applied_theme != theme {
-            self.set_theme(theme, cx);
+        if self.applied_theme != self.theme {
+            self.sync_child_themes(cx);
         }
         self.ensure_views(cx);
         if self.focus_root {
@@ -280,14 +280,14 @@ impl DocumentEditor {
                 .flex_shrink_0()
                 .font_weight(FontWeight::BOLD)
                 .text_size(px(28.))
-                .text_color(rgb(self.theme.palette().text));
+                .text_color(rgb(theme.palette().text));
             if self.preview || !self.title_editable {
                 let title: SharedString = if title.is_empty() {
                     "未命名文档".into()
                 } else {
                     title.clone()
                 };
-                heading = heading.child(self.highlighted_text(title));
+                heading = heading.child(self.highlighted_text(title, cx));
             } else {
                 heading = heading.child(self.title_input.clone());
             }
@@ -567,7 +567,7 @@ impl DocumentEditor {
                                     .px_2()
                                     .py_1()
                                     .rounded(px(5.))
-                                    .bg(rgb(self.theme.palette().canvas))
+                                    .bg(rgb(theme.palette().canvas))
                                     .text_size(px(11.))
                                     .text_color(rgb(theme.tokens().text_muted))
                                     .cursor_pointer()

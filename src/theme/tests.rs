@@ -297,3 +297,156 @@ fn theme_names_and_descriptions_support_multiple_locales() {
         "Fog White"
     );
 }
+
+#[gpui::test]
+fn global_active_theme_defaults_updates_and_notifies_observers(cx: &mut gpui::TestAppContext) {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    let observed = Rc::new(Cell::new(None));
+    let observed_ref = observed.clone();
+
+    cx.update(|cx| {
+        assert_eq!(active_theme(cx), ThemePreset::default());
+        cx.observe_global::<ActiveTheme>(move |cx| {
+            observed_ref.set(Some(active_theme(cx)));
+        })
+        .detach();
+
+        set_active_theme(cx, ThemePreset::DarkMidnight);
+        assert_eq!(active_theme(cx), ThemePreset::DarkMidnight);
+        assert_eq!(cx.active_theme(), ThemePreset::DarkMidnight);
+        assert_eq!(
+            cx.theme_palette().canvas,
+            ThemePreset::DarkMidnight.palette().canvas
+        );
+        assert_eq!(
+            cx.theme_tokens().accent,
+            ThemePreset::DarkMidnight.tokens().accent
+        );
+    });
+    assert_eq!(observed.get(), Some(ThemePreset::DarkMidnight));
+
+    // Re-setting the same theme is a no-op and does not fire another notification.
+    observed.set(None);
+    cx.update(|cx| {
+        set_active_theme(cx, ThemePreset::DarkMidnight);
+    });
+    assert_eq!(observed.get(), None);
+
+    // desktop re-exports share the exact same Global type.
+    cx.update(|cx| {
+        crate::desktop::set_active_theme(cx, ThemePreset::Moonstone);
+        assert_eq!(active_theme(cx), ThemePreset::Moonstone);
+    });
+    assert_eq!(observed.get(), Some(ThemePreset::Moonstone));
+}
+
+#[gpui::test]
+fn stateful_components_follow_global_theme_respect_override_and_clear_theme(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::components::{
+        CodeCard, DataTable, RoundedCard, Select, SelectOption, TableCell, TableColumn, TableRow,
+        TextEntry,
+    };
+    use gpui::{AppContext, Context, Entity, IntoElement, ParentElement, Render, Window, div};
+
+    struct Host {
+        entry: Entity<TextEntry>,
+        select: Entity<Select>,
+        table: Entity<DataTable>,
+        code: Entity<CodeCard>,
+        pinned_code: Entity<CodeCard>,
+        dark_code: Entity<CodeCard>,
+        #[cfg(feature = "markdown")]
+        doc: Entity<crate::components::DocumentEditor>,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let mut root = div()
+                .child(self.entry.clone())
+                .child(self.select.clone())
+                .child(self.table.clone())
+                .child(self.code.clone())
+                .child(self.pinned_code.clone())
+                .child(self.dark_code.clone())
+                .child(RoundedCard::new().child("card"));
+            #[cfg(feature = "markdown")]
+            {
+                root = root.child(self.doc.clone());
+            }
+            root
+        }
+    }
+
+    let (host, window) = cx.add_window_view(|_, cx| Host {
+        entry: cx.new(|cx| TextEntry::new(cx, "placeholder", "hello")),
+        select: cx.new(|cx| Select::new([SelectOption::new("a", "A")], cx)),
+        table: cx.new(|cx| {
+            DataTable::new(
+                cx,
+                [TableColumn::new("Col", 120.)],
+                [TableRow::new("r1", [TableCell::text("val")])],
+            )
+        }),
+        code: cx.new(|cx| CodeCard::new(cx, "rust", "fn main() {}")),
+        pinned_code: cx.new(|cx| {
+            CodeCard::new(cx, "rust", "fn main() {}").theme(ThemePreset::DarkObsidian)
+        }),
+        dark_code: cx.new(|cx| CodeCard::new(cx, "rust", "fn main() {}").dark(true)),
+        #[cfg(feature = "markdown")]
+        doc: cx.new(|cx| crate::components::DocumentEditor::new(cx, "# Title\n\nBody")),
+    });
+
+    window.update(|_, cx| {
+        set_active_theme(cx, ThemePreset::DarkMidnight);
+    });
+    window.run_until_parked();
+
+    host.read_with(window, |host, cx| {
+        assert_eq!(active_theme(cx), ThemePreset::DarkMidnight);
+        assert_eq!(
+            resolve_theme(None, cx),
+            ThemePreset::DarkMidnight
+        );
+        assert_eq!(
+            resolve_theme(Some(ThemePreset::DarkObsidian), cx),
+            ThemePreset::DarkObsidian
+        );
+        // Ensure child entities remain usable and render without panic across switches.
+        assert_eq!(host.entry.read(cx).value(), "hello");
+        assert_eq!(host.select.read(cx).value(), None);
+        assert_eq!(host.table.read(cx).selected_ids().count(), 0);
+        assert_eq!(host.code.read(cx).content(), "fn main() {}");
+        assert_eq!(host.pinned_code.read(cx).content(), "fn main() {}");
+        assert_eq!(host.dark_code.read(cx).content(), "fn main() {}");
+    });
+
+    // Switch back to a light preset; dark_code stays dark via dark_override, pinned_code stays DarkObsidian.
+    window.update(|_, cx| {
+        set_active_theme(cx, ThemePreset::Moonstone);
+    });
+    window.run_until_parked();
+
+    host.update(window, |host, cx| {
+        host.pinned_code.update(cx, |card, cx| {
+            card.clear_theme(cx);
+        });
+        host.dark_code.update(cx, |card, cx| {
+            card.clear_theme(cx);
+        });
+        #[cfg(feature = "markdown")]
+        host.doc.update(cx, |doc, cx| {
+            doc.set_theme(ThemePreset::JetBrainsDark, cx);
+            doc.clear_theme(cx);
+        });
+    });
+    window.run_until_parked();
+
+    window.update(|_, cx| {
+        set_active_theme(cx, ThemePreset::JetBrainsLight);
+    });
+    window.run_until_parked();
+}

@@ -283,7 +283,7 @@ impl PromptEditor {
         self.reference_styles.push((
             reference.token.clone().into(),
             reference.icon(),
-            self.theme.palette().accent,
+            crate::theme::resolve_theme(self.theme, cx).palette().accent,
         ));
         self.reference_previews.push(reference.clone());
         cx.emit(PromptEditorEvent::TextAttached(reference));
@@ -425,7 +425,7 @@ impl PromptEditor {
         if owner != window.window_handle().window_id() {
             return None;
         }
-        let theme = self.theme;
+        let theme = crate::theme::resolve_theme(self.theme, cx);
         let menu = crate::components::context_menu_surface_with_preferences(
             "prompt-editor-context-menu",
             theme,

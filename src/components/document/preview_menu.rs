@@ -3,7 +3,8 @@ use super::*;
 impl DocumentEditor {
     pub(super) fn render_preview_context_menu(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let (position, active_submenu) = self.context_menu?;
-        let p = self.theme.palette();
+        let theme = self.resolved_theme(cx);
+        let p = theme.palette();
         let current_width = self.content_width;
         let current_toc_style = self.toc_style;
         let width_open = active_submenu == Some(PreviewSubmenu::ContentWidth);
@@ -101,7 +102,7 @@ impl DocumentEditor {
             Some(PreviewSubmenu::ContentWidth) => {
                 let mut panel = crate::components::context_menu_surface_with_preferences(
                     "document-context-width-submenu",
-                    self.theme,
+                    theme,
                     132.,
                     cx,
                 )
@@ -147,7 +148,7 @@ impl DocumentEditor {
             Some(PreviewSubmenu::TocStyle) => {
                 let mut panel = crate::components::context_menu_surface_with_preferences(
                     "document-context-toc-submenu",
-                    self.theme,
+                    theme,
                     132.,
                     cx,
                 )
@@ -209,7 +210,7 @@ impl DocumentEditor {
         let split_sync = self.split_sync_scroll;
         let menu = crate::components::context_menu_surface_with_preferences(
             "document-preview-context-menu",
-            self.theme,
+            theme,
             168.,
             cx,
         )
@@ -287,7 +288,7 @@ impl DocumentEditor {
                 ),
         )
         .when(has_foldable, |menu| {
-            menu.child(crate::components::menu_separator(self.theme))
+            menu.child(crate::components::menu_separator(theme))
                 .child(
                     div()
                         .id("document-context-collapse-all")
@@ -353,7 +354,7 @@ impl DocumentEditor {
                 )
         })
         .when_some(split_sync, |menu, enabled| {
-            menu.child(crate::components::menu_separator(self.theme)).child(
+            menu.child(crate::components::menu_separator(theme)).child(
                 div()
                     .id("document-context-sync-scroll")
                     .debug_selector(|| "document-context-sync-scroll".into())
@@ -392,7 +393,7 @@ impl DocumentEditor {
                     ),
             )
         })
-        .child(crate::components::menu_separator(self.theme))
+        .child(crate::components::menu_separator(theme))
         .child(
             div()
                 .relative()

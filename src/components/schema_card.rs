@@ -197,7 +197,7 @@ pub struct SchemaCard {
     copied_all: bool,
     show_all: bool,
     show_source: bool,
-    theme: ThemePreset,
+    theme: Option<ThemePreset>,
     source_editor: Option<Entity<CodeCard>>,
     hovered: bool,
 }
@@ -214,14 +214,14 @@ impl SchemaCard {
             copied_all: false,
             show_all: false,
             show_source: false,
-            theme: ThemePreset::default(),
+            theme: None,
             source_editor: None,
             hovered: false,
         }
     }
 
     pub fn theme(mut self, theme: ThemePreset) -> Self {
-        self.theme = theme;
+        self.theme = Some(theme);
         self
     }
 
@@ -240,8 +240,14 @@ impl SchemaCard {
     }
 
     pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        if self.theme != theme {
-            self.theme = theme;
+        if self.theme != Some(theme) {
+            self.theme = Some(theme);
+            cx.notify();
+        }
+    }
+
+    pub fn clear_theme(&mut self, cx: &mut Context<Self>) {
+        if self.theme.take().is_some() {
             cx.notify();
         }
     }
@@ -253,7 +259,8 @@ impl SchemaCard {
         out: &mut Vec<gpui::Stateful<gpui::Div>>,
         cx: &mut Context<Self>,
     ) {
-        let t = self.theme.tokens();
+        let theme = crate::theme::resolve_theme(self.theme, cx);
+        let t = theme.tokens();
         for field in fields {
             let has_children = !field.children.is_empty();
             let is_collapsed = has_children && self.collapsed.contains(&field.path);
@@ -385,7 +392,7 @@ impl SchemaCard {
 
 impl Render for SchemaCard {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = crate::theme::resolve_theme(self.theme, cx);
         let t = theme.tokens();
         let p = theme.palette();
         let has_editor = self.source_editor.is_some();

@@ -57,22 +57,33 @@ impl CodeCard {
         references
     }
 
-    pub(super) fn effective_theme(&self) -> ThemePreset {
-        if self.dark {
-            if self.theme.is_dark() {
-                self.theme
-            } else {
-                ThemePreset::DarkObsidian
+    pub(super) fn effective_theme(&self, cx: &gpui::App) -> ThemePreset {
+        let base = crate::theme::resolve_theme(self.theme, cx);
+        match self.dark_override {
+            None => base,
+            Some(true) => {
+                if base.is_dark() {
+                    base
+                } else {
+                    ThemePreset::DarkObsidian
+                }
             }
-        } else if !self.theme.is_dark() {
-            self.theme
-        } else {
-            ThemePreset::Moonstone
+            Some(false) => {
+                if !base.is_dark() {
+                    base
+                } else {
+                    ThemePreset::Moonstone
+                }
+            }
         }
     }
 
-    pub(super) fn reference_theme(&self) -> ThemePreset {
-        self.effective_theme()
+    pub(super) fn effective_dark(&self, cx: &gpui::App) -> bool {
+        self.effective_theme(cx).is_dark()
+    }
+
+    pub(super) fn reference_theme(&self, cx: &gpui::App) -> ThemePreset {
+        self.effective_theme(cx)
     }
 
     pub(super) fn reference_tooltips(
@@ -132,7 +143,7 @@ impl CodeCard {
     ) -> Vec<gpui::AnyElement> {
         let (start, line) = source_line;
         let end = start + line.len();
-        let label_color = self.effective_theme();
+        let label_color = self.effective_theme(cx);
         let root = self.link_root.clone();
         rich.links()
             .filter_map(|(range, url)| {

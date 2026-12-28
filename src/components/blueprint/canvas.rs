@@ -19,9 +19,9 @@ struct WirePaintItem {
     active: bool,
 }
 
-pub(super) fn render_backdrop_and_wires(graph: &BlueprintGraph) -> impl IntoElement {
-    let dark = graph.theme.is_dark();
-    let p = graph.theme.palette();
+pub(super) fn render_backdrop_and_wires(graph: &BlueprintGraph, theme: ThemePreset) -> impl IntoElement {
+    let dark = theme.is_dark();
+    let p = theme.palette();
     let bg_color = if dark { 0x161920 } else { p.workspace };
     let minor_grid = if dark {
         color_alpha(0xffffff, 0x0b)
@@ -295,9 +295,9 @@ pub(super) fn render_pin_glyph(
     .flex_shrink_0()
 }
 
-pub(super) fn render_minimap(graph: &BlueprintGraph) -> impl IntoElement {
-    let dark = graph.theme.is_dark();
-    let p = graph.theme.palette();
+pub(super) fn render_minimap(graph: &BlueprintGraph, theme: ThemePreset) -> impl IntoElement {
+    let dark = theme.is_dark();
+    let p = theme.palette();
     let nodes: Vec<((f32, f32), (f32, f32), u32)> = graph
         .data
         .nodes

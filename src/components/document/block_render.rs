@@ -11,7 +11,7 @@ impl DocumentEditor {
         let id = block.id;
         let kind = block.kind();
         let active = self.active == Some(id) && !self.preview;
-        let theme = self.theme;
+        let theme = self.resolved_theme(cx);
         if self.block_needs_view(block) {
             self.ensure_block_view(block, cx);
         }
@@ -58,14 +58,12 @@ impl DocumentEditor {
                     .extra
                     .get_or_insert_with(|| match ekind {
                         ExtraCardKind::Tabs => ExtraCard::Tabs(cx.new(|_| {
-                            TabsCard::new(source.clone())
-                                .theme(self.theme)
+                            crate::components::document::with_opt_theme(TabsCard::new(source.clone()), self.theme)
                                 .source_editor(source_editor)
                         })),
                         ExtraCardKind::FileTree => {
                             let tree = cx.new(|_| {
-                                FileTreeCard::new(source.clone())
-                                    .theme(self.theme)
+                                crate::components::document::with_opt_theme(FileTreeCard::new(source.clone()), self.theme)
                                     .source_editor(source_editor)
                             });
                             cx.subscribe(&tree, |_, _, event: &FileTreeEvent, cx| {
@@ -77,8 +75,7 @@ impl DocumentEditor {
                         }
                         ExtraCardKind::Steps => {
                             let steps = cx.new(|_| {
-                                StepsCard::new(source.clone())
-                                    .theme(self.theme)
+                                crate::components::document::with_opt_theme(StepsCard::new(source.clone()), self.theme)
                                     .source_editor(source_editor)
                             });
                             cx.subscribe(&steps, |this, _, event: &StepsEvent, cx| {
@@ -92,14 +89,12 @@ impl DocumentEditor {
                             ExtraCard::Steps(steps)
                         }
                         ExtraCardKind::Kv => ExtraCard::Kv(cx.new(|_| {
-                            KvCard::new(source.clone())
-                                .theme(self.theme)
+                            crate::components::document::with_opt_theme(KvCard::new(source.clone()), self.theme)
                                 .source_editor(source_editor)
                         })),
                         ExtraCardKind::Http => {
                             let http = cx.new(|_| {
-                                HttpCard::new(source.clone())
-                                    .theme(self.theme)
+                                crate::components::document::with_opt_theme(HttpCard::new(source.clone()), self.theme)
                                     .source_editor(source_editor)
                             });
                             cx.subscribe(&http, |this, _, event: &HttpEvent, cx| {
@@ -118,8 +113,7 @@ impl DocumentEditor {
                         }
                         ExtraCardKind::Compare => {
                             let compare = cx.new(|_| {
-                                CompareCard::new(source.clone())
-                                    .theme(self.theme)
+                                crate::components::document::with_opt_theme(CompareCard::new(source.clone()), self.theme)
                                     .source_editor(source_editor)
                             });
                             cx.subscribe(&compare, |this, _, event: &CompareEvent, cx| {
@@ -136,8 +130,7 @@ impl DocumentEditor {
                         }
                         ExtraCardKind::Review => {
                             let review = cx.new(|_| {
-                                ReviewCard::new(source.clone())
-                                    .theme(self.theme)
+                                crate::components::document::with_opt_theme(ReviewCard::new(source.clone()), self.theme)
                                     .source_editor(source_editor)
                             });
                             cx.subscribe(&review, |this, _, event: &ReviewEvent, cx| match event {
@@ -155,19 +148,16 @@ impl DocumentEditor {
                             ExtraCard::Review(review)
                         }
                         ExtraCardKind::Heatmap => ExtraCard::Heatmap(cx.new(|_| {
-                            HeatmapCard::new(source.clone())
-                                .theme(self.theme)
+                            crate::components::document::with_opt_theme(HeatmapCard::new(source.clone()), self.theme)
                                 .source_editor(source_editor)
                         })),
                         ExtraCardKind::Funnel => ExtraCard::Funnel(cx.new(|_| {
-                            FunnelCard::new(source.clone())
-                                .theme(self.theme)
+                            crate::components::document::with_opt_theme(FunnelCard::new(source.clone()), self.theme)
                                 .source_editor(source_editor)
                         })),
                         ExtraCardKind::Log => {
                             let log = cx.new(|_| {
-                                LogCard::new(source.clone())
-                                    .theme(self.theme)
+                                crate::components::document::with_opt_theme(LogCard::new(source.clone()), self.theme)
                                     .source_editor(source_editor)
                             });
                             cx.subscribe(&log, |_, _, event: &LogEvent, cx| {
@@ -178,19 +168,16 @@ impl DocumentEditor {
                             ExtraCard::Log(log)
                         }
                         ExtraCardKind::Schema => ExtraCard::Schema(cx.new(|_| {
-                            SchemaCard::new(source.clone())
-                                .theme(self.theme)
+                            crate::components::document::with_opt_theme(SchemaCard::new(source.clone()), self.theme)
                                 .source_editor(source_editor)
                         })),
                         ExtraCardKind::Calc => ExtraCard::Calc(cx.new(|_| {
-                            CalcCard::new(source.clone())
-                                .theme(self.theme)
+                            crate::components::document::with_opt_theme(CalcCard::new(source.clone()), self.theme)
                                 .source_editor(source_editor)
                         })),
                         ExtraCardKind::Form => {
                             let form = cx.new(|_| {
-                                FormCard::new(source.clone())
-                                    .theme(self.theme)
+                                crate::components::document::with_opt_theme(FormCard::new(source.clone()), self.theme)
                                     .source_editor(source_editor)
                             });
                             cx.subscribe(&form, |this, _, event: &FormEvent, cx| {
@@ -204,19 +191,20 @@ impl DocumentEditor {
                             ExtraCard::Form(form)
                         }
                         ExtraCardKind::Kanban => ExtraCard::Kanban(cx.new(|_| {
-                            KanbanCard::new(source.clone())
-                                .theme(self.theme)
+                            crate::components::document::with_opt_theme(KanbanCard::new(source.clone()), self.theme)
                                 .source_editor(source_editor)
                         })),
                         ExtraCardKind::BeforeAfter => ExtraCard::BeforeAfter(cx.new(|_| {
-                            BeforeAfterCard::new(source.clone())
-                                .theme(self.theme)
+                            crate::components::document::with_opt_theme(BeforeAfterCard::new(source.clone()), self.theme)
                                 .source_editor(source_editor)
                         })),
                     })
                     .clone_handle();
                 card.set_source(&source, cx);
-                card.set_theme(self.theme, cx);
+                match self.theme {
+                    Some(t) => card.set_theme(t, cx),
+                    None => card.clear_theme(cx),
+                }
                 content = content.child(card.into_any_element());
             } else if is_metric {
                 let source_editor = self.views[&id].source.clone();
@@ -232,8 +220,7 @@ impl DocumentEditor {
                     .metric
                     .get_or_insert_with(|| {
                         let metric = cx.new(|_| {
-                            MetricGrid::new(source.clone())
-                                .theme(self.theme)
+                            crate::components::document::with_opt_theme(MetricGrid::new(source.clone()), self.theme)
                                 .source_editor(source_editor)
                         });
                         cx.subscribe(&metric, |this, _, event: &MetricEvent, cx| {
@@ -249,7 +236,10 @@ impl DocumentEditor {
                     .clone();
                 metric.update(cx, |metric, cx| {
                     metric.set_source(&source, cx);
-                    metric.set_theme(self.theme, cx);
+                    match self.theme {
+                        Some(t) => metric.set_theme(t, cx),
+                        None => metric.clear_theme(cx),
+                    }
                 });
                 content = content.child(metric);
             } else if is_timeline {
@@ -266,15 +256,17 @@ impl DocumentEditor {
                     .timeline
                     .get_or_insert_with(|| {
                         cx.new(|_| {
-                            TimelineCard::new(source.clone())
-                                .theme(self.theme)
+                            crate::components::document::with_opt_theme(TimelineCard::new(source.clone()), self.theme)
                                 .source_editor(source_editor)
                         })
                     })
                     .clone();
                 timeline.update(cx, |timeline, cx| {
                     timeline.set_source(&source, cx);
-                    timeline.set_theme(self.theme, cx);
+                    match self.theme {
+                        Some(t) => timeline.set_theme(t, cx),
+                        None => timeline.clear_theme(cx),
+                    }
                 });
                 content = content.child(timeline);
             } else if is_chart {
@@ -291,8 +283,7 @@ impl DocumentEditor {
                     .chart
                     .get_or_insert_with(|| {
                         let chart = cx.new(|_| {
-                            ChartCard::new(source.clone())
-                                .theme(self.theme)
+                            crate::components::document::with_opt_theme(ChartCard::new(source.clone()), self.theme)
                                 .source_editor(source_editor)
                         });
                         cx.subscribe(&chart, |this, _, event: &ChartEvent, cx| {
@@ -308,7 +299,10 @@ impl DocumentEditor {
                     .clone();
                 chart.update(cx, |chart, cx| {
                     chart.set_source(&source, cx);
-                    chart.set_theme(self.theme, cx);
+                    match self.theme {
+                        Some(t) => chart.set_theme(t, cx),
+                        None => chart.clear_theme(cx),
+                    }
                 });
                 content = content.child(chart);
             } else if is_mermaid {
@@ -324,8 +318,7 @@ impl DocumentEditor {
                         .mermaid
                         .get_or_insert_with(|| {
                             let diagram = cx.new(|_| {
-                                MermaidDiagram::new(source.clone())
-                                    .theme(self.theme)
+                                crate::components::document::with_opt_theme(MermaidDiagram::new(source.clone()), self.theme)
                                     .source_editor(source_editor)
                             });
                             cx.subscribe(&diagram, |_, _, event: &MermaidEvent, cx| {
@@ -337,7 +330,10 @@ impl DocumentEditor {
                         .clone();
                     diagram.update(cx, |diagram, cx| {
                         diagram.set_source(source, cx);
-                        diagram.set_theme(self.theme, cx);
+                        match self.theme {
+                        Some(t) => diagram.set_theme(t, cx),
+                        None => diagram.clear_theme(cx),
+                    }
                     });
                     content = content.child(diagram);
                 }
@@ -440,7 +436,7 @@ impl DocumentEditor {
         if !self.preview {
             handle = handle.on_drag(
                 BlockDrag {
-                    theme: self.theme,
+                    theme: self.resolved_theme(cx),
                     owner: cx.entity_id(),
                     id,
                     label: block.label.chars().take(35).collect::<String>().into(),

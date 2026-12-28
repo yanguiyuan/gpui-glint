@@ -18,7 +18,7 @@ pub struct PluginPageEvent {
 /// No JavaScript executes on the rendering path.
 pub struct PluginPage {
     page: Page,
-    theme: ThemePreset,
+    theme: Option<ThemePreset>,
     tables: HashMap<String, (Vec<String>, Entity<DataTable>)>,
 }
 impl EventEmitter<PluginPageEvent> for PluginPage {}
@@ -27,7 +27,7 @@ impl PluginPage {
         page.validate()?;
         let mut this = Self {
             page,
-            theme: ThemePreset::default(),
+            theme: None,
             tables: HashMap::new(),
         };
         this.sync_tables(cx);
@@ -41,11 +41,19 @@ impl PluginPage {
         Ok(())
     }
     pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        self.theme = theme;
+        self.theme = Some(theme);
         for (_, table) in self.tables.values() {
             table.update(cx, |t, cx| t.set_theme(theme, cx));
         }
         cx.notify();
+    }
+    pub fn clear_theme(&mut self, cx: &mut Context<Self>) {
+        if self.theme.take().is_some() {
+            for (_, table) in self.tables.values() {
+                table.update(cx, |t, cx| t.clear_theme(cx));
+            }
+            cx.notify();
+        }
     }
     fn sync_tables(&mut self, cx: &mut Context<Self>) {
         fn collect(node: &Node, tables: &mut Vec<(String, Vec<String>, Vec<Vec<String>>)>) {
@@ -77,16 +85,20 @@ impl PluginPage {
                 let _ = old;
                 table.update(cx, |table, cx| table.set_rows(rows, cx));
             } else {
-                let theme = self.theme;
+                let override_theme = self.theme;
                 let table = cx.new(|cx| {
-                    DataTable::new(
+                    let tbl = DataTable::new(
                         cx,
                         columns
                             .iter()
                             .map(|c| TableColumn::new(c.clone(), 120.).flexible()),
                         rows,
-                    )
-                    .theme(theme)
+                    );
+                    if let Some(theme) = override_theme {
+                        tbl.theme(theme)
+                    } else {
+                        tbl
+                    }
                 });
                 self.tables.insert(id, (columns, table));
             }
@@ -125,7 +137,11 @@ impl PluginPage {
                             data: data.clone(),
                         })
                     }))
-                    .child(Button::new(label.clone()).theme(self.theme).render())
+                    .child(
+                        Button::new(label.clone())
+                            .theme(crate::theme::resolve_theme(self.theme, cx))
+                            .render(),
+                    )
                     .into_any_element()
             }
             Node::Table { id, .. } => div()
@@ -146,7 +162,7 @@ impl Render for PluginPage {
             .flex_col()
             .gap_3()
             .p_4()
-            .text_color(rgb(self.theme.palette().text))
+            .text_color(rgb(crate::theme::resolve_theme(self.theme, cx).palette().text))
             .child(div().text_size(px(18.)).child(self.page.title.clone()))
             .child(self.node(&self.page.body, cx))
     }

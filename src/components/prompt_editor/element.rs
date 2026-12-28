@@ -189,7 +189,7 @@ impl Element for PromptEditorElement {
         cx: &mut App,
     ) -> Self::PrepaintState {
         let input = self.input.read(cx);
-        let theme = input.theme;
+        let theme = crate::theme::resolve_theme(input.theme, cx);
         let line_height = input.line_height();
         let font_size = px(input.font_size);
         let focused = input.focus_handle.is_focused(window);
@@ -601,7 +601,7 @@ impl Render for PromptEditor {
                     .map(|r| (r.clone(), *bounds))
             });
         let width = (f32::from(window.viewport_size().width) - 24.).clamp(120., 420.);
-        let theme = self.theme;
+        let theme = crate::theme::resolve_theme(self.theme, cx);
         let context_menu = self.context_menu_view(window, cx);
         div()
             .id("prompt-editor")
@@ -672,7 +672,7 @@ impl Render for PromptEditor {
                                         }
                                     }))
                                     .child(crate::components::reference_preview::reference_preview(
-                                        &reference, self.theme, width,
+                                        &reference, theme, width,
                                     )),
                             ),
                     )

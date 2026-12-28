@@ -1,5 +1,6 @@
 mod chrome;
 mod code;
+mod global;
 mod palette;
 mod presets;
 #[cfg(test)]
@@ -7,6 +8,7 @@ mod tests;
 
 pub use chrome::{ThemeChrome, ThemeSpec, WallpaperPattern};
 pub use code::{CodeColors, DiffBridgeColors, DiffColors};
+pub use global::{ActiveTheme, GlintThemeExt, active_theme, resolve_theme, set_active_theme};
 pub use palette::{ThemePalette, ThemeTokens};
 pub(crate) use palette::{jetbrains, midnight};
 

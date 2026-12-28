@@ -85,7 +85,7 @@ struct Entry {
 pub struct ToastHost {
     entries: Vec<Entry>,
     next_id: u64,
-    theme: ThemePreset,
+    theme: Option<ThemePreset>,
     max_visible: usize,
     position: ToastPosition,
 }
@@ -100,13 +100,13 @@ impl ToastHost {
         Self {
             entries: Vec::new(),
             next_id: 0,
-            theme: ThemePreset::default(),
+            theme: None,
             max_visible: 3,
             position: ToastPosition::default(),
         }
     }
     pub fn theme(mut self, theme: ThemePreset) -> Self {
-        self.theme = theme;
+        self.theme = Some(theme);
         self
     }
     /// 设置整个通知堆栈的位置，默认右下。
@@ -126,8 +126,14 @@ impl ToastHost {
         self
     }
     pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        if self.theme != theme {
-            self.theme = theme;
+        if self.theme != Some(theme) {
+            self.theme = Some(theme);
+            cx.notify();
+        }
+    }
+
+    pub fn clear_theme(&mut self, cx: &mut Context<Self>) {
+        if self.theme.take().is_some() {
             cx.notify();
         }
     }
@@ -213,8 +219,8 @@ impl ToastHost {
 }
 impl Render for ToastHost {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
-        let p = self.theme.palette();
+        let theme = crate::theme::resolve_theme(self.theme, cx);
+        let p = theme.palette();
         let mut stack = div().w(px(340.)).max_w_full().flex().flex_col().gap_2();
         for e in &self.entries {
             let id = e.id;

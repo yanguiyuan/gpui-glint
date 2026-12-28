@@ -562,15 +562,15 @@ impl CodeCard {
     }
 
     pub fn theme(mut self, theme: ThemePreset) -> Self {
-        self.theme = theme;
-        self.dark = theme.is_dark();
+        self.theme = Some(theme);
+        self.dark_override = None;
         self
     }
 
     pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        let changed = self.theme != theme || self.dark != theme.is_dark();
-        self.theme = theme;
-        self.dark = theme.is_dark();
+        let changed = self.theme != Some(theme) || self.dark_override.is_some();
+        self.theme = Some(theme);
+        self.dark_override = None;
         #[cfg(feature = "markdown")]
         if let Some(editor) = &self.link_editor {
             editor.update(cx, |editor, cx| editor.set_theme(theme, cx));
@@ -580,29 +580,26 @@ impl CodeCard {
         }
     }
 
+    pub fn clear_theme(&mut self, cx: &mut Context<Self>) {
+        let changed = self.theme.take().is_some() | self.dark_override.take().is_some();
+        #[cfg(feature = "markdown")]
+        if let Some(editor) = &self.link_editor {
+            editor.update(cx, |editor, cx| editor.clear_theme(cx));
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
     /// Overrides the code editor appearance independently of a surface preset.
     pub fn dark(mut self, value: bool) -> Self {
-        self.dark = value;
-        if self.theme.is_dark() != value {
-            self.theme = if value {
-                ThemePreset::DarkObsidian
-            } else {
-                ThemePreset::Moonstone
-            };
-        }
+        self.dark_override = Some(value);
         self
     }
 
     pub fn set_dark(&mut self, value: bool, cx: &mut Context<Self>) {
-        if self.dark != value {
-            self.dark = value;
-            if self.theme.is_dark() != value {
-                self.theme = if value {
-                    ThemePreset::DarkObsidian
-                } else {
-                    ThemePreset::Moonstone
-                };
-            }
+        if self.dark_override != Some(value) {
+            self.dark_override = Some(value);
             cx.notify();
         }
     }

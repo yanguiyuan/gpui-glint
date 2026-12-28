@@ -14,7 +14,8 @@ impl Render for FilePreview {
         }
         let _ = window;
         self.sync_breadcrumb_path(cx);
-        let p = self.theme.palette();
+        let theme = crate::theme::resolve_theme(self.theme, cx);
+        let p = theme.palette();
         let mut body = div().flex_1().min_h_0().min_w_0().w_full();
         body = match &self.page {
             #[cfg(target_os = "macos")]
@@ -42,7 +43,7 @@ impl Render for FilePreview {
                             .lines(12)
                             .height(12.)
                             .gap(14.)
-                            .theme(self.theme),
+                            .theme(theme),
                     ),
             ),
             Page::Fallback(view) => body.flex().child(view.clone()),
@@ -135,7 +136,7 @@ impl Render for FilePreview {
                                     },
                                 )
                                 .plain()
-                                .theme(self.theme)
+                                .theme(theme)
                                 .render()
                                 .debug_selector(|| "file-preview-expand".into())
                                 .on_click(cx.listener(
@@ -149,7 +150,7 @@ impl Render for FilePreview {
                             row.child(
                                 IconButton::new(Icon::Close, "关闭预览")
                                     .plain()
-                                    .theme(self.theme)
+                                    .theme(theme)
                                     .render()
                                     .on_click(cx.listener(|_, _, _, cx| {
                                         cx.emit(FilePreviewEvent::CloseRequested)
@@ -260,7 +261,7 @@ impl Render for FilePreview {
                                     .child(
                                         IconButton::new(Icon::Close, "关闭搜索")
                                             .plain()
-                                            .theme(self.theme)
+                                            .theme(theme)
                                             .render()
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.search_open = false;

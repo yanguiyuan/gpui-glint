@@ -7,7 +7,8 @@ impl GitGraph {
         lane: Option<LaneRow>,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let p = self.theme.palette();
+        let theme = crate::theme::resolve_theme(self.theme, cx);
+        let p = theme.palette();
         let id = commit.id.clone();
         let selector_id = id.clone();
         let selected = self.selected.as_ref() == Some(&id);
@@ -84,10 +85,10 @@ impl GitGraph {
                     .min_w_0()
                     .truncate()
                     .text_size(px(12.))
-                    .child(highlighted(&commit.summary, &self.query, self.theme)),
+                    .child(highlighted(&commit.summary, &self.query, theme)),
             )
             .when(!chips.is_empty(), |row| {
-                row.child(div().flex_shrink_0().child(self.reference_row(&chips)))
+                row.child(div().flex_shrink_0().child(self.reference_row(&chips, theme)))
             })
             .child(
                 div()
@@ -121,7 +122,8 @@ impl GitGraph {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let p = self.theme.palette();
+        let theme = crate::theme::resolve_theme(self.theme, cx);
+        let p = theme.palette();
         let history = tab == GraphTab::History;
         let weak = cx.entity().downgrade();
         let has_filters = self.filter_active();
@@ -139,7 +141,7 @@ impl GitGraph {
             .child(
                 IconButton::new(Icon::Sidebar, "展开或收起分支栏")
                     .plain()
-                    .theme(self.theme)
+                    .theme(theme)
                     .render()
                     .debug_selector(|| "git-horizontal-sidebar-toggle".into())
                     .when(self.branch_sidebar_open, |btn| btn.text_color(rgb(p.text)))
@@ -158,7 +160,7 @@ impl GitGraph {
                             SearchInput::new("")
                                 .control(self.branch_search.clone())
                                 .pill()
-                                .theme(self.theme)
+                                .theme(theme)
                                 .focused(branch_focused)
                                 .full_width()
                                 .render(),
@@ -179,7 +181,7 @@ impl GitGraph {
                             GraphTab::Comparison => 1,
                             GraphTab::Files => 2,
                         })
-                        .theme(self.theme)
+                        .theme(theme)
                         .on_change(move |index, _, cx| {
                             let _ = weak.update(cx, |this, cx| {
                                 this.tab = match index {
@@ -220,7 +222,7 @@ impl GitGraph {
                             SearchInput::new("")
                                 .control(self.search.clone())
                                 .pill()
-                                .theme(self.theme)
+                                .theme(theme)
                                 .focused(search_focused)
                                 .full_width()
                                 .render(),
@@ -304,7 +306,8 @@ impl GitGraph {
     }
 
     pub(super) fn horizontal_branch_sidebar(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
-        let p = self.theme.palette();
+        let theme = crate::theme::resolve_theme(self.theme, cx);
+        let p = theme.palette();
         let current = self.data.current_branch.clone();
         let compare = self.data.compare_branch.clone();
         let filter = self.branch_query.trim().to_lowercase();
@@ -418,7 +421,8 @@ impl GitGraph {
     }
 
     pub(super) fn filter_bar(&self, tab: GraphTab, cx: &mut Context<Self>) -> gpui::Div {
-        let p = self.theme.palette();
+        let theme = crate::theme::resolve_theme(self.theme, cx);
+        let p = theme.palette();
         let history = tab == GraphTab::History;
         let weak = cx.entity().downgrade();
         div()
@@ -492,7 +496,7 @@ impl GitGraph {
                         .child(
                             IconButton::new(Icon::Close, "清除文件筛选")
                                 .plain()
-                                .theme(self.theme)
+                                .theme(theme)
                                 .render()
                                 .debug_selector(|| "git-clear-file-filter".into())
                                 .on_click(cx.listener(|_, _, _, cx| {
@@ -521,7 +525,7 @@ impl GitGraph {
                             .disabled(!self.comparison_available()),
                     ])
                     .id("git-graph-tabs")
-                    .theme(self.theme)
+                    .theme(theme)
                     .selected(tab as usize)
                     .on_change(move |index, _, cx| {
                         let _ = weak.update(cx, |this, cx| {
@@ -543,7 +547,7 @@ impl GitGraph {
             .when(history, |row| {
                 row.child(
                     SearchInput::new("搜索提交、Hash、作者")
-                        .theme(self.theme)
+                        .theme(theme)
                         .full_width()
                         .control(self.search.clone())
                         .render(),

@@ -225,7 +225,7 @@ pub struct FormCard {
     toggles: HashMap<usize, bool>,
     submitted: bool,
     show_source: bool,
-    theme: ThemePreset,
+    theme: Option<ThemePreset>,
     source_editor: Option<Entity<CodeCard>>,
     hovered: bool,
 }
@@ -267,14 +267,14 @@ impl FormCard {
             toggles,
             submitted: false,
             show_source: false,
-            theme: ThemePreset::default(),
+            theme: None,
             source_editor: None,
             hovered: false,
         }
     }
 
     pub fn theme(mut self, theme: ThemePreset) -> Self {
-        self.theme = theme;
+        self.theme = Some(theme);
         self
     }
 
@@ -325,10 +325,19 @@ impl FormCard {
     }
 
     pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        if self.theme != theme {
-            self.theme = theme;
+        if self.theme != Some(theme) {
+            self.theme = Some(theme);
             for entry in self.text_entries.values() {
                 entry.update(cx, |e, cx| e.set_theme(theme, cx));
+            }
+            cx.notify();
+        }
+    }
+
+    pub fn clear_theme(&mut self, cx: &mut Context<Self>) {
+        if self.theme.take().is_some() {
+            for entry in self.text_entries.values() {
+                entry.update(cx, |e, cx| e.clear_theme(cx));
             }
             cx.notify();
         }
@@ -365,7 +374,8 @@ impl FormCard {
 
 impl Render for FormCard {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
+        let override_theme = self.theme;
+        let theme = crate::theme::resolve_theme(override_theme, cx);
         let t = theme.tokens();
         let p = theme.palette();
         let has_editor = self.source_editor.is_some();
@@ -496,7 +506,14 @@ impl Render for FormCard {
                         .text_entries
                         .entry(idx)
                         .or_insert_with(|| {
-                            cx.new(|cx| TextEntry::new(cx, field.label.clone(), default).theme(theme))
+                            cx.new(|cx| {
+                                let entry = TextEntry::new(cx, field.label.clone(), default);
+                                if let Some(theme) = override_theme {
+                                    entry.theme(theme)
+                                } else {
+                                    entry
+                                }
+                            })
                         })
                         .clone();
                     div()

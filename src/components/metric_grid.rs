@@ -239,7 +239,7 @@ pub enum MetricEvent {
 pub struct MetricGrid {
     source: String,
     items: Vec<MetricItem>,
-    theme: ThemePreset,
+    theme: Option<ThemePreset>,
     source_editor: Option<Entity<CodeCard>>,
     show_source: bool,
     copied: bool,
@@ -260,7 +260,7 @@ impl MetricGrid {
         Self {
             source,
             items,
-            theme: ThemePreset::default(),
+            theme: None,
             source_editor: None,
             show_source: false,
             copied: false,
@@ -270,7 +270,7 @@ impl MetricGrid {
     }
 
     pub fn theme(mut self, theme: ThemePreset) -> Self {
-        self.theme = theme;
+        self.theme = Some(theme);
         self
     }
 
@@ -289,8 +289,14 @@ impl MetricGrid {
     }
 
     pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        if self.theme != theme {
-            self.theme = theme;
+        if self.theme != Some(theme) {
+            self.theme = Some(theme);
+            cx.notify();
+        }
+    }
+
+    pub fn clear_theme(&mut self, cx: &mut Context<Self>) {
+        if self.theme.take().is_some() {
             cx.notify();
         }
     }
@@ -367,8 +373,7 @@ impl MetricGrid {
         )
     }
 
-    fn render_card(&self, index: usize, item: &MetricItem) -> impl IntoElement {
-        let theme = self.theme;
+    fn render_card(&self, index: usize, item: &MetricItem, theme: ThemePreset) -> impl IntoElement {
         let t = theme.tokens();
         let p = theme.palette();
         let (delta_fg, delta_bg) = item.trend.colors(theme);
@@ -457,7 +462,7 @@ impl MetricGrid {
 
 impl Render for MetricGrid {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = crate::theme::resolve_theme(self.theme, cx);
         let t = theme.tokens();
         let p = theme.palette();
         let has_editor = self.source_editor.is_some();
@@ -635,7 +640,7 @@ impl Render for MetricGrid {
             .items
             .iter()
             .enumerate()
-            .map(|(index, item)| self.render_card(index, item))
+            .map(|(index, item)| self.render_card(index, item, theme))
             .collect();
         let max_cols = self.cols.max(1);
         let rows = cards.len().div_ceil(max_cols).max(1);

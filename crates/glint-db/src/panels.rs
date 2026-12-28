@@ -2,9 +2,10 @@ use super::*;
 
 impl DbWorkspace {
     pub(super) fn render_sidebar(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let p = self.theme.palette();
-        let tokens = self.theme.tokens();
-        let islands = self.theme.uses_floating_islands();
+        let theme = self.theme(cx);
+        let p = theme.palette();
+        let tokens = theme.tokens();
+        let islands = theme.uses_floating_islands();
         let active_id = self.active_connection;
         let filter = self.table_filter.read(cx).value().trim().to_lowercase();
         let filtered_tables: Vec<&TableInfo> = self
@@ -227,7 +228,7 @@ impl DbWorkspace {
                                 row.child(
                                     IconButton::new(Icon::More, "连接操作")
                                         .plain()
-                                        .theme(self.theme)
+                                        .theme(theme)
                                         .render()
                                         .id("db-connection-menu")
                                         .debug_selector(|| "db-connection-menu".into())
@@ -277,12 +278,12 @@ impl DbWorkspace {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(self.search_input(&self.table_filter)),
+                            .child(self.search_input(&self.table_filter, theme)),
                     )
                     .child(
                         IconButton::new(Icon::Refresh, "刷新表列表")
                             .plain()
-                            .theme(self.theme)
+                            .theme(theme)
                             .render()
                             .flex_shrink_0()
                             .debug_selector(|| "db-refresh-tables".into())
@@ -353,7 +354,8 @@ impl DbWorkspace {
     }
 
     pub(super) fn render_topbar(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let p = self.theme.palette();
+        let theme = self.theme(cx);
+        let p = theme.palette();
         let split = self.host_split_pane;
         let conn_summary = self.active_config().map(|conn| {
             if let Some(db) = &self.selected_database {
@@ -373,7 +375,7 @@ impl DbWorkspace {
             .child(
                 IconButton::new(Icon::Sidebar, "展开或收起数据源导航")
                     .plain()
-                    .theme(self.theme)
+                    .theme(theme)
                     .render()
                     .id("db-topbar-sidebar")
                     .flex_shrink_0()
@@ -436,7 +438,7 @@ impl DbWorkspace {
                         } else {
                             ButtonSize::Small
                         })
-                        .theme(self.theme)
+                        .theme(theme)
                         .render()
                         .debug_selector(|| "db-new-sql-tab".into())
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -453,7 +455,7 @@ impl DbWorkspace {
                         } else {
                             ButtonSize::Small
                         })
-                        .theme(self.theme)
+                        .theme(theme)
                         .render()
                         .debug_selector(|| "db-create-connection".into())
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -464,11 +466,11 @@ impl DbWorkspace {
             .into_any_element()
     }
 
-    pub(super) fn search_input(&self, entry: &Entity<TextEntry>) -> gpui::Div {
+    pub(super) fn search_input(&self, entry: &Entity<TextEntry>, theme: ThemePreset) -> gpui::Div {
         SearchInput::new("")
             .pill()
             .full_width()
-            .theme(self.theme)
+            .theme(theme)
             .control(entry.clone())
             .render()
     }
@@ -480,6 +482,7 @@ impl DbWorkspace {
         total: usize,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
+        let theme = self.theme(cx);
         let count = table.read(cx).matching_row_count();
         let entry = input.clone();
         div()
@@ -493,7 +496,7 @@ impl DbWorkspace {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(self.search_input(input))
+                    .child(self.search_input(input, theme))
                     .on_key_down(cx.listener(move |_, event: &gpui::KeyDownEvent, _, cx| {
                         if event.keystroke.key == "escape" && !entry.read(cx).is_composing() {
                             entry.update(cx, |e, cx| e.set_value("", cx));
@@ -504,7 +507,7 @@ impl DbWorkspace {
             .child(
                 div()
                     .text_size(px(12.))
-                    .text_color(rgb(self.theme.palette().text_muted))
+                    .text_color(rgb(theme.palette().text_muted))
                     .child(format!("匹配 {count} / {total} 行")),
             )
             .when(!input.read(cx).value().is_empty(), |bar| {
@@ -513,7 +516,7 @@ impl DbWorkspace {
                     Button::new("清空")
                         .kind(ButtonKind::Glass)
                         .size(ButtonSize::Small)
-                        .theme(self.theme)
+                        .theme(theme)
                         .render()
                         .on_click(cx.listener(move |_, _, _, cx| {
                             input.update(cx, |e, cx| e.set_value("", cx))
@@ -523,20 +526,21 @@ impl DbWorkspace {
     }
 
     pub(super) fn render_main(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let p = self.theme.palette();
-        let islands = self.theme.uses_floating_islands();
+        let theme = self.theme(cx);
+        let p = theme.palette();
+        let islands = theme.uses_floating_islands();
         if self.active_connection.is_none() {
             return gpui_glint::components::EmptyState::new("数据库管理")
                 .icon(Icon::Database)
                 .icon_size(36.)
                 .icon_color(p.text_muted)
                 .description("支持 SQLite、MySQL 与 PostgreSQL 连接、表浏览与 SQL 查询")
-                .theme(self.theme)
+                .theme(theme)
                 .action(
                     Button::new("新建数据库连接")
                         .kind(ButtonKind::Primary)
                         .size(ButtonSize::Small)
-                        .theme(self.theme)
+                        .theme(theme)
                         .render()
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.open_new_connection(DbKind::Sqlite, cx);
@@ -548,7 +552,7 @@ impl DbWorkspace {
         }
 
         let header_border = if islands {
-            self.theme.tokens().border_subtle
+            theme.tokens().border_subtle
         } else {
             p.border
         };
@@ -560,13 +564,13 @@ impl DbWorkspace {
                 .icon_size(28.)
                 .icon_color(p.text_muted)
                 .debug_selector("db-empty-state")
-                .theme(self.theme)
+                .theme(theme)
                 .action(
                     Button::new("新建 SQL 查询")
                         .icon(Icon::Sql)
                         .kind(ButtonKind::Glass)
                         .size(ButtonSize::Small)
-                        .theme(self.theme)
+                        .theme(theme)
                         .render()
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.open_new_sql_tab(cx);
@@ -591,7 +595,7 @@ impl DbWorkspace {
                     .id("db-workspace-tabs")
                     .compact()
                     .selected(mode_index)
-                    .theme(self.theme)
+                    .theme(theme)
                     .on_change(move |idx, _, cx| {
                         let _ = weak_tab.update(cx, |this, cx| {
                             this.tab = if idx == 1 {
@@ -639,7 +643,7 @@ impl DbWorkspace {
                                     div()
                                         .flex_1()
                                         .min_w_0()
-                                        .child(self.search_input(&self.row_search))
+                                        .child(self.search_input(&self.row_search, theme))
                                         .on_key_down(cx.listener(
                                             |this, event: &gpui::KeyDownEvent, _, cx| {
                                                 if this.row_search.read(cx).is_composing() {
@@ -663,7 +667,7 @@ impl DbWorkspace {
                                             } else {
                                                 ButtonSize::Small
                                             })
-                                            .theme(self.theme)
+                                            .theme(theme)
                                             .render()
                                             .debug_selector(|| "db-apply-filter".into())
                                             .on_click(cx.listener(|this, _, _, cx| {
@@ -677,7 +681,7 @@ impl DbWorkspace {
                                             Button::new("重置")
                                                 .kind(ButtonKind::Glass)
                                                 .size(ButtonSize::Small)
-                                                .theme(self.theme)
+                                                .theme(theme)
                                                 .render()
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.search_rows(true, cx)
@@ -689,7 +693,7 @@ impl DbWorkspace {
                                     bar.child(
                                         IconButton::new(Icon::Close, "重置筛选")
                                             .plain()
-                                            .theme(self.theme)
+                                            .theme(theme)
                                             .render()
                                             .id("db-reset-filter")
                                             .flex_shrink_0()
@@ -701,7 +705,7 @@ impl DbWorkspace {
                                 .child(
                                     IconButton::new(Icon::Refresh, "刷新当前表")
                                         .plain()
-                                        .theme(self.theme)
+                                        .theme(theme)
                                         .render()
                                         .id("db-refresh-active-table")
                                         .flex_shrink_0()
@@ -713,7 +717,7 @@ impl DbWorkspace {
                                     bar.child(
                                         IconButton::new(Icon::Download, "复制当前页 CSV")
                                             .plain()
-                                            .theme(self.theme)
+                                            .theme(theme)
                                             .render()
                                             .id("db-export-csv")
                                             .flex_shrink_0()
@@ -736,7 +740,7 @@ impl DbWorkspace {
                                     div()
                                         .flex_1()
                                         .min_w_0()
-                                        .child(self.search_input(&self.structure_search))
+                                        .child(self.search_input(&self.structure_search, theme))
                                         .on_key_down(cx.listener(
                                             move |_, event: &gpui::KeyDownEvent, _, cx| {
                                                 if event.keystroke.key == "escape"
@@ -758,7 +762,7 @@ impl DbWorkspace {
                                 .child(
                                     IconButton::new(Icon::Refresh, "刷新表结构")
                                         .plain()
-                                        .theme(self.theme)
+                                        .theme(theme)
                                         .render()
                                         .id("db-refresh-structure")
                                         .flex_shrink_0()
@@ -797,7 +801,7 @@ impl DbWorkspace {
                                     )
                                     .total_items(res.total_rows)
                                     .compact(self.host_split_pane)
-                                    .theme(self.theme)
+                                    .theme(theme)
                                     .on_page_change(move |next_page, _, cx| {
                                         let _ = weak.update(cx, |this, cx| {
                                             this.browse_page = next_page;
@@ -889,7 +893,7 @@ impl DbWorkspace {
                                                 .icon(Icon::Play)
                                                 .kind(ButtonKind::Primary)
                                                 .size(ButtonSize::Small)
-                                                .theme(self.theme)
+                                                .theme(theme)
                                                 .render()
                                                 .debug_selector(|| "db-run-sql".into())
                                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -915,7 +919,7 @@ impl DbWorkspace {
                                                             .icon(Icon::Download)
                                                             .kind(ButtonKind::Glass)
                                                             .size(ButtonSize::Mini)
-                                                            .theme(self.theme)
+                                                            .theme(theme)
                                                             .render()
                                                             .on_click(cx.listener(
                                                                 |this, _, _, cx| {
@@ -949,7 +953,7 @@ impl DbWorkspace {
                         )
                         .child(
                             ResizableDivider::vertical("db-query-split")
-                                .theme(self.theme)
+                                .theme(theme)
                                 .dragging(self.query_split_resize.is_some())
                                 .on_drag_start(cx.listener(
                                     |this, event: &gpui::MouseDownEvent, _, cx| {
@@ -973,7 +977,7 @@ impl DbWorkspace {
                                     .rounded(px(8.))
                                     .bg(rgb(p.surface_subtle))
                                     .text_size(px(12.))
-                                    .text_color(rgb(self.theme.tokens().danger))
+                                    .text_color(rgb(theme.tokens().danger))
                                     .child(err.clone())
                                     .into_any_element()
                             } else {
@@ -1028,7 +1032,7 @@ impl DbWorkspace {
         let tabs = ClosableTabs::new(tab_items)
             .variant(ClosableTabsVariant::DocumentPill)
             .selected(self.active_tab_id)
-            .theme(self.theme)
+            .theme(theme)
             .fill_height()
             .content_padding(0.)
             .on_select(move |id, _, cx| {

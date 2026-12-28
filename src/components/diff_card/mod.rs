@@ -210,7 +210,8 @@ pub struct DiffCard {
     left_title: SharedString,
     right_title: SharedString,
     fill_height: bool,
-    theme: ThemePreset,
+    theme: Option<ThemePreset>,
+    last_theme: Option<ThemePreset>,
     soft_wrap: bool,
     wrap_width_px: u32,
     line_columns: Vec<usize>,
@@ -365,7 +366,8 @@ impl DiffCard {
             left_title: "修改前".into(),
             right_title: "修改后".into(),
             fill_height: false,
-            theme: ThemePreset::default(),
+            theme: None,
+            last_theme: None,
             soft_wrap: true,
             wrap_width_px: 0,
             line_columns: Vec::new(),
@@ -455,17 +457,31 @@ impl DiffCard {
     }
 
     pub fn theme(mut self, theme: ThemePreset) -> Self {
-        self.theme = theme;
+        self.theme = Some(theme);
         self
     }
 
     pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        if self.theme != theme {
-            self.theme = theme;
+        if self.theme != Some(theme) {
+            self.theme = Some(theme);
+            self.last_theme = Some(theme);
             self.runs.clear();
             self.shaped_lines.clear();
             self.measured_visual_lines.clear();
             self.wrap_width_px = 0;
+            cx.notify();
+        }
+    }
+
+    pub fn clear_theme(&mut self, cx: &mut Context<Self>) {
+        if self.theme.take().is_some() {
+            let effective = crate::theme::active_theme(cx);
+            if self.last_theme.replace(effective) != Some(effective) {
+                self.runs.clear();
+                self.shaped_lines.clear();
+                self.measured_visual_lines.clear();
+                self.wrap_width_px = 0;
+            }
             cx.notify();
         }
     }
@@ -594,8 +610,9 @@ impl DiffCard {
         id_prefix: &'static str,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let p = self.theme.palette();
-        let t = self.theme.tokens();
+        let theme = crate::theme::resolve_theme(self.theme, cx);
+        let p = theme.palette();
+        let t = theme.tokens();
         let idx = action.index;
         let primary_label = action.primary_label.clone();
         let secondary_label = action.secondary_label.clone();

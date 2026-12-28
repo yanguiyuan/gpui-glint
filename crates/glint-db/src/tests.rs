@@ -486,3 +486,29 @@
         assert_eq!(empty.bottom(), divider.bottom());
         assert_eq!(empty.size.height, divider.size.height - px(44.));
     }
+
+    #[gpui::test]
+    async fn workspace_follows_global_active_theme(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = TempDir::new().unwrap();
+        let storage_path = dir.path().join("connections.json");
+
+        let (workspace, window) =
+            cx.add_window_view(|_, cx| DbWorkspace::new_with_storage(storage_path, None, cx));
+
+        window.update(|_, cx| {
+            gpui_glint::theme::set_active_theme(cx, gpui_glint::theme::ThemePreset::DarkMidnight);
+        });
+        window.run_until_parked();
+        workspace.read_with(window, |ws, cx| {
+            assert_eq!(ws.theme(cx), gpui_glint::theme::ThemePreset::DarkMidnight);
+        });
+
+        window.update(|_, cx| {
+            gpui_glint::theme::set_active_theme(cx, gpui_glint::theme::ThemePreset::Moonstone);
+        });
+        window.run_until_parked();
+        workspace.read_with(window, |ws, cx| {
+            assert_eq!(ws.theme(cx), gpui_glint::theme::ThemePreset::Moonstone);
+        });
+    }

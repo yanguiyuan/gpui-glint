@@ -124,21 +124,9 @@ impl Workbench {
         let is_split = self.secondary_route.is_some();
         let db = cx.new(|cx| {
             let mut db = glint_db::DbWorkspace::hosted(shell, cx);
-            db.set_host_theme(self.theme, cx);
             db.set_host_split_pane(is_split, cx);
             db
         });
-        let sub = cx.observe(&db, |this, _, cx| {
-            if let Some(db) = &this.db {
-                let theme = db.read(cx).host_theme();
-                if theme != this.theme {
-                    this.sync_theme(theme, cx);
-                    this.sync_navigation(cx);
-                    cx.notify();
-                }
-            }
-        });
-        self._subscriptions.push(sub);
         self.db = Some(db.clone());
         db
     }
@@ -732,13 +720,6 @@ impl Workbench {
                 agent.set_host_theme(theme, cx);
             }
         });
-        if let Some(db) = &self.db {
-            db.update(cx, |db, cx| {
-                if db.host_theme() != theme {
-                    db.set_host_theme(theme, cx);
-                }
-            });
-        }
         if let Some(markdown) = &self.markdown {
             markdown.update(cx, |md, cx| {
                 if md.host_theme() != theme {

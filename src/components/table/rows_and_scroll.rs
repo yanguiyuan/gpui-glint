@@ -2,9 +2,9 @@ use super::*;
 
 impl DataTable {
     pub(super) fn menu_element(&self, row: &TableRow, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
-        let theme = self.theme;
+        let theme = crate::theme::resolve_theme(self.theme, cx);
         let mut menu =
-            crate::components::context_menu_surface_with_preferences("table-action-menu", self.theme, 180., cx)
+            crate::components::context_menu_surface_with_preferences("table-action-menu", theme, 180., cx)
                 .absolute()
                 .bottom(px(38.))
                 .right_0()
@@ -24,12 +24,12 @@ impl DataTable {
             let action_id = action.id.clone();
             let danger = action.danger;
             if danger && index > 0 {
-                menu = menu.child(crate::components::menu_separator(self.theme));
+                menu = menu.child(crate::components::menu_separator(theme));
             }
             let color = action.color.unwrap_or(if danger {
                 theme.tokens().danger_hover
             } else {
-                self.theme.palette().text
+                theme.palette().text
             });
             menu = menu.child(
                 div()
@@ -67,7 +67,7 @@ impl DataTable {
                 .bottom(px(-5.))
                 .right(px(10.))
                 .text_size(px(12.))
-                .text_color(rgb(self.theme.palette().surface))
+                .text_color(rgb(theme.palette().surface))
                 .child("▼"),
         )
     }
@@ -125,8 +125,8 @@ impl DataTable {
         }
     }
 
-    pub(super) fn render_empty(&self) -> gpui::AnyElement {
-        let palette = self.theme.palette();
+    pub(super) fn render_empty(&self, theme: ThemePreset) -> gpui::AnyElement {
+        let palette = theme.palette();
         let search_label: SharedString = "没有匹配的记录".into();
         let label = if self.search_query.is_empty() {
             self.empty_row_label.as_ref()
@@ -162,6 +162,7 @@ impl DataTable {
     }
 
     pub(super) fn render_row(&self, index: usize, has_next: bool, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let theme = crate::theme::resolve_theme(self.theme, cx);
         let row = &self.rows[index];
         let row_id = row.id.clone();
         let hover_id = row.id.clone();
@@ -179,13 +180,13 @@ impl DataTable {
             .min_h(px(if self.compact { 34. } else { 53. }))
             .flex_shrink_0()
             .bg(if selected {
-                rgb(self.theme.palette().accent_tint)
+                rgb(theme.palette().accent_tint)
             } else {
                 rgba(0xffffff00)
             })
             .cursor_pointer()
             .hover({
-                let hover_bg = self.theme.tokens().surface_hover;
+                let hover_bg = theme.tokens().surface_hover;
                 move |style| {
                     if selected {
                         style
@@ -226,7 +227,7 @@ impl DataTable {
         if has_next {
             element = element
                 .border_b_1()
-                .border_color(rgb(self.theme.tokens().border_subtle));
+                .border_color(rgb(theme.tokens().border_subtle));
         }
         for (cell_index, column) in self.columns.iter().enumerate() {
             let mut cell = column
@@ -239,7 +240,6 @@ impl DataTable {
                 let raw_value = content.text.clone();
                 let col_label = column.label.clone();
                 let ctx_row_id = row.id.clone();
-                let theme = self.theme;
                 if raw_value.chars().count() > 20 || raw_value.contains('\n') {
                     let preview_value = raw_value.clone();
                     cell = cell.tooltip(move |_, cx| {
@@ -262,7 +262,7 @@ impl DataTable {
                             });
                         }),
                     )
-                    .child(content.render(self.theme, &self.search_query, cx));
+                    .child(content.render(theme, &self.search_query, cx));
             } else {
                 cell = cell.child("—");
             }
@@ -282,7 +282,7 @@ impl DataTable {
 
     pub(super) fn render_add_row(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let label = self.add_row_label.as_ref().unwrap();
-        let theme = self.theme;
+        let theme = crate::theme::resolve_theme(self.theme, cx);
         let palette = theme.palette();
         div()
             .id("table-add-row")
@@ -325,17 +325,17 @@ impl DataTable {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         if visible.is_empty() && position == 0 {
-            self.render_empty()
+            self.render_empty(crate::theme::resolve_theme(self.theme, cx))
         } else {
             self.render_row(visible[position], position + 1 < visible.len(), cx)
         }
     }
 
-    pub(super) fn render_scrollbar(&self) -> impl IntoElement {
+    pub(super) fn render_scrollbar(&self, theme: ThemePreset) -> impl IntoElement {
         let state = self.row_list.clone();
         let layout_state = state.clone();
         let drag = self.scrollbar_drag.clone();
-        let dark = self.theme.is_dark();
+        let dark = theme.is_dark();
         div()
             .absolute()
             .top_0()
@@ -469,7 +469,7 @@ impl DataTable {
     }
 
     pub(super) fn row_actions(&self, row: &TableRow, cx: &mut Context<Self>) -> gpui::Div {
-        let theme = self.theme;
+        let theme = crate::theme::resolve_theme(self.theme, cx);
         let visible = self.hovered.as_ref() == Some(&row.id)
             || self.selected.contains(&row.id)
             || self.menu.as_ref() == Some(&row.id);

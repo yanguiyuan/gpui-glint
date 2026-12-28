@@ -527,7 +527,7 @@ impl Render for QueueDrag {
 
 pub struct Composer {
     editor: Entity<PromptEditor>,
-    theme: ThemePreset,
+    theme: Option<ThemePreset>,
     chips: Vec<ComposerChip>,
     menu_chips: Vec<ComposerChip>,
     hidden_menu_chips: std::collections::HashSet<SharedString>,
@@ -569,7 +569,7 @@ pub struct Composer {
     clear_on_submit: bool,
     send_enabled_override: Option<bool>,
     focus: FocusHandle,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 impl EventEmitter<ComposerEvent> for Composer {}
@@ -649,9 +649,15 @@ impl Composer {
             }
             cx.notify();
         });
+        let theme_sub = cx.observe_global::<crate::theme::ActiveTheme>(|this, cx| {
+            if this.theme.is_none() {
+                this.sync_reference_styles(cx);
+                cx.notify();
+            }
+        });
         Self {
             editor,
-            theme: ThemePreset::default(),
+            theme: None,
             chips: Vec::new(),
             menu_chips: Vec::new(),
             hidden_menu_chips: Default::default(),
@@ -692,24 +698,32 @@ impl Composer {
             clear_on_submit: true,
             send_enabled_override: None,
             focus: cx.focus_handle(),
-            _subscriptions: [subscription, events],
+            _subscriptions: [subscription, events, theme_sub],
         }
     }
 
     pub fn theme(mut self, theme: ThemePreset) -> Self {
-        self.theme = theme;
+        self.theme = Some(theme);
         self
     }
 
     pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        if self.theme == theme {
+        if self.theme == Some(theme) {
             return;
         }
-        self.theme = theme;
+        self.theme = Some(theme);
         self.sync_reference_styles(cx);
         self.editor
             .update(cx, |editor, cx| editor.set_theme(theme, cx));
         cx.notify();
+    }
+
+    pub fn clear_theme(&mut self, cx: &mut Context<Self>) {
+        if self.theme.take().is_some() {
+            self.sync_reference_styles(cx);
+            self.editor.update(cx, |editor, cx| editor.clear_theme(cx));
+            cx.notify();
+        }
     }
 
     /// Accessory chips rendered on the left of the bottom bar, in order.
@@ -916,7 +930,7 @@ impl Composer {
         self.sync_reference_styles(cx);
     }
     fn sync_reference_styles(&mut self, cx: &mut Context<Self>) {
-        let color = self.theme.palette().accent;
+        let color = crate::theme::resolve_theme(self.theme, cx).palette().accent;
         let mut styles: Vec<_> = self
             .references
             .iter()
@@ -982,7 +996,8 @@ impl Composer {
             self.references.push(reference.clone());
         }
         if self.context_query(cx).is_some() || !reference.is_present(self.editor.read(cx).value()) {
-            self.add_context_token(reference.token.clone(), self.theme.palette().accent, cx);
+            let accent = crate::theme::resolve_theme(self.theme, cx).palette().accent;
+            self.add_context_token(reference.token.clone(), accent, cx);
         }
         self.sync_reference_styles(cx);
         cx.emit(ComposerEvent::AttachmentsChanged);
@@ -1547,22 +1562,20 @@ impl Composer {
             let entry = &self.queue[index];
             let text = entry.text.clone();
             self.queue_editor_references = entry.submission.references.clone();
+            let override_theme = self.theme;
+            let accent = crate::theme::resolve_theme(override_theme, cx).palette().accent;
             let editor = cx.new(|cx| {
                 let mut editor = PromptEditor::new(cx, "编辑排队消息")
                     .min_rows(1)
-                    .attach_long_pastes(true)
-                    .theme(self.theme);
+                    .attach_long_pastes(true);
+                if let Some(theme) = override_theme {
+                    editor = editor.theme(theme);
+                }
                 editor.set_value(text, cx);
                 editor.set_reference_styles(
                     self.queue_editor_references
                         .iter()
-                        .map(|r| {
-                            (
-                                r.token.clone().into(),
-                                r.icon(),
-                                self.theme.palette().accent,
-                            )
-                        })
+                        .map(|r| (r.token.clone().into(), r.icon(), accent))
                         .collect(),
                     cx,
                 );

@@ -526,7 +526,7 @@ impl DiffCard {
         advance: Pixels,
         maximum: Pixels,
     ) -> gpui::Div {
-        let theme = self.theme;
+        let theme = crate::theme::resolve_theme(self.theme, cx);
         let p = theme.palette();
         let bridge_colors = theme.diff_bridge_colors();
         let wrap_width = self.wrap_width(true);
@@ -1359,7 +1359,7 @@ impl DiffCard {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let p = self.theme.palette();
+        let p = crate::theme::resolve_theme(self.theme, cx).palette();
         match row {
             BridgeRow::Fold {
                 id,

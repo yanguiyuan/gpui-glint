@@ -170,6 +170,7 @@ impl DbWorkspace {
     }
 
     pub(super) fn link_header(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let theme = self.theme(cx);
         if self.tab == WorkspaceTab::Query {
             return None;
         }
@@ -180,14 +181,14 @@ impl DbWorkspace {
             .items_center()
             .gap_2()
             .text_size(px(12.))
-            .text_color(rgb(self.theme.palette().text_muted));
+            .text_color(rgb(theme.palette().text_muted));
         let label = div().flex_1().min_w_0().truncate();
         if let Some(start) = &self.link_start {
             return Some(
                 header
                     .child(
                         Button::new("取消关联设置")
-                            .theme(self.theme)
+                            .theme(theme)
                             .size(ButtonSize::Small)
                             .render()
                             .flex_shrink_0()
@@ -210,7 +211,7 @@ impl DbWorkspace {
             header
                 .child(
                     Button::new("返回")
-                        .theme(self.theme)
+                        .theme(theme)
                         .size(ButtonSize::Small)
                         .render()
                         .flex_shrink_0()
@@ -251,7 +252,8 @@ impl DbWorkspace {
             table: table.clone(),
             column,
         };
-        let p = self.theme.palette();
+        let theme = self.theme(cx);
+        let p = theme.palette();
         let item = |id: &'static str, index: usize, label: String| {
             div()
                 .id((id, index))

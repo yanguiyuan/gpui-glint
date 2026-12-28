@@ -55,7 +55,7 @@ impl DropdownGroup {
 
 /// An interactive dropdown that organizes menu items under group headings.
 pub struct GroupedDropdown {
-    theme: ThemePreset,
+    theme: Option<ThemePreset>,
     label: SharedString,
     trigger_icon: Option<Icon>,
     groups: Vec<DropdownGroup>,
@@ -73,20 +73,26 @@ pub struct GroupedDropdown {
 
 impl GroupedDropdown {
     pub fn theme(mut self, theme: ThemePreset) -> Self {
-        self.theme = theme;
+        self.theme = Some(theme);
         self
     }
 
     pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        if self.theme != theme {
-            self.theme = theme;
+        if self.theme != Some(theme) {
+            self.theme = Some(theme);
+            cx.notify();
+        }
+    }
+
+    pub fn clear_theme(&mut self, cx: &mut Context<Self>) {
+        if self.theme.take().is_some() {
             cx.notify();
         }
     }
 
     pub fn new(label: impl Into<SharedString>) -> Self {
         Self {
-            theme: ThemePreset::default(),
+            theme: None,
             label: label.into(),
             trigger_icon: None,
             groups: Vec::new(),
@@ -189,7 +195,7 @@ impl Render for GroupedDropdown {
                 .closing_until
                 .is_some_and(|until| until > std::time::Instant::now());
         let is_open_now = self.is_open;
-        let theme = self.theme;
+        let theme = crate::theme::resolve_theme(self.theme, cx);
         if self.open_on_start {
             self.is_open = true;
             self.open_on_start = false;

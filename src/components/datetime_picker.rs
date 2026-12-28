@@ -97,6 +97,9 @@ impl DateTimePicker {
     pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
         self.editor.update(cx, |p, cx| p.set_theme(theme, cx));
     }
+    pub fn clear_theme(&mut self, cx: &mut Context<Self>) {
+        self.editor.update(cx, |p, cx| p.clear_theme(cx));
+    }
     pub fn set_disabled(&mut self, disabled: bool, cx: &mut Context<Self>) {
         self.editor.update(cx, |p, cx| p.set_disabled(disabled, cx));
     }

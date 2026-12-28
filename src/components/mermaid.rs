@@ -416,7 +416,8 @@ pub enum MermaidEvent {
 /// It retains only the current image; stale jobs cannot replace a newer source or theme.
 pub struct MermaidDiagram {
     source: SharedString,
-    theme: ThemePreset,
+    theme: Option<ThemePreset>,
+    rendered_theme: Option<ThemePreset>,
     result: Option<Result<DiagramImage, String>>,
     task: Option<Task<()>>,
     reraster_task: Option<Task<()>>,
@@ -443,7 +444,8 @@ impl MermaidDiagram {
     pub fn new(source: impl Into<SharedString>) -> Self {
         Self {
             source: source.into(),
-            theme: ThemePreset::default(),
+            theme: None,
+            rendered_theme: None,
             result: None,
             task: None,
             reraster_task: None,
@@ -467,7 +469,7 @@ impl MermaidDiagram {
         }
     }
     pub fn theme(mut self, theme: ThemePreset) -> Self {
-        self.theme = theme;
+        self.theme = Some(theme);
         self
     }
     pub fn max_height(mut self, height: f32) -> Self {
@@ -511,12 +513,26 @@ impl MermaidDiagram {
         }
     }
     pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        if self.theme != theme {
-            self.theme = theme;
+        if self.theme != Some(theme) {
+            self.theme = Some(theme);
+            self.rendered_theme = Some(theme);
             if let Some(editor) = &self.source_editor {
                 editor.update(cx, |editor, cx| editor.set_theme(theme, cx));
             }
             self.invalidate(cx);
+        }
+    }
+    pub fn clear_theme(&mut self, cx: &mut Context<Self>) {
+        if self.theme.take().is_some() {
+            if let Some(editor) = &self.source_editor {
+                editor.update(cx, |editor, cx| editor.clear_theme(cx));
+            }
+            let effective = crate::theme::active_theme(cx);
+            if self.rendered_theme.replace(effective) != Some(effective) {
+                self.invalidate(cx);
+            } else {
+                cx.notify();
+            }
         }
     }
     fn invalidate(&mut self, cx: &mut Context<Self>) {
@@ -640,7 +656,7 @@ impl MermaidDiagram {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let p = self.theme.palette();
+        let p = crate::theme::resolve_theme(self.theme, cx).palette();
         let viewport = window.viewport_size();
         let (canvas_w, canvas_h) = Self::fullscreen_canvas_size(window);
         let resolved = self.fs_view.resolve(svg_w, svg_h, canvas_w, canvas_h, 2.0);
@@ -1064,7 +1080,8 @@ impl MermaidDiagram {
             return;
         }
         let source = self.source.clone();
-        let theme = self.theme;
+        let theme = crate::theme::resolve_theme(self.theme, cx);
+        self.rendered_theme = Some(theme);
         let revision = self.revision;
         let timer = cx.background_executor().timer(Duration::from_millis(150));
         let work = cx.background_executor().spawn(async move {
@@ -1087,16 +1104,27 @@ impl MermaidDiagram {
 }
 impl Render for MermaidDiagram {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = crate::theme::resolve_theme(self.theme, cx);
+        if self
+            .rendered_theme
+            .replace(theme)
+            .is_some_and(|prev| prev != theme)
+        {
+            self.invalidate(cx);
+        }
         self.start(cx);
         let focus = self.focus.get_or_insert_with(|| cx.focus_handle()).clone();
+        let override_theme = self.theme;
         let editor = self
             .source_editor
             .get_or_insert_with(|| {
                 cx.new(|cx| {
-                    CodeCard::new(cx, "mermaid", self.source.clone())
-                        .read_only(true)
-                        .theme(self.theme)
+                    let card = CodeCard::new(cx, "mermaid", self.source.clone()).read_only(true);
+                    if let Some(theme) = override_theme {
+                        card.theme(theme)
+                    } else {
+                        card
+                    }
                 })
             })
             .clone();
@@ -1118,7 +1146,7 @@ impl Render for MermaidDiagram {
                     });
                 })
                 .render();
-        let p = self.theme.palette();
+        let p = theme.palette();
 
         let rendered_info = match &self.result {
             Some(Ok(result)) => {

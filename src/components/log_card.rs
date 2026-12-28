@@ -125,7 +125,7 @@ pub struct LogCard {
     show_all: bool,
     show_source: bool,
     copied: bool,
-    theme: ThemePreset,
+    theme: Option<ThemePreset>,
     source_editor: Option<Entity<CodeCard>>,
     hovered: bool,
 }
@@ -160,14 +160,14 @@ impl LogCard {
             show_all: false,
             show_source: false,
             copied: false,
-            theme: ThemePreset::default(),
+            theme: None,
             source_editor: None,
             hovered: false,
         }
     }
 
     pub fn theme(mut self, theme: ThemePreset) -> Self {
-        self.theme = theme;
+        self.theme = Some(theme);
         self
     }
 
@@ -190,8 +190,14 @@ impl LogCard {
     }
 
     pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        if self.theme != theme {
-            self.theme = theme;
+        if self.theme != Some(theme) {
+            self.theme = Some(theme);
+            cx.notify();
+        }
+    }
+
+    pub fn clear_theme(&mut self, cx: &mut Context<Self>) {
+        if self.theme.take().is_some() {
             cx.notify();
         }
     }
@@ -199,7 +205,7 @@ impl LogCard {
 
 impl Render for LogCard {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = crate::theme::resolve_theme(self.theme, cx);
         let t = theme.tokens();
         let p = theme.palette();
         let has_editor = self.source_editor.is_some();

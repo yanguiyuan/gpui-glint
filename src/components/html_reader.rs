@@ -123,7 +123,7 @@ fn parse(html: &str) -> Vec<Paragraph> {
 /// or fetched. Source CSS is ignored so every chapter follows the host theme.
 pub struct HtmlReader {
     paragraphs: Vec<Paragraph>,
-    theme: ThemePreset,
+    theme: Option<ThemePreset>,
     font_size: f32,
     scroll: ScrollHandle,
     scrollbar: ScrollbarState,
@@ -132,7 +132,7 @@ impl HtmlReader {
     pub fn new(html: impl AsRef<str>, _cx: &mut Context<Self>) -> Self {
         Self {
             paragraphs: parse(html.as_ref()),
-            theme: ThemePreset::default(),
+            theme: None,
             font_size: 17.,
             scroll: ScrollHandle::new(),
             scrollbar: ScrollbarState::default(),
@@ -158,8 +158,14 @@ impl HtmlReader {
         cx.notify();
     }
     pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        self.theme = theme;
+        self.theme = Some(theme);
         cx.notify();
+    }
+
+    pub fn clear_theme(&mut self, cx: &mut Context<Self>) {
+        if self.theme.take().is_some() {
+            cx.notify();
+        }
     }
     pub fn set_font_size(&mut self, size: f32, cx: &mut Context<Self>) {
         if size.is_finite() {
@@ -175,8 +181,8 @@ impl HtmlReader {
     }
 }
 impl Render for HtmlReader {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let palette = self.theme.palette();
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = crate::theme::resolve_theme(self.theme, cx).palette();
         let mut article = div()
             .w_full()
             .max_w(px(800.))
@@ -232,7 +238,7 @@ impl Render for HtmlReader {
             )
             .child(
                 Scrollbar::vertical(&self.scroll, &self.scrollbar)
-                    .theme(self.theme)
+                    .theme(crate::theme::resolve_theme(self.theme, cx))
                     .render(),
             )
     }

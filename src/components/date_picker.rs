@@ -24,7 +24,7 @@ pub struct DatePicker {
     clearable: bool,
     open: bool,
     width: f32,
-    theme: ThemePreset,
+    theme: Option<ThemePreset>,
     focus: FocusHandle,
 }
 impl EventEmitter<DatePickerEvent> for DatePicker {}
@@ -59,7 +59,7 @@ impl DatePicker {
             clearable: true,
             open: false,
             width: 220.,
-            theme: ThemePreset::default(),
+            theme: None,
             focus: cx.focus_handle(),
         }
     }
@@ -94,7 +94,7 @@ impl DatePicker {
         self
     }
     pub fn theme(mut self, theme: ThemePreset) -> Self {
-        self.theme = theme;
+        self.theme = Some(theme);
         self
     }
     pub fn is_disabled(&self) -> bool {
@@ -104,8 +104,14 @@ impl DatePicker {
         self.value
     }
     pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        if self.theme != theme {
-            self.theme = theme;
+        if self.theme != Some(theme) {
+            self.theme = Some(theme);
+            cx.notify();
+        }
+    }
+
+    pub fn clear_theme(&mut self, cx: &mut Context<Self>) {
+        if self.theme.take().is_some() {
             cx.notify();
         }
     }
@@ -217,7 +223,8 @@ impl DatePicker {
 }
 impl Render for DatePicker {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.theme.palette();
+        let theme = crate::theme::resolve_theme(self.theme, cx);
+        let p = theme.palette();
         let mut root = div()
             .id("glass-date-picker")
             .relative()

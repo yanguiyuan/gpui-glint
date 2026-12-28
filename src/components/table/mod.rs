@@ -79,7 +79,8 @@ pub struct DataTable {
     sort: Option<(usize, bool)>,
     page: usize,
     page_size: usize,
-    theme: ThemePreset,
+    theme: Option<ThemePreset>,
+    last_theme: Option<ThemePreset>,
     menu: Option<SharedString>,
     hovered: Option<SharedString>,
     anchor: Option<SharedString>,
@@ -120,7 +121,8 @@ impl DataTable {
             sort: None,
             page: 0,
             page_size: 20,
-            theme: ThemePreset::default(),
+            theme: None,
+            last_theme: None,
             menu: None,
             hovered: None,
             anchor: None,
@@ -128,7 +130,7 @@ impl DataTable {
         }
     }
     pub fn theme(mut self, theme: ThemePreset) -> Self {
-        self.theme = theme;
+        self.theme = Some(theme);
         self
     }
     /// Limit the full table height in logical pixels. Rows scroll vertically while
@@ -194,10 +196,20 @@ impl DataTable {
         self
     }
     pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        self.theme = theme;
+        self.theme = Some(theme);
+        self.last_theme = Some(theme);
         self.row_list.remeasure();
         self.list_width.set(px(-1.));
         cx.notify();
+    }
+    pub fn clear_theme(&mut self, cx: &mut Context<Self>) {
+        if self.theme.take().is_some() {
+            let effective = crate::theme::active_theme(cx);
+            self.last_theme = Some(effective);
+            self.row_list.remeasure();
+            self.list_width.set(px(-1.));
+            cx.notify();
+        }
     }
     pub fn set_rows(&mut self, rows: impl IntoIterator<Item = TableRow>, cx: &mut Context<Self>) {
         let previous_count = self.rows.len();

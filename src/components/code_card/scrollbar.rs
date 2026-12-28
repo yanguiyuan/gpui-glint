@@ -21,8 +21,9 @@ impl CodeCard {
         } else {
             self.scrollbar_drag.clone()
         };
-        let dark = self.dark;
-        let jetbrains_dark = self.effective_theme() == crate::theme::ThemePreset::JetBrainsDark;
+        let theme = self.effective_theme(cx);
+        let dark = theme.is_dark();
+        let jetbrains_dark = theme == crate::theme::ThemePreset::JetBrainsDark;
         div()
             .when(vertical, |rail| rail.w(px(12.)).h_full())
             .when(!vertical, |rail| rail.h(px(12.)).w_full())

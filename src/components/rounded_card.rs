@@ -69,7 +69,7 @@ pub fn rounded_corners_mask(
 /// backgrounds by appending [`rounded_corners_mask`] on top of its children.
 #[derive(IntoElement)]
 pub struct RoundedCard {
-    theme: ThemePreset,
+    theme: Option<ThemePreset>,
     radius: f32,
     bg: Option<u32>,
     outer_bg: Option<u32>,
@@ -88,7 +88,7 @@ impl Default for RoundedCard {
 impl RoundedCard {
     pub fn new() -> Self {
         Self {
-            theme: ThemePreset::default(),
+            theme: None,
             radius: 8.,
             bg: None,
             outer_bg: None,
@@ -100,7 +100,7 @@ impl RoundedCard {
     }
 
     pub fn theme(mut self, theme: ThemePreset) -> Self {
-        self.theme = theme;
+        self.theme = Some(theme);
         self
     }
 
@@ -148,8 +148,8 @@ impl ParentElement for RoundedCard {
 }
 
 impl RenderOnce for RoundedCard {
-    fn render(self, _window: &mut Window, _cx: &mut gpui::App) -> impl IntoElement {
-        let tokens = self.theme.tokens();
+    fn render(self, _window: &mut Window, cx: &mut gpui::App) -> impl IntoElement {
+        let tokens = crate::theme::resolve_theme(self.theme, cx).tokens();
         let bg = self.bg.unwrap_or(tokens.surface);
         let outer_bg = self.outer_bg.unwrap_or(tokens.canvas);
         let border = (!self.borderless).then(|| self.border_color.unwrap_or(tokens.border_subtle));

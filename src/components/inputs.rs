@@ -1058,7 +1058,7 @@ impl Switch {
 }
 
 pub struct Slider {
-    theme: ThemePreset,
+    theme: Option<ThemePreset>,
     value: f32,
     width: f32,
     on_change: Option<ChangeHandler<f32>>,
@@ -1067,20 +1067,26 @@ pub struct Slider {
 
 impl Slider {
     pub fn theme(mut self, theme: ThemePreset) -> Self {
-        self.theme = theme;
+        self.theme = Some(theme);
         self
     }
 
     pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        if self.theme != theme {
-            self.theme = theme;
+        if self.theme != Some(theme) {
+            self.theme = Some(theme);
+            cx.notify();
+        }
+    }
+
+    pub fn clear_theme(&mut self, cx: &mut Context<Self>) {
+        if self.theme.take().is_some() {
             cx.notify();
         }
     }
 
     pub fn new(value: f32) -> Self {
         Self {
-            theme: ThemePreset::default(),
+            theme: None,
             value: value.clamp(0., 100.),
             width: 190.,
             on_change: None,
@@ -1132,7 +1138,7 @@ impl Slider {
 
 impl Render for Slider {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = crate::theme::resolve_theme(self.theme, cx);
         let thumb_left = (self.width - 18.) * self.value / 100.;
         div()
             .id("glass-slider")

@@ -68,7 +68,7 @@ pub struct Select {
     min_width: f32,
     full_width: bool,
     embedded: bool,
-    theme: ThemePreset,
+    theme: Option<ThemePreset>,
     focus: FocusHandle,
     search: Entity<TextEntry>,
     _search_subscription: Subscription,
@@ -114,7 +114,7 @@ impl Select {
             min_width: 100.,
             full_width: false,
             embedded: false,
-            theme: ThemePreset::default(),
+            theme: None,
             focus: cx.focus_handle(),
             search,
             _search_subscription: subscription,
@@ -165,17 +165,23 @@ impl Select {
         cx.notify();
     }
     pub fn theme(mut self, theme: ThemePreset) -> Self {
-        self.theme = theme;
+        self.theme = Some(theme);
         self
     }
     pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        self.theme = theme;
+        self.theme = Some(theme);
         self.search
             .update(cx, |input, cx| input.set_theme(theme, cx));
         cx.notify();
     }
+    pub fn clear_theme(&mut self, cx: &mut Context<Self>) {
+        if self.theme.take().is_some() {
+            self.search.update(cx, |input, cx| input.clear_theme(cx));
+            cx.notify();
+        }
+    }
     pub fn theme_preset(&self) -> ThemePreset {
-        self.theme
+        self.theme.unwrap_or_default()
     }
     pub fn value(&self) -> Option<&SharedString> {
         self.selected.as_ref()
@@ -388,9 +394,13 @@ impl Render for Select {
                 .closing_until
                 .is_some_and(|until| until > std::time::Instant::now());
         let is_open_now = self.open;
-        self.search
-            .update(cx, |input, cx| input.set_theme(self.theme, cx));
-        let p = self.theme.palette();
+        let theme = crate::theme::resolve_theme(self.theme, cx);
+        let override_theme = self.theme;
+        self.search.update(cx, |input, cx| match override_theme {
+            Some(t) => input.set_theme(t, cx),
+            None => input.clear_theme(cx),
+        });
+        let p = theme.palette();
         let option = self
             .selected
             .as_deref()
@@ -407,8 +417,8 @@ impl Render for Select {
             .items_center()
             .justify_between()
             .gap_2()
-            .when(self.theme.is_liquid_glass(), |el| el.rounded_full())
-            .when(!self.theme.is_liquid_glass(), |el| el.rounded(px(7.)))
+            .when(theme.is_liquid_glass(), |el| el.rounded_full())
+            .when(!theme.is_liquid_glass(), |el| el.rounded(px(7.)))
             .border_1()
             .border_color(rgb(if self.open { p.accent } else { p.border }))
             .bg(rgb(p.surface))
@@ -485,7 +495,7 @@ impl Render for Select {
             let menu_shell = |cx: &Context<Self>| {
                 super::ThemeSurfaceExt::glass_overlay(
                     div().w(px(panel_width)).flex_shrink_0().p(px(7.)),
-                    self.theme,
+                    theme,
                     super::OverlaySurface::Select,
                     crate::desktop::reduce_transparency(cx),
                 )

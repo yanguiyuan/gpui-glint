@@ -2,12 +2,13 @@ use super::*;
 
 impl Render for DbWorkspace {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.theme.palette();
+        let theme = self.theme(cx);
+        let p = theme.palette();
         let sidebar = self.render_sidebar(cx);
         let resize_handle = ResizableDivider::horizontal("db-sidebar-resize")
             .debug_selector("db-sidebar-resize")
             .overlay(self.shell.is_some())
-            .theme(self.theme)
+            .theme(theme)
             .dragging(self.sidebar_resize.is_some())
             .on_drag_start(cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
                 this.sidebar_resize =
@@ -27,7 +28,7 @@ impl Render for DbWorkspace {
                 sidebar_visible: self.sidebar_visible,
                 sidebar_resize_handle: Some(resize_handle.into_any_element()),
                 content_manages_islands: false,
-                theme: self.theme,
+                theme: theme,
             })
         } else {
             let row = div()
@@ -58,7 +59,7 @@ impl Render for DbWorkspace {
                         .child(self.render_topbar(cx)),
                 )
                 .child(row);
-            status_bar.below(frame, self.theme).into_any_element()
+            status_bar.below(frame, theme).into_any_element()
         };
 
         let weak_kind = cx.entity().downgrade();
@@ -69,7 +70,7 @@ impl Render for DbWorkspace {
         let dialog = self.dialog.as_ref().map(|form| {
             connection_dialog::render_connection_drawer(
                 form,
-                self.theme,
+                theme,
                 move |kind, _, cx| {
                     let _ = weak_kind.update(cx, |this, cx| {
                         if let Some(f) = &mut this.dialog {
@@ -231,7 +232,7 @@ impl Render for DbWorkspace {
                             Button::new("复制全部")
                                 .kind(ButtonKind::Glass)
                                 .size(ButtonSize::Small)
-                                .theme(self.theme)
+                                .theme(theme)
                                 .render()
                                 .on_click(move |_, _, cx| {
                                     let _ = weak_detail_copy.update(cx, |this, cx| {
@@ -250,7 +251,7 @@ impl Render for DbWorkspace {
                 );
             Dialog::new("db-cell-detail-dialog", content)
                 .width(640.)
-                .theme(self.theme)
+                .theme(theme)
                 .on_close(move |_, _, cx| {
                     let _ = weak_detail_close.update(cx, |this, cx| {
                         this.cell_detail = None;
@@ -278,7 +279,7 @@ impl Render for DbWorkspace {
                     .cancel_debug_selector("db-delete-cancel")
                     .confirm_debug_selector("db-delete-confirm")
                     .width(400.)
-                    .theme(self.theme)
+                    .theme(theme)
                     .on_cancel(move |_, cx| {
                         let _ = weak_cancel.update(cx, |this, cx| {
                             this.pending_delete = None;
@@ -301,7 +302,7 @@ impl Render for DbWorkspace {
             let weak_dismiss = cx.entity().downgrade();
             let mut menu = gpui_glint::components::ContextMenu::new("db-conn-context-menu", pos)
                 .width(184.)
-                .theme(self.theme)
+                .theme(theme)
                 .on_dismiss(move |_, cx| {
                     let _ = weak_dismiss.update(cx, |this, cx| {
                         this.connection_menu = None;
@@ -311,7 +312,7 @@ impl Render for DbWorkspace {
                 .child(
                     gpui_glint::components::MenuItem::new("db-conn-menu-edit", "编辑当前连接")
                         .icon(Icon::Pencil)
-                        .theme(self.theme)
+                        .theme(theme)
                         .render()
                         .debug_selector(|| "db-edit-connection".into())
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -322,7 +323,7 @@ impl Render for DbWorkspace {
                 .child(
                     gpui_glint::components::MenuItem::new("db-conn-menu-refresh", "刷新连接与表")
                         .icon(Icon::Refresh)
-                        .theme(self.theme)
+                        .theme(theme)
                         .render()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.connection_menu = None;
@@ -333,7 +334,7 @@ impl Render for DbWorkspace {
                 menu = menu.child(
                     gpui_glint::components::MenuItem::new("db-conn-menu-copy", "复制连接概要")
                         .icon(Icon::Copy)
-                        .theme(self.theme)
+                        .theme(theme)
                         .render()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.connection_menu = None;
@@ -344,11 +345,11 @@ impl Render for DbWorkspace {
                 );
             }
             menu = menu
-                .child(gpui_glint::components::menu_separator(self.theme))
+                .child(gpui_glint::components::menu_separator(theme))
                 .child(
                     gpui_glint::components::MenuItem::new("db-conn-menu-new", "新建连接")
                         .icon(Icon::Plus)
-                        .theme(self.theme)
+                        .theme(theme)
                         .render()
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.connection_menu = None;
@@ -358,10 +359,10 @@ impl Render for DbWorkspace {
                 .child(
                     gpui_glint::components::MenuItem::new("db-conn-menu-delete", "删除当前连接")
                         .icon(Icon::Trash)
-                        .theme(self.theme)
+                        .theme(theme)
                         .render()
                         .debug_selector(|| "db-delete-connection".into())
-                        .text_color(rgb(self.theme.tokens().danger))
+                        .text_color(rgb(theme.tokens().danger))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.connection_menu = None;
                             this.request_delete_connection(conn_id, cx);

@@ -24,7 +24,7 @@ pub struct SelectField {
     select: Entity<Select>,
     input: Entity<TextEntry>,
     value: SelectFieldValue,
-    theme: ThemePreset,
+    theme: Option<ThemePreset>,
     disabled: bool,
     input_disabled: bool,
     error: Option<SharedString>,
@@ -85,7 +85,7 @@ impl SelectField {
                 selected,
                 text: "".into(),
             },
-            theme: ThemePreset::default(),
+            theme: None,
             disabled: false,
             input_disabled: false,
             error: None,
@@ -143,12 +143,19 @@ impl SelectField {
         cx.notify();
     }
     pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        self.theme = theme;
+        self.theme = Some(theme);
         self.input
             .update(cx, |input, cx| input.set_theme(theme, cx));
         self.select
             .update(cx, |select, cx| select.set_theme(theme, cx));
         cx.notify();
+    }
+    pub fn clear_theme(&mut self, cx: &mut Context<Self>) {
+        if self.theme.take().is_some() {
+            self.input.update(cx, |input, cx| input.clear_theme(cx));
+            self.select.update(cx, |select, cx| select.clear_theme(cx));
+            cx.notify();
+        }
     }
     /// Disable only the text input, keeping the dropdown interactive.
     pub fn input_disabled(mut self, disabled: bool) -> Self {
@@ -174,9 +181,12 @@ impl SelectField {
 }
 impl Render for SelectField {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
-        self.input
-            .update(cx, |input, cx| input.set_theme(self.theme, cx));
+        let theme = crate::theme::resolve_theme(self.theme, cx);
+        let override_theme = self.theme;
+        self.input.update(cx, |input, cx| match override_theme {
+            Some(t) => input.set_theme(t, cx),
+            None => input.clear_theme(cx),
+        });
         if self.focus_subscriptions.is_empty() {
             let focus = self.focus.clone();
             self.focus_subscriptions
@@ -188,7 +198,7 @@ impl Render for SelectField {
         if self.input_disabled && !self.disabled && self.input.focus_handle(cx).is_focused(window) {
             window.focus(&self.select.focus_handle(cx), cx);
         }
-        let p = self.theme.palette();
+        let p = theme.palette();
         let focused = self.focus.contains_focused(window, cx) && !self.disabled;
         let border = if self.error.is_some() {
             theme.tokens().danger_hover

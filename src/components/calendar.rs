@@ -20,7 +20,7 @@ pub struct Calendar {
     markers: HashMap<NaiveDate, usize>,
     task_titles: HashMap<NaiveDate, Vec<String>>,
     day_height: f32,
-    theme: ThemePreset,
+    theme: Option<ThemePreset>,
 }
 
 impl EventEmitter<CalendarEvent> for Calendar {}
@@ -34,11 +34,11 @@ impl Calendar {
             markers: HashMap::new(),
             task_titles: HashMap::new(),
             day_height: 72.,
-            theme: ThemePreset::default(),
+            theme: None,
         }
     }
     pub fn theme(mut self, theme: ThemePreset) -> Self {
-        self.theme = theme;
+        self.theme = Some(theme);
         self
     }
     pub fn day_height(mut self, height: f32) -> Self {
@@ -51,8 +51,14 @@ impl Calendar {
         self
     }
     pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        if self.theme != theme {
-            self.theme = theme;
+        if self.theme != Some(theme) {
+            self.theme = Some(theme);
+            cx.notify();
+        }
+    }
+
+    pub fn clear_theme(&mut self, cx: &mut Context<Self>) {
+        if self.theme.take().is_some() {
             cx.notify();
         }
     }
@@ -130,7 +136,8 @@ fn task_rows(height: f32, title_count: usize, total: usize) -> (usize, usize) {
 
 impl Render for Calendar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
-        let p = self.theme.palette();
+        let theme = crate::theme::resolve_theme(self.theme, cx);
+        let p = theme.palette();
         let locale = crate::desktop::locale(cx);
         let labels = locale.labels();
         let today = Local::now().date_naive();

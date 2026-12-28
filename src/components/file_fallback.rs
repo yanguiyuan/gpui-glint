@@ -7,7 +7,7 @@ use std::{path::PathBuf, sync::Arc};
 type Reader = Arc<dyn Fn(u64, usize) -> Result<Vec<u8>, String> + Send + Sync>;
 
 pub struct FileFallback {
-    theme: ThemePreset,
+    theme: Option<ThemePreset>,
     path: PathBuf,
     size: u64,
     binary: bool,
@@ -55,7 +55,7 @@ impl FileFallback {
             size,
             binary,
             reader: Arc::new(reader),
-            theme: ThemePreset::default(),
+            theme: None,
             open_diff: None,
             page: None,
             loading: false,
@@ -67,10 +67,18 @@ impl FileFallback {
         self
     }
     pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        if self.theme != theme {
-            self.theme = theme;
+        if self.theme != Some(theme) {
+            self.theme = Some(theme);
             if let Some((_, _, card)) = &self.page {
                 card.update(cx, |card, cx| card.set_theme(theme, cx));
+            }
+            cx.notify();
+        }
+    }
+    pub fn clear_theme(&mut self, cx: &mut Context<Self>) {
+        if self.theme.take().is_some() {
+            if let Some((_, _, card)) = &self.page {
+                card.update(cx, |card, cx| card.clear_theme(cx));
             }
             cx.notify();
         }
@@ -117,13 +125,18 @@ impl FileFallback {
                 this.loading = false;
                 match result {
                     Ok(text) => {
+                        let override_theme = this.theme;
                         let card = cx.new(|cx| {
-                            CodeCard::new(cx, "text", text)
+                            let card = CodeCard::new(cx, "text", text)
                                 .read_only(true)
                                 .show_header(false)
                                 .viewport()
-                                .soft_wrap(!hex)
-                                .theme(this.theme)
+                                .soft_wrap(!hex);
+                            if let Some(theme) = override_theme {
+                                card.theme(theme)
+                            } else {
+                                card
+                            }
                         });
                         this.page = Some((hex, offset, card));
                     }
@@ -145,10 +158,11 @@ fn page_size(hex: bool) -> usize {
 
 impl Render for FileFallback {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.theme.palette();
+        let theme = crate::theme::resolve_theme(self.theme, cx);
+        let p = theme.palette();
         let button = |label| {
             Button::new(label)
-                .theme(self.theme)
+                .theme(theme)
                 .kind(ButtonKind::Gray)
                 .render()
         };
@@ -241,7 +255,7 @@ impl Render for FileFallback {
                             .gap_2()
                             .child(
                                 Button::new("以十六进制打开")
-                                    .theme(self.theme)
+                                    .theme(theme)
                                     .shadow(ButtonShadow::Flat)
                                     .render()
                                     .min_w(px(122.))

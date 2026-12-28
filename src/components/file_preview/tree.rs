@@ -5,8 +5,9 @@ impl FilePreview {
         &self,
         entry: &FilePreviewEntry,
         sticky: bool,
+        theme: ThemePreset,
     ) -> (bool, u32, Option<gpui::AnyElement>) {
-        let p = self.theme.palette();
+        let p = theme.palette();
         let git_status = self.git_statuses.get(&entry.path).copied();
         let is_ignored = git_status == Some(TreeGitStatus::Ignored) || entry.name == ".git";
         let dimmed = if self.git_statuses.is_empty() {
@@ -14,7 +15,7 @@ impl FilePreview {
         } else {
             is_ignored && entry.path != self.path
         };
-        let status_color = git_status.and_then(|status| status.color(self.theme));
+        let status_color = git_status.and_then(|status| status.color(theme));
         let text_color = status_color.unwrap_or_else(|| {
             if is_ignored || (!entry.directory && !entry.previewable) {
                 p.text_muted
@@ -59,7 +60,8 @@ impl FilePreview {
         scroll: &gpui::ScrollHandle,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let p = self.theme.palette();
+        let theme = crate::theme::resolve_theme(self.theme, cx);
+        let p = theme.palette();
         let mut list = div()
             .id("file-preview-directory")
             .h_full()
@@ -72,7 +74,7 @@ impl FilePreview {
         }
         for entry in entries {
             let path = entry.path.clone();
-            let (dimmed, text_color, trailing) = self.entry_git_visual(entry, false);
+            let (dimmed, text_color, trailing) = self.entry_git_visual(entry, false, theme);
             list = list.child(
                 div()
                     .id(SharedString::from(format!("preview-entry:{path}")))
@@ -414,7 +416,8 @@ impl FilePreview {
         row_anim: Option<FolderFoldAnimation>,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let p = self.theme.palette();
+        let theme = crate::theme::resolve_theme(self.theme, cx);
+        let p = theme.palette();
         let path = entry.path.clone();
         let id_prefix = if sticky { "tree-sticky" } else { "tree-entry" };
         let anim_key = if entry.path.is_empty() {
@@ -423,7 +426,7 @@ impl FilePreview {
             format!("{id_prefix}:{}", entry.path)
         };
 
-        let (dimmed, text_color, trailing) = self.entry_git_visual(&entry, sticky);
+        let (dimmed, text_color, trailing) = self.entry_git_visual(&entry, sticky, theme);
         let row = div()
             .id(SharedString::from(format!("{id_prefix}:{path}")))
             .debug_selector(move || {
@@ -726,8 +729,9 @@ impl FilePreview {
         if state.window != window.window_handle().window_id() {
             return None;
         }
+        let theme = crate::theme::resolve_theme(self.theme, cx);
         let menu =
-            context_menu_surface_with_preferences("file-preview-tree-menu", self.theme, 212., cx)
+            context_menu_surface_with_preferences("file-preview-tree-menu", theme, 212., cx)
                 .debug_selector(|| "file-preview-tree-menu".into())
                 .track_focus(&state.focus)
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| {
@@ -744,7 +748,7 @@ impl FilePreview {
                 .children(
                     self.tree_menu_entries(state, cx)
                         .into_iter()
-                        .map(|entry| entry.render(self.theme)),
+                        .map(|entry| entry.render(theme)),
                 );
         Some(
             gpui::deferred(
@@ -763,7 +767,8 @@ impl FilePreview {
         entries: &[FilePreviewEntry],
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let p = self.theme.palette();
+        let theme = crate::theme::resolve_theme(self.theme, cx);
+        let p = theme.palette();
         let mut rows = Vec::new();
         self.tree_rows_animated(entries, 0, None, &mut rows);
         if rows.is_empty() {

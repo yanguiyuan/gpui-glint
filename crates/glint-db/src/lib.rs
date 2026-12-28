@@ -105,7 +105,6 @@ struct OpenDbTab {
 
 pub struct DbWorkspace {
     shell: Option<ShellRenderer>,
-    theme: ThemePreset,
     host_split_pane: bool,
     storage_path: PathBuf,
     connections: Vec<ConnectionConfig>,
@@ -180,7 +179,6 @@ impl DbWorkspace {
         cx: &mut Context<Self>,
     ) -> Self {
         let saved = storage::load(&storage_path);
-        let theme = ThemePreset::Moonstone;
         let connection_select = cx.new(|cx| {
             Select::new(Vec::<SelectOption>::new(), cx)
                 .placeholder("选择数据库连接")
@@ -188,7 +186,6 @@ impl DbWorkspace {
                 .full_width(true)
                 .min_width(80.)
                 .width(236.)
-                .theme(theme)
         });
         let database_select = cx.new(|cx| {
             Select::new(Vec::<SelectOption>::new(), cx)
@@ -197,18 +194,11 @@ impl DbWorkspace {
                 .full_width(true)
                 .min_width(80.)
                 .width(220.)
-                .theme(theme)
         });
-        let table_filter = cx.new(|cx| {
-            let mut e = TextEntry::new(cx, "过滤表或视图…", "");
-            e.set_theme(theme, cx);
-            e
-        });
-        let row_search =
-            cx.new(|cx| TextEntry::new(cx, "输入关键词，回车搜索全表", "").theme(theme));
-        let structure_search =
-            cx.new(|cx| TextEntry::new(cx, "搜索字段名、类型或默认值", "").theme(theme));
-        let query_search = cx.new(|cx| TextEntry::new(cx, "在 SQL 结果中搜索", "").theme(theme));
+        let table_filter = cx.new(|cx| TextEntry::new(cx, "过滤表或视图…", ""));
+        let row_search = cx.new(|cx| TextEntry::new(cx, "输入关键词，回车搜索全表", ""));
+        let structure_search = cx.new(|cx| TextEntry::new(cx, "搜索字段名、类型或默认值", ""));
+        let query_search = cx.new(|cx| TextEntry::new(cx, "在 SQL 结果中搜索", ""));
         let field_select = cx.new(|cx| {
             Select::new([], cx)
                 .placeholder("全部字段")
@@ -216,18 +206,9 @@ impl DbWorkspace {
                 .full_width(true)
                 .min_width(72.)
                 .width(150.)
-                .theme(theme)
         });
-        let sql_editor = cx.new(|cx| {
-            let mut card = CodeCard::new(cx, "sql", "SELECT 1;");
-            card.set_theme(theme, cx);
-            card
-        });
-        let toasts = cx.new(|cx| {
-            let mut q = ToastHost::new();
-            q.set_theme(theme, cx);
-            q
-        });
+        let sql_editor = cx.new(|cx| CodeCard::new(cx, "sql", "SELECT 1;"));
+        let toasts = cx.new(|_| ToastHost::new());
 
         let subscriptions = vec![
             cx.subscribe(&connection_select, |this, _, event: &SelectEvent, cx| {
@@ -276,7 +257,6 @@ impl DbWorkspace {
 
         let mut workspace = Self {
             shell,
-            theme,
             host_split_pane: false,
             storage_path,
             connections: saved.connections,
@@ -343,8 +323,8 @@ impl DbWorkspace {
         workspace
     }
 
-    pub fn host_theme(&self) -> ThemePreset {
-        self.theme
+    pub(crate) fn theme(&self, cx: &gpui::App) -> ThemePreset {
+        gpui_glint::theme::active_theme(cx)
     }
 
     pub fn set_host_split_pane(&mut self, split: bool, cx: &mut Context<Self>) {
@@ -378,60 +358,6 @@ impl DbWorkspace {
             name,
             args,
         )
-    }
-
-    pub fn set_host_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        if self.theme == theme {
-            return;
-        }
-        self.theme = theme;
-        self.connection_select
-            .update(cx, |s, cx| s.set_theme(theme, cx));
-        self.database_select
-            .update(cx, |s, cx| s.set_theme(theme, cx));
-        for entry in [&self.row_search, &self.structure_search, &self.query_search] {
-            entry.update(cx, |e, cx| e.set_theme(theme, cx));
-        }
-        self.field_select.update(cx, |s, cx| s.set_theme(theme, cx));
-        self.table_filter.update(cx, |e, cx| e.set_theme(theme, cx));
-        self.sql_editor.update(cx, |c, cx| c.set_theme(theme, cx));
-        self.toasts.update(cx, |t, cx| t.set_theme(theme, cx));
-        if let Some(table) = &self.browse_table {
-            table.update(cx, |t, cx| t.set_theme(theme, cx));
-        }
-        if let Some(table) = &self.structure_table {
-            table.update(cx, |t, cx| t.set_theme(theme, cx));
-        }
-        if let Some(table) = &self.query_table {
-            table.update(cx, |t, cx| t.set_theme(theme, cx));
-        }
-        for open in &self.open_tabs {
-            match &open.kind {
-                OpenDbTabKind::Table(t) => {
-                    if let Some(table) = &t.browse_table {
-                        table.update(cx, |tbl, cx| tbl.set_theme(theme, cx));
-                    }
-                    if let Some(table) = &t.structure_table {
-                        table.update(cx, |tbl, cx| tbl.set_theme(theme, cx));
-                    }
-                }
-                OpenDbTabKind::Sql(s) => {
-                    if let Some(table) = &s.query_table {
-                        table.update(cx, |tbl, cx| tbl.set_theme(theme, cx));
-                    }
-                }
-            }
-        }
-        if let Some(form) = &self.dialog {
-            form.set_theme(theme, cx);
-        }
-        if let Some(editor) = &self.cell_editor {
-            editor.input.update(cx, |v, cx| v.set_theme(theme, cx));
-        }
-        if let Some(detail) = &self.cell_detail {
-            detail.viewer.update(cx, |v, cx| v.set_theme(theme, cx));
-        }
-        cx.notify();
     }
 
 }

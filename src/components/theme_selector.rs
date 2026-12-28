@@ -16,7 +16,7 @@ pub enum ThemeSelectorEvent {
 pub struct ThemeSelector {
     selected: ThemePreset,
     themes: Vec<ThemePreset>,
-    theme: ThemePreset,
+    theme: Option<ThemePreset>,
     open: bool,
     disabled: bool,
     width: f32,
@@ -37,7 +37,7 @@ impl ThemeSelector {
         Self {
             selected: ThemePreset::default(),
             themes: ThemePreset::ALL.to_vec(),
-            theme: ThemePreset::default(),
+            theme: None,
             open: false,
             disabled: false,
             width: 240.,
@@ -101,7 +101,7 @@ impl ThemeSelector {
 
     /// Controls the chrome of the selector; each option always previews its own palette.
     pub fn theme(mut self, theme: ThemePreset) -> Self {
-        self.theme = theme;
+        self.theme = Some(theme);
         self
     }
 
@@ -130,8 +130,14 @@ impl ThemeSelector {
     }
 
     pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        if self.theme != theme {
-            self.theme = theme;
+        if self.theme != Some(theme) {
+            self.theme = Some(theme);
+            cx.notify();
+        }
+    }
+
+    pub fn clear_theme(&mut self, cx: &mut Context<Self>) {
+        if self.theme.take().is_some() {
             cx.notify();
         }
     }
@@ -210,7 +216,8 @@ impl ThemeSelector {
 
 impl Render for ThemeSelector {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.theme.palette();
+        let theme = crate::theme::resolve_theme(self.theme, cx);
+        let p = theme.palette();
         let selected = self.selected;
         let disabled = self.disabled || self.themes.is_empty();
         let mut root = div()
@@ -236,8 +243,8 @@ impl Render for ThemeSelector {
             .flex()
             .items_center()
             .gap(px(9.))
-            .when(self.theme.is_liquid_glass(), |el| el.rounded_full())
-            .when(!self.theme.is_liquid_glass(), |el| el.rounded(px(7.)))
+            .when(theme.is_liquid_glass(), |el| el.rounded_full())
+            .when(!theme.is_liquid_glass(), |el| el.rounded(px(7.)))
             .border_1()
             .border_color(rgb(if self.open { p.accent } else { p.border }))
             .bg(rgb(p.surface))
@@ -353,7 +360,7 @@ impl Render for ThemeSelector {
                 .child(
                     super::ThemeSurfaceExt::glass_overlay(
                         div().p(px(7.)),
-                        self.theme,
+                        theme,
                         super::OverlaySurface::ThemeSelector,
                         crate::desktop::reduce_transparency(cx),
                     )

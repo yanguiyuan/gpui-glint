@@ -25,7 +25,7 @@ impl DocumentEditor {
         ordered_item: bool,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let theme = self.theme;
+        let theme = self.resolved_theme(cx);
         let mut output = div().w_full().min_w_0().flex().flex_col().gap(px(10.));
         let mut index = 0;
         while let Some(node) = nodes.get(index) {
@@ -456,11 +456,14 @@ impl DocumentEditor {
                             div()
                                 .text_size(px(11.))
                                 .text_color(rgb(theme.tokens().text_muted))
-                                .child(self.highlighted_text(if title.is_empty() {
+                                .child(self.highlighted_text(
+                                    if title.is_empty() {
                                     plain(children)
                                 } else {
                                     title.to_string()
-                                })),
+                                },
+                                cx,
+                                )),
                         ),
                     Tag::Table(alignment) => {
                         let text_rows = children
@@ -550,7 +553,7 @@ impl DocumentEditor {
                             .entry(source.clone())
                             .or_insert_with(|| {
                                 let diagram =
-                                    cx.new(|_| MermaidDiagram::new(source).theme(self.theme));
+                                    cx.new(|_| crate::components::document::with_opt_theme(MermaidDiagram::new(source), self.theme));
                                 cx.subscribe(&diagram, |_, _, event: &MermaidEvent, cx| {
                                     cx.emit(DocumentEvent::Mermaid(event.clone()));
                                 })
@@ -558,7 +561,10 @@ impl DocumentEditor {
                                 diagram
                             })
                             .clone();
-                        diagram.update(cx, |diagram, cx| diagram.set_theme(self.theme, cx));
+                        match self.theme {
+                            Some(t) => diagram.update(cx, |diagram, cx| diagram.set_theme(t, cx)),
+                            None => diagram.update(cx, |diagram, cx| diagram.clear_theme(cx)),
+                        }
                         div().child(diagram)
                     }
                     Tag::CodeBlock(CodeBlockKind::Fenced(info))
@@ -577,7 +583,7 @@ impl DocumentEditor {
                             .borrow_mut()
                             .entry(key)
                             .or_insert_with(|| {
-                                let metric = cx.new(|_| MetricGrid::new(&source).theme(self.theme));
+                                let metric = cx.new(|_| crate::components::document::with_opt_theme(MetricGrid::new(&source), self.theme));
                                 cx.subscribe(&metric, |this, _, event: &MetricEvent, cx| {
                                     let MetricEvent::InsertMarkdown(md) = event;
                                     this.emit_card_action(
@@ -591,7 +597,10 @@ impl DocumentEditor {
                             .clone();
                         view.update(cx, |view, cx| {
                             view.set_source(&source, cx);
-                            view.set_theme(self.theme, cx);
+                            match self.theme {
+                            Some(t) => view.set_theme(t, cx),
+                            None => view.clear_theme(cx),
+                        }
                         });
                         div().child(view)
                     }
@@ -608,12 +617,15 @@ impl DocumentEditor {
                             .borrow_mut()
                             .entry(key)
                             .or_insert_with(|| {
-                                cx.new(|_| TimelineCard::new(&source).theme(self.theme))
+                                cx.new(|_| crate::components::document::with_opt_theme(TimelineCard::new(&source), self.theme))
                             })
                             .clone();
                         view.update(cx, |view, cx| {
                             view.set_source(&source, cx);
-                            view.set_theme(self.theme, cx);
+                            match self.theme {
+                            Some(t) => view.set_theme(t, cx),
+                            None => view.clear_theme(cx),
+                        }
                         });
                         div().child(view)
                     }
@@ -633,7 +645,7 @@ impl DocumentEditor {
                             .borrow_mut()
                             .entry(key)
                             .or_insert_with(|| {
-                                let chart = cx.new(|_| ChartCard::new(&source).theme(self.theme));
+                                let chart = cx.new(|_| crate::components::document::with_opt_theme(ChartCard::new(&source), self.theme));
                                 cx.subscribe(&chart, |this, _, event: &ChartEvent, cx| {
                                     let ChartEvent::InsertMarkdown(md) = event;
                                     this.emit_card_action(
@@ -647,7 +659,10 @@ impl DocumentEditor {
                             .clone();
                         view.update(cx, |view, cx| {
                             view.set_source(&source, cx);
-                            view.set_theme(self.theme, cx);
+                            match self.theme {
+                            Some(t) => view.set_theme(t, cx),
+                            None => view.clear_theme(cx),
+                        }
                         });
                         div().child(view)
                     }
@@ -676,11 +691,11 @@ impl DocumentEditor {
                             .entry(cache_key)
                             .or_insert_with(|| match kind {
                                 ExtraCardKind::Tabs => {
-                                    ExtraCard::Tabs(cx.new(|_| TabsCard::new(&source).theme(self.theme)))
+                                    ExtraCard::Tabs(cx.new(|_| crate::components::document::with_opt_theme(TabsCard::new(&source), self.theme)))
                                 }
                                 ExtraCardKind::FileTree => {
                                     let tree =
-                                        cx.new(|_| FileTreeCard::new(&source).theme(self.theme));
+                                        cx.new(|_| crate::components::document::with_opt_theme(FileTreeCard::new(&source), self.theme));
                                     cx.subscribe(&tree, |_, _, event: &FileTreeEvent, cx| {
                                         let FileTreeEvent::OpenPath(path) = event;
                                         cx.emit(DocumentEvent::LinkActivated(path.clone()));
@@ -690,7 +705,7 @@ impl DocumentEditor {
                                 }
                                 ExtraCardKind::Steps => {
                                     let steps =
-                                        cx.new(|_| StepsCard::new(&source).theme(self.theme));
+                                        cx.new(|_| crate::components::document::with_opt_theme(StepsCard::new(&source), self.theme));
                                     cx.subscribe(&steps, |this, _, event: &StepsEvent, cx| {
                                         let StepsEvent::RunCommand(cmd) = event;
                                         this.emit_card_action(
@@ -702,10 +717,10 @@ impl DocumentEditor {
                                     ExtraCard::Steps(steps)
                                 }
                                 ExtraCardKind::Kv => {
-                                    ExtraCard::Kv(cx.new(|_| KvCard::new(&source).theme(self.theme)))
+                                    ExtraCard::Kv(cx.new(|_| crate::components::document::with_opt_theme(KvCard::new(&source), self.theme)))
                                 }
                                 ExtraCardKind::Http => {
-                                    let http = cx.new(|_| HttpCard::new(&source).theme(self.theme));
+                                    let http = cx.new(|_| crate::components::document::with_opt_theme(HttpCard::new(&source), self.theme));
                                     cx.subscribe(&http, |this, _, event: &HttpEvent, cx| {
                                         let HttpEvent::OpenWorkbench { method, url, body } = event;
                                         this.emit_card_action(
@@ -722,7 +737,7 @@ impl DocumentEditor {
                                 }
                                 ExtraCardKind::Compare => {
                                     let compare =
-                                        cx.new(|_| CompareCard::new(&source).theme(self.theme));
+                                        cx.new(|_| crate::components::document::with_opt_theme(CompareCard::new(&source), self.theme));
                                     cx.subscribe(&compare, |this, _, event: &CompareEvent, cx| {
                                         let CompareEvent::Adopt(name) = event;
                                         this.emit_card_action(
@@ -738,7 +753,7 @@ impl DocumentEditor {
                                 }
                                 ExtraCardKind::Review => {
                                     let review =
-                                        cx.new(|_| ReviewCard::new(&source).theme(self.theme));
+                                        cx.new(|_| crate::components::document::with_opt_theme(ReviewCard::new(&source), self.theme));
                                     cx.subscribe(&review, |this, _, event: &ReviewEvent, cx| {
                                         match event {
                                             ReviewEvent::OpenPath(path) => {
@@ -756,13 +771,13 @@ impl DocumentEditor {
                                     ExtraCard::Review(review)
                                 }
                                 ExtraCardKind::Heatmap => ExtraCard::Heatmap(
-                                    cx.new(|_| HeatmapCard::new(&source).theme(self.theme)),
+                                    cx.new(|_| crate::components::document::with_opt_theme(HeatmapCard::new(&source), self.theme)),
                                 ),
                                 ExtraCardKind::Funnel => ExtraCard::Funnel(
-                                    cx.new(|_| FunnelCard::new(&source).theme(self.theme)),
+                                    cx.new(|_| crate::components::document::with_opt_theme(FunnelCard::new(&source), self.theme)),
                                 ),
                                 ExtraCardKind::Log => {
-                                    let log = cx.new(|_| LogCard::new(&source).theme(self.theme));
+                                    let log = cx.new(|_| crate::components::document::with_opt_theme(LogCard::new(&source), self.theme));
                                     cx.subscribe(&log, |_, _, event: &LogEvent, cx| {
                                         let LogEvent::OpenPath(path) = event;
                                         cx.emit(DocumentEvent::LinkActivated(path.clone()));
@@ -771,13 +786,13 @@ impl DocumentEditor {
                                     ExtraCard::Log(log)
                                 }
                                 ExtraCardKind::Schema => ExtraCard::Schema(
-                                    cx.new(|_| SchemaCard::new(&source).theme(self.theme)),
+                                    cx.new(|_| crate::components::document::with_opt_theme(SchemaCard::new(&source), self.theme)),
                                 ),
                                 ExtraCardKind::Calc => ExtraCard::Calc(
-                                    cx.new(|_| CalcCard::new(&source).theme(self.theme)),
+                                    cx.new(|_| crate::components::document::with_opt_theme(CalcCard::new(&source), self.theme)),
                                 ),
                                 ExtraCardKind::Form => {
-                                    let form = cx.new(|_| FormCard::new(&source).theme(self.theme));
+                                    let form = cx.new(|_| crate::components::document::with_opt_theme(FormCard::new(&source), self.theme));
                                     cx.subscribe(&form, |this, _, event: &FormEvent, cx| {
                                         let FormEvent::Submit(md) = event;
                                         this.emit_card_action(
@@ -789,15 +804,18 @@ impl DocumentEditor {
                                     ExtraCard::Form(form)
                                 }
                                 ExtraCardKind::Kanban => ExtraCard::Kanban(
-                                    cx.new(|_| KanbanCard::new(&source).theme(self.theme)),
+                                    cx.new(|_| crate::components::document::with_opt_theme(KanbanCard::new(&source), self.theme)),
                                 ),
                                 ExtraCardKind::BeforeAfter => ExtraCard::BeforeAfter(
-                                    cx.new(|_| BeforeAfterCard::new(&source).theme(self.theme)),
+                                    cx.new(|_| crate::components::document::with_opt_theme(BeforeAfterCard::new(&source), self.theme)),
                                 ),
                             })
                             .clone_handle();
                         card.set_source(&source, cx);
-                        card.set_theme(self.theme, cx);
+                        match self.theme {
+                            Some(t) => card.set_theme(t, cx),
+                            None => card.clear_theme(cx),
+                        }
                         div().child(card.into_any_element())
                     }
                     Tag::CodeBlock(kind) => {
@@ -822,22 +840,27 @@ impl DocumentEditor {
                             .entry(key)
                             .or_insert_with(|| {
                                 cx.new(|cx| {
-                                    CodeCard::new(cx, language.to_owned(), source.clone())
-                                        .read_only(true)
-                                        .theme(self.theme)
+                                    crate::components::document::with_opt_theme(
+                                        CodeCard::new(cx, language.to_owned(), source.clone())
+                                            .read_only(true),
+                                        self.theme,
+                                    )
                                 })
                             })
                             .clone();
                         card.update(cx, |card, cx| {
                             card.set_language(language.to_owned(), cx);
                             card.reload_content(source, cx);
-                            card.set_theme(self.theme, cx);
+                            match self.theme {
+                            Some(t) => card.set_theme(t, cx),
+                            None => card.clear_theme(cx),
+                        }
                         });
                         div().child(card)
                     }
                     Tag::FootnoteDefinition(label) => div()
                         .text_size(px(12.))
-                        .child(self.highlighted_text(format!("[{label}] {}", plain(children)))),
+                        .child(self.highlighted_text(format!("[{label}] {}", plain(children)), cx)),
                     Tag::MetadataBlock(_) => {
                         let raw = plain(children);
                         let p = theme.palette();
@@ -912,7 +935,7 @@ impl DocumentEditor {
                                                     .flex_shrink_0()
                                                     .font_family(crate::code_font::family())
                                                     .text_color(rgb(p.text_muted))
-                                                    .child(self.highlighted_text(key)),
+                                                    .child(self.highlighted_text(key, cx)),
                                             )
                                         })
                                         .child(
@@ -920,7 +943,7 @@ impl DocumentEditor {
                                                 .flex_1()
                                                 .min_w_0()
                                                 .text_color(rgb(p.text))
-                                                .child(self.highlighted_text(value)),
+                                                .child(self.highlighted_text(value, cx)),
                                         ),
                                 );
                             }

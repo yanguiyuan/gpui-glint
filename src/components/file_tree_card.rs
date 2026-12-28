@@ -296,7 +296,7 @@ pub struct FileTreeCard {
     collapsed: HashSet<String>,
     show_all: bool,
     show_source: bool,
-    theme: ThemePreset,
+    theme: Option<ThemePreset>,
     source_editor: Option<Entity<CodeCard>>,
     copied: bool,
     hovered: bool,
@@ -314,7 +314,7 @@ impl FileTreeCard {
             collapsed: HashSet::new(),
             show_all: false,
             show_source: false,
-            theme: ThemePreset::default(),
+            theme: None,
             source_editor: None,
             copied: false,
             hovered: false,
@@ -322,7 +322,7 @@ impl FileTreeCard {
     }
 
     pub fn theme(mut self, theme: ThemePreset) -> Self {
-        self.theme = theme;
+        self.theme = Some(theme);
         self
     }
 
@@ -341,8 +341,14 @@ impl FileTreeCard {
     }
 
     pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        if self.theme != theme {
-            self.theme = theme;
+        if self.theme != Some(theme) {
+            self.theme = Some(theme);
+            cx.notify();
+        }
+    }
+
+    pub fn clear_theme(&mut self, cx: &mut Context<Self>) {
+        if self.theme.take().is_some() {
             cx.notify();
         }
     }
@@ -358,7 +364,7 @@ impl FileTreeCard {
         out: &mut Vec<gpui::Stateful<gpui::Div>>,
         cx: &mut Context<Self>,
     ) {
-        let theme = self.theme;
+        let theme = crate::theme::resolve_theme(self.theme, cx);
         let t = theme.tokens();
 
         for node in nodes {
@@ -466,7 +472,7 @@ impl FileTreeCard {
 
 impl Render for FileTreeCard {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = crate::theme::resolve_theme(self.theme, cx);
         let t = theme.tokens();
         let p = theme.palette();
         let has_editor = self.source_editor.is_some();

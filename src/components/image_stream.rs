@@ -131,7 +131,7 @@ pub struct ImageStream {
     cache: Entity<RetainAllImageCache>,
     retained: HashSet<Resource>,
     failed: HashSet<usize>,
-    theme: ThemePreset,
+    theme: Option<ThemePreset>,
     page: usize,
     pending_page: Option<usize>,
     window: StreamWindow,
@@ -157,7 +157,7 @@ impl ImageStream {
             cache: RetainAllImageCache::new(cx),
             retained: HashSet::new(),
             failed: HashSet::new(),
-            theme: ThemePreset::default(),
+            theme: None,
             page: 0,
             pending_page: None,
             window: StreamWindow::default(),
@@ -223,8 +223,14 @@ impl ImageStream {
         }
     }
     pub fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
-        self.theme = theme;
+        self.theme = Some(theme);
         cx.notify();
+    }
+
+    pub fn clear_theme(&mut self, cx: &mut Context<Self>) {
+        if self.theme.take().is_some() {
+            cx.notify();
+        }
     }
     pub fn scroll_to(&mut self, page: usize, cx: &mut Context<Self>) {
         self.pending_page = Some(page.min(self.items.len().saturating_sub(1)));
@@ -375,7 +381,7 @@ impl gpui::Asset for StreamImageDecoder {
 
 impl Render for ImageStream {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = self.theme.palette();
+        let palette = crate::theme::resolve_theme(self.theme, cx).palette();
         if self.width > 0. && self.height > 0. {
             if let Some(page) = self.pending_page.take() {
                 let top = self.geometry.tops.get(page).copied().unwrap_or(0.);
@@ -595,7 +601,7 @@ impl Render for ImageStream {
             .child(viewport)
             .child(
                 Scrollbar::vertical(&self.scroll, &self.scrollbar)
-                    .theme(self.theme)
+                    .theme(crate::theme::resolve_theme(self.theme, cx))
                     .render(),
             )
     }

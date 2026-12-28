@@ -4,13 +4,17 @@ impl DocumentEditor {
     pub(super) fn rich(&self, nodes: &[Node], cx: &mut Context<Self>) -> gpui::AnyElement {
         self.rich_leaf(nodes, false, cx)
     }
-    pub(super) fn highlighted_text(&self, text: impl Into<SharedString>) -> StyledText {
+    pub(super) fn highlighted_text(
+        &self,
+        text: impl Into<SharedString>,
+        cx: &gpui::App,
+    ) -> StyledText {
         let text = text.into();
         let highlights = crate::components::search_highlight::apply_styles(
             &text,
             vec![(0..text.len(), HighlightStyle::default())],
             &self.search_query,
-            self.theme.is_dark(),
+            self.resolved_theme(cx).is_dark(),
         );
         StyledText::new(text).with_highlights(highlights)
     }
@@ -52,19 +56,20 @@ impl DocumentEditor {
         let mut text = String::new();
         let mut highlights = Vec::new();
         let mut links = Vec::new();
+        let theme = self.resolved_theme(cx);
         inline(
             nodes,
             &mut text,
             &mut highlights,
             &mut links,
             HighlightStyle::default(),
-            self.theme,
+            theme,
         );
         let highlights = crate::components::search_highlight::apply_styles(
             &text,
             highlights,
             &self.search_query,
-            self.theme.is_dark(),
+            theme.is_dark(),
         );
         let entity = cx.entity();
         let base_id = self
@@ -183,7 +188,7 @@ impl DocumentEditor {
         evidence: Vec<(String, String)>,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let theme = self.theme;
+        let theme = self.resolved_theme(cx);
         let t = theme.tokens();
         let (accent, _, default_border) = header.kind.colors(theme);
         let is_evidence = header.kind == crate::components::CalloutKind::Evidence;

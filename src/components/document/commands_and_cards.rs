@@ -342,6 +342,25 @@ impl ExtraCard {
             Self::BeforeAfter(e) => e.update(cx, |v, cx| v.set_theme(theme, cx)),
         }
     }
+    pub(super) fn clear_theme(&self, cx: &mut Context<DocumentEditor>) {
+        match self {
+            Self::Tabs(e) => e.update(cx, |v, cx| v.clear_theme(cx)),
+            Self::FileTree(e) => e.update(cx, |v, cx| v.clear_theme(cx)),
+            Self::Steps(e) => e.update(cx, |v, cx| v.clear_theme(cx)),
+            Self::Kv(e) => e.update(cx, |v, cx| v.clear_theme(cx)),
+            Self::Http(e) => e.update(cx, |v, cx| v.clear_theme(cx)),
+            Self::Compare(e) => e.update(cx, |v, cx| v.clear_theme(cx)),
+            Self::Review(e) => e.update(cx, |v, cx| v.clear_theme(cx)),
+            Self::Heatmap(e) => e.update(cx, |v, cx| v.clear_theme(cx)),
+            Self::Funnel(e) => e.update(cx, |v, cx| v.clear_theme(cx)),
+            Self::Log(e) => e.update(cx, |v, cx| v.clear_theme(cx)),
+            Self::Schema(e) => e.update(cx, |v, cx| v.clear_theme(cx)),
+            Self::Calc(e) => e.update(cx, |v, cx| v.clear_theme(cx)),
+            Self::Form(e) => e.update(cx, |v, cx| v.clear_theme(cx)),
+            Self::Kanban(e) => e.update(cx, |v, cx| v.clear_theme(cx)),
+            Self::BeforeAfter(e) => e.update(cx, |v, cx| v.clear_theme(cx)),
+        }
+    }
     pub(super) fn set_source(&self, source: &str, cx: &mut Context<DocumentEditor>) {
         match self {
             Self::Tabs(e) => e.update(cx, |v, cx| v.set_source(source, cx)),

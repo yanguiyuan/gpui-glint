@@ -468,7 +468,9 @@
                 );
                 let diagram_bounds = editor.scroll.bounds_for_item(0).unwrap();
                 let heading_bounds = editor.scroll.bounds_for_item(1).unwrap();
-                let rendered = super::super::mermaid::render_mermaid(source, editor.theme).unwrap();
+                let rendered =
+                    super::super::mermaid::render_mermaid(source, editor.resolved_theme(cx))
+                        .unwrap();
                 assert!(
                     diagram_bounds.size.height >= px(rendered.height.min(480.) + 66.),
                     "diagram={diagram_bounds:?} svg height={}",

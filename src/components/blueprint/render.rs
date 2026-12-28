@@ -16,8 +16,9 @@ impl Render for BlueprintGraph {
         let vh = f32::from(vp.size.height);
         self.maybe_apply_deferred_fit(vw, vh);
 
-        let dark = self.theme.is_dark();
-        let p = self.theme.palette();
+        let theme = crate::theme::resolve_theme(self.theme, cx);
+        let dark = theme.is_dark();
+        let p = theme.palette();
         let zoom = self.zoom;
         let pan = self.pan;
         let read_only = self.read_only;
@@ -478,7 +479,7 @@ impl Render for BlueprintGraph {
             .when(has_selected_edge, |bar| {
                 bar.child(
                     hud_btn("bp-disconnect-edge", "断开连线")
-                        .text_color(rgb(self.theme.tokens().danger))
+                        .text_color(rgb(theme.tokens().danger))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(edge_id) = &selected_edge_id {
                                 this.remove_edge_by_id(edge_id, cx);
@@ -870,7 +871,7 @@ impl Render for BlueprintGraph {
                     _ => {}
                 }
             }))
-            .child(canvas::render_backdrop_and_wires(self))
+            .child(canvas::render_backdrop_and_wires(self, theme))
             .children(node_elements)
             .child(hud)
             .child(
@@ -878,7 +879,7 @@ impl Render for BlueprintGraph {
                     .absolute()
                     .right(px(10.0))
                     .bottom(px(10.0))
-                    .child(canvas::render_minimap(self)),
+                    .child(canvas::render_minimap(self, theme)),
             )
             .child(hint)
             .children(context_menu_el)
