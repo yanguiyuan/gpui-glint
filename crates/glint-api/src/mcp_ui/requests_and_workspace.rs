@@ -419,7 +419,7 @@ impl Workbench {
                     self.mcp_environment_options(index, cx);
                 }
                 self.directory_settings = None;
-                self.curl.show_import = false;
+                self.curl.update(cx, |dialog, cx| dialog.close(cx));
                 self.send(cx);
                 if self.sending.is_none() {
                     return Err(self.error.clone().unwrap_or_else(|| self.notice.clone()));

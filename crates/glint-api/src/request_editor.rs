@@ -473,7 +473,7 @@ impl Workbench {
             editor.update(cx, |editor, cx| editor.save(cx));
             return;
         }
-        if self.curl.show_import {
+        if self.curl.read(cx).is_open() {
             return;
         }
         if self.version_tag_edit.is_some() {

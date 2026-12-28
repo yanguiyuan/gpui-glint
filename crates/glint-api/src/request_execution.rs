@@ -10,7 +10,7 @@ impl Workbench {
     ) {
         if self.sending.is_some()
             || self.ws.active
-            || self.curl.show_import
+            || self.curl.read(cx).is_open()
             || self.directory_settings.is_some()
             || self.workspace.is_empty()
         {
@@ -114,7 +114,7 @@ impl Workbench {
             editor.update(cx, |editor, cx| editor.send(cx));
             return;
         }
-        if self.curl.show_import {
+        if self.curl.read(cx).is_open() {
             return;
         }
         if self.directory_settings.is_some() {

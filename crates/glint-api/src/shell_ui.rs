@@ -655,10 +655,6 @@ impl Render for Workbench {
             window.focus(&self.group_name.read(cx).focus_handle(cx), cx);
         }
         self.group_dialog_open = self.group_edit.is_some();
-        if self.curl.import_needs_focus && self.curl.show_import {
-            window.focus(&self.curl.input.read(cx).focus_handle(cx), cx);
-            self.curl.import_needs_focus = false;
-        }
         #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
         if let Some(view) = &self.html_webview {
             let visible = self.html_preview
@@ -669,7 +665,7 @@ impl Render for Workbench {
                 && self.page != crate::Page::Environments
                 && self.page != crate::Page::Plugins
                 && self.page != crate::Page::Mcp
-                && !self.curl.show_import
+                && !self.curl.read(cx).is_open()
                 && !self.workspaces.show
                 && self.workspaces.transfer.is_none()
                 && self.group_edit.is_none()
@@ -931,7 +927,7 @@ impl Render for Workbench {
                 if this.group_edit.is_none()
                     && !this.workspaces.show
                     && this.workspaces.transfer.is_none()
-                    && !this.curl.show_import
+                    && !this.curl.read(cx).is_open()
                 {
                     this.open_commands(w, cx);
                 }
@@ -969,9 +965,9 @@ impl Render for Workbench {
                     }
                     return;
                 }
-                if this.curl.show_import {
+                if this.curl.read(cx).is_open() {
                     if event.keystroke.key == "escape" {
-                        this.curl.show_import = false;
+                        this.curl.update(cx, |dialog, cx| dialog.close(cx));
                         window.focus(&this.focus, cx);
                         cx.stop_propagation();
                         cx.notify();
@@ -1066,7 +1062,7 @@ impl Render for Workbench {
             .children(overlay)
             .children(self.tab_context_menu(cx))
             .children(self.tree_context_menu_view(cx))
-            .children(self.curl_import_dialog(cx))
+            .child(self.curl.clone())
             .children(self.workspace_dialog(cx))
             .children(self.workspace_transfer_dialog(cx))
             .children(self.group_dialog(cx))

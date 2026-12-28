@@ -1,151 +1,139 @@
-use super::*;
+use crate::curl;
+use crate::model::Draft;
+use gpui::{
+    Context, Empty, Entity, EventEmitter, Focusable, IntoElement, Render, Window, div, prelude::*,
+    px, rgb,
+};
+use gpui_glint::{
+    components::{CodeCard, FormDialog},
+    theme::ThemePreset,
+};
 
-pub(super) struct State {
-    pub(super) input: Entity<CodeCard>,
-    pub(super) show_import: bool,
-    pub(super) import_needs_focus: bool,
-    pub(super) error: Option<String>,
+pub(crate) enum CurlImportEvent {
+    Imported(Draft),
+    Closed,
 }
 
-impl State {
-    pub(super) fn new(cx: &mut Context<Workbench>) -> Self {
+pub(crate) struct CurlImportDialog {
+    pub(crate) input: Entity<CodeCard>,
+    theme: ThemePreset,
+    open: bool,
+    needs_focus: bool,
+    destination: String,
+    pub(crate) error: Option<String>,
+}
+
+impl EventEmitter<CurlImportEvent> for CurlImportDialog {}
+
+impl CurlImportDialog {
+    pub(crate) fn new(theme: ThemePreset, cx: &mut Context<Self>) -> Self {
         Self {
             input: cx.new(|cx| CodeCard::new(cx, "bash", "").show_header(false)),
-            show_import: false,
-            import_needs_focus: false,
+            theme,
+            open: false,
+            needs_focus: false,
+            destination: String::new(),
             error: None,
         }
     }
+
+    pub(crate) fn is_open(&self) -> bool {
+        self.open
+    }
+
+    pub(crate) fn open(&mut self, destination: String, cx: &mut Context<Self>) {
+        self.destination = destination;
+        self.error = None;
+        self.open = true;
+        self.needs_focus = true;
+        cx.notify();
+    }
+
+    pub(crate) fn close(&mut self, cx: &mut Context<Self>) {
+        self.open = false;
+        self.needs_focus = false;
+        cx.notify();
+    }
+
+    pub(crate) fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
+        self.theme = theme;
+        self.input
+            .update(cx, |editor, cx| editor.set_theme(theme, cx));
+        cx.notify();
+    }
+
+    fn submit(&mut self, cx: &mut Context<Self>) {
+        match curl::parse(self.input.read(cx).content()) {
+            Ok(draft) => {
+                self.open = false;
+                self.needs_focus = false;
+                self.error = None;
+                self.input.update(cx, |e, cx| e.set_content("", cx));
+                cx.emit(CurlImportEvent::Imported(draft));
+                cx.notify();
+            }
+            Err(error) => {
+                self.error = Some(error);
+                cx.notify();
+            }
+        }
+    }
 }
 
-impl Workbench {
-    pub(super) fn open_curl_import(&mut self, cx: &mut Context<Self>) {
-        self.show_collection_menu = false;
-        self.tree_menu = None;
-        self.curl.error = None;
-        self.curl.show_import = true;
-        self.curl.import_needs_focus = true;
-        cx.notify();
-    }
-    fn import_curl(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let draft = match curl::parse(self.curl.input.read(cx).content()) {
-            Ok(draft) => draft,
-            Err(error) => {
-                self.curl.error = Some(error);
-                cx.notify();
-                return;
-            }
-        };
-        // Parse first: failed imports must not create collections or requests.
-        if self.workspace.collections.is_empty() {
-            self.workspace
-                .collections
-                .push(RequestGroups::create_collection("导入的请求", &[]).unwrap());
-            self.current_collection = 0;
-            self.current_directory.clear();
+impl Render for CurlImportDialog {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.open {
+            return Empty.into_any_element();
         }
-        self.add_request(cx);
-        let name = reqwest::Url::parse(&draft.url)
-            .ok()
-            .map(|url| format!("{} {}", draft.method, url.path()))
-            .unwrap_or_else(|| format!("{} 导入请求", draft.method));
-        let request = &mut self.workspace.entries[self.active].request;
-        request.name = name;
-        request.draft = draft.clone();
-        request.versions[0].draft = draft.clone();
-        request.versions[0].detail = "从 cURL 导入".into();
-        // Imported fields replace directory defaults; no implicit inherited auth/actions.
-        self.load(&draft, cx);
-        self.config = if matches!(draft.method.as_str(), "POST" | "PUT" | "PATCH" | "DELETE") {
-            3
-        } else {
-            0
-        };
-        self.sync_groups(cx);
-        self.sync_commands(cx);
-        self.curl.show_import = false;
-        self.curl.error = None;
-        self.curl.input.update(cx, |e, cx| e.set_content("", cx));
-        self.workspace.storage_dirty = true;
-        self.persist(cx);
-        window.focus(&self.focus, cx);
-        self.notice = "已从 cURL 导入请求".into();
-        cx.notify();
-    }
-    pub(super) fn copy_response_curl(&mut self, cx: &mut Context<Self>) {
-        if let Some(command) = self
-            .workspace
-            .record(self.active)
-            .and_then(|record| record.sent_curl.clone())
-        {
-            cx.write_to_clipboard(ClipboardItem::new_string(curl::filter_response_resolves(
-                &command,
-            )));
-            self.toasts.update(cx, |host, cx| {
-                host.push(Toast::new("已复制 cURL 命令").kind(ToastKind::Success), cx)
-            });
-        }
-    }
-    pub(super) fn curl_import_dialog(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        if !self.curl.show_import {
-            return None;
+        if self.needs_focus {
+            window.focus(&self.input.read(cx).focus_handle(cx), cx);
+            self.needs_focus = false;
         }
         let p = self.theme.palette();
-        let destination = self
-            .workspace
-            .collections
-            .get(self.current_collection)
-            .map(|c| {
-                if self.current_directory.is_empty() {
-                    c.collection.clone()
-                } else {
-                    format!("{} / {}", c.collection, self.current_directory)
-                }
-            })
-            .unwrap_or("导入的请求（新建集合）".into());
         let weak_cancel = cx.entity().downgrade();
         let weak_submit = cx.entity().downgrade();
-        Some(
-            gpui_glint::components::FormDialog::new("curl_ui-modal", "从 cURL 导入请求")
-                .subtitle(format!("导入到 {destination}"))
-                .content_debug_selector("curl-import-dialog")
-                .width(680.)
-                .priority(110)
-                .theme(self.theme)
-                .focus_handles([self.curl.input.read(cx).focus_handle(cx)])
-                .submit_label("导入请求")
-                .cancel_debug_selector("cancel-curl-import")
-                .submit_debug_selector("submit-curl-import")
-                .error(self.curl.error.clone())
-                .child(
-                    div()
-                        .text_size(px(11.))
-                        .text_color(rgb(p.text_muted))
-                        .child("粘贴 Bash / POSIX 格式的 cURL 命令，支持多行、请求头、鉴权、Cookie 和正文。不支持的参数会自动忽略。导入后可编辑，不会自动发送。"),
-                )
-                .child(div().h(px(280.)).min_h_0().child(self.curl.input.clone()))
-                .on_cancel(move |window, cx| {
-                    let _ = weak_cancel.update(cx, |this, cx| {
-                        this.curl.show_import = false;
-                        window.focus(&this.focus, cx);
-                        cx.notify();
-                    });
-                })
-                .on_submit(move |window, cx| {
-                    let _ = weak_submit.update(cx, |this, cx| this.import_curl(window, cx));
-                })
-                .render(),
-        )
+        FormDialog::new("curl_ui-modal", "从 cURL 导入请求")
+            .subtitle(format!("导入到 {}", self.destination))
+            .content_debug_selector("curl-import-dialog")
+            .width(680.)
+            .priority(110)
+            .theme(self.theme)
+            .focus_handles([self.input.read(cx).focus_handle(cx)])
+            .submit_label("导入请求")
+            .cancel_debug_selector("cancel-curl-import")
+            .submit_debug_selector("submit-curl-import")
+            .error(self.error.clone())
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(rgb(p.text_muted))
+                    .child("粘贴 Bash / POSIX 格式的 cURL 命令，支持多行、请求头、鉴权、Cookie 和正文。不支持的参数会自动忽略。导入后可编辑，不会自动发送。"),
+            )
+            .child(div().h(px(280.)).min_h_0().child(self.input.clone()))
+            .on_cancel(move |_, cx| {
+                let _ = weak_cancel.update(cx, |this, cx| {
+                    this.open = false;
+                    this.needs_focus = false;
+                    cx.emit(CurlImportEvent::Closed);
+                    cx.notify();
+                });
+            })
+            .on_submit(move |_, cx| {
+                let _ = weak_submit.update(cx, |this, cx| this.submit(cx));
+            })
+            .render()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::*;
+
     fn click(window: &mut gpui::VisualTestContext, selector: &'static str) {
         let rect = window.debug_bounds(selector).unwrap();
         window.simulate_click(rect.center(), gpui::Modifiers::default());
     }
+
     #[gpui::test]
     fn import_menu_palette_and_response_export_preserve_snapshots(cx: &mut gpui::TestAppContext) {
         cx.update(bind_text_entry_keys);
@@ -160,14 +148,16 @@ mod tests {
         click(window, "open-curl-import");
         assert!(window.debug_bounds("curl-import-dialog").is_some());
         host.update(window, |h, cx| {
-            h.curl.input.update(cx, |e, cx| {
+            let input = h.curl.read(cx).input.clone();
+            input.update(cx, |e, cx| {
                 e.set_content("curl https://example.test -X", cx)
             })
         });
         click(window, "submit-curl-import");
-        host.update(window, |h, _| {
-            assert!(h.curl.show_import);
-            assert!(h.curl.error.is_some());
+        host.update(window, |h, cx| {
+            let dialog = h.curl.read(cx);
+            assert!(dialog.is_open());
+            assert!(dialog.error.is_some());
             assert!(h.workspace.is_empty() && h.workspace.collections.is_empty());
         });
         let source = "curl 'https://example.test/v1?q=two%20words' -H 'Authorization: Bearer synthetic' --json '{\"name\":\"导入\"}'";
@@ -177,11 +167,11 @@ mod tests {
         });
         window.simulate_keystrokes("ctrl-a ctrl-v");
         host.update(window, |h, cx| {
-            assert_eq!(h.curl.input.read(cx).content(), pasted);
+            assert_eq!(h.curl.read(cx).input.read(cx).content(), pasted);
         });
         click(window, "submit-curl-import");
         host.update(window, |h, cx| {
-            assert!(!h.curl.show_import);
+            assert!(!h.curl.read(cx).is_open());
             assert_eq!(h.workspace.len(), 1);
             assert_eq!(h.workspace.collections.len(), 1);
             assert_eq!(h.snapshot(cx), curl::parse(source).unwrap());
@@ -215,7 +205,7 @@ mod tests {
         window.simulate_keystrokes("enter");
         assert!(window.debug_bounds("curl-import-dialog").is_some());
         window.simulate_keystrokes("escape");
-        host.update(window, |h, _| assert!(!h.curl.show_import));
+        host.update(window, |h, cx| assert!(!h.curl.read(cx).is_open()));
         window.update(|window, cx| host.update(cx, |h, cx| h.open_commands(window, cx)));
         host.update(window, |h, cx| {
             h.commands
@@ -224,7 +214,8 @@ mod tests {
         window.simulate_keystrokes("enter");
         let second = "curl https://example.test/token --data-urlencode 'name=张 三' --data-urlencode 'name=a+b'";
         host.update(window, |h, cx| {
-            h.curl.input.update(cx, |e, cx| e.set_content(second, cx))
+            let input = h.curl.read(cx).input.clone();
+            input.update(cx, |e, cx| e.set_content(second, cx))
         });
         click(window, "submit-curl-import");
         let (old, new) = host.update(window, |h, cx| {

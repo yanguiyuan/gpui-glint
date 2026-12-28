@@ -77,7 +77,7 @@ pub struct Workbench {
     pub(super) config: usize,
     pub(super) plugins: plugin_ui::State,
     pub(super) response_tab: usize,
-    pub(super) curl: curl_ui::State,
+    pub(super) curl: Entity<curl_ui::CurlImportDialog>,
     pub(super) request_preview: Entity<CodeCard>,
     pub(super) trace_started: Option<Instant>,
     pub(super) activity: usize,
@@ -170,6 +170,71 @@ pub struct Workbench {
     pub(super) row_subscriptions: Vec<Subscription>,
 }
 impl Workbench {
+    pub(super) fn open_curl_import(&mut self, cx: &mut Context<Self>) {
+        self.show_collection_menu = false;
+        self.tree_menu = None;
+        let destination = self
+            .workspace
+            .collections
+            .get(self.current_collection)
+            .map(|c| {
+                if self.current_directory.is_empty() {
+                    c.collection.clone()
+                } else {
+                    format!("{} / {}", c.collection, self.current_directory)
+                }
+            })
+            .unwrap_or_else(|| "导入的请求（新建集合）".into());
+        self.curl
+            .update(cx, |dialog, cx| dialog.open(destination, cx));
+        cx.notify();
+    }
+    fn apply_imported_curl(&mut self, draft: Draft, cx: &mut Context<Self>) {
+        if self.workspace.collections.is_empty() {
+            self.workspace
+                .collections
+                .push(RequestGroups::create_collection("导入的请求", &[]).unwrap());
+            self.current_collection = 0;
+            self.current_directory.clear();
+        }
+        self.add_request(cx);
+        let name = reqwest::Url::parse(&draft.url)
+            .ok()
+            .map(|url| format!("{} {}", draft.method, url.path()))
+            .unwrap_or_else(|| format!("{} 导入请求", draft.method));
+        let request = &mut self.workspace.entries[self.active].request;
+        request.name = name;
+        request.draft = draft.clone();
+        request.versions[0].draft = draft.clone();
+        request.versions[0].detail = "从 cURL 导入".into();
+        // Imported fields replace directory defaults; no implicit inherited auth/actions.
+        self.load(&draft, cx);
+        self.config = if matches!(draft.method.as_str(), "POST" | "PUT" | "PATCH" | "DELETE") {
+            3
+        } else {
+            0
+        };
+        self.sync_groups(cx);
+        self.sync_commands(cx);
+        self.workspace.storage_dirty = true;
+        self.persist(cx);
+        self.notice = "已从 cURL 导入请求".into();
+        cx.notify();
+    }
+    pub(super) fn copy_response_curl(&mut self, cx: &mut Context<Self>) {
+        if let Some(command) = self
+            .workspace
+            .record(self.active)
+            .and_then(|record| record.sent_curl.clone())
+        {
+            cx.write_to_clipboard(ClipboardItem::new_string(curl::filter_response_resolves(
+                &command,
+            )));
+            self.toasts.update(cx, |host, cx| {
+                host.push(Toast::new("已复制 cURL 命令").kind(ToastKind::Success), cx)
+            });
+        }
+    }
     pub(super) fn open_mcp_history(&mut self, cx: &mut Context<Self>) {
         self.page = crate::Page::Mcp;
         self.show_collection_menu = false;
@@ -704,7 +769,7 @@ impl Workbench {
             config: 0,
             plugins,
             response_tab: 0,
-            curl: curl_ui::State::new(cx),
+            curl: cx.new(|cx| curl_ui::CurlImportDialog::new(ThemePreset::Moonstone, cx)),
             request_preview,
             trace_started: None,
             activity: 0,
@@ -786,6 +851,18 @@ impl Workbench {
             subscriptions,
             row_subscriptions: vec![],
         };
+        let curl_entity = this.curl.clone();
+        this.subscriptions.push(cx.subscribe(
+            &curl_entity,
+            |this, _, event: &curl_ui::CurlImportEvent, cx| match event {
+                curl_ui::CurlImportEvent::Imported(draft) => {
+                    this.apply_imported_curl(draft.clone(), cx);
+                }
+                curl_ui::CurlImportEvent::Closed => {
+                    cx.notify();
+                }
+            },
+        ));
         let mcp_history_entity = this.mcp_history.clone();
         this.subscriptions
             .push(cx.observe(&mcp_history_entity, |this, _, cx| {

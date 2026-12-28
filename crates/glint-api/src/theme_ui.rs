@@ -36,8 +36,7 @@ impl Workbench {
             self.sync_reference_inputs(cx);
         }
         self.curl
-            .input
-            .update(cx, |editor, cx| editor.set_theme(theme, cx));
+            .update(cx, |dialog, cx| dialog.set_theme(theme, cx));
         self.toasts.update(cx, |host, cx| host.set_theme(theme, cx));
         self.plugin_workspace
             .update(cx, |ws, cx| ws.set_theme(theme, cx));
