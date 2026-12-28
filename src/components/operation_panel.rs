@@ -1,8 +1,8 @@
 use super::Icon;
 use crate::theme::ThemePreset;
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, IntoElement, ParentElement, SharedString, Styled,
-    div, px, rgb,
+    Animation, AnimationExt as _, AnyElement, App, IntoElement, ParentElement, RenderOnce,
+    SharedString, Styled, Window, div, px, rgb,
 };
 
 /// Semantic color for the bottom-right execution status, so running, done,
@@ -38,9 +38,10 @@ impl StatusTone {
 
 /// Neutral result surface for an operation inside a collapsible activity row.
 /// The host owns scrolling, streamed content, and execution status.
+#[derive(IntoElement)]
 pub struct OperationPanel {
     title: SharedString,
-    theme: ThemePreset,
+    theme: Option<ThemePreset>,
     body: Vec<AnyElement>,
     status: Option<(Icon, SharedString)>,
     status_tone: StatusTone,
@@ -51,7 +52,7 @@ impl OperationPanel {
     pub fn new(title: impl Into<SharedString>) -> Self {
         Self {
             title: title.into(),
-            theme: ThemePreset::default(),
+            theme: None,
             body: vec![],
             status: None,
             status_tone: StatusTone::default(),
@@ -60,7 +61,7 @@ impl OperationPanel {
     }
 
     pub fn theme(mut self, theme: ThemePreset) -> Self {
-        self.theme = theme;
+        self.theme = Some(theme);
         self
     }
 
@@ -88,8 +89,12 @@ impl OperationPanel {
         self
     }
 
-    pub fn render(self) -> AnyElement {
-        let p = self.theme.palette();
+}
+
+impl RenderOnce for OperationPanel {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = crate::theme::resolve_theme(self.theme, cx);
+        let p = theme.palette();
         let mut panel = div()
             .w_full()
             .min_w_0()
@@ -130,18 +135,11 @@ impl OperationPanel {
                     .justify_end()
                     .gap_1()
                     .text_size(px(11.))
-                    .text_color(rgb(self.status_tone.color(self.theme)))
+                    .text_color(rgb(self.status_tone.color(theme)))
                     .child(status_icon)
                     .child(label),
             );
         }
-        panel.into_any_element()
-    }
-}
-
-impl IntoElement for OperationPanel {
-    type Element = AnyElement;
-    fn into_element(self) -> Self::Element {
-        self.render()
+        panel
     }
 }

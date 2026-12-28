@@ -430,7 +430,6 @@ impl gpui::Render for McpView {
                     state.advanced,
                 )
                 .icon_size(12.)
-                .theme(theme)
                 .on_toggle(cx.listener(|this, _, _, cx| {
                     this.advanced = !this.advanced;
                     cx.notify();
@@ -543,7 +542,6 @@ impl gpui::Render for McpView {
                                     )
                                     .idle_label("删除服务器")
                                     .confirm_label("确认删除")
-                                    .theme(theme)
                                     .on_request(cx.listener(|this, _, _, cx| {
                                         this.confirm_delete = true;
                                         cx.notify();

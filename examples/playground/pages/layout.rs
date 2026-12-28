@@ -62,8 +62,7 @@ impl Render for LayoutPage {
             .child(
                 AppLayout::new(topbar, sidebar, content)
                     .window_controls(false)
-                    .theme(self.theme)
-                    .render(),
+                    .theme(self.theme),
             );
         let owner = cx.entity().downgrade();
         let toggle_owner = owner.clone();

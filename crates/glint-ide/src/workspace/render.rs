@@ -338,7 +338,7 @@ impl Render for ProjectFiles {
                             }))
                             .child(view.clone()),
                     )
-                    .render()
+                    .into_any_element()
                 }
                 DocumentView::Conflict {
                     editor,
@@ -359,12 +359,11 @@ impl Render for ProjectFiles {
                             body.child(
                                 div().p_4().child(
                                     Skeleton::new("project-conflict-loading")
-                                        .lines(5)
-                                        .theme(self.theme(cx)),
+                                        .lines(5),
                                 ),
                             )
                         });
-                    tabs.content(document.id, content).render()
+                    tabs.content(document.id, content).into_any_element()
                 }
                 DocumentView::Diff(diff) => {
                     let context_bar = self.diff_context_bar(diff, cx);
@@ -388,13 +387,12 @@ impl Render for ProjectFiles {
                                         Skeleton::new("project-commit-diff-loading")
                                             .lines(12)
                                             .height(12.)
-                                            .gap(14.)
-                                            .theme(self.theme(cx)),
+                                            .gap(14.),
                                     ),
                                 )
                             },
                         );
-                    tabs.content(document.id, content).render()
+                    tabs.content(document.id, content).into_any_element()
                 }
             }
         } else {
@@ -410,6 +408,7 @@ impl Render for ProjectFiles {
                     ExplorerMode::Search => "从左侧搜索结果打开文件并定位",
                     ExplorerMode::Tree => "从左侧目录树打开文件",
                 })
+                .into_any_element()
         };
         let weak = cx.entity().downgrade();
         let segments = SegmentedControl::new([

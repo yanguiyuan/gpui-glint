@@ -1,7 +1,7 @@
 use crate::theme::ThemePreset;
 use gpui::{
     App, ClickEvent, ColorExt as _, ElementId, InteractiveElement, IntoElement, ParentElement,
-    Pixels, SharedString, StatefulInteractiveElement, Styled, Window, div, px, rgb,
+    Pixels, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, px, rgb,
 };
 
 /// Visual tone for [`NoticeToast`].
@@ -22,11 +22,12 @@ type DismissHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 /// Unlike an in-flow top banner, mounting or dismissing `NoticeToast` never
 /// shifts surrounding layout. For multi-message stacked notifications with
 /// built-in timers, see [`super::ToastHost`].
+#[derive(IntoElement)]
 pub struct NoticeToast {
     id: ElementId,
     message: SharedString,
     tone: NoticeTone,
-    theme: ThemePreset,
+    theme: Option<ThemePreset>,
     max_width: Pixels,
     on_dismiss: Option<DismissHandler>,
 }
@@ -37,7 +38,7 @@ impl NoticeToast {
             id: id.into(),
             message: message.into(),
             tone: NoticeTone::Info,
-            theme: ThemePreset::default(),
+            theme: None,
             max_width: px(460.),
             on_dismiss: None,
         }
@@ -60,7 +61,7 @@ impl NoticeToast {
     }
 
     pub fn theme(mut self, theme: ThemePreset) -> Self {
-        self.theme = theme;
+        self.theme = Some(theme);
         self
     }
 
@@ -77,9 +78,13 @@ impl NoticeToast {
         self
     }
 
-    pub fn render(self) -> gpui::Div {
-        let p = self.theme.palette();
-        let tokens = self.theme.tokens();
+}
+
+impl RenderOnce for NoticeToast {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = crate::theme::resolve_theme(self.theme, cx);
+        let p = theme.palette();
+        let tokens = theme.tokens();
         let accent = match self.tone {
             NoticeTone::Info => p.accent,
             NoticeTone::Success => tokens.success,
@@ -145,13 +150,5 @@ impl NoticeToast {
         }
 
         card
-    }
-}
-
-impl IntoElement for NoticeToast {
-    type Element = gpui::Div;
-
-    fn into_element(self) -> Self::Element {
-        self.render()
     }
 }

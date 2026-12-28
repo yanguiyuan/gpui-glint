@@ -629,7 +629,6 @@ impl AgentWorkspace {
                             is_confirming_delete,
                         )
                         .compact()
-                        .theme(self.theme(cx))
                         .on_request(cx.listener(move |this, _, _, cx| {
                             this.project_actions.confirm_delete = Some((scope, scoped_index));
                             cx.notify();

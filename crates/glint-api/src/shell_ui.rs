@@ -285,7 +285,7 @@ impl Workbench {
             )
     }
 
-    pub(super) fn workspace(&self, cx: &mut Context<Self>) -> gpui::Div {
+    pub(super) fn workspace(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let p = self.theme(cx).palette();
         if self
             .request_binding
@@ -295,7 +295,8 @@ impl Workbench {
             return div()
                 .size_full()
                 .p_5()
-                .child("请求已删除、工作区已切换或主窗口已关闭。此窗口已停止编辑和执行。");
+                .child("请求已删除、工作区已切换或主窗口已关闭。此窗口已停止编辑和执行。")
+                .into_any_element();
         }
         if self.workspace.is_empty() {
             return gpui_glint::components::EmptyState::new("暂无请求")
@@ -311,7 +312,8 @@ impl Workbench {
                     .render()
                     .on_click(cx.listener(|this, _, _, cx| this.add_request(cx))),
                 )
-                .render_div();
+                .render_div()
+                .into_any_element();
         }
         let draft = self.snapshot(cx);
         let dirty = self.version_modified(self.active, &draft);
@@ -330,7 +332,6 @@ impl Workbench {
                 .modified(i == self.active && dirty)
         }))
         .selected(Some(self.active as u64))
-        .theme(self.theme(cx))
         .fill_height()
         .content_padding(0.)
         .on_select(move |id, _, app| {
@@ -363,7 +364,7 @@ impl Workbench {
         if let Some(editor) = self.shared_request_editor(self.active) {
             return tabs
                 .content(self.active as u64, div().size_full().child(editor))
-                .render();
+                .into_any_element();
         }
         let top = div()
             .px_5()
@@ -519,9 +520,9 @@ impl Workbench {
                     .child(self.notice.clone()),
             );
         if self.request_binding.is_some() {
-            content
+            content.into_any_element()
         } else {
-            tabs.content(self.active as u64, content).render()
+            tabs.content(self.active as u64, content).into_any_element()
         }
     }
     /// 按方向批量关闭标签页，被点击的标签始终保留；若当前标签被关闭则切到被点击的标签。
@@ -689,19 +690,28 @@ impl Render for Workbench {
             .min_w_0()
             .flex()
             .child(if self.page == crate::Page::Vault {
-                div().size_full().child(self.vault.clone())
+                div().size_full().child(self.vault.clone()).into_any_element()
             } else if self.page == crate::Page::Proxies {
-                div().size_full().child(self.proxy.clone())
+                div().size_full().child(self.proxy.clone()).into_any_element()
             } else if self.page == crate::Page::Mcp {
-                div().size_full().child(self.mcp_history.clone())
+                div()
+                    .size_full()
+                    .child(self.mcp_history.clone())
+                    .into_any_element()
             } else if self.page == crate::Page::Plugins {
-                div().size_full().child(self.plugin_workspace.clone())
+                div()
+                    .size_full()
+                    .child(self.plugin_workspace.clone())
+                    .into_any_element()
             } else if self.page == crate::Page::Environments {
-                div().size_full().child(self.variables.clone())
+                div()
+                    .size_full()
+                    .child(self.variables.clone())
+                    .into_any_element()
             } else if let Some(editor) = &self.directory_settings {
                 let presets = plugins::oauth_presets(&self.enabled_plugin_catalog(cx));
                 editor.update(cx, |editor, cx| editor.set_auth_presets(presets, cx));
-                div().size_full().child(editor.clone())
+                div().size_full().child(editor.clone()).into_any_element()
             } else {
                 self.workspace(cx)
             })

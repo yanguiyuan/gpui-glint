@@ -228,7 +228,7 @@ impl Applications {
             );
 
             if is_running {
-                area = area.child(IndeterminateProgressBar::new("apps-progress").theme(self.theme(cx)));
+                area = area.child(IndeterminateProgressBar::new("apps-progress"));
             }
             area = area.child(controls);
             if let Some(Err(err)) = &job.result {

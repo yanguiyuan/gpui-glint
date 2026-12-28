@@ -309,8 +309,7 @@ impl AgentWorkspace {
                 .text_size(px(12.5))
                 .text_color(rgb(p.text_muted))
                 .child(
-                    ShimmerText::new("side-chat-loading", "正在结合当前任务进展回答…")
-                        .theme(self.theme(cx)),
+                    ShimmerText::new("side-chat-loading", "正在结合当前任务进展回答…"),
                 )
                 .into_any_element()
         } else if let Some(error) = &state.error {

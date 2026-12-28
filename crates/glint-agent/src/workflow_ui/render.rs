@@ -354,7 +354,6 @@ impl gpui::Render for WorkflowView {
         let notice_toast = self.notice.as_ref().map(|notice| {
             gpui_glint::components::NoticeToast::new("wf-notice-close", notice.clone())
                 .error(self.notice_is_error)
-                .theme(theme)
                 .on_dismiss(cx.listener(|this, _, _, cx| {
                     this.clear_workflow_notice();
                     cx.notify();

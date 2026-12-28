@@ -604,7 +604,7 @@ impl Applications {
                 );
             if loading {
                 section = section.child(
-                    IndeterminateProgressBar::new("apps-versions-progress").theme(self.theme(cx)),
+                    IndeterminateProgressBar::new("apps-versions-progress"),
                 );
             } else if let Some(result) = cached {
                 match result {

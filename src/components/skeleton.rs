@@ -1,7 +1,7 @@
 use crate::theme::ThemePreset;
 use gpui::{
-    Animation, AnimationExt, AnyElement, ElementId, IntoElement, ParentElement, Styled, div,
-    prelude::FluentBuilder, px, relative, rgb,
+    Animation, AnimationExt, App, ElementId, IntoElement, ParentElement, RenderOnce, Styled,
+    Window, div, prelude::FluentBuilder, px, relative, rgb,
 };
 use std::time::Duration;
 
@@ -13,11 +13,12 @@ use std::time::Duration;
 /// GPUI automatically uses a static frame when reduced motion is enabled.
 ///
 /// ```ignore
-/// Skeleton::new("pending-code").lines(8).height(12.).gap(14.).theme(theme)
+/// Skeleton::new("pending-code").lines(8).height(12.).gap(14.)
 /// ```
+#[derive(IntoElement)]
 pub struct Skeleton {
     id: ElementId,
-    theme: ThemePreset,
+    theme: Option<ThemePreset>,
     width: Option<f32>,
     height: f32,
     radius: f32,
@@ -31,7 +32,7 @@ impl Skeleton {
     pub fn new(id: impl Into<ElementId>) -> Self {
         Self {
             id: id.into(),
-            theme: ThemePreset::default(),
+            theme: None,
             width: None,
             height: 14.,
             radius: 4.,
@@ -43,7 +44,7 @@ impl Skeleton {
     }
 
     pub fn theme(mut self, theme: ThemePreset) -> Self {
-        self.theme = theme;
+        self.theme = Some(theme);
         self
     }
 
@@ -85,7 +86,11 @@ impl Skeleton {
         self
     }
 
-    pub fn render(self) -> AnyElement {
+}
+
+impl RenderOnce for Skeleton {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = crate::theme::resolve_theme(self.theme, cx);
         let widths = [1., 0.82, 0.94, 0.64, 0.88, 0.72];
         let blocks = div()
             .w_full()
@@ -101,7 +106,7 @@ impl Skeleton {
                     .h(px(self.height))
                     .flex_shrink_0()
                     .rounded(px(self.radius))
-                    .bg(rgb(self.theme.palette().border))
+                    .bg(rgb(theme.palette().border))
             }));
         if !self.animated {
             return blocks.into_any_element();
@@ -116,14 +121,6 @@ impl Skeleton {
                 },
             )
             .into_any_element()
-    }
-}
-
-impl IntoElement for Skeleton {
-    type Element = AnyElement;
-
-    fn into_element(self) -> Self::Element {
-        self.render()
     }
 }
 
@@ -181,5 +178,72 @@ mod tests {
             cx.notify();
         });
         assert_eq!(window.debug_bounds("skeleton-bounds").unwrap(), bounds);
+    }
+
+    struct GlobalThemePreview;
+
+    impl gpui::Render for GlobalThemePreview {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
+                    div()
+                        .id("global-skeleton")
+                        .debug_selector(|| "global-skeleton".into())
+                        .w(px(180.))
+                        .child(Skeleton::new("global-skel").lines(2).animated(false)),
+                )
+                .child(
+                    div()
+                        .id("override-skeleton")
+                        .debug_selector(|| "override-skeleton".into())
+                        .w(px(180.))
+                        .child(
+                            Skeleton::new("override-skel")
+                                .lines(2)
+                                .animated(false)
+                                .theme(ThemePreset::Moonstone),
+                        ),
+                )
+        }
+    }
+
+    #[gpui::test]
+    fn resolves_global_active_theme_and_preserves_explicit_override(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_view, window) = cx.add_window_view(|_, _| GlobalThemePreview);
+        window.update(|_, cx| {
+            crate::theme::set_active_theme(cx, ThemePreset::DarkObsidian);
+            assert_eq!(crate::theme::resolve_theme(None, cx), ThemePreset::DarkObsidian);
+            assert_eq!(
+                crate::theme::resolve_theme(Some(ThemePreset::Moonstone), cx),
+                ThemePreset::Moonstone
+            );
+        });
+        window.run_until_parked();
+        assert_eq!(
+            window.debug_bounds("global-skeleton").unwrap().size.width,
+            px(180.)
+        );
+        assert_eq!(
+            window.debug_bounds("override-skeleton").unwrap().size.width,
+            px(180.)
+        );
+        window.update(|_, cx| {
+            crate::theme::set_active_theme(cx, ThemePreset::Moonstone);
+            assert_eq!(crate::theme::resolve_theme(None, cx), ThemePreset::Moonstone);
+        });
+        window.run_until_parked();
+        assert_eq!(
+            window.debug_bounds("global-skeleton").unwrap().size.width,
+            px(180.)
+        );
     }
 }

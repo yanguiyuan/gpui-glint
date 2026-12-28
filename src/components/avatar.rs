@@ -1,8 +1,8 @@
 use super::Icon;
 use crate::theme::ThemePreset;
 use gpui::{
-    Div, FontWeight, ImageSource, IntoElement, ObjectFit, ParentElement, SharedString, Styled,
-    StyledImage, div, img, px, rgb,
+    App, FontWeight, ImageSource, IntoElement, ObjectFit, ParentElement, RenderOnce,
+    SharedString, Styled, StyledImage, Window, div, img, px, rgb,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -15,7 +15,7 @@ pub enum AvatarShape {
 
 /// Picture or text avatar. The name supplies initials when no explicit text is provided.
 /// Image loading and failure both fall back to the same text; an empty name uses a user icon.
-#[derive(Clone)]
+#[derive(Clone, IntoElement)]
 pub struct Avatar {
     name: SharedString,
     text: Option<SharedString>,
@@ -23,7 +23,7 @@ pub struct Avatar {
     shape: AvatarShape,
     width: f32,
     height: f32,
-    theme: ThemePreset,
+    theme: Option<ThemePreset>,
     colors: Option<(u32, u32)>,
     text_size: Option<f32>,
     ring: Option<u32>,
@@ -49,7 +49,7 @@ impl Avatar {
             shape: AvatarShape::Circle,
             width: 40.,
             height: 40.,
-            theme: ThemePreset::default(),
+            theme: None,
             colors: None,
             text_size: None,
             ring: None,
@@ -85,7 +85,7 @@ impl Avatar {
         self
     }
     pub fn theme(mut self, theme: ThemePreset) -> Self {
-        self.theme = theme;
+        self.theme = Some(theme);
         self
     }
     pub fn colors(mut self, background: u32, foreground: u32) -> Self {
@@ -100,8 +100,12 @@ impl Avatar {
         self.ring = Some(color);
         self
     }
-    pub fn render(self) -> Div {
-        let p = self.theme.palette();
+}
+
+impl RenderOnce for Avatar {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = crate::theme::resolve_theme(self.theme, cx);
+        let p = theme.palette();
         let (background, foreground) = self.colors.unwrap_or((p.accent_tint, p.accent));
         let (width, height) = match self.shape {
             AvatarShape::Circle => {
@@ -166,12 +170,6 @@ impl Avatar {
         }
     }
 }
-impl IntoElement for Avatar {
-    type Element = Div;
-    fn into_element(self) -> Div {
-        self.render()
-    }
-}
 
 fn dimension(value: f32) -> f32 {
     if value.is_finite() {
@@ -203,6 +201,7 @@ fn initials(name: &str) -> String {
 
 /// Overlapping avatar stack. Later entries paint above earlier ones; rings keep each edge visible.
 /// max_visible limits members, and a final +N avatar indicates additional members.
+#[derive(IntoElement)]
 pub struct AvatarGroup {
     avatars: Vec<Avatar>,
     shape: AvatarShape,
@@ -210,7 +209,7 @@ pub struct AvatarGroup {
     overlap: Option<f32>,
     max_visible: usize,
     ring_color: Option<u32>,
-    theme: ThemePreset,
+    theme: Option<ThemePreset>,
 }
 impl AvatarGroup {
     pub fn new(avatars: impl IntoIterator<Item = Avatar>) -> Self {
@@ -221,7 +220,7 @@ impl AvatarGroup {
             overlap: None,
             max_visible: 5,
             ring_color: None,
-            theme: ThemePreset::default(),
+            theme: None,
         }
     }
     pub fn shape(mut self, shape: AvatarShape) -> Self {
@@ -251,11 +250,15 @@ impl AvatarGroup {
         self
     }
     pub fn theme(mut self, theme: ThemePreset) -> Self {
-        self.theme = theme;
+        self.theme = Some(theme);
         self
     }
-    pub fn render(self) -> Div {
-        let p = self.theme.palette();
+}
+
+impl RenderOnce for AvatarGroup {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = crate::theme::resolve_theme(self.theme, cx);
+        let p = theme.palette();
         let ring_color = self.ring_color.unwrap_or(p.surface);
         let count = self.max_visible.min(self.avatars.len());
         let hidden = self.avatars.len() - count;
@@ -290,7 +293,7 @@ impl AvatarGroup {
                         avatar
                             .size(self.size)
                             .shape(self.shape)
-                            .theme(self.theme)
+                            .theme(theme)
                             .ring(ring_color),
                     ),
             );
@@ -305,19 +308,13 @@ impl AvatarGroup {
                             .text(format!("+{hidden}"))
                             .size(self.size)
                             .shape(self.shape)
-                            .theme(self.theme)
+                            .theme(theme)
                             .colors(p.surface_subtle, p.text_muted)
                             .ring(ring_color),
                     ),
             );
         }
         row
-    }
-}
-impl IntoElement for AvatarGroup {
-    type Element = Div;
-    fn into_element(self) -> Div {
-        self.render()
     }
 }
 

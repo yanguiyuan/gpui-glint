@@ -18,7 +18,7 @@
 
 | Crate | 行数 | 文件数 | 剩余 `set_theme` / `host_theme` | 核心上帝结构体 & `impl` 分散 | 非 `_ui` 含 `gpui` 文件 | 改造优先级 |
 | --- | ---: | ---: | --- | --- | ---: | --- |
-| `gpui-glint` | 103,078 | 192 | 127（内部/覆盖）/ 0 | 5 个 >1,500 行大文件；14 个无状态 `IntoElement` | 0 | P0 / P1 / P4 |
+| `gpui-glint` | 103,078 | 192 | 127（内部/覆盖）/ 0 | 5 个 >1,500 行大文件；2 个返回 `Stateful<Div>` 的 `IntoElement`（`Button` / `IconButton`） | 0 | P4 |
 | `glint-agent` | 106,965 | 168 | **0 / 0（已迁移）** | `AgentWorkspace`（85 字段，64 个 `impl` 文件共 41,770 行） | 36 | P2 / P3 |
 | `glint-api` | 60,849 | 94 | **0 / 0（已迁移）** | `Workbench`（131 字段，29 个 `impl` 文件共 19,267 行） | 13 | P2 / P3 |
 | `glint-ide` | 27,214 | 64 | **0 / 0（已迁移）** | `ProjectFiles`（92 字段，17 个 `impl` 文件共 10,465 行） | 23 | P2 / P3 |
@@ -73,9 +73,9 @@
   - `glint-agent`（0 处 `set_theme` / `host_theme`，保留 `toggle_host_theme` / `set_host_dark_mode` / `host_light_theme` / `host_dark_theme`）
 - [x] **P1-4 `glint-workbench` 收口**
   - 已删除 `crates/glint-workbench/src/modules.rs` 中的 `sync_theme` 及全部手动分发，清理 `switcher`/`popouts`/`shell`/`navigation`/`background_tasks`/`desktop_adapter`/`web_history_sidebars` 的主题存储与 `set_theme`，统一收敛为单一 `gpui_glint::theme::set_active_theme(cx, theme)`。
-- [ ] **P1-5 L4 无状态组件升级评估**
-  - 排查 `gpui-glint/src/components/` 中 14 个仍实现 `IntoElement` 且接受 `.theme(...)` 的无状态控件：`avatar.rs`、`button.rs`、`closable_tabs.rs`、`collapsible.rs`、`icon.rs`、`inline_confirm.rs`、`layout.rs`、`notice_toast.rs`、`operation_panel.rs`、`progress_bar.rs`、`shimmer_text.rs`、`side_tabs.rs`、`skeleton.rs`、`tabs.rs`。
-  - 对不依赖返回裸 `Stateful<Div>` 的控件评估升级为 `RenderOnce` + `Option<ThemePreset>`，减少调用方每帧手动传 `.theme(theme)`。
+- [x] **P1-5 L4 无状态组件升级评估**
+  - 已将 12 个文件（13 个无状态组件）升级为 `#[derive(IntoElement)]` + `impl RenderOnce` + `Option<ThemePreset>`（经由 `crate::theme::resolve_theme(self.theme, cx)` 自动跟随全局 `ActiveTheme`，保留 `.theme(...)` 作为局部覆盖）：`avatar.rs`（`Avatar`、`AvatarGroup`）、`closable_tabs.rs`、`collapsible.rs`、`inline_confirm.rs`、`layout.rs`（`AppLayout`）、`notice_toast.rs`、`operation_panel.rs`、`progress_bar.rs`、`shimmer_text.rs`、`side_tabs.rs`、`skeleton.rs`、`tabs.rs`；同步迁移全部 `.render()` 调用并新增全局主题与局部覆盖单测 `skeleton::tests::resolves_global_active_theme_and_preserves_explicit_override`。
+  - **刻意保留 `IntoElement` + `.render(self) -> Stateful<Div>`（2 个文件）**：`button.rs`（`Button`，416 处调用）与 `icon.rs`（`IconButton`，189 处调用）。二者需向调用方返回裸 `Stateful<Div>` 以链式挂载 `.on_click(...)` / `.debug_selector(...)` / `.id(...)` / `.flex_shrink_0()` 等方法；由于固有 `.render(self)` 没有 `&App` 上下文，改为 `Option<ThemePreset>` 会导致省略 `.theme(...)` 时静默回退到浅色 `Moonstone`，故维持显式 `theme: ThemePreset`。
 
 ---
 

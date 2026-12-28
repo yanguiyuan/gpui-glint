@@ -238,7 +238,7 @@ impl Render for Applications {
                     .child(cat_pills);
                 if self.store_syncing {
                     header = header.child(
-                        IndeterminateProgressBar::new("apps-store-progress").theme(self.theme(cx)),
+                        IndeterminateProgressBar::new("apps-store-progress"),
                     );
                 }
                 if let Some(err) = &self.store_error {

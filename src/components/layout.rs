@@ -232,6 +232,7 @@ pub type ShellRenderer = std::rc::Rc<dyn Fn(WorkspaceSlots) -> AnyElement>;
 
 /// A full-window shell with a topbar, outer navigation rail, and workspace.
 /// The sidebar and content share a rounded panel and a resizable divider.
+#[derive(IntoElement)]
 pub struct AppLayout {
     topbar: AnyElement,
     navigation_rail: Option<AnyElement>,
@@ -248,7 +249,7 @@ pub struct AppLayout {
     outer_margins: Option<(bool, bool)>,
     topbar_height: f32,
     transition_key: SharedString,
-    theme: ThemePreset,
+    theme: Option<ThemePreset>,
 }
 
 #[cfg(test)]
@@ -373,7 +374,7 @@ impl AppLayout {
             outer_margins: None,
             topbar_height: 42.,
             transition_key: "default".into(),
-            theme: ThemePreset::default(),
+            theme: None,
         }
     }
 
@@ -446,7 +447,7 @@ impl AppLayout {
 
     /// Applies a Glint UI surface palette to the outer shell.
     pub fn theme(mut self, theme: ThemePreset) -> Self {
-        self.theme = theme;
+        self.theme = Some(theme);
         self
     }
 
@@ -457,8 +458,12 @@ impl AppLayout {
         self
     }
 
-    pub fn render(self) -> gpui::Div {
-        let palette = self.theme.palette();
+}
+
+impl RenderOnce for AppLayout {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = crate::theme::resolve_theme(self.theme, cx);
+        let palette = theme.palette();
         let topbar = div()
             .w_full()
             .h(px(self.topbar_height))
@@ -467,10 +472,10 @@ impl AppLayout {
             .items_center()
             .child(div().flex_1().min_w_0().h_full().child(self.topbar))
             .when(self.window_controls && cfg!(target_os = "windows"), |bar| {
-                bar.child(WindowControls(self.theme))
+                bar.child(WindowControls(theme))
             });
 
-        let chrome = self.theme.chrome();
+        let chrome = theme.chrome();
         let is_islands = chrome.floating_islands;
         let island_radius = chrome.island_radius;
         let island_gap = chrome.island_gap;
@@ -499,7 +504,7 @@ impl AppLayout {
             .when(is_islands, |el| {
                 super::ThemeSurfaceExt::island_surface_elevated(
                     el,
-                    self.theme,
+                    theme,
                     super::IslandSurface::Sidebar,
                 )
             })
@@ -509,7 +514,7 @@ impl AppLayout {
                         el.rounded_bl(px(if has_rail { 15. } else { 11. }))
                     })
                     .border_r_1()
-                    .border_color(if self.theme.is_dark() {
+                    .border_color(if theme.is_dark() {
                         rgba(0xffffff14)
                     } else {
                         rgb(palette.border)
@@ -530,7 +535,7 @@ impl AppLayout {
                 self.sidebar
             })
             .when(is_islands, |el| {
-                el.child(island_mask(self.theme, transition.is_some()))
+                el.child(island_mask(theme, transition.is_some()))
             });
 
         // While animating, keep the content at its current width and slide the
@@ -548,7 +553,7 @@ impl AppLayout {
                         .bottom_0()
                         .left_0()
                         .w(px(sidebar_width))
-                        .when(!self.theme.is_dark(), |wrapper| {
+                        .when(!theme.is_dark(), |wrapper| {
                             wrapper.bg(rgb(palette.workspace))
                         })
                         .shadow_md()
@@ -592,12 +597,12 @@ impl AppLayout {
             .when(content_island, |el| {
                 super::ThemeSurfaceExt::island_surface_elevated(
                     el,
-                    self.theme,
+                    theme,
                     super::IslandSurface::Workspace,
                 )
             })
             .child(self.content)
-            .when(content_island, |el| el.child(island_corners(self.theme)));
+            .when(content_island, |el| el.child(island_corners(theme)));
 
         // GPUI's overflow_hidden clips to a rectangle rather than border_radius.
         // Paint the outer left spandrels in the canvas color so square child
@@ -606,8 +611,8 @@ impl AppLayout {
         let paint_left_corners = has_rail
             && !margin_left
             && !is_islands
-            && (!self.theme.is_dark() || self.theme == ThemePreset::DarkMidnight);
-        let corner_border = rgba(self.theme.glass_line());
+            && (!theme.is_dark() || theme == ThemePreset::DarkMidnight);
+        let corner_border = rgba(theme.glass_line());
         let corner_mask = |is_top: bool| {
             let fill = rgb(palette.canvas);
             let el = canvas(
@@ -738,8 +743,8 @@ impl AppLayout {
                         .when(!has_rail, |el| el.rounded(px(12.)))
                     })
                     .border_1()
-                    .border_color(rgba(self.theme.glass_line()))
-                    .bg(if self.theme.is_dark() && !self.theme.is_solid_ide_dark() {
+                    .border_color(rgba(theme.glass_line()))
+                    .bg(if theme.is_dark() && !theme.is_solid_ide_dark() {
                         rgba(0x00000000)
                     } else {
                         rgb(palette.workspace)
@@ -754,7 +759,7 @@ impl AppLayout {
             .children(top_left_corner_mask)
             .children(bottom_left_corner_mask);
 
-        let has_wallpaper = !self.embedded && self.theme.has_wallpaper();
+        let has_wallpaper = !self.embedded && theme.has_wallpaper();
         let mut body = div()
             .flex_1()
             .h(px(0.))
@@ -777,7 +782,7 @@ impl AppLayout {
             );
         }
         body = if let Some(bar) = self.status_bar {
-            body.child(bar.below(workspace, self.theme).flex_1())
+            body.child(bar.below(workspace, theme).flex_1())
         } else {
             body.child(workspace)
         };
@@ -785,7 +790,7 @@ impl AppLayout {
         div()
             .relative()
             .when(has_wallpaper, |root| {
-                root.child(super::wallpaper::wallpaper(self.theme))
+                root.child(super::wallpaper::wallpaper(theme))
             })
             .text_color(rgb(palette.text))
             .size_full()
@@ -799,14 +804,6 @@ impl AppLayout {
             })
             .child(topbar)
             .child(body)
-    }
-}
-
-impl IntoElement for AppLayout {
-    type Element = gpui::Div;
-
-    fn into_element(self) -> Self::Element {
-        self.render()
     }
 }
 

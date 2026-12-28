@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point,
-    SharedString, Styled, Window, div, prelude::*, px, rgb, rgba,
+    RenderOnce, SharedString, Styled, Window, div, prelude::*, px, rgb, rgba,
 };
 
 use super::{Icon, IconButton};
@@ -90,10 +90,11 @@ pub enum ClosableTabsVariant {
 /// A document-style card with closable folder tabs. The active tab shares the
 /// card surface and merges seamlessly into the panel below; the parent owns
 /// selection and removal.
+#[derive(IntoElement)]
 pub struct ClosableTabs {
     tabs: Vec<ClosableTab>,
     selected: Option<u64>,
-    theme: ThemePreset,
+    theme: Option<ThemePreset>,
     variant: ClosableTabsVariant,
     on_select: Option<TabHandler>,
     on_close: Option<TabHandler>,
@@ -111,7 +112,7 @@ impl ClosableTabs {
         Self {
             tabs: tabs.into_iter().collect(),
             selected: None,
-            theme: ThemePreset::default(),
+            theme: None,
             variant: ClosableTabsVariant::Folder,
             on_select: None,
             on_close: None,
@@ -131,7 +132,7 @@ impl ClosableTabs {
     }
 
     pub fn theme(mut self, theme: ThemePreset) -> Self {
-        self.theme = theme;
+        self.theme = Some(theme);
         self
     }
 
@@ -206,7 +207,10 @@ impl ClosableTabs {
         self
     }
 
-    pub fn render(mut self) -> gpui::Div {
+}
+
+impl RenderOnce for ClosableTabs {
+    fn render(mut self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         if self.tabs.is_empty()
             && self.on_add.is_none()
             && self.trailing.is_none()
@@ -214,8 +218,9 @@ impl ClosableTabs {
         {
             return div();
         }
-        let p = self.theme.palette();
-        let dark = self.theme.is_dark();
+        let theme = crate::theme::resolve_theme(self.theme, cx);
+        let p = theme.palette();
+        let dark = theme.is_dark();
         let mut active_content = None;
         if let Some(selected) = self.selected
             && let Some(index) = self.contents.iter().position(|(id, _)| *id == selected)
@@ -226,11 +231,11 @@ impl ClosableTabs {
         let is_pill = self.variant == ClosableTabsVariant::Pill;
         let is_doc_pill = self.variant == ClosableTabsVariant::DocumentPill;
         let is_folder = self.variant == ClosableTabsVariant::Folder;
-        let solid_ide = self.theme.is_solid_ide_dark();
-        let is_jb_dark = self.theme == ThemePreset::JetBrainsDark;
-        let is_islands = self.theme.uses_floating_islands();
-        let is_liquid = self.theme.is_liquid_glass();
-        let tokens = self.theme.tokens();
+        let solid_ide = theme.is_solid_ide_dark();
+        let is_jb_dark = theme == ThemePreset::JetBrainsDark;
+        let is_islands = theme.uses_floating_islands();
+        let is_liquid = theme.is_liquid_glass();
+        let tokens = theme.tokens();
         let header_bg = if is_liquid {
             rgba(0x00000000)
         } else if is_jb_dark {
@@ -347,7 +352,7 @@ impl ClosableTabs {
                 .debug_selector(move || format!("glass-closable-tab:{}", tab.id))
                 .group(group_name.clone())
                 .when_some(tab.tooltip, |item, tip| {
-                    let theme = self.theme;
+                    let _ = &theme;
                     item.tooltip(move |_, cx| {
                         super::tooltip::tooltip_view(tip.clone(), theme, cx)
                     })
@@ -397,7 +402,7 @@ impl ClosableTabs {
                         rgba(if dark { 0xffffff1e } else { 0xffffffd8 })
                     } else if is_jb_dark && is_doc_pill {
                         rgb(p.surface_subtle)
-                    } else if let Some(tab_bg) = self.theme.active_tab_bg() {
+                    } else if let Some(tab_bg) = theme.active_tab_bg() {
                         rgb(tab_bg)
                     } else if is_pill {
                         if dark {
@@ -418,7 +423,7 @@ impl ClosableTabs {
                     })
                     .when(is_liquid && (is_pill || is_doc_pill), |item| {
                         item.border_1()
-                            .border_color(rgba(self.theme.glass_line()))
+                            .border_color(rgba(theme.glass_line()))
                             .shadow_xs()
                     })
                     .when(is_doc_pill && !is_jb_dark && !is_liquid, |item| {
@@ -546,7 +551,7 @@ impl ClosableTabs {
                     .child(
                         IconButton::new(Icon::Plus, "新建标签页")
                             .plain()
-                            .theme(self.theme)
+                            .theme(theme)
                             .render()
                             .on_click(move |_, window, cx| {
                                 cx.stop_propagation();
@@ -652,13 +657,5 @@ impl ClosableTabs {
             );
         }
         card.child(panel)
-    }
-}
-
-impl IntoElement for ClosableTabs {
-    type Element = gpui::Div;
-
-    fn into_element(self) -> Self::Element {
-        self.render()
     }
 }

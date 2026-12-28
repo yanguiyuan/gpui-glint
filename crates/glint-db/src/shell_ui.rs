@@ -258,7 +258,6 @@ impl DbWorkbench {
         let tabs = ClosableTabs::new(tab_items)
             .variant(ClosableTabsVariant::DocumentPill)
             .selected(self.active_tab_id)
-            .theme(theme)
             .fill_height()
             .content_padding(0.)
             .on_select(move |id, _, cx| {
@@ -295,7 +294,7 @@ impl DbWorkbench {
             .flex()
             .flex_col()
             .when(!islands || self.shell.is_none(), |el| el.bg(rgb(p.workspace)))
-            .child(tabs.render())
+            .child(tabs)
     }
 
     fn render_link_menu_items(

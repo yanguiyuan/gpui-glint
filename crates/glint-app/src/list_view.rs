@@ -375,7 +375,7 @@ impl Applications {
                 .w_full()
                 .px_2p5()
                 .py_2()
-                .child(IndeterminateProgressBar::new("apps-brew-search-bar").theme(self.theme(cx)))
+                .child(IndeterminateProgressBar::new("apps-brew-search-bar"))
                 .into_any_element(),
             #[cfg(target_os = "macos")]
             ListItem::AppleXcodeCard => {

@@ -1,7 +1,7 @@
 use crate::theme::ThemePreset;
 use gpui::{
-    Animation, AnimationExt, AnyElement, ElementId, HighlightStyle, IntoElement, ParentElement,
-    SharedString, Styled, StyledText, div, rgb, rgb_to_hsla,
+    Animation, AnimationExt, App, ElementId, HighlightStyle, IntoElement, ParentElement,
+    RenderOnce, SharedString, Styled, StyledText, Window, div, rgb, rgb_to_hsla,
 };
 use std::{ops::Range, time::Duration};
 use unicode_segmentation::UnicodeSegmentation;
@@ -14,13 +14,14 @@ use unicode_segmentation::UnicodeSegmentation;
 ///
 /// ```ignore
 /// div().text_size(px(12.)).child(
-///     ShimmerText::new("reply-pending", "正在等待模型回复…").theme(theme)
+///     ShimmerText::new("reply-pending", "正在等待模型回复…")
 /// )
 /// ```
+#[derive(IntoElement)]
 pub struct ShimmerText {
     id: ElementId,
     text: SharedString,
-    theme: ThemePreset,
+    theme: Option<ThemePreset>,
     duration: Duration,
     animated: bool,
 }
@@ -30,14 +31,14 @@ impl ShimmerText {
         Self {
             id: id.into(),
             text: text.into(),
-            theme: ThemePreset::default(),
+            theme: None,
             duration: Duration::from_millis(2200),
             animated: true,
         }
     }
 
     pub fn theme(mut self, theme: ThemePreset) -> Self {
-        self.theme = theme;
+        self.theme = Some(theme);
         self
     }
 
@@ -53,8 +54,11 @@ impl ShimmerText {
         self
     }
 
-    pub fn render(self) -> AnyElement {
-        let p = self.theme.palette();
+}
+
+impl RenderOnce for ShimmerText {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let p = crate::theme::resolve_theme(self.theme, cx).palette();
         let base = p.text_muted;
         let peak = p.text;
         let label = div().text_color(rgb(base));
@@ -88,14 +92,6 @@ impl ShimmerText {
                 },
             )
             .into_any_element()
-    }
-}
-
-impl IntoElement for ShimmerText {
-    type Element = AnyElement;
-
-    fn into_element(self) -> Self::Element {
-        self.render()
     }
 }
 

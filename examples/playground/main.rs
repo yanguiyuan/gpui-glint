@@ -329,8 +329,7 @@ impl Render for Playground {
             .navigation_rail(rail)
             .navigation_rail_width(42.)
             .sidebar_width(if self.theme.is_dark() { 214. } else { 236. })
-            .theme(self.theme)
-            .render();
+            .theme(self.theme);
 
         div()
             .id("glint-ui-playground")

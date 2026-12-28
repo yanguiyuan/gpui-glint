@@ -117,7 +117,7 @@ impl Render for Composer {
                 .as_ref()
                 .and_then(|value| chip.option_avatars.get(value))
             {
-                chip_element = chip_element.child(avatar.clone().size(18.).theme(theme).render());
+                chip_element = chip_element.child(avatar.clone().size(18.).theme(theme));
             } else if let Some(icon) = chip.icon {
                 chip_element = chip_element.child(icon.render(14.).flex_shrink_0());
             }
@@ -1010,7 +1010,7 @@ impl Composer {
                     })
                     .when(!chip.option_avatars.is_empty(), |row| {
                         let leading = if let Some(avatar) = chip.option_avatars.get(&option.value) {
-                            avatar.clone().size(18.).theme(theme).render()
+                            avatar.clone().size(18.).theme(theme).into_any_element()
                         } else {
                             div()
                                 .size(px(18.))
@@ -1019,6 +1019,7 @@ impl Composer {
                                 .items_center()
                                 .justify_center()
                                 .when_some(chip.icon, |slot, icon| slot.child(icon.render(14.)))
+                                .into_any_element()
                         };
                         row.child(leading)
                     })

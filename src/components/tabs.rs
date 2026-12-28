@@ -1,7 +1,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    IntoElement, ParentElement, SharedString, Styled, Window, div, prelude::*, px, rgb, rgba,
+    App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div, prelude::*, px,
+    rgb, rgba,
 };
 
 use crate::{components::Icon, theme::ThemePreset};
@@ -58,10 +59,11 @@ impl TabOption {
 
 /// A horizontal tab bar. The parent owns the selected panel and updates
 /// `selected` after `on_change`.
+#[derive(IntoElement)]
 pub struct Tabs {
     options: Vec<TabOption>,
     selected: usize,
-    theme: ThemePreset,
+    theme: Option<ThemePreset>,
     kind: TabsKind,
     on_change: Option<TabHandler>,
 }
@@ -71,7 +73,7 @@ impl Tabs {
         Self {
             options: options.into_iter().collect(),
             selected: 0,
-            theme: ThemePreset::default(),
+            theme: None,
             kind: TabsKind::default(),
             on_change: None,
         }
@@ -89,7 +91,7 @@ impl Tabs {
     }
 
     pub fn theme(mut self, theme: ThemePreset) -> Self {
-        self.theme = theme;
+        self.theme = Some(theme);
         self
     }
 
@@ -101,15 +103,8 @@ impl Tabs {
         self
     }
 
-    pub fn render(self) -> gpui::Div {
-        match self.kind {
-            TabsKind::Underline => self.render_underline(),
-            TabsKind::Pill => self.render_pill(),
-        }
-    }
-
-    fn render_underline(self) -> gpui::Div {
-        let palette = self.theme.palette();
+    fn render_underline(self, theme: ThemePreset) -> gpui::Div {
+        let palette = theme.palette();
         let mut bar = div()
             .w_full()
             .min_w_0()
@@ -163,9 +158,9 @@ impl Tabs {
         bar
     }
 
-    fn render_pill(self) -> gpui::Div {
-        let palette = self.theme.palette();
-        let dark = self.theme.is_dark();
+    fn render_pill(self, theme: ThemePreset) -> gpui::Div {
+        let palette = theme.palette();
+        let dark = theme.is_dark();
         let hover_bg = if dark {
             rgba(0xffffff0d)
         } else {
@@ -214,17 +209,17 @@ impl Tabs {
                 .justify_center()
                 .rounded(px(16.))
                 .when(active, |tab| {
-                    if self.theme.is_liquid_glass() {
-                        tab.bg(rgba(if self.theme.is_dark() {
+                    if theme.is_liquid_glass() {
+                        tab.bg(rgba(if theme.is_dark() {
                             0xffffff20
                         } else {
                             0xffffffdb
                         }))
                         .border_1()
-                        .border_color(rgba(self.theme.glass_line()))
+                        .border_color(rgba(theme.glass_line()))
                         .shadow_xs()
                     } else {
-                        tab.bg(rgb(if self.theme.is_solid_ide_dark() {
+                        tab.bg(rgb(if theme.is_solid_ide_dark() {
                             palette.accent_tint
                         } else {
                             palette.surface_subtle
@@ -253,10 +248,12 @@ impl Tabs {
     }
 }
 
-impl IntoElement for Tabs {
-    type Element = gpui::Div;
-
-    fn into_element(self) -> Self::Element {
-        self.render()
+impl RenderOnce for Tabs {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = crate::theme::resolve_theme(self.theme, cx);
+        match self.kind {
+            TabsKind::Underline => self.render_underline(theme),
+            TabsKind::Pill => self.render_pill(theme),
+        }
     }
 }

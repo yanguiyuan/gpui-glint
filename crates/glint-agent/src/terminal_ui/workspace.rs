@@ -584,7 +584,7 @@ impl AgentWorkspace {
                 )
         });
         terminal_panel(
-            tab_bar.trailing(controls).render(),
+            tab_bar.trailing(controls),
             self.theme(cx),
             bottom,
             self.layout.right_sidebar_width,
@@ -655,7 +655,7 @@ impl AgentWorkspace {
 
 /// Both dock positions and project actions use this same PTY view and frame.
 pub(crate) fn terminal_panel(
-    tabs: gpui::Div,
+    tabs: impl IntoElement,
     theme: ThemePreset,
     bottom: bool,
     width: f32,

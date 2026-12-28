@@ -1,8 +1,8 @@
 use super::{Button, ButtonKind, ButtonSize, Icon};
 use crate::theme::ThemePreset;
 use gpui::{
-    App, ClickEvent, ElementId, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, px, rgb, rgba,
+    App, ClickEvent, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, px, rgb, rgba,
 };
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
@@ -13,13 +13,14 @@ type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 /// - Default button mode (e.g. footer "删除代理" → "确认删除" + optional "取消").
 /// - Compact row mode (`.compact()`), rendering an icon trigger when idle and
 ///   inline "确认删除" / "取消" chips when confirming, with isolated element IDs.
+#[derive(IntoElement)]
 pub struct InlineConfirm {
     id_prefix: SharedString,
     confirming: bool,
     idle_label: SharedString,
     confirm_label: SharedString,
     cancel_label: SharedString,
-    theme: ThemePreset,
+    theme: Option<ThemePreset>,
     compact: bool,
     icon: Icon,
     on_request: Option<ClickHandler>,
@@ -35,7 +36,7 @@ impl InlineConfirm {
             idle_label: "删除".into(),
             confirm_label: "确认删除".into(),
             cancel_label: "取消".into(),
-            theme: ThemePreset::default(),
+            theme: None,
             compact: false,
             icon: Icon::Trash,
             on_request: None,
@@ -60,7 +61,7 @@ impl InlineConfirm {
     }
 
     pub fn theme(mut self, theme: ThemePreset) -> Self {
-        self.theme = theme;
+        self.theme = Some(theme);
         self
     }
 
@@ -100,8 +101,11 @@ impl InlineConfirm {
         self
     }
 
-    pub fn render(self) -> gpui::Div {
-        let theme = self.theme;
+}
+
+impl RenderOnce for InlineConfirm {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = crate::theme::resolve_theme(self.theme, cx);
         let p = theme.palette();
         let danger = theme.tokens().danger;
         let dark = theme.is_dark();
@@ -239,13 +243,5 @@ impl InlineConfirm {
         }
 
         row
-    }
-}
-
-impl IntoElement for InlineConfirm {
-    type Element = gpui::Div;
-
-    fn into_element(self) -> Self::Element {
-        self.render()
     }
 }

@@ -1,27 +1,28 @@
 use crate::theme::ThemePreset;
 use gpui::{
-    Animation, AnimationExt, AnyElement, ElementId, IntoElement, ParentElement, Styled, div, px,
-    relative, rgb,
+    Animation, AnimationExt, App, ElementId, IntoElement, ParentElement, RenderOnce, Styled,
+    Window, div, px, relative, rgb,
 };
 use std::time::Duration;
 
 /// A full-width activity indicator for operations without measurable progress.
 /// Keep the animation ID stable while the operation is running.
+#[derive(IntoElement)]
 pub struct IndeterminateProgressBar {
     id: ElementId,
-    theme: ThemePreset,
+    theme: Option<ThemePreset>,
 }
 
 impl IndeterminateProgressBar {
     pub fn new(id: impl Into<ElementId>) -> Self {
         Self {
             id: id.into(),
-            theme: ThemePreset::default(),
+            theme: None,
         }
     }
 
     pub fn theme(mut self, theme: ThemePreset) -> Self {
-        self.theme = theme;
+        self.theme = Some(theme);
         self
     }
 }
@@ -34,11 +35,9 @@ fn segment(phase: f32) -> (f32, f32) {
     (left, width)
 }
 
-impl IntoElement for IndeterminateProgressBar {
-    type Element = AnyElement;
-
-    fn into_element(self) -> Self::Element {
-        let tokens = self.theme.tokens();
+impl RenderOnce for IndeterminateProgressBar {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let tokens = crate::theme::resolve_theme(self.theme, cx).tokens();
         div()
             .relative()
             .w_full()
@@ -63,7 +62,6 @@ impl IntoElement for IndeterminateProgressBar {
                         },
                     ),
             )
-            .into_any_element()
     }
 }
 

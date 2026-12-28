@@ -1,8 +1,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, IntoElement, ParentElement, SharedString, Styled, Window, div, prelude::*, px,
-    rgb, rgba,
+    AnyElement, App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div,
+    prelude::*, px, rgb, rgba,
 };
 
 use super::Icon;
@@ -35,10 +35,11 @@ impl SideTab {
 /// A settings-style sidebar navigator: a section list on a muted track beside
 /// a content panel. The active entry carries an accent bar on the card's left
 /// edge; the parent owns selection.
+#[derive(IntoElement)]
 pub struct SideTabs {
     tabs: Vec<SideTab>,
     selected: Option<u64>,
-    theme: ThemePreset,
+    theme: Option<ThemePreset>,
     on_select: Option<TabHandler>,
     contents: Vec<(u64, AnyElement)>,
 }
@@ -48,7 +49,7 @@ impl SideTabs {
         Self {
             tabs: tabs.into_iter().collect(),
             selected: None,
-            theme: ThemePreset::default(),
+            theme: None,
             on_select: None,
             contents: Vec::new(),
         }
@@ -60,7 +61,7 @@ impl SideTabs {
     }
 
     pub fn theme(mut self, theme: ThemePreset) -> Self {
-        self.theme = theme;
+        self.theme = Some(theme);
         self
     }
 
@@ -75,12 +76,16 @@ impl SideTabs {
         self
     }
 
-    pub fn render(mut self) -> gpui::Div {
+}
+
+impl RenderOnce for SideTabs {
+    fn render(mut self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         if self.tabs.is_empty() {
             return div();
         }
-        let p = self.theme.palette();
-        let dark = self.theme.is_dark();
+        let theme = crate::theme::resolve_theme(self.theme, cx);
+        let p = theme.palette();
+        let dark = theme.is_dark();
         let mut active_content = None;
         if let Some(selected) = self.selected
             && let Some(index) = self.contents.iter().position(|(id, _)| *id == selected)
@@ -123,7 +128,7 @@ impl SideTabs {
                 .h(px(40.))
                 .flex()
                 .when(active, |item| {
-                    item.bg(if dark && !self.theme.is_solid_ide_dark() {
+                    item.bg(if dark && !theme.is_solid_ide_dark() {
                         rgba(0x0a84ff14)
                     } else {
                         rgb(p.accent_tint)
@@ -195,13 +200,5 @@ impl SideTabs {
             })
             .child(sidebar)
             .child(panel)
-    }
-}
-
-impl IntoElement for SideTabs {
-    type Element = gpui::Div;
-
-    fn into_element(self) -> Self::Element {
-        self.render()
     }
 }

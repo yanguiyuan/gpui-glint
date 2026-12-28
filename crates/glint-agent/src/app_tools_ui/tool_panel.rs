@@ -874,12 +874,11 @@ impl AgentWorkspace {
                             return body;
                         }
                         gpui_glint::components::OperationPanel::new(operation_title.clone())
-                            .theme(theme)
                             .child(body)
                             .status(status_icon, status_label)
                             .status_tone(status_tone)
                             .status_animation_id(status_animation_id.clone())
-                            .render()
+                            .into_any_element()
                     },
                     cx,
                 );

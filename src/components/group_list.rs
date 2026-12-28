@@ -603,7 +603,7 @@ impl GroupList {
                 }),
             );
         if let Some(avatar) = &group.header.avatar {
-            header = header.child(avatar.clone().size(18.).theme(crate::theme::resolve_theme(self.theme, cx)).render());
+            header = header.child(avatar.clone().size(18.).theme(crate::theme::resolve_theme(self.theme, cx)));
         } else if let Some(icon) = group.header.icon {
             // Folder headers follow the expand state like the directory
             // tree: closed folder while collapsed, open folder once shown.

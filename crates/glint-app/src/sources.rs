@@ -45,7 +45,7 @@ impl Applications {
         );
         if self.store_syncing {
             brew_api_body = brew_api_body
-                .child(IndeterminateProgressBar::new("apps-store-sync-bar").theme(self.theme(cx)));
+                .child(IndeterminateProgressBar::new("apps-store-sync-bar"));
         }
         if let Some(err) = &self.store_error {
             brew_api_body = brew_api_body.child(

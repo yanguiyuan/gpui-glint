@@ -2,7 +2,8 @@ use super::Icon;
 use crate::theme::ThemePreset;
 use gpui::{
     AnyElement, App, ClickEvent, ElementId, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px, rgb,
+    ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    rgb,
 };
 
 type ToggleHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
@@ -13,6 +14,7 @@ type ToggleHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 /// Renders a clickable header with a rotating disclosure chevron, optional
 /// right-aligned summary text, and child content when `expanded` is `true`.
 /// For animated AI-chat streaming panels, see [`super::CollapsePanel`].
+#[derive(IntoElement)]
 pub struct CollapsibleSection {
     id: ElementId,
     debug_selector: Option<SharedString>,
@@ -20,7 +22,7 @@ pub struct CollapsibleSection {
     summary: Option<SharedString>,
     expanded: bool,
     bordered: bool,
-    theme: ThemePreset,
+    theme: Option<ThemePreset>,
     icon_size: f32,
     on_toggle: Option<ToggleHandler>,
     children: Vec<AnyElement>,
@@ -39,7 +41,7 @@ impl CollapsibleSection {
             summary: None,
             expanded,
             bordered: false,
-            theme: ThemePreset::default(),
+            theme: None,
             icon_size: 11.,
             on_toggle: None,
             children: Vec::new(),
@@ -64,7 +66,7 @@ impl CollapsibleSection {
     }
 
     pub fn theme(mut self, theme: ThemePreset) -> Self {
-        self.theme = theme;
+        self.theme = Some(theme);
         self
     }
 
@@ -81,8 +83,11 @@ impl CollapsibleSection {
         self
     }
 
-    pub fn render(self) -> gpui::Div {
-        let p = self.theme.palette();
+}
+
+impl RenderOnce for CollapsibleSection {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let p = crate::theme::resolve_theme(self.theme, cx).palette();
 
         let mut header = div().id(self.id).cursor_pointer().flex().items_center();
         if let Some(selector) = self.debug_selector {
@@ -154,13 +159,5 @@ impl CollapsibleSection {
 impl ParentElement for CollapsibleSection {
     fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
         self.children.extend(elements);
-    }
-}
-
-impl IntoElement for CollapsibleSection {
-    type Element = gpui::Div;
-
-    fn into_element(self) -> Self::Element {
-        self.render()
     }
 }
