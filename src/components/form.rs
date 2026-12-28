@@ -370,6 +370,83 @@ impl IntoElement for SettingRow {
     }
 }
 
+/// Titled vertical section block with a compact muted heading, optional trailing
+/// action/count element on the title row, and vertical content children.
+pub struct SectionBlock {
+    title: SharedString,
+    trailing: Option<AnyElement>,
+    children: Vec<AnyElement>,
+    theme: ThemePreset,
+}
+
+impl SectionBlock {
+    pub fn new(title: impl Into<SharedString>) -> Self {
+        Self {
+            title: title.into(),
+            trailing: None,
+            children: Vec::new(),
+            theme: ThemePreset::default(),
+        }
+    }
+
+    pub fn trailing(mut self, trailing: impl IntoElement) -> Self {
+        self.trailing = Some(trailing.into_any_element());
+        self
+    }
+
+    pub fn child(mut self, child: impl IntoElement) -> Self {
+        self.children.push(child.into_any_element());
+        self
+    }
+
+    pub fn children(mut self, children: impl IntoIterator<Item = impl IntoElement>) -> Self {
+        self.children
+            .extend(children.into_iter().map(IntoElement::into_any_element));
+        self
+    }
+
+    pub fn theme(mut self, theme: ThemePreset) -> Self {
+        self.theme = theme;
+        self
+    }
+
+    pub fn render(self) -> gpui::Div {
+        let t = self.theme.tokens();
+        let header = div()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                div()
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(t.text_muted))
+                    .child(self.title),
+            )
+            .when_some(self.trailing, |row, trailing| row.child(trailing));
+
+        div()
+            .w_full()
+            .min_w_0()
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .gap_1p5()
+            .child(header)
+            .children(self.children)
+    }
+}
+
+impl IntoElement for SectionBlock {
+    type Element = gpui::Div;
+
+    fn into_element(self) -> Self::Element {
+        self.render()
+    }
+}
+
 /// A submit action and optional secondary control. Busy/disabled actions never
 /// invoke the handler, even if a click is delivered programmatically.
 pub struct FormActions {

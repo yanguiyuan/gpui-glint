@@ -9,54 +9,15 @@ pub(super) fn delete_popover(
     on_change: impl Fn(bool, &mut Window, &mut App) + Clone + 'static,
     on_confirm: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Popover {
-    let cancel = on_change.clone();
     let trigger_selector = selector.clone();
     let cancel_selector = format!("{selector}-cancel");
     let confirm_selector = format!("{selector}-confirm");
-    let content = div()
-        .flex()
-        .flex_col()
-        .gap_3()
-        .child(
-            div()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(if label.trim().is_empty() {
-                    "删除此空行？".into()
-                } else {
-                    format!("删除“{label}”这一行？")
-                }),
-        )
-        .child(
-            div()
-                .flex()
-                .justify_end()
-                .gap_2()
-                .child(
-                    Button::new("取消")
-                        .kind(ButtonKind::Gray)
-                        .size(ButtonSize::Mini)
-                        .theme(theme)
-                        .render()
-                        .debug_selector(move || cancel_selector.clone())
-                        .on_click(move |_, window, cx| {
-                            cx.stop_propagation();
-                            cancel(false, window, cx);
-                        }),
-                )
-                .child(
-                    Button::new("确认删除")
-                        .kind(ButtonKind::Danger)
-                        .size(ButtonSize::Mini)
-                        .theme(theme)
-                        .render()
-                        .debug_selector(move || confirm_selector.clone())
-                        .on_click(move |event, window, cx| {
-                            cx.stop_propagation();
-                            on_confirm(event, window, cx);
-                        }),
-                ),
-        );
-    Popover::new(
+    let title = if label.trim().is_empty() {
+        "删除此空行？".to_owned()
+    } else {
+        format!("删除“{label}”这一行？")
+    };
+    gpui_glint::components::ConfirmPopover::new(
         format!("{selector}-popover"),
         IconButton::new(Icon::Close, "删除行")
             .plain()
@@ -64,14 +25,19 @@ pub(super) fn delete_popover(
             .render()
             .size(px(22.))
             .debug_selector(move || trigger_selector.clone()),
-        content,
+        title,
     )
+    .cancel_kind(ButtonKind::Gray)
+    .cancel_debug_selector(cancel_selector)
+    .confirm_debug_selector(confirm_selector)
     .theme(theme)
     .width(260.)
     .trigger_height(22.)
     .padding(12.)
     .open(open)
     .on_open_change(on_change)
+    .on_confirm(on_confirm)
+    .into_popover()
 }
 
 impl Workbench {

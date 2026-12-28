@@ -1,7 +1,7 @@
 use crate::model::{ConnectionConfig, DbKind};
-use gpui::{AppContext, Context, Entity, MouseButton, Window, div, prelude::*, px, rgb};
+use gpui::{AppContext, Context, Entity, Window, div, prelude::*, px, rgb};
 use gpui_glint::components::{
-    Button, ButtonKind, ButtonSize, Icon, IconButton, SegmentOption, SegmentedControl, TextEntry,
+    Button, ButtonKind, ButtonSize, SegmentOption, SegmentedControl, TextEntry,
 };
 use gpui_glint::theme::ThemePreset;
 use uuid::Uuid;
@@ -526,42 +526,6 @@ pub fn render_connection_drawer<V: 'static>(
         .unwrap_or(0);
 
     let close_cb = on_cancel.clone();
-    let header = div()
-        .px_4()
-        .py_3()
-        .border_b_1()
-        .border_color(rgb(p.border))
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap_2()
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(2.))
-                .child(
-                    div()
-                        .text_size(px(14.5))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(rgb(p.text))
-                        .child(title),
-                )
-                .child(
-                    div()
-                        .text_size(px(10.5))
-                        .text_color(rgb(p.text_muted))
-                        .child("切页或分屏时草稿会自动保留"),
-                ),
-        )
-        .child(
-            IconButton::new(Icon::Close, "关闭连接抽屉")
-                .plain()
-                .theme(theme)
-                .render()
-                .debug_selector(|| "db-drawer-close".into())
-                .on_click(move |_, window, cx| close_cb(window, cx)),
-        );
 
     let dsn_block = div()
         .w_full()
@@ -768,24 +732,16 @@ pub fn render_connection_drawer<V: 'static>(
                 ),
         );
 
-    div()
-        .id("db-connection-drawer")
-        .debug_selector(|| "db-connection-drawer".into())
-        .absolute()
-        .top(px(42.))
-        .right_0()
-        .bottom_0()
-        .w(px(420.))
-        .max_w_full()
-        .bg(rgb(p.surface))
-        .border_l_1()
-        .border_color(rgb(p.border))
-        .shadow_lg()
-        .flex()
-        .flex_col()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .child(header)
-        .child(
+    gpui_glint::components::SideDrawer::right("db-connection-drawer", title)
+        .subtitle("切页或分屏时草稿会自动保留")
+        .width(420.)
+        .floating_top(42.)
+        .debug_selector("db-connection-drawer")
+        .close_tooltip("关闭连接抽屉")
+        .close_debug_selector("db-drawer-close")
+        .theme(theme)
+        .on_close(move |window, cx| close_cb(window, cx))
+        .body(
             div()
                 .id("db-connection-drawer-body")
                 .flex_1()
@@ -794,7 +750,8 @@ pub fn render_connection_drawer<V: 'static>(
                 .p_4()
                 .child(fields),
         )
-        .child(footer)
+        .footer(footer)
+        .render()
 }
 
 #[cfg(test)]

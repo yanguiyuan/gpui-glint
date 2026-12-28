@@ -102,28 +102,37 @@ fn method_badge(method: &str, theme: ThemePreset) -> gpui::Div {
     } else {
         upper.clone()
     };
-    let div_badge = match upper.as_str() {
-        "GET" | "HEAD" => success_badge(label, theme),
-        "POST" | "WS" => accent_badge(label, theme),
-        "PUT" | "PATCH" => warning_badge(label, theme),
-        "DELETE" => danger_badge(label, theme),
-        _ => subtle_badge(label, theme),
+    let tone = match upper.as_str() {
+        "GET" | "HEAD" => gpui_glint::components::BadgeTone::Success,
+        "POST" | "WS" => gpui_glint::components::BadgeTone::Accent,
+        "PUT" | "PATCH" => gpui_glint::components::BadgeTone::Warning,
+        "DELETE" => gpui_glint::components::BadgeTone::Danger,
+        _ => gpui_glint::components::BadgeTone::Neutral,
     };
-    div_badge.font_family("monospace").font_weight(FontWeight::SEMIBOLD)
+    gpui_glint::components::ToneBadge::new(label)
+        .tone(tone)
+        .mono(true)
+        .bold(true)
+        .theme(theme)
+        .render()
 }
 
 fn status_badge(status: u64, theme: ThemePreset) -> gpui::Div {
-    let label = status.to_string();
-    let b = if (200..300).contains(&status) {
-        success_badge(label, theme)
+    let tone = if (200..300).contains(&status) {
+        gpui_glint::components::BadgeTone::Success
     } else if (300..400).contains(&status) {
-        warning_badge(label, theme)
+        gpui_glint::components::BadgeTone::Warning
     } else if status >= 400 {
-        danger_badge(label, theme)
+        gpui_glint::components::BadgeTone::Danger
     } else {
-        subtle_badge(label, theme)
+        gpui_glint::components::BadgeTone::Neutral
     };
-    b.font_family("monospace").font_weight(FontWeight::SEMIBOLD)
+    gpui_glint::components::ToneBadge::new(status.to_string())
+        .tone(tone)
+        .mono(true)
+        .bold(true)
+        .theme(theme)
+        .render()
 }
 
 fn scrollable_container(
@@ -195,27 +204,11 @@ fn code_box(title: impl Into<SharedString>, text: &str, theme: ThemePreset) -> g
 
 fn kv_section(title: &'static str, pairs: &[(&str, &str)], theme: ThemePreset) -> gpui::Div {
     let p = theme.palette();
-    let mut box_div = div()
-        .w_full()
-        .min_w_0()
-        .rounded(px(6.))
-        .bg(rgb(p.surface))
-        .border_1()
-        .border_color(rgb(p.border))
-        .px_2p5()
-        .py(px(6.))
-        .flex()
-        .flex_col()
-        .gap(px(4.))
-        .child(
-            div()
-                .text_size(px(11.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(p.text_muted))
-                .child(format!("{title} ({})", pairs.len())),
-        );
+    let mut section =
+        gpui_glint::components::SectionBlock::new(format!("{title} ({})", pairs.len()))
+            .theme(theme);
     for (k, v) in pairs.iter().take(12) {
-        box_div = box_div.child(
+        section = section.child(
             div()
                 .w_full()
                 .min_w_0()
@@ -244,14 +237,21 @@ fn kv_section(title: &'static str, pairs: &[(&str, &str)], theme: ThemePreset) -
         );
     }
     if pairs.len() > 12 {
-        box_div = box_div.child(
+        section = section.child(
             div()
                 .text_size(px(11.))
                 .text_color(rgb(p.text_muted))
                 .child(format!("… 另有 {} 项", pairs.len() - 12)),
         );
     }
-    box_div
+    section
+        .render()
+        .rounded(px(6.))
+        .bg(rgb(p.surface))
+        .border_1()
+        .border_color(rgb(p.border))
+        .px_2p5()
+        .py(px(6.))
 }
 
 fn collect_enabled_pairs(arr: Option<&Value>) -> Vec<(&str, &str)> {

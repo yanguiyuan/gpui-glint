@@ -152,7 +152,7 @@ pub use plugin_card::{
     plugin_card_details, plugin_details_back, plugin_group, plugin_meta_item, plugin_row,
     plugin_section_title, plugin_setting_card, plugin_settings_section, plugin_summary,
 };
-pub use popover::Popover;
+pub use popover::{ConfirmPopover, Popover};
 pub use project_selector::{ProjectOption, ProjectSelector};
 pub use select::{Select, SelectEvent, SelectOption};
 pub use separator::Separator;
@@ -307,7 +307,12 @@ mod navigation_rail;
 pub use navigation_rail::{NavigationGroup, NavigationItem, NavigationRail};
 
 mod form;
-pub use form::{FieldRow, Form, FormActions, FormField, FormSection, FormSubmit, SettingRow};
+pub use form::{
+    FieldRow, Form, FormActions, FormField, FormSection, FormSubmit, SectionBlock, SettingRow,
+};
+
+mod side_drawer;
+pub use side_drawer::{SideDrawer, SideDrawerPlacement};
 
 mod surface;
 pub use surface::{

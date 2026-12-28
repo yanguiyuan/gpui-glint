@@ -791,7 +791,10 @@ impl ProjectFiles {
         }
     }
 
-    pub(super) fn render_problems_drawer(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+    pub(super) fn render_problems_drawer(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Stateful<gpui::Div>> {
         if !self.lsp_ui.problems_open {
             return None;
         }
@@ -884,84 +887,40 @@ impl ProjectFiles {
             }
         }
 
-        let islands = self.theme.uses_floating_islands();
         Some(
-            div()
-                .w_full()
-                .h(px(190.))
-                .flex_shrink_0()
-                .flex()
-                .flex_col()
-                .when(islands, |el| {
-                    gpui_glint::components::ThemeSurfaceExt::island_surface(
-                        el.mt(px(self.theme.island_gap())),
-                        self.theme,
-                        gpui_glint::components::IslandSurface::Panel,
-                    )
-                })
-                .when(!islands, |el| {
-                    el.bg(rgb(p.surface))
-                        .border_t_1()
-                        .border_color(rgb(p.border))
-                })
-                .child(
+            gpui_glint::components::SideDrawer::bottom("project-problems-drawer", "问题 (Problems)")
+                .height(190.)
+                .theme(self.theme)
+                .header_extra(
                     div()
-                        .h(px(30.))
-                        .px_3()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .border_b_1()
-                        .border_color(rgb(p.border_subtle))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .text_size(px(12.))
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(rgb(p.text))
-                                .child("问题 (Problems)")
-                                .child(
-                                    div()
-                                        .text_size(px(11.))
-                                        .text_color(rgb(if errors > 0 {
-                                            0xef4444
-                                        } else {
-                                            p.text_muted
-                                        }))
-                                        .child(format!("错误 {errors}")),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(11.))
-                                        .text_color(rgb(if warnings > 0 {
-                                            0xf59e0b
-                                        } else {
-                                            p.text_muted
-                                        }))
-                                        .child(format!("警告 {warnings}")),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .id("project-problems-close")
-                                .px_1p5()
-                                .py(px(2.))
-                                .rounded(px(4.))
-                                .cursor_pointer()
-                                .text_size(px(11.))
-                                .text_color(rgb(p.text_muted))
-                                .hover(|s| s.bg(rgb(p.surface_subtle)).text_color(rgb(p.text)))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.lsp_ui.problems_open = false;
-                                    cx.notify();
-                                }))
-                                .child("关闭"),
-                        ),
+                        .text_size(px(11.))
+                        .text_color(rgb(if errors > 0 { 0xef4444 } else { p.text_muted }))
+                        .child(format!("错误 {errors}")),
                 )
-                .child(list)
-                .when(islands, |el| el.child(gpui_glint::components::island_corners(self.theme))),
+                .header_extra(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(rgb(if warnings > 0 { 0xf59e0b } else { p.text_muted }))
+                        .child(format!("警告 {warnings}")),
+                )
+                .header_action(
+                    div()
+                        .id("project-problems-close")
+                        .px_1p5()
+                        .py(px(2.))
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .text_size(px(11.))
+                        .text_color(rgb(p.text_muted))
+                        .hover(|s| s.bg(rgb(p.surface_subtle)).text_color(rgb(p.text)))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.lsp_ui.problems_open = false;
+                            cx.notify();
+                        }))
+                        .child("关闭"),
+                )
+                .body(list)
+                .render(),
         )
     }
 

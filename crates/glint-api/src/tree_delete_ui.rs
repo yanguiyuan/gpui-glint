@@ -136,83 +136,17 @@ impl Workbench {
             ),
         };
         let confirm_target = target.clone();
-        let content = div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .debug_selector(|| "tree-delete-confirmation".into())
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-            .child(
-                div()
-                    .text_size(px(11.))
-                    .text_color(rgb(self.theme.palette().text_muted))
-                    .child(description),
-            )
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap_2()
-                    .child(
-                        Button::new("取消")
-                            .kind(ButtonKind::Plain)
-                            .size(ButtonSize::Mini)
-                            .theme(self.theme)
-                            .render()
-                            .debug_selector(|| "cancel-tree-delete".into())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.tree_delete = None;
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new("确认删除")
-                            .kind(ButtonKind::Danger)
-                            .size(ButtonSize::Mini)
-                            .theme(self.theme)
-                            .render()
-                            .debug_selector(|| "confirm-tree-delete".into())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if this.tree_delete.as_ref() != Some(&confirm_target) {
-                                    return;
-                                }
-                                this.tree_delete = None;
-                                match &confirm_target {
-                                    model::TreeNode::Request(index) => {
-                                        this.delete_request(*index, cx)
-                                    }
-                                    model::TreeNode::Directory { collection, path } => {
-                                        this.directory_settings = None;
-                                        if let Some(group) =
-                                            this.workspace.collections.get_mut(*collection)
-                                        {
-                                            group.remove(path, &mut this.workspace.entries);
-                                            this.collapsed_directories.retain(|(c, folder)| {
-                                                *c != *collection
-                                                    || (folder != path
-                                                        && !folder.starts_with(&format!("{path}/")))
-                                            });
-                                            this.current_collection = *collection;
-                                            this.current_directory =
-                                                RequestGroups::parent(path).to_owned();
-                                            this.group_edit = None;
-                                            this.workspace.storage_dirty = true;
-                                            this.notice = "已删除目录，请求保留在上级目录中".into();
-                                            this.sync_groups(cx);
-                                        }
-                                    }
-                                }
-                                cx.notify();
-                            })),
-                    ),
-            );
         let owner = cx.entity().downgrade();
         let open = self.tree_delete.as_ref() == Some(&target);
-        Popover::new(
+        gpui_glint::components::ConfirmPopover::new(
             format!("tree-delete:{}", Self::node_key(&target)),
             trigger,
-            content,
+            title,
         )
+        .content_debug_selector("tree-delete-confirmation")
+        .description(description)
+        .cancel_debug_selector("cancel-tree-delete")
+        .confirm_debug_selector("confirm-tree-delete")
         .theme(self.theme)
         .width(280.)
         .trigger_height(22.)
@@ -225,6 +159,36 @@ impl Workbench {
                 cx.notify();
             });
         })
+        .on_cancel(cx.listener(|this, _, _, cx| {
+            this.tree_delete = None;
+            cx.notify();
+        }))
+        .on_confirm(cx.listener(move |this, _, _, cx| {
+            if this.tree_delete.as_ref() != Some(&confirm_target) {
+                return;
+            }
+            this.tree_delete = None;
+            match &confirm_target {
+                model::TreeNode::Request(index) => this.delete_request(*index, cx),
+                model::TreeNode::Directory { collection, path } => {
+                    this.directory_settings = None;
+                    if let Some(group) = this.workspace.collections.get_mut(*collection) {
+                        group.remove(path, &mut this.workspace.entries);
+                        this.collapsed_directories.retain(|(c, folder)| {
+                            *c != *collection
+                                || (folder != path && !folder.starts_with(&format!("{path}/")))
+                        });
+                        this.current_collection = *collection;
+                        this.current_directory = RequestGroups::parent(path).to_owned();
+                        this.group_edit = None;
+                        this.workspace.storage_dirty = true;
+                        this.notice = "已删除目录，请求保留在上级目录中".into();
+                        this.sync_groups(cx);
+                    }
+                }
+            }
+            cx.notify();
+        }))
         .into_any_element()
     }
 }

@@ -639,10 +639,9 @@ impl Workbench {
         let index = self.proxy.editing;
         let id = self.workspace.proxies[index].id.clone();
         let confirm_id = id.clone();
-        let cancel_id = id.clone();
         let theme = self.theme;
         let owner = cx.entity().downgrade();
-        Popover::new(
+        gpui_glint::components::ConfirmPopover::new(
             "proxy-delete-popover",
             Button::new("删除代理")
                 .kind(ButtonKind::DangerTinted)
@@ -650,67 +649,12 @@ impl Workbench {
                 .theme(theme)
                 .render()
                 .debug_selector(|| "proxy-delete".into()),
-            div()
-                .flex()
-                .flex_col()
-                .gap_3()
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(format!(
-                    "删除代理“{}”？",
-                    self.workspace.proxies[index].name
-                )))
-                .child(
-                    div()
-                        .text_size(px(11.))
-                        .text_color(rgb(theme.palette().text_muted))
-                        .child("删除后，所有绑定此代理的环境将解除绑定。"),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .justify_end()
-                        .gap_2()
-                        .child(
-                            Button::new("取消")
-                                .kind(ButtonKind::Gray)
-                                .size(ButtonSize::Mini)
-                                .theme(theme)
-                                .render()
-                                .debug_selector(|| "proxy-delete-cancel".into())
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(index) = this
-                                        .workspace
-                                        .proxies
-                                        .iter()
-                                        .position(|p| p.id == cancel_id)
-                                    {
-                                        this.proxy.profile_inputs[index].delete_profile = false;
-                                        cx.notify();
-                                    }
-                                })),
-                        )
-                        .child(
-                            Button::new("确认删除")
-                                .kind(ButtonKind::Danger)
-                                .size(ButtonSize::Mini)
-                                .theme(theme)
-                                .render()
-                                .debug_selector(|| "proxy-delete-confirm".into())
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(index) = this
-                                        .workspace
-                                        .proxies
-                                        .iter()
-                                        .position(|p| p.id == confirm_id)
-                                    {
-                                        if this.proxy.profile_inputs[index].delete_profile {
-                                            this.proxy.editing = index;
-                                            this.delete_proxy_profile(cx);
-                                        }
-                                    }
-                                })),
-                        ),
-                ),
+            format!("删除代理“{}”？", self.workspace.proxies[index].name),
         )
+        .description("删除后，所有绑定此代理的环境将解除绑定。")
+        .cancel_kind(ButtonKind::Gray)
+        .cancel_debug_selector("proxy-delete-cancel")
+        .confirm_debug_selector("proxy-delete-confirm")
         .theme(theme)
         .width(280.)
         .padding(12.)
@@ -725,6 +669,20 @@ impl Workbench {
                 }
             });
         })
+        .on_confirm(cx.listener(move |this, _, _, cx| {
+            if let Some(index) = this
+                .workspace
+                .proxies
+                .iter()
+                .position(|p| p.id == confirm_id)
+            {
+                if this.proxy.profile_inputs[index].delete_profile {
+                    this.proxy.editing = index;
+                    this.delete_proxy_profile(cx);
+                }
+            }
+        }))
+        .into_popover()
     }
     pub(super) fn proxy_sidebar(&self, cx: &mut Context<Self>) -> gpui::Div {
         let p = self.theme.palette();

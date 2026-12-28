@@ -347,34 +347,17 @@ impl Workbench {
             .presigned_upload_status
             .as_ref()
             .filter(|u| Some(u.request_id.as_str()) == active_request_id)?;
-        let p = self.theme.palette();
         let size_text = presigned_upload::format_file_size(upload.file_size);
-        let mut banner = div()
-            .flex_shrink_0()
-            .px_3()
-            .py_1p5()
-            .rounded(px(6.))
-            .bg(rgb(p.panel))
-            .border_1()
-            .border_color(rgb(p.border))
-            .flex()
-            .items_center()
-            .gap_2()
-            .text_size(px(11.));
-        match &upload.state {
-            presigned_upload::UploadPhase::Uploading => {
-                banner = banner.child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_color(rgb(p.text_muted))
-                        .child(format!(
-                            "{} · 正在上传 {}（{}）…",
-                            upload.title, upload.file_name, size_text
-                        )),
-                );
-            }
+        let weak_dismiss = cx.entity().downgrade();
+        let banner = match &upload.state {
+            presigned_upload::UploadPhase::Uploading => gpui_glint::components::InlineBanner::new(
+                format!(
+                    "{} · 正在上传 {}（{}）…",
+                    upload.title, upload.file_name, size_text
+                ),
+            )
+            .tone(gpui_glint::components::BannerTone::Neutral)
+            .theme(self.theme),
             presigned_upload::UploadPhase::Succeeded {
                 status,
                 result_label,
@@ -390,17 +373,12 @@ impl Workbench {
                         upload.file_name, size_text
                     ),
                 };
-                banner = banner.child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_color(rgb(p.text))
-                        .child(summary),
-                );
+                let mut b = gpui_glint::components::InlineBanner::new(summary)
+                    .tone(gpui_glint::components::BannerTone::Success)
+                    .theme(self.theme);
                 if let Some(value) = result_value.clone() {
                     let label = result_label.clone();
-                    banner = banner.child(
+                    b = b.trailing(
                         Button::new(format!("复制 {label}"))
                             .icon(Icon::Copy)
                             .kind(ButtonKind::Plain)
@@ -414,38 +392,29 @@ impl Workbench {
                             })),
                     );
                 }
-                banner = banner.child(
-                    IconButton::new(Icon::Close, "关闭上传提示")
-                        .theme(self.theme)
-                        .render()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.presigned_upload_status = None;
-                            cx.notify();
-                        })),
-                );
+                b.on_dismiss("dismiss-presigned-upload", move |_, cx| {
+                    let _ = weak_dismiss.update(cx, |this, cx| {
+                        this.presigned_upload_status = None;
+                        cx.notify();
+                    });
+                })
             }
             presigned_upload::UploadPhase::Failed(error) => {
-                banner = banner
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(rgb(0xdc2626))
-                            .child(format!("上传失败 · {} · {error}", upload.file_name)),
-                    )
-                    .child(
-                        IconButton::new(Icon::Close, "关闭上传提示")
-                            .theme(self.theme)
-                            .render()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.presigned_upload_status = None;
-                                cx.notify();
-                            })),
-                    );
+                gpui_glint::components::InlineBanner::new(format!(
+                    "上传失败 · {} · {error}",
+                    upload.file_name
+                ))
+                .tone(gpui_glint::components::BannerTone::Danger)
+                .theme(self.theme)
+                .on_dismiss("dismiss-presigned-upload-error", move |_, cx| {
+                    let _ = weak_dismiss.update(cx, |this, cx| {
+                        this.presigned_upload_status = None;
+                        cx.notify();
+                    });
+                })
             }
-        }
-        Some(banner)
+        };
+        Some(banner.render().flex_shrink_0())
     }
 
     fn post_action_configuration(&self, cx: &mut Context<Self>) -> gpui::Div {

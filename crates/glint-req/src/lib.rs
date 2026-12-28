@@ -1307,18 +1307,7 @@ impl ReqWorkspace {
             }
             header_actions = header_actions.child(menu_wrapper);
         }
-        header_actions = header_actions.child(
-            IconButton::new(Icon::Close, "关闭详情")
-                .plain()
-                .theme(self.theme)
-                .render()
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.selected_item_id = None;
-                    this.detail = None;
-                    this.web_links_menu_open = false;
-                    cx.notify();
-                })),
-        );
+        let weak_close = cx.entity().downgrade();
 
         let mut body = div()
             .id("req-detail-scroll")
@@ -1398,18 +1387,24 @@ impl ReqWorkspace {
                             })),
                     );
                 }
-                body = body.child(section_block("状态流转", tr_row, tokens));
+                body = body.child(
+                    gpui_glint::components::SectionBlock::new("状态流转")
+                        .theme(self.theme)
+                        .child(tr_row),
+                );
             }
 
             if !detail.description.trim().is_empty() {
-                body = body.child(section_block(
-                    "描述",
-                    div()
-                        .text_size(px(12.5))
-                        .text_color(rgb(tokens.text))
-                        .child(detail.description.clone()),
-                    tokens,
-                ));
+                body = body.child(
+                    gpui_glint::components::SectionBlock::new("描述")
+                        .theme(self.theme)
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .text_color(rgb(tokens.text))
+                                .child(detail.description.clone()),
+                        ),
+                );
             }
 
             if !detail.fields.is_empty() {
@@ -1433,7 +1428,11 @@ impl ReqWorkspace {
                             ),
                     );
                 }
-                body = body.child(section_block("扩展属性", fields_col, tokens));
+                body = body.child(
+                    gpui_glint::components::SectionBlock::new("扩展属性")
+                        .theme(self.theme)
+                        .child(fields_col),
+                );
             }
 
             if !detail.children.is_empty() {
@@ -1459,7 +1458,11 @@ impl ReqWorkspace {
                             )),
                     );
                 }
-                body = body.child(section_block("子工作项", children_col, tokens));
+                body = body.child(
+                    gpui_glint::components::SectionBlock::new("子工作项")
+                        .theme(self.theme)
+                        .child(children_col),
+                );
             }
 
             let mut comments_col = div().flex().flex_col().gap_2();
@@ -1520,38 +1523,29 @@ impl ReqWorkspace {
                         ),
                 );
             }
-            body = body.child(section_block("动态与评论", comments_col, tokens));
+            body = body.child(
+                gpui_glint::components::SectionBlock::new("动态与评论")
+                    .theme(self.theme)
+                    .child(comments_col),
+            );
         }
 
         Some(
-            div()
-                .w(px(420.))
-                .flex_shrink_0()
-                .h_full()
-                .flex()
-                .flex_col()
-                .bg(rgb(tokens.surface))
-                .border_l_1()
-                .border_color(rgb(tokens.border))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .px_3()
-                        .py_2()
-                        .border_b_1()
-                        .border_color(rgb(tokens.border))
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .text_color(rgb(tokens.text_muted))
-                                .child(item.key.clone()),
-                        )
-                        .child(header_actions),
-                )
-                .child(body),
+            gpui_glint::components::SideDrawer::right("req-detail-drawer", item.key.clone())
+                .width(420.)
+                .header_action(header_actions)
+                .close_tooltip("关闭详情")
+                .theme(self.theme)
+                .on_close(move |_, cx| {
+                    let _ = weak_close.update(cx, |this, cx| {
+                        this.selected_item_id = None;
+                        this.detail = None;
+                        this.web_links_menu_open = false;
+                        cx.notify();
+                    });
+                })
+                .body(body)
+                .render(),
         )
     }
 
@@ -1637,26 +1631,6 @@ fn meta_chip(label: &str, value: &str, tokens: gpui_glint::theme::ThemeTokens) -
         .text_size(px(11.5))
         .text_color(rgb(tokens.text))
         .child(format!("{label}: {value}"))
-}
-
-fn section_block(
-    title: &str,
-    content: impl IntoElement,
-    tokens: gpui_glint::theme::ThemeTokens,
-) -> impl IntoElement {
-    div()
-        .flex_shrink_0()
-        .flex()
-        .flex_col()
-        .gap_1p5()
-        .child(
-            div()
-                .text_size(px(11.5))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(rgb(tokens.text_muted))
-                .child(title.to_owned()),
-        )
-        .child(content)
 }
 
 impl Render for ReqWorkspace {

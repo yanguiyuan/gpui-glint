@@ -404,12 +404,14 @@ impl ProjectFiles {
         }
     }
 
-    pub(super) fn render_notifications_drawer(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+    pub(super) fn render_notifications_drawer(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Stateful<gpui::Div>> {
         if !self.notifications.store.open {
             return None;
         }
         let p = self.theme.tokens();
-        let islands = self.theme.uses_floating_islands();
         let has_items = !self.notifications.store.items.is_empty();
         let can_check_defender = cfg!(windows)
             && self
@@ -602,124 +604,65 @@ impl ProjectFiles {
             }
         }
 
-        Some(
+        let mut drawer =
+            gpui_glint::components::SideDrawer::bottom("project-notifications-drawer", "通知")
+                .subtitle("时间线")
+                .height(240.)
+                .theme(self.theme)
+                .body(list);
+        if can_check_defender {
+            drawer = drawer.header_action(
+                div()
+                    .id("project-notifications-check-defender")
+                    .px_1p5()
+                    .py(px(2.))
+                    .rounded(px(4.))
+                    .cursor_pointer()
+                    .text_size(px(11.))
+                    .text_color(rgb(p.text_secondary))
+                    .hover(|s| s.bg(rgb(p.surface_subtle)).text_color(rgb(p.text)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(root) = this.root.clone() {
+                            this.check_windows_defender_for_root(root, true, cx);
+                        }
+                    }))
+                    .child("检测 Defender"),
+            );
+        }
+        if has_items {
+            drawer = drawer.header_action(
+                div()
+                    .id("project-notifications-clear")
+                    .px_1p5()
+                    .py(px(2.))
+                    .rounded(px(4.))
+                    .cursor_pointer()
+                    .text_size(px(11.))
+                    .text_color(rgb(p.accent))
+                    .hover(|s| s.bg(rgb(p.surface_subtle)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.notifications.store.clear_all();
+                        cx.notify();
+                    }))
+                    .child("全部清除"),
+            );
+        }
+        drawer = drawer.header_action(
             div()
-                .relative()
-                .flex_shrink_0()
-                .h(px(240.))
-                .flex()
-                .flex_col()
-                .when(islands, |el| {
-                    gpui_glint::components::ThemeSurfaceExt::island_surface(
-                        el.mt(px(self.theme.island_gap())),
-                        self.theme,
-                        gpui_glint::components::IslandSurface::Panel,
-                    )
-                })
-                .when(!islands, |el| {
-                    el.bg(rgb(p.surface))
-                        .border_t_1()
-                        .border_color(rgb(p.border))
-                })
-                .child(
-                    div()
-                        .h(px(30.))
-                        .px_3()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .border_b_1()
-                        .border_color(rgb(p.border_subtle))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .text_size(px(12.))
-                                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                                        .text_color(rgb(p.text))
-                                        .child("通知"),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(11.))
-                                        .text_color(rgb(p.text_muted))
-                                        .child("时间线"),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .when(can_check_defender, |el| {
-                                    el.child(
-                                        div()
-                                            .id("project-notifications-check-defender")
-                                            .px_1p5()
-                                            .py(px(2.))
-                                            .rounded(px(4.))
-                                            .cursor_pointer()
-                                            .text_size(px(11.))
-                                            .text_color(rgb(p.text_secondary))
-                                            .hover(|s| {
-                                                s.bg(rgb(p.surface_subtle))
-                                                    .text_color(rgb(p.text))
-                                            })
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                if let Some(root) = this.root.clone() {
-                                                    this.check_windows_defender_for_root(
-                                                        root, true, cx,
-                                                    );
-                                                }
-                                            }))
-                                            .child("检测 Defender"),
-                                    )
-                                })
-                                .when(has_items, |el| {
-                                    el.child(
-                                        div()
-                                            .id("project-notifications-clear")
-                                            .px_1p5()
-                                            .py(px(2.))
-                                            .rounded(px(4.))
-                                            .cursor_pointer()
-                                            .text_size(px(11.))
-                                            .text_color(rgb(p.accent))
-                                            .hover(|s| s.bg(rgb(p.surface_subtle)))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.notifications.store.clear_all();
-                                                cx.notify();
-                                            }))
-                                            .child("全部清除"),
-                                    )
-                                })
-                                .child(
-                                    div()
-                                        .id("project-notifications-close")
-                                        .px_1p5()
-                                        .py(px(2.))
-                                        .rounded(px(4.))
-                                        .cursor_pointer()
-                                        .text_size(px(11.))
-                                        .text_color(rgb(p.text_muted))
-                                        .hover(|s| {
-                                            s.bg(rgb(p.surface_subtle)).text_color(rgb(p.text))
-                                        })
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.notifications.store.open = false;
-                                            cx.notify();
-                                        }))
-                                        .child("关闭"),
-                                ),
-                        ),
-                )
-                .child(list)
-                .when(islands, |el| {
-                    el.child(gpui_glint::components::island_corners(self.theme))
-                }),
-        )
+                .id("project-notifications-close")
+                .px_1p5()
+                .py(px(2.))
+                .rounded(px(4.))
+                .cursor_pointer()
+                .text_size(px(11.))
+                .text_color(rgb(p.text_muted))
+                .hover(|s| s.bg(rgb(p.surface_subtle)).text_color(rgb(p.text)))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.notifications.store.open = false;
+                    cx.notify();
+                }))
+                .child("关闭"),
+        );
+        Some(drawer.render())
     }
 }

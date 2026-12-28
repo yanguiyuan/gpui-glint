@@ -7,9 +7,10 @@ use gpui::{
 };
 use std::{cell::Cell, rc::Rc};
 
-use super::{PopupMenuEntry, popup_menu};
+use super::{Button, ButtonKind, ButtonSize, PopupMenuEntry, popup_menu};
 
 type OpenHandler = Rc<dyn Fn(bool, &mut Window, &mut App)>;
+type ConfirmClickHandler = Box<dyn Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static>;
 
 /// Controlled, non-modal popup attached below a trigger, aligned to its right edge.
 /// Give each instance a stable, unique ID and rebuild it from the host's open state.
@@ -255,6 +256,291 @@ impl IntoElement for Popover {
     }
 }
 
+/// Standardized confirmation popover built on [`Popover`]: title, optional muted metadata
+/// and description lines, and right-aligned Cancel / Confirm action buttons.
+pub struct ConfirmPopover {
+    id: ElementId,
+    trigger: AnyElement,
+    open: bool,
+    title: gpui::SharedString,
+    meta: Option<gpui::SharedString>,
+    description: Option<gpui::SharedString>,
+    cancel_label: gpui::SharedString,
+    confirm_label: gpui::SharedString,
+    cancel_kind: ButtonKind,
+    confirm_kind: ButtonKind,
+    button_size: ButtonSize,
+    content_debug_selector: Option<gpui::SharedString>,
+    cancel_debug_selector: Option<gpui::SharedString>,
+    confirm_debug_selector: Option<gpui::SharedString>,
+    width: f32,
+    trigger_height: f32,
+    padding: f32,
+    above_trigger: bool,
+    align_left: bool,
+    right_trigger_width: Option<f32>,
+    theme: ThemePreset,
+    on_open_change: Option<OpenHandler>,
+    on_cancel: Option<ConfirmClickHandler>,
+    on_confirm: Option<ConfirmClickHandler>,
+}
+
+impl ConfirmPopover {
+    pub fn new(
+        id: impl Into<ElementId>,
+        trigger: impl IntoElement,
+        title: impl Into<gpui::SharedString>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            trigger: trigger.into_any_element(),
+            open: false,
+            title: title.into(),
+            meta: None,
+            description: None,
+            cancel_label: "取消".into(),
+            confirm_label: "确认删除".into(),
+            cancel_kind: ButtonKind::Plain,
+            confirm_kind: ButtonKind::Danger,
+            button_size: ButtonSize::Mini,
+            content_debug_selector: None,
+            cancel_debug_selector: None,
+            confirm_debug_selector: None,
+            width: 280.,
+            trigger_height: 22.,
+            padding: 16.,
+            above_trigger: false,
+            align_left: false,
+            right_trigger_width: None,
+            theme: ThemePreset::default(),
+            on_open_change: None,
+            on_cancel: None,
+            on_confirm: None,
+        }
+    }
+
+    pub fn open(mut self, open: bool) -> Self {
+        self.open = open;
+        self
+    }
+
+    pub fn meta(mut self, meta: impl Into<gpui::SharedString>) -> Self {
+        self.meta = Some(meta.into());
+        self
+    }
+
+    pub fn description(mut self, description: impl Into<gpui::SharedString>) -> Self {
+        self.description = Some(description.into());
+        self
+    }
+
+    pub fn cancel_label(mut self, label: impl Into<gpui::SharedString>) -> Self {
+        self.cancel_label = label.into();
+        self
+    }
+
+    pub fn confirm_label(mut self, label: impl Into<gpui::SharedString>) -> Self {
+        self.confirm_label = label.into();
+        self
+    }
+
+    pub fn cancel_kind(mut self, kind: ButtonKind) -> Self {
+        self.cancel_kind = kind;
+        self
+    }
+
+    pub fn confirm_kind(mut self, kind: ButtonKind) -> Self {
+        self.confirm_kind = kind;
+        self
+    }
+
+    pub fn button_size(mut self, size: ButtonSize) -> Self {
+        self.button_size = size;
+        self
+    }
+
+    pub fn content_debug_selector(mut self, selector: impl Into<gpui::SharedString>) -> Self {
+        self.content_debug_selector = Some(selector.into());
+        self
+    }
+
+    pub fn cancel_debug_selector(mut self, selector: impl Into<gpui::SharedString>) -> Self {
+        self.cancel_debug_selector = Some(selector.into());
+        self
+    }
+
+    pub fn confirm_debug_selector(mut self, selector: impl Into<gpui::SharedString>) -> Self {
+        self.confirm_debug_selector = Some(selector.into());
+        self
+    }
+
+    pub fn width(mut self, width: f32) -> Self {
+        self.width = width;
+        self
+    }
+
+    pub fn trigger_height(mut self, height: f32) -> Self {
+        self.trigger_height = height;
+        self
+    }
+
+    pub fn padding(mut self, padding: f32) -> Self {
+        self.padding = padding;
+        self
+    }
+
+    pub fn above_trigger(mut self) -> Self {
+        self.above_trigger = true;
+        self.right_trigger_width = None;
+        self
+    }
+
+    pub fn align_left(mut self) -> Self {
+        self.align_left = true;
+        self
+    }
+
+    pub fn right_of_trigger(mut self, width: f32) -> Self {
+        self.right_trigger_width = Some(width);
+        self
+    }
+
+    pub fn theme(mut self, theme: ThemePreset) -> Self {
+        self.theme = theme;
+        self
+    }
+
+    pub fn on_open_change(
+        mut self,
+        handler: impl Fn(bool, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_open_change = Some(Rc::new(handler));
+        self
+    }
+
+    pub fn on_cancel(
+        mut self,
+        handler: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_cancel = Some(Box::new(handler));
+        self
+    }
+
+    pub fn on_confirm(
+        mut self,
+        handler: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_confirm = Some(Box::new(handler));
+        self
+    }
+
+    pub fn into_popover(self) -> Popover {
+        let p = self.theme.palette();
+        let on_open_change = self.on_open_change.clone();
+        let on_cancel = self.on_cancel;
+        let on_confirm = self.on_confirm;
+
+        let mut cancel_btn = Button::new(self.cancel_label)
+            .kind(self.cancel_kind)
+            .size(self.button_size)
+            .theme(self.theme)
+            .render();
+        if let Some(selector) = self.cancel_debug_selector {
+            cancel_btn = cancel_btn.debug_selector(move || selector.to_string());
+        }
+        cancel_btn = cancel_btn.on_click(move |event, window, cx| {
+            cx.stop_propagation();
+            if let Some(handler) = &on_cancel {
+                handler(event, window, cx);
+            } else if let Some(toggle) = &on_open_change {
+                toggle(false, window, cx);
+            }
+        });
+
+        let mut confirm_btn = Button::new(self.confirm_label)
+            .kind(self.confirm_kind)
+            .size(self.button_size)
+            .theme(self.theme)
+            .render();
+        if let Some(selector) = self.confirm_debug_selector {
+            confirm_btn = confirm_btn.debug_selector(move || selector.to_string());
+        }
+        confirm_btn = confirm_btn.on_click(move |event, window, cx| {
+            cx.stop_propagation();
+            if let Some(handler) = &on_confirm {
+                handler(event, window, cx);
+            }
+        });
+
+        let mut content = div().flex().flex_col().gap_3();
+        if let Some(selector) = self.content_debug_selector {
+            content = content.debug_selector(move || selector.to_string());
+        }
+        content = content
+            .child(
+                div()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(self.title),
+            )
+            .when_some(self.meta, |col, meta| {
+                col.child(
+                    div()
+                        .text_size(px(10.))
+                        .text_color(rgb(p.text_muted))
+                        .child(meta),
+                )
+            })
+            .when_some(self.description, |col, desc| {
+                col.child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(rgb(p.text_muted))
+                        .child(desc),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(cancel_btn)
+                    .child(confirm_btn),
+            );
+
+        let mut popover = Popover::new(self.id, self.trigger, content)
+            .open(self.open)
+            .width(self.width)
+            .trigger_height(self.trigger_height)
+            .padding(self.padding)
+            .theme(self.theme);
+        if self.above_trigger {
+            popover = popover.above_trigger();
+        }
+        if self.align_left {
+            popover = popover.align_left();
+        }
+        if let Some(right_w) = self.right_trigger_width {
+            popover = popover.right_of_trigger(right_w);
+        }
+        if let Some(handler) = self.on_open_change {
+            popover = popover.on_open_change(move |open, window, cx| handler(open, window, cx));
+        }
+        popover
+    }
+
+    pub fn render(self) -> gpui::Stateful<gpui::Div> {
+        self.into_popover().render()
+    }
+}
+
+impl IntoElement for ConfirmPopover {
+    type Element = gpui::Stateful<gpui::Div>;
+
+    fn into_element(self) -> Self::Element {
+        self.render()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -290,5 +576,76 @@ mod tests {
         let menu = window.debug_bounds("popover-content").unwrap();
         assert_eq!(menu.left(), trigger.left());
         assert!(menu.bottom() <= trigger.top() - px(6.));
+    }
+
+    struct ConfirmPopoverHost {
+        open: bool,
+        confirmed: usize,
+        cancelled: usize,
+    }
+
+    impl Render for ConfirmPopoverHost {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let weak_toggle = cx.entity().downgrade();
+            let weak_confirm = cx.entity().downgrade();
+            div().size_full().pl(px(160.)).pt(px(80.)).child(
+                ConfirmPopover::new(
+                    "test-confirm-popover",
+                    div().w(px(60.)).h(px(24.)).child("Delete"),
+                    "确认删除此项？",
+                )
+                .description("删除后无法恢复。")
+                .open(self.open)
+                .cancel_debug_selector("cp-cancel")
+                .confirm_debug_selector("cp-confirm")
+                .on_open_change(move |open, _, cx| {
+                    let _ = weak_toggle.update(cx, |this, cx| {
+                        this.open = open;
+                        if !open {
+                            this.cancelled += 1;
+                        }
+                        cx.notify();
+                    });
+                })
+                .on_confirm(move |_, _, cx| {
+                    let _ = weak_confirm.update(cx, |this, cx| {
+                        this.confirmed += 1;
+                        this.open = false;
+                        cx.notify();
+                    });
+                }),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn confirm_popover_dispatches_confirm_and_cancel_callbacks(cx: &mut gpui::TestAppContext) {
+        let (host, window) = cx.add_window_view(|_, _| ConfirmPopoverHost {
+            open: true,
+            confirmed: 0,
+            cancelled: 0,
+        });
+        window.run_until_parked();
+        let cancel = window.debug_bounds("cp-cancel").unwrap();
+        window.simulate_click(cancel.center(), gpui::Modifiers::default());
+        window.run_until_parked();
+        host.read_with(window, |h, _| {
+            assert!(!h.open);
+            assert_eq!(h.cancelled, 1);
+            assert_eq!(h.confirmed, 0);
+        });
+
+        host.update(window, |h, cx| {
+            h.open = true;
+            cx.notify();
+        });
+        window.run_until_parked();
+        let confirm = window.debug_bounds("cp-confirm").unwrap();
+        window.simulate_click(confirm.center(), gpui::Modifiers::default());
+        window.run_until_parked();
+        host.read_with(window, |h, _| {
+            assert!(!h.open);
+            assert_eq!(h.confirmed, 1);
+        });
     }
 }

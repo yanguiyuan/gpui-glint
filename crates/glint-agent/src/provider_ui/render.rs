@@ -883,37 +883,19 @@ impl AgentWorkspace {
 
     pub(crate) fn overview_row(&self, title: &str, description: String, value: String) -> gpui::Div {
         let muted = rgb(self.theme.palette().text_muted);
-        div()
-            .py_4()
-            .flex()
-            .items_center()
-            .gap_5()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(title.to_owned()),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(muted)
-                            .child(description),
-                    ),
-            )
-            .child(
-                div()
-                    .max_w(px(280.))
-                    .text_size(px(12.))
-                    .text_color(muted)
-                    .child(value),
-            )
+        gpui_glint::components::SettingRow::new(
+            title.to_owned(),
+            div()
+                .max_w(px(280.))
+                .text_size(px(12.))
+                .text_color(muted)
+                .child(value),
+        )
+        .description(description)
+        .theme(self.theme)
+        .render()
+        .py_4()
+        .gap_5()
     }
 
     pub(crate) fn theme_preset_gallery(

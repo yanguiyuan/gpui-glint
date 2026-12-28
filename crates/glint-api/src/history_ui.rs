@@ -73,70 +73,35 @@ impl Workbench {
             .when(!open, |s| {
                 s.opacity(0.).group_hover(group, |s| s.opacity(1.))
             });
-        let content = div()
-            .debug_selector(|| "history-delete-confirmation".into())
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("删除此条请求历史？"),
-            )
-            .child(
-                div()
-                    .text_size(px(10.))
-                    .text_color(rgb(self.theme.palette().text_muted))
-                    .child(format!("{} · {}", record.label, record.time)),
-            )
-            .child("该次请求的响应与执行记录将一并删除。")
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap_2()
-                    .child(
-                        Button::new("取消")
-                            .kind(ButtonKind::Plain)
-                            .size(ButtonSize::Mini)
-                            .theme(self.theme)
-                            .render()
-                            .debug_selector(|| "cancel-history-delete".into())
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.history_delete = None;
-                                window.focus(&this.focus, cx);
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new("确认删除")
-                            .kind(ButtonKind::Danger)
-                            .size(ButtonSize::Mini)
-                            .theme(self.theme)
-                            .render()
-                            .debug_selector(|| "confirm-history-delete".into())
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                if this.history_delete == Some(target) {
-                                    this.delete_history_record(target.0, target.1, cx);
-                                }
-                                window.focus(&this.focus, cx);
-                            })),
-                    ),
-            );
         let owner = cx.entity().downgrade();
-        Popover::new(format!("history-delete-{index}"), trigger, content)
-            .theme(self.theme)
-            .width(280.)
-            .trigger_height(20.)
-            .open(open)
-            .on_open_change(move |open, window, cx| {
-                let _ = owner.update(cx, |this, cx| {
-                    this.history_delete = open.then_some(target);
-                    window.focus(&this.focus, cx);
-                    cx.notify();
-                });
-            })
-            .into_any_element()
+        gpui_glint::components::ConfirmPopover::new(
+            format!("history-delete-{index}"),
+            trigger,
+            "删除此条请求历史？",
+        )
+        .content_debug_selector("history-delete-confirmation")
+        .meta(format!("{} · {}", record.label, record.time))
+        .description("该次请求的响应与执行记录将一并删除。")
+        .cancel_debug_selector("cancel-history-delete")
+        .confirm_debug_selector("confirm-history-delete")
+        .theme(self.theme)
+        .width(280.)
+        .trigger_height(20.)
+        .open(open)
+        .on_open_change(move |open, window, cx| {
+            let _ = owner.update(cx, |this, cx| {
+                this.history_delete = open.then_some(target);
+                window.focus(&this.focus, cx);
+                cx.notify();
+            });
+        })
+        .on_confirm(cx.listener(move |this, _, window, cx| {
+            if this.history_delete == Some(target) {
+                this.delete_history_record(target.0, target.1, cx);
+            }
+            window.focus(&this.focus, cx);
+        }))
+        .into_any_element()
     }
 }
 
