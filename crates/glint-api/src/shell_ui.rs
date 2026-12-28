@@ -25,7 +25,7 @@ impl Workbench {
             ),
             Page::Mcp => Bar::text(
                 "MCP 调用记录",
-                format!("共 {} 条记录", self.mcp_history.total),
+                format!("共 {} 条记录", self.mcp_history.read(cx).total()),
             ),
             Page::History => match self.workspace.request(self.active) {
                 Some(request) => Bar::text(
@@ -693,7 +693,7 @@ impl Render for Workbench {
             } else if self.page == crate::Page::Proxies {
                 self.proxy_workspace(cx)
             } else if self.page == crate::Page::Mcp {
-                self.mcp_history_workspace(cx)
+                div().size_full().child(self.mcp_history.clone())
             } else if self.page == crate::Page::Plugins {
                 div().size_full().child(self.plugin_workspace.clone())
             } else if self.page == crate::Page::Environments {
@@ -1039,8 +1039,9 @@ impl Render for Workbench {
                     cx.notify();
                     return;
                 }
-                if event.keystroke.key == "escape" && this.mcp_history.show_sources_dialog {
-                    this.mcp_history.show_sources_dialog = false;
+                if event.keystroke.key == "escape" && this.mcp_history.read(cx).show_sources_dialog() {
+                    this.mcp_history
+                        .update(cx, |view, cx| view.close_sources_dialog(cx));
                     cx.stop_propagation();
                     cx.notify();
                     return;
@@ -1070,6 +1071,5 @@ impl Render for Workbench {
             .children(self.workspace_transfer_dialog(cx))
             .children(self.group_dialog(cx))
             .children(self.duplicate_version_dialog(cx))
-            .children(self.tool_sources_dialog(cx))
     }
 }

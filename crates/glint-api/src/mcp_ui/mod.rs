@@ -6,6 +6,13 @@ mod tests;
 use super::*;
 use serde_json::{Value, json};
 
+#[derive(Default)]
+pub(crate) struct ServerState {
+    pub(crate) server: Option<mcp::Server>,
+    pub(crate) task: Option<Task<()>>,
+    pub(crate) server_error: Option<String>,
+}
+
 pub(super) enum McpOutcome {
     Handled(Value),
     EarlyReturn(Value),
@@ -45,8 +52,8 @@ impl Workbench {
             .and_then(|path| mcp::Server::bind_with_options(path, hosted_workbench));
         match result {
             Ok((server, receiver)) => {
-                self.mcp_history.server = Some(server);
-                self.mcp_history.task = Some(cx.spawn(async move |this, cx| {
+                self.mcp_server.server = Some(server);
+                self.mcp_server.task = Some(cx.spawn(async move |this, cx| {
                     while let Ok(call) = receiver.recv().await {
                         let _ = this.update(cx, |this, cx| {
                             this.execute_mcp_call(call, cx);
@@ -55,9 +62,28 @@ impl Workbench {
                 }));
             }
             Err(error) => {
-                self.mcp_history.server_error = Some(error);
+                self.mcp_server.server_error = Some(error);
             }
         }
+        let status = mcp_history_ui::HostStatus {
+            connected: self.mcp_server.server.is_some(),
+            server_error: self.mcp_server.server_error.clone(),
+        };
+        self.mcp_history
+            .update(cx, |view, cx| view.set_host_status(status, cx));
+    }
+    pub(super) fn execute_mcp_call(&mut self, call: mcp::Call, cx: &mut Context<Self>) {
+        let result = self.execute_workspace_tool(
+            crate::workspace_service::Invocation {
+                metadata: call.metadata,
+                name: call.name,
+                arguments: call.arguments,
+                deadline: call.deadline,
+                rejection: call.rejection,
+            },
+            cx,
+        );
+        let _ = call.reply.send(result);
     }
     fn mcp_workspace(&mut self, cx: &App) -> storage::Workspace {
         self.capture_draft(cx);

@@ -154,7 +154,9 @@ pub struct Workbench {
         ),
     >,
 
-    pub(super) mcp_history: mcp_history_ui::State,
+    pub(super) mcp_history: Entity<mcp_history_ui::McpHistoryView>,
+    pub(super) mcp_history_sidebar: Entity<mcp_history_ui::McpHistorySidebar>,
+    pub(super) mcp_server: mcp_ui::ServerState,
     pub(super) background_tasks: background_tasks_ui::State,
     pub(super) ws: websocket_ui::State,
     pub(super) sending: Option<Task<()>>,
@@ -168,6 +170,23 @@ pub struct Workbench {
     pub(super) row_subscriptions: Vec<Subscription>,
 }
 impl Workbench {
+    pub(super) fn open_mcp_history(&mut self, cx: &mut Context<Self>) {
+        self.page = crate::Page::Mcp;
+        self.show_collection_menu = false;
+        self.tree_menu = None;
+        self.directory_settings = None;
+        self.mcp_history
+            .update(cx, |view, cx| view.open_with(&self.workspace.storage, cx));
+        cx.notify();
+    }
+    pub(super) fn reload_mcp_history(&mut self, cx: &mut Context<Self>) {
+        self.mcp_history
+            .update(cx, |view, cx| view.reload_history_with(&self.workspace.storage, cx));
+    }
+    pub(super) fn reload_tool_sources(&mut self, cx: &mut Context<Self>) {
+        self.mcp_history
+            .update(cx, |view, cx| view.reload_sources_with(&self.workspace.storage, cx));
+    }
     pub(super) fn entry(
         value: &str,
         placeholder: &str,
@@ -618,6 +637,23 @@ impl Workbench {
                 cx.notify();
             }
         }));
+        let mcp_history = {
+            let wb_store = cx.weak_entity();
+            let store: mcp_history_ui::StoreAccess = std::rc::Rc::new(move |cx, f| {
+                let _ = wb_store.update(cx, |this, _| f(&mut this.workspace.storage));
+            });
+            let wb_active = cx.weak_entity();
+            let is_active: mcp_history_ui::ActiveCheck = std::rc::Rc::new(move |cx| {
+                wb_active
+                    .read_with(cx, |this, _| this.page == crate::Page::Mcp)
+                    .unwrap_or(false)
+            });
+            cx.new(|cx| {
+                mcp_history_ui::McpHistoryView::new(ThemePreset::Moonstone, store, is_active, cx)
+            })
+        };
+        let mcp_history_sidebar =
+            cx.new(|cx| mcp_history_ui::McpHistorySidebar::new(mcp_history.clone(), cx));
         let mut this = Self {
             workspace,
             request_editors: Default::default(),
@@ -737,7 +773,9 @@ impl Workbench {
             #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
             html_windows: HashMap::new(),
 
-            mcp_history: mcp_history_ui::State::new(cx),
+            mcp_history,
+            mcp_history_sidebar,
+            mcp_server: mcp_ui::ServerState::default(),
             background_tasks: Default::default(),
             ws,
             sending: None,
@@ -748,19 +786,26 @@ impl Workbench {
             subscriptions,
             row_subscriptions: vec![],
         };
-        let mut history_query = String::new();
-        this.subscriptions.push(
-            cx.observe(&this.mcp_history.search, move |this, entry, cx| {
-                let query = entry.read(cx).value().to_owned();
-                if query != history_query {
-                    history_query = query;
-                    this.mcp_history.before = None;
-                    this.mcp_history.pages.clear();
-                    this.reload_mcp_history(cx);
+        let mcp_history_entity = this.mcp_history.clone();
+        this.subscriptions
+            .push(cx.observe(&mcp_history_entity, |this, _, cx| {
+                if this.page == crate::Page::Mcp {
+                    cx.notify();
                 }
-            }),
-        );
-        this.init_tool_source_subscriptions(cx);
+            }));
+        this.subscriptions.push(cx.subscribe(
+            &mcp_history_entity,
+            |this, _, event: &mcp_history_ui::McpHistoryEvent, cx| match event {
+                mcp_history_ui::McpHistoryEvent::Notice(msg) => {
+                    this.notice = msg.clone();
+                    cx.notify();
+                }
+                mcp_history_ui::McpHistoryEvent::DialogClosed => {
+                    cx.notify();
+                }
+            },
+        ));
+        this.reload_tool_sources(cx);
         this.reset_proxy_profiles(cx);
         this.workspace.storage_dirty |= migrated_proxies;
         this.reset_variable_rows(cx);

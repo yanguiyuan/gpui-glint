@@ -97,7 +97,7 @@ impl Workbench {
                 "selected_environment":self.environment_name(self.selected_environment(cx)),"environments":self.workspace.environment_names(),
                 "collections":self.workspace.collections.iter().map(|c| json!({"name":c.collection,"directories":c.names})).collect::<Vec<_>>(),
                 "requests":self.workspace.requests_iter().map(|r| json!({"id":r.id,"name":r.name,"collection":r.collection,"path":r.group,"method":r.draft.method,"url":r.draft.url})).collect::<Vec<_>>(),
-                "running":!self.running_request_tasks().is_empty(),"background_tasks":self.running_request_tasks().into_iter().map(|(request_id,label)|json!({"request_id":request_id,"label":label})).collect::<Vec<_>>(),"notice":self.notice,"error":self.error,"storage_error":self.workspace.storage_error,"mcp_error":self.mcp_history.server_error,
+                "running":!self.running_request_tasks().is_empty(),"background_tasks":self.running_request_tasks().into_iter().map(|(request_id,label)|json!({"request_id":request_id,"label":label})).collect::<Vec<_>>(),"notice":self.notice,"error":self.error,"storage_error":self.workspace.storage_error,"mcp_error":self.mcp_server.server_error,
                 "registry_running":self.plugin_workspace.read(cx).is_registry_running()})
             }
             "workspace_export" => {

@@ -16,27 +16,7 @@ impl Workbench {
 
     pub(super) fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
         self.mcp_history
-            .search
-            .update(cx, |entry, cx| entry.set_theme(theme, cx));
-        self.mcp_history
-            .detail
-            .update(cx, |editor, cx| editor.set_theme(theme, cx));
-        if let Some(preview) = self.mcp_history.preview.as_mut() {
-            preview.set_theme(theme, cx);
-        }
-        self.mcp_history
-            .source_filter
-            .update(cx, |select, cx| select.set_theme(theme, cx));
-        self.mcp_history
-            .source_driver
-            .update(cx, |select, cx| select.set_theme(theme, cx));
-        for entry in [
-            &self.mcp_history.source_name,
-            &self.mcp_history.source_path,
-            &self.mcp_history.source_interval,
-        ] {
-            entry.update(cx, |e, cx| e.set_theme(theme, cx));
-        }
+            .update(cx, |view, cx| view.set_theme(theme, cx));
         self.ws
             .decoder_select
             .update(cx, |select, cx| select.set_theme(theme, cx));

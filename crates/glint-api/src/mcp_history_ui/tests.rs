@@ -1,4 +1,5 @@
 use super::*;
+use crate::*;
 use serde_json::{Value, json};
 fn dispatch(
     host: &mut Workbench,
@@ -139,14 +140,16 @@ fn rail_opens_grouped_history_details_and_returns_to_requests(cx: &mut gpui::Tes
     assert!(window.debug_bounds("mcp-history-day-2026-10-16").is_some());
     host.update(window, |host, cx| {
         assert_eq!(host.page, crate::Page::Mcp);
-        assert_eq!(host.mcp_history.rows.len(), 2);
-        assert!(host.mcp_history.detail.read(cx).content().contains("hello"));
+        let view = host.mcp_history.read(cx);
+        assert_eq!(view.rows.len(), 2);
+        assert!(view.detail.read(cx).content().contains("hello"));
     });
     let bounds = window.debug_bounds("mcp-history-result-tab").unwrap();
     window.simulate_click(bounds.center(), gpui::Modifiers::default());
     host.update(window, |host, cx| {
         assert!(
             host.mcp_history
+                .read(cx)
                 .detail
                 .read(cx)
                 .content()
@@ -154,14 +157,14 @@ fn rail_opens_grouped_history_details_and_returns_to_requests(cx: &mut gpui::Tes
         )
     });
     host.update(window, |host, cx| {
-        host.mcp_history
-            .search
-            .update(cx, |input, cx| input.set_value("request_get", cx))
+        let search = host.mcp_history.read(cx).search.clone();
+        search.update(cx, |input, cx| input.set_value("request_get", cx))
     });
     window.run_until_parked();
-    host.update(window, |host, _| {
-        assert_eq!(host.mcp_history.rows.len(), 1);
-        assert_eq!(host.mcp_history.rows[0].tool, "glint_request_get");
+    host.update(window, |host, cx| {
+        let view = host.mcp_history.read(cx);
+        assert_eq!(view.rows.len(), 1);
+        assert_eq!(view.rows[0].tool, "glint_request_get");
     });
     let bounds = window.debug_bounds("mcp-history-copy-config").unwrap();
     window.simulate_click(bounds.center(), gpui::Modifiers::default());
@@ -225,13 +228,16 @@ fn external_jsonl_source_syncs_and_filters_in_history_ui(cx: &mut gpui::TestAppC
             .unwrap();
         host.reload_tool_sources(cx);
         host.open_mcp_history(cx);
-        assert_eq!(host.mcp_history.total, 2);
+        assert_eq!(host.mcp_history.read(cx).total, 2);
 
         // Filter only the external source.
-        host.mcp_history.selected_source = Some(source.id.clone());
+        host.mcp_history.update(cx, |view, _| {
+            view.selected_source = Some(source.id.clone());
+        });
         host.reload_mcp_history(cx);
-        assert_eq!(host.mcp_history.total, 1);
-        assert_eq!(host.mcp_history.rows[0].tool, "dev_bash");
+        let view = host.mcp_history.read(cx);
+        assert_eq!(view.total, 1);
+        assert_eq!(view.rows[0].tool, "dev_bash");
     });
 }
 

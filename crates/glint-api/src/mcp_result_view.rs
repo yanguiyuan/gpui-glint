@@ -190,24 +190,13 @@ impl PreviewState {
             .and_then(|banner| banner.copy_text.as_deref())
     }
 
-    pub(super) fn render(&self, theme: ThemePreset, cx: &mut Context<Workbench>) -> gpui::Div {
-        let weak = cx.entity().downgrade();
-        self.render_with_copy(theme, move |value, _, cx| {
-            cx.write_to_clipboard(ClipboardItem::new_string(value));
-            let _ = weak.update(cx, |this, cx| {
-                this.notice = "已复制字段值".into();
-                cx.notify();
-            });
-        })
-    }
-
     pub(super) fn render_embedded(&self, theme: ThemePreset) -> gpui::Div {
         self.render_with_copy(theme, |value, _, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(value));
         })
     }
 
-    fn render_with_copy<F>(&self, theme: ThemePreset, on_copy: F) -> gpui::Div
+    pub(super) fn render_with_copy<F>(&self, theme: ThemePreset, on_copy: F) -> gpui::Div
     where
         F: Fn(String, &mut Window, &mut App) + Clone + 'static,
     {

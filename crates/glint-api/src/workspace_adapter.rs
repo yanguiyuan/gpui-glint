@@ -18,13 +18,16 @@ impl Workbench {
         secrets.extend(self.workspace.log_secrets());
         match self.workspace.record_call(&call, &result, &secrets) {
             Ok(()) => {
-                self.mcp_history.error = None;
+                self.mcp_history
+                    .update(cx, |view, cx| view.set_error(None, cx));
                 if self.page == crate::Page::Mcp {
                     self.reload_mcp_history(cx);
                 }
             }
             Err(error) => {
-                self.mcp_history.error = Some(format!("调用记录保存失败：{error}"));
+                self.mcp_history.update(cx, |view, cx| {
+                    view.set_error(Some(format!("调用记录保存失败：{error}")), cx)
+                });
                 cx.notify();
             }
         }

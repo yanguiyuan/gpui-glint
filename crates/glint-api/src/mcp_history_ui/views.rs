@@ -1,10 +1,13 @@
-use super::super::*;
+use super::{McpHistoryEvent, McpHistoryView};
+use crate::{mcp, tab_button};
+use gpui::{ClipboardItem, Context, FontWeight, div, prelude::*, px, rgb};
+use gpui_glint::components::{Button, ButtonKind, ButtonSize, Icon, IconButton, SegmentOption, SegmentedControl};
 
-impl Workbench {
-    pub(crate) fn mcp_history_sidebar(&self, cx: &mut Context<Self>) -> gpui::Div {
+impl McpHistoryView {
+    pub(crate) fn render_sidebar(&self, cx: &mut Context<Self>) -> gpui::Div {
         let p = self.theme.palette();
         let show_source_badge =
-            self.mcp_history.selected_source.is_none() && !self.mcp_history.sources.is_empty();
+            self.selected_source.is_none() && !self.sources.is_empty();
         let mut list = div()
             .id("mcp-history-list")
             .flex_1()
@@ -13,12 +16,11 @@ impl Workbench {
             .px_2()
             .pb_3();
         let mut day = String::new();
-        for row in &self.mcp_history.rows {
+        for row in &self.rows {
             let date = row.date();
             if day != date {
                 day = date.clone();
                 let count = self
-                    .mcp_history
                     .rows
                     .iter()
                     .filter(|row| row.date() == date)
@@ -41,7 +43,6 @@ impl Workbench {
                 );
             }
             let selected = self
-                .mcp_history
                 .selected
                 .as_ref()
                 .is_some_and(|record| record.summary.id == row.id);
@@ -131,7 +132,7 @@ impl Workbench {
                     .on_click(cx.listener(move |this, _, _, cx| this.select_mcp_history(id, cx))),
             );
         }
-        if self.mcp_history.rows.is_empty() {
+        if self.rows.is_empty() {
             list = list.child(
                 div()
                     .px_2()
@@ -139,8 +140,8 @@ impl Workbench {
                     .text_size(px(11.))
                     .text_color(rgb(p.text_muted))
                     .child(
-                        if self.mcp_history.search.read(cx).value().is_empty()
-                            && self.mcp_history.filter == 0
+                        if self.search.read(cx).value().is_empty()
+                            && self.filter == 0
                         {
                             "暂无调用记录"
                         } else {
@@ -175,7 +176,7 @@ impl Workbench {
                                 div()
                                     .text_size(px(10.))
                                     .text_color(rgb(p.text_muted))
-                                    .child(format!("{} 次", self.mcp_history.total)),
+                                    .child(format!("{} 次", self.total)),
                             )
                             .child(
                                 IconButton::new(Icon::Database, "管理数据源")
@@ -193,9 +194,9 @@ impl Workbench {
                         div()
                             .w_full()
                             .debug_selector(|| "mcp-history-source-filter".into())
-                            .child(self.mcp_history.source_filter.clone()),
+                            .child(self.source_filter.clone()),
                     )
-                    .child(self.mcp_history.search.clone())
+                    .child(self.search.clone())
                     .child(
                         SegmentedControl::new([
                             SegmentOption::new("全部"),
@@ -203,14 +204,14 @@ impl Workbench {
                             SegmentOption::new("失败"),
                         ])
                         .id("mcp-history-outcome")
-                        .selected(self.mcp_history.filter)
+                        .selected(self.filter)
                         .theme(self.theme)
                         .on_change(move |index, _, cx| {
                             let _ = owner.update(cx, |this, cx| {
-                                this.mcp_history.filter = index;
-                                this.mcp_history.before = None;
-                                this.mcp_history.pages.clear();
-                                this.reload_mcp_history(cx);
+                                this.filter = index;
+                                this.before = None;
+                                this.pages.clear();
+                                this.reload_history(cx);
                             });
                         })
                         .render(),
@@ -231,13 +232,13 @@ impl Workbench {
                             .kind(ButtonKind::Plain)
                             .size(ButtonSize::Mini)
                             .theme(self.theme)
-                            .when(self.mcp_history.pages.is_empty(), |b| b.disabled())
+                            .when(self.pages.is_empty(), |b| b.disabled())
                             .render()
                             .debug_selector(|| "mcp-history-previous".into())
                             .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(before) = this.mcp_history.pages.pop() {
-                                    this.mcp_history.before = before;
-                                    this.reload_mcp_history(cx);
+                                if let Some(before) = this.pages.pop() {
+                                    this.before = before;
+                                    this.reload_history(cx);
                                 }
                             })),
                     )
@@ -247,38 +248,37 @@ impl Workbench {
                             .text_size(px(10.))
                             .text_color(rgb(p.text_muted))
                             .text_center()
-                            .child(format!("第 {} 页", self.mcp_history.pages.len() + 1)),
+                            .child(format!("第 {} 页", self.pages.len() + 1)),
                     )
                     .child(
                         Button::new("下一页")
                             .kind(ButtonKind::Plain)
                             .size(ButtonSize::Mini)
                             .theme(self.theme)
-                            .when(!self.mcp_history.has_more, |b| b.disabled())
+                            .when(!self.has_more, |b| b.disabled())
                             .render()
                             .debug_selector(|| "mcp-history-next".into())
                             .on_click(cx.listener(|this, _, _, cx| {
-                                if this.mcp_history.has_more {
-                                    let before = this.mcp_history.rows.last().map(|row| row.id);
-                                    this.mcp_history.pages.push(this.mcp_history.before);
-                                    this.mcp_history.before = before;
-                                    this.reload_mcp_history(cx);
+                                if this.has_more {
+                                    let before = this.rows.last().map(|row| row.id);
+                                    this.pages.push(this.before);
+                                    this.before = before;
+                                    this.reload_history(cx);
                                 }
                             })),
                     ),
             )
     }
 
-    pub(crate) fn mcp_history_workspace(&self, cx: &mut Context<Self>) -> gpui::Div {
+    pub(crate) fn render_workspace(&self, cx: &mut Context<Self>) -> gpui::Div {
         let p = self.theme.palette();
-        let connected = self.mcp_history.server.is_some();
+        let connected = self.host_status.connected;
         let enabled_external = self
-            .mcp_history
             .sources
             .iter()
             .filter(|s| s.enabled)
             .count();
-        let status_text = if self.mcp_history.syncing {
+        let status_text = if self.syncing {
             "● 同步中…".to_owned()
         } else if enabled_external > 0 {
             format!(
@@ -351,7 +351,7 @@ impl Workbench {
                             .render()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.sync_enabled_tool_sources(cx);
-                                this.reload_mcp_history(cx);
+                                this.reload_history(cx);
                             })),
                     )
                     .child(
@@ -362,25 +362,25 @@ impl Workbench {
                             .theme(self.theme)
                             .render()
                             .debug_selector(|| "mcp-history-copy-config".into())
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_click(cx.listener(|_this, _, _, cx| {
                                 match mcp::configuration() {
                                     Ok(config) => {
                                         cx.write_to_clipboard(ClipboardItem::new_string(
                                             serde_json::to_string_pretty(&config).unwrap(),
                                         ));
-                                        this.notice = "已复制 MCP 连接配置".into();
+                                        cx.emit(McpHistoryEvent::Notice("已复制 MCP 连接配置".into()));
                                     }
-                                    Err(error) => this.notice = error,
+                                    Err(error) => cx.emit(McpHistoryEvent::Notice(error)),
                                 };
                                 cx.notify();
                             })),
                     ),
             )
             .when_some(
-                self.mcp_history
+                self.host_status
                     .server_error
                     .as_ref()
-                    .or(self.mcp_history.error.as_ref())
+                    .or(self.error.as_ref())
                     .cloned(),
                 |s, error| {
                     s.child(
@@ -393,7 +393,7 @@ impl Workbench {
                     )
                 },
             );
-        if let Some(record) = &self.mcp_history.selected {
+        if let Some(record) = &self.selected {
             let summary = &record.summary;
             let source_name = self.source_display_name(&summary.source_id);
             let has_error = record.error.is_some();
@@ -476,29 +476,29 @@ impl Workbench {
                         .items_center()
                         .gap_5()
                         .child(
-                            tab_button("参数", self.mcp_history.tab == 0, self.theme)
+                            tab_button("参数", self.tab == 0, self.theme)
                                 .debug_selector(|| "mcp-history-arguments-tab".into())
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.mcp_history.tab = 0;
+                                    this.tab = 0;
                                     this.sync_mcp_history_detail(cx);
                                     cx.notify();
                                 })),
                         )
                         .child(
-                            tab_button("结果", self.mcp_history.tab == 1, self.theme)
+                            tab_button("结果", self.tab == 1, self.theme)
                                 .debug_selector(|| "mcp-history-result-tab".into())
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.mcp_history.tab = 1;
+                                    this.tab = 1;
                                     this.sync_mcp_history_detail(cx);
                                     cx.notify();
                                 })),
                         )
                         .when(has_error, |tabs| {
                             tabs.child(
-                                tab_button("错误", self.mcp_history.tab == 2, self.theme)
+                                tab_button("错误", self.tab == 2, self.theme)
                                     .debug_selector(|| "mcp-history-error-tab".into())
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.mcp_history.tab = 2;
+                                        this.tab = 2;
                                         this.sync_mcp_history_detail(cx);
                                         cx.notify();
                                     })),
@@ -506,10 +506,10 @@ impl Workbench {
                         })
                         .when(has_meta, |tabs| {
                             tabs.child(
-                                tab_button("元信息", self.mcp_history.tab == 3, self.theme)
+                                tab_button("元信息", self.tab == 3, self.theme)
                                     .debug_selector(|| "mcp-history-meta-tab".into())
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.mcp_history.tab = 3;
+                                        this.tab = 3;
                                         this.sync_mcp_history_detail(cx);
                                         cx.notify();
                                     })),
@@ -517,10 +517,9 @@ impl Workbench {
                         })
                         .child(div().flex_1())
                         .when_some(
-                            (self.mcp_history.tab == 1)
+                            (self.tab == 1)
                                 .then(|| {
-                                    self.mcp_history
-                                        .preview
+                                    self.preview
                                         .as_ref()
                                         .and_then(|p| p.copy_text())
                                         .map(ToOwned::to_owned)
@@ -535,18 +534,18 @@ impl Workbench {
                                         .theme(self.theme)
                                         .render()
                                         .debug_selector(|| "mcp-history-copy-preview-text".into())
-                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                        .on_click(cx.listener(move |_this, _, _, cx| {
                                             cx.write_to_clipboard(ClipboardItem::new_string(
                                                 copy_text.clone(),
                                             ));
-                                            this.notice = "已复制文本内容".into();
+                                            cx.emit(McpHistoryEvent::Notice("已复制文本内容".into()));
                                             cx.notify();
                                         })),
                                 )
                             },
                         )
                         .when(
-                            self.mcp_history.tab == 1 && self.mcp_history.preview.is_some(),
+                            self.tab == 1 && self.preview.is_some(),
                             |tabs| {
                                 let owner = cx.entity().downgrade();
                                 tabs.child(
@@ -556,11 +555,11 @@ impl Workbench {
                                     ])
                                     .id("mcp-history-result-mode")
                                     .compact()
-                                    .selected(if self.mcp_history.preview_mode { 0 } else { 1 })
+                                    .selected(if self.preview_mode { 0 } else { 1 })
                                     .theme(self.theme)
                                     .on_change(move |index, _, cx| {
                                         let _ = owner.update(cx, |this, cx| {
-                                            this.mcp_history.preview_mode = index == 0;
+                                            this.preview_mode = index == 0;
                                             cx.notify();
                                         });
                                     })
@@ -583,13 +582,23 @@ impl Workbench {
                         .px_5()
                         .pb_4()
                         .child(
-                            if self.mcp_history.tab == 1
-                                && self.mcp_history.preview_mode
-                                && let Some(preview) = &self.mcp_history.preview
+                            if self.tab == 1
+                                && self.preview_mode
+                                && let Some(preview) = &self.preview
                             {
-                                preview.render(self.theme, cx).into_any_element()
+                                {
+                                    let weak = cx.entity().downgrade();
+                                    preview
+                                        .render_with_copy(self.theme, move |value, _, cx| {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(value));
+                                            let _ = weak.update(cx, |_, cx| {
+                                                cx.emit(McpHistoryEvent::Notice("已复制字段值".into()));
+                                            });
+                                        })
+                                        .into_any_element()
+                                }
                             } else {
-                                self.mcp_history.detail.clone().into_any_element()
+                                self.detail.clone().into_any_element()
                             },
                         ),
                 );
@@ -605,7 +614,7 @@ impl Workbench {
                     .text_color(rgb(p.text_muted))
                     .child(Icon::Workflow.render(30.))
                     .child(div().text_size(px(14.)).text_color(rgb(p.text)).child(
-                        if self.mcp_history.total == 0 {
+                        if self.total == 0 {
                             "还没有工具调用记录"
                         } else {
                             "选择一条调用查看详情"

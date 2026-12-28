@@ -1,15 +1,16 @@
-use super::super::*;
-use crate::tool_sources::SourceDriver;
+use super::{McpHistoryEvent, McpHistoryView};
+use crate::{mcp_history, tool_sources::{self, SourceDriver}};
+use gpui::{Context, Focusable, FontWeight, div, prelude::*, px, rgb};
+use gpui_glint::components::{Button, ButtonKind, ButtonSize, Dialog, Icon, IconButton, Switch};
 
-impl Workbench {
-    pub(crate) fn tool_sources_dialog(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        if !self.mcp_history.show_sources_dialog {
+impl McpHistoryView {
+    pub(crate) fn render_sources_dialog(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        if !self.show_sources_dialog {
             return None;
         }
         let p = self.theme.palette();
-        let editing = self.mcp_history.editing_source_id.is_some();
+        let editing = self.editing_source_id.is_some();
         let selected_driver = self
-            .mcp_history
             .source_driver
             .read(cx)
             .value()
@@ -67,7 +68,7 @@ impl Workbench {
                     div()
                         .text_size(px(10.))
                         .text_color(rgb(p.text_muted))
-                        .child(if self.mcp_history.server.is_some() {
+                        .child(if self.host_status.connected {
                             "运行中"
                         } else {
                             "未启动"
@@ -75,7 +76,7 @@ impl Workbench {
                 ),
         );
 
-        for source in &self.mcp_history.sources {
+        for source in &self.sources {
             let source_clone = source.clone();
             let toggle_id = source.id.clone();
             let sync_id = source.id.clone();
@@ -114,7 +115,7 @@ impl Workbench {
                     .py_2p5()
                     .rounded(px(8.))
                     .border_1()
-                    .border_color(rgb(if self.mcp_history.editing_source_id.as_deref()
+                    .border_color(rgb(if self.editing_source_id.as_deref()
                         == Some(source.id.as_str())
                     {
                         p.accent
@@ -314,7 +315,7 @@ impl Workbench {
                                             .text_color(rgb(p.text_muted))
                                             .child("数据源名称"),
                                     )
-                                    .child(self.mcp_history.source_name.clone()),
+                                    .child(self.source_name.clone()),
                             )
                             .child(
                                 div()
@@ -327,7 +328,7 @@ impl Workbench {
                                             .text_color(rgb(p.text_muted))
                                             .child("驱动类型（拉取模式）"),
                                     )
-                                    .child(self.mcp_history.source_driver.clone()),
+                                    .child(self.source_driver.clone()),
                             ),
                     )
                     .child(
@@ -362,19 +363,18 @@ impl Workbench {
                                                     let default_path =
                                                         tool_sources::default_devspace_db_path();
                                                     if this
-                                                        .mcp_history
                                                         .source_name
                                                         .read(cx)
                                                         .value()
                                                         .trim()
                                                         .is_empty()
                                                     {
-                                                        this.mcp_history.source_name.update(
+                                                        this.source_name.update(
                                                             cx,
                                                             |e, cx| e.set_value("DevSpace", cx),
                                                         );
                                                     }
-                                                    this.mcp_history.source_path.update(
+                                                    this.source_path.update(
                                                         cx,
                                                         |e, cx| e.set_value(default_path, cx),
                                                     );
@@ -383,7 +383,7 @@ impl Workbench {
                                         )
                                     }),
                             )
-                            .child(self.mcp_history.source_path.clone()),
+                            .child(self.source_path.clone()),
                     )
                     .child(
                         div()
@@ -396,7 +396,7 @@ impl Workbench {
                                     .text_color(rgb(p.text_muted))
                                     .child("轮询间隔（秒）"),
                             )
-                            .child(div().w(px(80.)).child(self.mcp_history.source_interval.clone()))
+                            .child(div().w(px(80.)).child(self.source_interval.clone()))
                             .child(div().flex_1())
                             .child(
                                 Button::new("测试连接")
@@ -420,7 +420,7 @@ impl Workbench {
                                     })),
                             ),
                     )
-                    .when_some(self.mcp_history.source_message.clone(), |form, (ok, msg)| {
+                    .when_some(self.source_message.clone(), |form, (ok, msg)| {
                         form.child(
                             div()
                                 .text_size(px(11.))
@@ -437,15 +437,15 @@ impl Workbench {
         Some(
             Dialog::new("tool-sources-dialog", content)
                 .focus_handles([
-                    self.mcp_history.source_name.read(cx).focus_handle(cx),
-                    self.mcp_history.source_path.read(cx).focus_handle(cx),
-                    self.mcp_history.source_interval.read(cx).focus_handle(cx),
+                    self.source_name.read(cx).focus_handle(cx),
+                    self.source_path.read(cx).focus_handle(cx),
+                    self.source_interval.read(cx).focus_handle(cx),
                 ])
                 .theme(self.theme)
                 .width(560.)
-                .on_close(cx.listener(|this, _, window, cx| {
-                    this.mcp_history.show_sources_dialog = false;
-                    window.focus(&this.focus, cx);
+                .on_close(cx.listener(|this, _, _window, cx| {
+                    this.show_sources_dialog = false;
+                    cx.emit(McpHistoryEvent::DialogClosed);
                     cx.notify();
                 }))
                 .render(),

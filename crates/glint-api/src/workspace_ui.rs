@@ -146,9 +146,15 @@ impl Workbench {
         // Keep application-level services alive; request/editor entities belong to the workspace.
         next.host_shell = self.host_shell.clone();
         next.host_owns_vault = self.host_owns_vault;
-        next.mcp_history.server = self.mcp_history.server.take();
-        next.mcp_history.task = self.mcp_history.task.take();
-        next.mcp_history.server_error = self.mcp_history.server_error.take();
+        next.mcp_server.server = self.mcp_server.server.take();
+        next.mcp_server.task = self.mcp_server.task.take();
+        next.mcp_server.server_error = self.mcp_server.server_error.take();
+        let status = mcp_history_ui::HostStatus {
+            connected: next.mcp_server.server.is_some(),
+            server_error: next.mcp_server.server_error.clone(),
+        };
+        next.mcp_history
+            .update(cx, |view, cx| view.set_host_status(status, cx));
         next.update.task = self.update.task.take();
         next.update.state = std::mem::replace(&mut self.update.state, update_ui::UpdateState::Idle);
         next.update.show_details = self.update.show_details;

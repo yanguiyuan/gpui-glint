@@ -8,7 +8,9 @@ impl Workbench {
             return self.proxy_sidebar(cx);
         }
         if self.page == crate::Page::Mcp {
-            return self.mcp_history_sidebar(cx);
+            return div()
+                .size_full()
+                .child(self.mcp_history_sidebar.clone());
         }
         let p = self.theme.palette();
         let mut tree = div()

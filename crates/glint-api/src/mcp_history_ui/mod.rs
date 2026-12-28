@@ -3,11 +3,34 @@ mod dialog;
 mod tests;
 mod views;
 
-use super::*;
 use crate::tool_sources::{self, DataSource, SourceConfig, SourceDriver};
-use std::time::Duration;
+use crate::{mcp_history, mcp_result_view, storage};
+use gpui::{App, Context, Entity, EventEmitter, IntoElement, Render, Subscription, Task, Window, prelude::*};
+use gpui_glint::{
+    components::{CodeCard, Select, SelectEvent, SelectOption, TextEntry},
+    theme::ThemePreset,
+};
+use std::{rc::Rc, time::Duration};
 
-pub(super) struct State {
+pub(crate) type StoreAccess = Rc<dyn Fn(&mut App, &mut dyn FnMut(&mut storage::Store))>;
+pub(crate) type ActiveCheck = Rc<dyn Fn(&App) -> bool>;
+
+#[derive(Clone, Default)]
+pub(crate) struct HostStatus {
+    pub(crate) connected: bool,
+    pub(crate) server_error: Option<String>,
+}
+
+pub(crate) enum McpHistoryEvent {
+    Notice(String),
+    DialogClosed,
+}
+
+pub(crate) struct McpHistoryView {
+    pub(super) theme: ThemePreset,
+    store: StoreAccess,
+    is_active: ActiveCheck,
+    pub(super) host_status: HostStatus,
     pub(super) search: Entity<TextEntry>,
     pub(super) filter: usize,
     pub(super) sources: Vec<DataSource>,
@@ -25,8 +48,8 @@ pub(super) struct State {
     pub(super) tab: usize,
     pub(super) error: Option<String>,
     pub(super) syncing: bool,
-    pub(super) sync_task: Option<Task<()>>,
-    pub(super) poll_task: Option<Task<()>>,
+    sync_task: Option<Task<()>>,
+    poll_task: Option<Task<()>>,
     pub(super) show_sources_dialog: bool,
     pub(super) editing_source_id: Option<String>,
     pub(super) source_name: Entity<TextEntry>,
@@ -34,13 +57,50 @@ pub(super) struct State {
     pub(super) source_path: Entity<TextEntry>,
     pub(super) source_interval: Entity<TextEntry>,
     pub(super) source_message: Option<(bool, String)>,
-    pub(super) server: Option<mcp::Server>,
-    pub(super) task: Option<Task<()>>,
-    pub(super) server_error: Option<String>,
+    _subscriptions: Vec<Subscription>,
 }
 
-impl State {
-    pub(super) fn new(cx: &mut Context<Workbench>) -> Self {
+impl EventEmitter<McpHistoryEvent> for McpHistoryView {}
+
+impl Render for McpHistoryView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.render_workspace(cx)
+            .children(self.render_sources_dialog(cx))
+    }
+}
+
+pub(crate) struct McpHistorySidebar {
+    view: Entity<McpHistoryView>,
+    _subscription: Subscription,
+}
+
+impl McpHistorySidebar {
+    pub(crate) fn new(view: Entity<McpHistoryView>, cx: &mut Context<Self>) -> Self {
+        let subscription = cx.observe(&view, |_, _, cx| cx.notify());
+        Self {
+            view,
+            _subscription: subscription,
+        }
+    }
+}
+
+impl Render for McpHistorySidebar {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.view.update(cx, |view, cx| view.render_sidebar(cx))
+    }
+}
+
+fn entry(value: &str, placeholder: &str, cx: &mut Context<McpHistoryView>) -> Entity<TextEntry> {
+    cx.new(|cx| TextEntry::new(cx, placeholder.to_owned(), value.to_owned()).font_size(12.))
+}
+
+impl McpHistoryView {
+    pub(crate) fn new(
+        theme: ThemePreset,
+        store: StoreAccess,
+        is_active: ActiveCheck,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let source_filter = cx.new(|cx| {
             Select::new(
                 [
@@ -69,8 +129,43 @@ impl State {
             .selected(SourceDriver::DevSpaceSqlite.as_str())
             .width(210.)
         });
+        let search = entry("", "搜索工具、客户端、工作区或错误…", cx);
+        let mut last_query = String::new();
+        let search_sub = cx.observe(&search, move |this, entry, cx| {
+            let query = entry.read(cx).value().to_owned();
+            if query != last_query {
+                last_query = query;
+                this.before = None;
+                this.pages.clear();
+                this.reload_history(cx);
+            }
+        });
+        let filter_sub = cx.subscribe(
+            &source_filter,
+            |this, select, event: &SelectEvent, cx| {
+                let SelectEvent::Changed(value) = event;
+                select.update(cx, |s, cx| s.set_selected(Some(value.clone()), cx));
+                this.selected_source = (!value.is_empty()).then(|| value.to_string());
+                this.before = None;
+                this.pages.clear();
+                this.reload_history(cx);
+            },
+        );
+        let driver_sub = cx.subscribe(
+            &source_driver,
+            |this, select, event: &SelectEvent, cx| {
+                let SelectEvent::Changed(value) = event;
+                select.update(cx, |s, cx| s.set_selected(Some(value.clone()), cx));
+                this.source_message = None;
+                cx.notify();
+            },
+        );
         Self {
-            search: Workbench::entry("", "搜索工具、客户端、工作区或错误…", cx),
+            theme,
+            store,
+            is_active,
+            host_status: HostStatus::default(),
+            search,
             filter: 0,
             sources: vec![],
             source_filter,
@@ -96,116 +191,142 @@ impl State {
             poll_task: None,
             show_sources_dialog: false,
             editing_source_id: None,
-            source_name: Workbench::entry("", "例如：DevSpace", cx),
+            source_name: entry("", "例如：DevSpace", cx),
             source_driver,
-            source_path: Workbench::entry(
-                "",
-                "例如：~/.local/share/devspace/database.sqlite",
-                cx,
-            ),
-            source_interval: Workbench::entry("5", "5", cx),
+            source_path: entry("", "例如：~/.local/share/devspace/database.sqlite", cx),
+            source_interval: entry("5", "5", cx),
             source_message: None,
-            server: None,
-            task: None,
-            server_error: None,
+            _subscriptions: vec![search_sub, filter_sub, driver_sub],
         }
     }
-}
 
-impl Workbench {
-    pub(super) fn init_tool_source_subscriptions(&mut self, cx: &mut Context<Self>) {
-        self.subscriptions.push(cx.subscribe(
-            &self.mcp_history.source_filter,
-            |this, select, event: &SelectEvent, cx| {
-                let SelectEvent::Changed(value) = event;
-                select.update(cx, |s, cx| s.set_selected(Some(value.clone()), cx));
-                this.mcp_history.selected_source =
-                    (!value.is_empty()).then(|| value.to_string());
-                this.mcp_history.before = None;
-                this.mcp_history.pages.clear();
-                this.reload_mcp_history(cx);
-            },
-        ));
-        self.subscriptions.push(cx.subscribe(
-            &self.mcp_history.source_driver,
-            |this, select, event: &SelectEvent, cx| {
-                let SelectEvent::Changed(value) = event;
-                select.update(cx, |s, cx| s.set_selected(Some(value.clone()), cx));
-                this.mcp_history.source_message = None;
-                cx.notify();
-            },
-        ));
-        self.reload_tool_sources(cx);
+    fn query_store<R>(&self, cx: &mut App, f: impl FnOnce(&mut storage::Store) -> R) -> Option<R> {
+        let mut f = Some(f);
+        let mut out = None;
+        let store = self.store.clone();
+        (store)(cx, &mut |s| {
+            if let Some(func) = f.take() {
+                out = Some(func(s));
+            }
+        });
+        out
+    }
+
+    pub(crate) fn total(&self) -> usize {
+        self.total
+    }
+
+    pub(crate) fn show_sources_dialog(&self) -> bool {
+        self.show_sources_dialog
+    }
+
+    pub(crate) fn close_sources_dialog(&mut self, cx: &mut Context<Self>) {
+        self.show_sources_dialog = false;
+        cx.notify();
+    }
+
+    pub(crate) fn set_error(&mut self, error: Option<String>, cx: &mut Context<Self>) {
+        self.error = error;
+        cx.notify();
+    }
+
+    pub(crate) fn set_host_status(&mut self, status: HostStatus, cx: &mut Context<Self>) {
+        self.host_status = status;
+        cx.notify();
+    }
+
+    pub(crate) fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
+        self.theme = theme;
+        self.search.update(cx, |entry, cx| entry.set_theme(theme, cx));
+        self.detail
+            .update(cx, |editor, cx| editor.set_theme(theme, cx));
+        if let Some(preview) = self.preview.as_mut() {
+            preview.set_theme(theme, cx);
+        }
+        self.source_filter
+            .update(cx, |select, cx| select.set_theme(theme, cx));
+        self.source_driver
+            .update(cx, |select, cx| select.set_theme(theme, cx));
+        for field in [&self.source_name, &self.source_path, &self.source_interval] {
+            field.update(cx, |e, cx| e.set_theme(theme, cx));
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn open_with(&mut self, store: &storage::Store, cx: &mut Context<Self>) {
+        self.reload_sources_with(store, cx);
+        self.reload_history_with(store, cx);
+        self.sync_enabled_tool_sources(cx);
+        self.ensure_tool_sources_poller(cx);
+    }
+
+    pub(crate) fn reload_sources_with(&mut self, store: &storage::Store, cx: &mut Context<Self>) {
+        self.apply_sources_result(store.tool_call_sources(), cx);
     }
 
     pub(super) fn reload_tool_sources(&mut self, cx: &mut Context<Self>) {
-        match self.workspace.storage.tool_call_sources() {
+        let Some(result) = self.query_store(cx, |store| store.tool_call_sources()) else {
+            return;
+        };
+        self.apply_sources_result(result, cx);
+    }
+
+    fn apply_sources_result(
+        &mut self,
+        result: Result<Vec<DataSource>, String>,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
             Ok(sources) => {
-                self.mcp_history.sources = sources;
+                self.sources = sources;
                 let mut options = vec![
                     SelectOption::new("", "全部数据源"),
                     SelectOption::new(mcp_history::BUILTIN_GLINT_MCP_SOURCE_ID, "Glint MCP"),
                 ];
-                for source in &self.mcp_history.sources {
+                for source in &self.sources {
                     options.push(SelectOption::new(source.id.clone(), source.name.clone()));
                 }
-                if self.mcp_history.selected_source.as_ref().is_some_and(|id| {
+                if self.selected_source.as_ref().is_some_and(|id| {
                     id != mcp_history::BUILTIN_GLINT_MCP_SOURCE_ID
-                        && !self.mcp_history.sources.iter().any(|s| &s.id == id)
+                        && !self.sources.iter().any(|s| &s.id == id)
                 }) {
-                    self.mcp_history.selected_source = None;
+                    self.selected_source = None;
                 }
-                let selected = self
-                    .mcp_history
-                    .selected_source
-                    .clone()
-                    .unwrap_or_default();
-                self.mcp_history.source_filter.update(cx, |select, cx| {
+                let selected = self.selected_source.clone().unwrap_or_default();
+                self.source_filter.update(cx, |select, cx| {
                     select.set_options(options, cx);
                     select.set_selected(Some(selected.into()), cx);
                 });
             }
-            Err(error) => self.mcp_history.error = Some(error),
+            Err(error) => self.error = Some(error),
         }
+        cx.notify();
     }
 
-    fn source_display_name(&self, source_id: &str) -> String {
+    pub(super) fn source_display_name(&self, source_id: &str) -> String {
         if source_id.is_empty() || source_id == mcp_history::BUILTIN_GLINT_MCP_SOURCE_ID {
             return "Glint MCP".into();
         }
-        self.mcp_history
-            .sources
+        self.sources
             .iter()
             .find(|s| s.id == source_id)
             .map(|s| s.name.clone())
             .unwrap_or_else(|| source_id.to_owned())
     }
 
-    pub(super) fn open_mcp_history(&mut self, cx: &mut Context<Self>) {
-        self.page = crate::Page::Mcp;
-        self.show_collection_menu = false;
-        self.tree_menu = None;
-        self.directory_settings = None;
-        self.reload_tool_sources(cx);
-        self.reload_mcp_history(cx);
-        self.sync_enabled_tool_sources(cx);
-        self.ensure_tool_sources_poller(cx);
-    }
-
     fn ensure_tool_sources_poller(&mut self, cx: &mut Context<Self>) {
-        if self.mcp_history.poll_task.is_some() {
+        if self.poll_task.is_some() {
             return;
         }
-        self.mcp_history.poll_task = Some(cx.spawn(async move |weak, cx| {
+        self.poll_task = Some(cx.spawn(async move |weak, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(3)).await;
                 let keep_going = weak.update(cx, |this, cx| {
-                    if this.page != crate::Page::Mcp || this.mcp_history.syncing {
+                    if !(this.is_active)(cx) || this.syncing {
                         return;
                     }
                     let now = chrono::Utc::now().timestamp_millis();
                     let due: Vec<DataSource> = this
-                        .mcp_history
                         .sources
                         .iter()
                         .filter(|s| {
@@ -231,7 +352,6 @@ impl Workbench {
 
     pub(super) fn sync_enabled_tool_sources(&mut self, cx: &mut Context<Self>) {
         let targets: Vec<DataSource> = self
-            .mcp_history
             .sources
             .iter()
             .filter(|s| s.enabled && s.mode == tool_sources::SourceMode::Pull)
@@ -243,13 +363,7 @@ impl Workbench {
     }
 
     pub(super) fn sync_single_tool_source(&mut self, source_id: &str, cx: &mut Context<Self>) {
-        if let Some(source) = self
-            .mcp_history
-            .sources
-            .iter()
-            .find(|s| s.id == source_id)
-            .cloned()
-        {
+        if let Some(source) = self.sources.iter().find(|s| s.id == source_id).cloned() {
             self.run_tool_source_sync(vec![source], true, cx);
         }
     }
@@ -260,10 +374,10 @@ impl Workbench {
         notify_when_idle: bool,
         cx: &mut Context<Self>,
     ) {
-        if sources.is_empty() || self.mcp_history.syncing {
+        if sources.is_empty() || self.syncing {
             return;
         }
-        self.mcp_history.syncing = true;
+        self.syncing = true;
         cx.notify();
         let work = cx.background_executor().spawn(async move {
             sources
@@ -276,108 +390,153 @@ impl Workbench {
                 })
                 .collect::<Vec<_>>()
         });
-        self.mcp_history.sync_task = Some(cx.spawn(async move |weak, cx| {
+        self.sync_task = Some(cx.spawn(async move |weak, cx| {
             let results = work.await;
             let _ = weak.update(cx, |this, cx| {
-                this.mcp_history.syncing = false;
-                this.mcp_history.sync_task = None;
-                let mut total_inserted = 0usize;
-                let mut first_error = None;
-                for (id, name, outcome) in results {
-                    match outcome {
-                        Ok(batch) => match this.workspace.storage.apply_sync_batch(&batch) {
-                            Ok(sync) => total_inserted += sync.inserted,
+                this.syncing = false;
+                this.sync_task = None;
+                let outcome = this.query_store(cx, |store| {
+                    let mut total_inserted = 0usize;
+                    let mut first_error = None;
+                    for (id, name, outcome) in results {
+                        match outcome {
+                            Ok(batch) => match store.apply_sync_batch(&batch) {
+                                Ok(sync) => total_inserted += sync.inserted,
+                                Err(err) => {
+                                    let _ = store.record_source_sync_error(&id, &err);
+                                    if first_error.is_none() {
+                                        first_error = Some(format!("{name}：{err}"));
+                                    }
+                                }
+                            },
                             Err(err) => {
-                                let _ = this
-                                    .workspace
-                                    .storage
-                                    .record_source_sync_error(&id, &err);
+                                let _ = store.record_source_sync_error(&id, &err);
                                 if first_error.is_none() {
                                     first_error = Some(format!("{name}：{err}"));
                                 }
                             }
-                        },
-                        Err(err) => {
-                            let _ = this.workspace.storage.record_source_sync_error(&id, &err);
-                            if first_error.is_none() {
-                                first_error = Some(format!("{name}：{err}"));
-                            }
                         }
                     }
-                }
+                    (total_inserted, first_error)
+                });
+                let (total_inserted, first_error) = outcome.unwrap_or((0, None));
                 this.reload_tool_sources(cx);
                 if total_inserted > 0 || notify_when_idle {
-                    this.reload_mcp_history(cx);
+                    this.reload_history(cx);
                 }
                 if let Some(error) = first_error {
-                    this.mcp_history.error = Some(error);
+                    this.error = Some(error);
                 } else if notify_when_idle {
-                    this.mcp_history.error = None;
+                    this.error = None;
                 }
                 cx.notify();
             });
         }));
     }
 
-    pub(super) fn reload_mcp_history(&mut self, cx: &mut Context<Self>) {
-        let success = match self.mcp_history.filter {
+    pub(crate) fn reload_history_with(&mut self, store: &storage::Store, cx: &mut Context<Self>) {
+        let success = match self.filter {
             1 => Some(true),
             2 => Some(false),
             _ => None,
         };
-        match self.workspace.storage.mcp_call_page_for_source(
-            self.mcp_history.selected_source.as_deref(),
-            self.mcp_history.search.read(cx).value(),
+        let query = self.search.read(cx).value().to_owned();
+        let page = store.mcp_call_page_for_source(
+            self.selected_source.as_deref(),
+            &query,
             success,
-            self.mcp_history.before,
+            self.before,
             100,
-        ) {
+        );
+        self.apply_history_page(page, Some(store), cx);
+    }
+
+    pub(super) fn reload_history(&mut self, cx: &mut Context<Self>) {
+        let success = match self.filter {
+            1 => Some(true),
+            2 => Some(false),
+            _ => None,
+        };
+        let query = self.search.read(cx).value().to_owned();
+        let selected_source = self.selected_source.clone();
+        let before = self.before;
+        let Some(page) = self.query_store(cx, |store| {
+            store.mcp_call_page_for_source(selected_source.as_deref(), &query, success, before, 100)
+        }) else {
+            return;
+        };
+        self.apply_history_page(page, None, cx);
+    }
+
+    fn apply_history_page(
+        &mut self,
+        result: Result<mcp_history::Page, String>,
+        direct_store: Option<&storage::Store>,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
             Ok(page) => {
-                self.mcp_history.rows = page.rows;
-                self.mcp_history.total = page.total;
-                self.mcp_history.has_more = page.has_more;
-                if !self.mcp_history.selected.as_ref().is_some_and(|selected| {
-                    self.mcp_history
-                        .rows
-                        .iter()
-                        .any(|row| row.id == selected.summary.id)
-                }) {
-                    if let Some(row) = self.mcp_history.rows.first() {
-                        self.select_mcp_history(row.id, cx);
+                self.rows = page.rows;
+                self.total = page.total;
+                self.has_more = page.has_more;
+                if !self
+                    .selected
+                    .as_ref()
+                    .is_some_and(|selected| self.rows.iter().any(|row| row.id == selected.summary.id))
+                {
+                    if let Some(row) = self.rows.first() {
+                        let id = row.id;
+                        if let Some(store) = direct_store {
+                            self.select_history_with(id, store, cx);
+                        } else {
+                            self.select_mcp_history(id, cx);
+                        }
                     } else {
-                        self.mcp_history.selected = None;
+                        self.selected = None;
                         self.sync_mcp_history_detail(cx);
                     }
                 }
             }
-            Err(error) => self.mcp_history.error = Some(error),
+            Err(error) => self.error = Some(error),
         }
         cx.notify();
     }
 
-    fn select_mcp_history(&mut self, id: i64, cx: &mut Context<Self>) {
-        match self.workspace.storage.mcp_call_record(id) {
-            Ok(record) => {
-                if self.mcp_history.tab == 2 && record.error.is_none() {
-                    self.mcp_history.tab = 1;
-                } else if self.mcp_history.tab == 3 && record.meta.is_none() {
-                    self.mcp_history.tab = 0;
-                }
-                self.mcp_history.selected = Some(record);
-                self.sync_mcp_history_detail(cx);
-            }
-            Err(error) => self.mcp_history.error = Some(error),
+    fn select_history_with(&mut self, id: i64, store: &storage::Store, cx: &mut Context<Self>) {
+        match store.mcp_call_record(id) {
+            Ok(record) => self.apply_selected_record(record, cx),
+            Err(error) => self.error = Some(error),
         }
         cx.notify();
     }
 
-    fn sync_mcp_history_detail(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn select_mcp_history(&mut self, id: i64, cx: &mut Context<Self>) {
+        let Some(result) = self.query_store(cx, |store| store.mcp_call_record(id)) else {
+            return;
+        };
+        match result {
+            Ok(record) => self.apply_selected_record(record, cx),
+            Err(error) => self.error = Some(error),
+        }
+        cx.notify();
+    }
+
+    fn apply_selected_record(&mut self, record: mcp_history::Record, cx: &mut Context<Self>) {
+        if self.tab == 2 && record.error.is_none() {
+            self.tab = 1;
+        } else if self.tab == 3 && record.meta.is_none() {
+            self.tab = 0;
+        }
+        self.selected = Some(record);
+        self.sync_mcp_history_detail(cx);
+    }
+
+    pub(super) fn sync_mcp_history_detail(&mut self, cx: &mut Context<Self>) {
         let content = self
-            .mcp_history
             .selected
             .as_ref()
             .map(|record| {
-                let value = match self.mcp_history.tab {
+                let value = match self.tab {
                     0 => &record.arguments,
                     1 => &record.result,
                     2 => record.error.as_ref().unwrap_or(&record.result),
@@ -387,12 +546,10 @@ impl Workbench {
                 serde_json::to_string_pretty(value).unwrap_or_default()
             })
             .unwrap_or_default();
-        self.mcp_history
-            .detail
+        self.detail
             .update(cx, |editor, cx| editor.set_content(content, cx));
-        self.mcp_history.preview = if self.mcp_history.tab == 1 {
-            self.mcp_history
-                .selected
+        self.preview = if self.tab == 1 {
+            self.selected
                 .as_ref()
                 .and_then(|record| mcp_result_view::PreviewState::from_record(record, self.theme, cx))
         } else {
@@ -403,57 +560,47 @@ impl Workbench {
     pub(super) fn open_tool_sources_dialog(&mut self, cx: &mut Context<Self>) {
         self.reload_tool_sources(cx);
         self.reset_tool_source_form(cx);
-        self.mcp_history.show_sources_dialog = true;
+        self.show_sources_dialog = true;
         cx.notify();
     }
 
-    fn reset_tool_source_form(&mut self, cx: &mut Context<Self>) {
-        self.mcp_history.editing_source_id = None;
-        self.mcp_history
-            .source_name
-            .update(cx, |e, cx| e.set_value("", cx));
-        self.mcp_history.source_driver.update(cx, |s, cx| {
+    pub(super) fn reset_tool_source_form(&mut self, cx: &mut Context<Self>) {
+        self.editing_source_id = None;
+        self.source_name.update(cx, |e, cx| e.set_value("", cx));
+        self.source_driver.update(cx, |s, cx| {
             s.set_selected(Some(SourceDriver::DevSpaceSqlite.as_str().into()), cx)
         });
-        self.mcp_history
-            .source_path
-            .update(cx, |e, cx| e.set_value("", cx));
-        self.mcp_history
-            .source_interval
-            .update(cx, |e, cx| e.set_value("5", cx));
-        self.mcp_history.source_message = None;
+        self.source_path.update(cx, |e, cx| e.set_value("", cx));
+        self.source_interval.update(cx, |e, cx| e.set_value("5", cx));
+        self.source_message = None;
     }
 
-    fn edit_tool_source(&mut self, source: &DataSource, cx: &mut Context<Self>) {
-        self.mcp_history.editing_source_id = Some(source.id.clone());
-        self.mcp_history
-            .source_name
+    pub(super) fn edit_tool_source(&mut self, source: &DataSource, cx: &mut Context<Self>) {
+        self.editing_source_id = Some(source.id.clone());
+        self.source_name
             .update(cx, |e, cx| e.set_value(source.name.clone(), cx));
-        self.mcp_history.source_driver.update(cx, |s, cx| {
+        self.source_driver.update(cx, |s, cx| {
             s.set_selected(Some(source.driver.as_str().into()), cx)
         });
-        self.mcp_history
-            .source_path
+        self.source_path
             .update(cx, |e, cx| e.set_value(source.config.path.clone(), cx));
-        self.mcp_history.source_interval.update(cx, |e, cx| {
+        self.source_interval.update(cx, |e, cx| {
             e.set_value(source.config.poll_interval_secs.to_string(), cx)
         });
-        self.mcp_history.source_message = None;
+        self.source_message = None;
         cx.notify();
     }
 
     fn current_source_form(&self, cx: &App) -> (String, SourceDriver, SourceConfig) {
-        let name = self.mcp_history.source_name.read(cx).value().to_owned();
+        let name = self.source_name.read(cx).value().to_owned();
         let driver = self
-            .mcp_history
             .source_driver
             .read(cx)
             .value()
             .map(|v| SourceDriver::parse(v.as_ref()))
             .unwrap_or(SourceDriver::DevSpaceSqlite);
-        let path = self.mcp_history.source_path.read(cx).value().to_owned();
+        let path = self.source_path.read(cx).value().to_owned();
         let poll_interval_secs = self
-            .mcp_history
             .source_interval
             .read(cx)
             .value()
@@ -470,66 +617,72 @@ impl Workbench {
         )
     }
 
-    fn test_tool_source_form(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn test_tool_source_form(&mut self, cx: &mut Context<Self>) {
         let (_, driver, config) = self.current_source_form(cx);
-        self.mcp_history.source_message = match tool_sources::test_source_config(driver, &config) {
+        self.source_message = match tool_sources::test_source_config(driver, &config) {
             Ok(msg) => Some((true, msg)),
             Err(err) => Some((false, err)),
         };
         cx.notify();
     }
 
-    fn save_tool_source_form(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn save_tool_source_form(&mut self, cx: &mut Context<Self>) {
         let (name, driver, config) = self.current_source_form(cx);
-        let editing_id = self.mcp_history.editing_source_id.clone();
-        match self.workspace.storage.upsert_tool_call_source(
-            editing_id.as_deref(),
-            &name,
-            driver,
-            &config,
-            true,
-        ) {
+        let editing_id = self.editing_source_id.clone();
+        let Some(result) = self.query_store(cx, |store| {
+            store.upsert_tool_call_source(editing_id.as_deref(), &name, driver, &config, true)
+        }) else {
+            return;
+        };
+        match result {
             Ok(saved) => {
                 self.reload_tool_sources(cx);
                 self.reset_tool_source_form(cx);
-                self.mcp_history.source_message =
+                self.source_message =
                     Some((true, format!("已保存数据源「{}」，正在同步…", saved.name)));
                 self.sync_single_tool_source(&saved.id, cx);
             }
             Err(err) => {
-                self.mcp_history.source_message = Some((false, err));
+                self.source_message = Some((false, err));
             }
         }
         cx.notify();
     }
 
-    fn delete_tool_source(&mut self, source_id: &str, cx: &mut Context<Self>) {
-        match self
-            .workspace
-            .storage
-            .delete_tool_call_source(source_id, true)
-        {
+    pub(super) fn delete_tool_source(&mut self, source_id: &str, cx: &mut Context<Self>) {
+        let Some(result) = self.query_store(cx, |store| {
+            store.delete_tool_call_source(source_id, true)
+        }) else {
+            return;
+        };
+        match result {
             Ok(()) => {
-                if self.mcp_history.editing_source_id.as_deref() == Some(source_id) {
+                if self.editing_source_id.as_deref() == Some(source_id) {
                     self.reset_tool_source_form(cx);
                 }
                 self.reload_tool_sources(cx);
-                self.reload_mcp_history(cx);
-                self.mcp_history.source_message = Some((true, "已删除数据源及其历史记录".into()));
+                self.reload_history(cx);
+                self.source_message = Some((true, "已删除数据源及其历史记录".into()));
             }
             Err(err) => {
-                self.mcp_history.source_message = Some((false, err));
+                self.source_message = Some((false, err));
             }
         }
         cx.notify();
     }
 
-    fn toggle_tool_source(&mut self, source_id: &str, enabled: bool, cx: &mut Context<Self>) {
-        match self
-            .workspace
-            .storage
-            .set_tool_call_source_enabled(source_id, enabled)
-        {
+    pub(super) fn toggle_tool_source(
+        &mut self,
+        source_id: &str,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(result) = self.query_store(cx, |store| {
+            store.set_tool_call_source_enabled(source_id, enabled)
+        }) else {
+            return;
+        };
+        match result {
             Ok(()) => {
                 self.reload_tool_sources(cx);
                 if enabled {
@@ -537,26 +690,9 @@ impl Workbench {
                 }
             }
             Err(err) => {
-                self.mcp_history.source_message = Some((false, err));
+                self.source_message = Some((false, err));
             }
         }
         cx.notify();
-    }
-
-}
-
-impl Workbench {
-    pub(super) fn execute_mcp_call(&mut self, call: mcp::Call, cx: &mut Context<Self>) {
-        let result = self.execute_workspace_tool(
-            crate::workspace_service::Invocation {
-                metadata: call.metadata,
-                name: call.name,
-                arguments: call.arguments,
-                deadline: call.deadline,
-                rejection: call.rejection,
-            },
-            cx,
-        );
-        let _ = call.reply.send(result);
     }
 }
