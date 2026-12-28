@@ -298,17 +298,10 @@ impl Workbench {
                 .child("请求已删除、工作区已切换或主窗口已关闭。此窗口已停止编辑和执行。");
         }
         if self.workspace.is_empty() {
-            return div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap_3()
-                .bg(rgb(p.surface))
-                .text_color(rgb(p.text_muted))
-                .child("暂无请求")
-                .child(
+            return gpui_glint::components::EmptyState::new("暂无请求")
+                .bg(p.surface)
+                .theme(self.theme)
+                .action(
                     Button::new(if self.workspace.collections.is_empty() {
                         "创建集合"
                     } else {
@@ -317,7 +310,8 @@ impl Workbench {
                     .theme(self.theme)
                     .render()
                     .on_click(cx.listener(|this, _, _, cx| this.add_request(cx))),
-                );
+                )
+                .render_div();
         }
         let draft = self.snapshot(cx);
         let dirty = self.version_modified(self.active, &draft);

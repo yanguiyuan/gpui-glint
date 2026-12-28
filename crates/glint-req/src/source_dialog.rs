@@ -2,7 +2,7 @@ use crate::model::{PluginDescriptor, PluginSettingField, SourceConfig, SourceKin
 use crate::runner;
 use gpui::{AppContext, Context, Entity, Window, div, prelude::*, px, rgb};
 use gpui_glint::components::{
-    Button, ButtonKind, ButtonSize, Dialog, SegmentOption, SegmentedControl, TextEntry,
+    Button, ButtonKind, ButtonSize, SegmentOption, SegmentedControl, TextEntry,
 };
 use gpui_glint::theme::ThemePreset;
 use std::collections::BTreeMap;
@@ -293,14 +293,25 @@ impl SourceForm {
             );
         }
 
-        let on_cancel = std::rc::Rc::new(on_cancel);
-        let on_cancel_btn = on_cancel.clone();
-        let on_cancel_close = on_cancel.clone();
+        let on_cancel_close = std::rc::Rc::new(on_cancel);
         let weak_close = cx.entity().downgrade();
 
-        let mut footer = div().flex().items_center().justify_between().w_full();
+        let weak_submit = cx.entity().downgrade();
+        let mut dialog = gpui_glint::components::FormDialog::new("req-source-dialog", title)
+            .width(560.)
+            .theme(theme)
+            .cancel_kind(ButtonKind::Glass)
+            .button_size(ButtonSize::Small)
+            .child(body)
+            .on_cancel(move |window, cx| {
+                let cb = on_cancel_close.clone();
+                let _ = weak_close.update(cx, |this, cx| cb(this, window, cx));
+            })
+            .on_submit(move |window, cx| {
+                let _ = weak_submit.update(cx, |this, cx| on_save(this, window, cx));
+            });
         if let Some(on_delete) = on_delete {
-            footer = footer.child(
+            dialog = dialog.footer_leading(
                 Button::new("删除数据源")
                     .kind(ButtonKind::Danger)
                     .size(ButtonSize::Small)
@@ -310,58 +321,8 @@ impl SourceForm {
                         on_delete(this, window, cx);
                     })),
             );
-        } else {
-            footer = footer.child(div());
         }
-        footer = footer.child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(
-                    Button::new("取消")
-                        .kind(ButtonKind::Glass)
-                        .size(ButtonSize::Small)
-                        .theme(theme)
-                        .render()
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            on_cancel_btn(this, window, cx);
-                        })),
-                )
-                .child(
-                    Button::new("保存")
-                        .kind(ButtonKind::Primary)
-                        .size(ButtonSize::Small)
-                        .theme(theme)
-                        .render()
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            on_save(this, window, cx);
-                        })),
-                ),
-        );
-
-        let content = div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(
-                div()
-                    .text_size(px(15.))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(rgb(tokens.text))
-                    .child(title),
-            )
-            .child(body)
-            .child(footer);
-
-        Dialog::new("req-source-dialog", content)
-            .width(560.)
-            .theme(theme)
-            .on_close(move |_, window, cx| {
-                let cb = on_cancel_close.clone();
-                let _ = weak_close.update(cx, |this, cx| cb(this, window, cx));
-            })
-            .render()
+        dialog.render()
     }
 }
 

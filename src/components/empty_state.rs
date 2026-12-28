@@ -1,17 +1,23 @@
 use super::Icon;
 use crate::theme::ThemePreset;
 use gpui::prelude::FluentBuilder;
-use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, px, rgb};
+use gpui::{
+    AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString, Styled,
+    div, px, rgb,
+};
 
 /// Centered empty / placeholder / status panel with optional icon, title,
 /// muted description, card chrome, and action buttons.
 pub struct EmptyState {
     icon: Option<Icon>,
+    icon_size: f32,
     icon_color: Option<u32>,
     title: SharedString,
     description: Option<SharedString>,
     theme: ThemePreset,
     card: bool,
+    bg: Option<u32>,
+    debug_selector: Option<SharedString>,
     max_width: f32,
     actions: Vec<AnyElement>,
 }
@@ -20,11 +26,14 @@ impl EmptyState {
     pub fn new(title: impl Into<SharedString>) -> Self {
         Self {
             icon: None,
+            icon_size: 24.,
             icon_color: None,
             title: title.into(),
             description: None,
             theme: ThemePreset::default(),
             card: false,
+            bg: None,
+            debug_selector: None,
             max_width: 380.,
             actions: Vec::new(),
         }
@@ -32,6 +41,11 @@ impl EmptyState {
 
     pub fn icon(mut self, icon: Icon) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    pub fn icon_size(mut self, size: f32) -> Self {
+        self.icon_size = size;
         self
     }
 
@@ -56,6 +70,16 @@ impl EmptyState {
         self
     }
 
+    pub fn bg(mut self, color: u32) -> Self {
+        self.bg = Some(color);
+        self
+    }
+
+    pub fn debug_selector(mut self, selector: impl Into<SharedString>) -> Self {
+        self.debug_selector = Some(selector.into());
+        self
+    }
+
     pub fn max_width(mut self, width: f32) -> Self {
         self.max_width = width.max(160.);
         self
@@ -66,9 +90,10 @@ impl EmptyState {
         self
     }
 
-    pub fn render(self) -> AnyElement {
+    pub fn render_div(self) -> gpui::Div {
         let p = self.theme.palette();
         let icon_color = self.icon_color.unwrap_or(p.accent);
+        let icon_size = self.icon_size;
         let has_actions = !self.actions.is_empty();
 
         let inner = div()
@@ -85,7 +110,7 @@ impl EmptyState {
                     .bg(rgb(p.surface))
             })
             .when_some(self.icon, |el, icon| {
-                el.child(icon.render(22.).text_color(rgb(icon_color)))
+                el.child(icon.render(icon_size).text_color(rgb(icon_color)))
             })
             .child(
                 div()
@@ -113,13 +138,21 @@ impl EmptyState {
                 )
             });
 
-        div()
+        let mut root = div()
             .size_full()
             .flex()
             .items_center()
             .justify_center()
             .p_6()
-            .child(inner)
-            .into_any_element()
+            .when_some(self.bg, |el, color| el.bg(rgb(color)))
+            .child(inner);
+        if let Some(selector) = self.debug_selector {
+            root = root.debug_selector(move || selector.to_string());
+        }
+        root
+    }
+
+    pub fn render(self) -> AnyElement {
+        self.render_div().into_any_element()
     }
 }

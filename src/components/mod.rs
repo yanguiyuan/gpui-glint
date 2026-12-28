@@ -136,7 +136,7 @@ pub use badge::{
 };
 pub use button::{Button, ButtonKind, ButtonShadow, ButtonSize};
 pub use closable_tabs::{ClosableTab, ClosableTabs, ClosableTabsVariant};
-pub use dialog::{ConfirmDialog, Dialog, DialogDismiss};
+pub use dialog::{ConfirmDialog, Dialog, DialogDismiss, FormDialog};
 pub use dropdown::{DropdownGroup, DropdownItem, GroupedDropdown};
 pub use icon::{DisclosureChevron, GlintAssets, Icon, IconButton, IconSvg};
 pub use inputs::{

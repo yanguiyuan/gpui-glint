@@ -7,7 +7,7 @@ use gpui::{
     AppContext, Context, Entity, SharedString, Subscription, Task, Window, div, prelude::*, px, rgb,
 };
 use gpui_glint::components::{
-    Button, ButtonKind, ButtonSize, Dialog, Icon, IconButton, ResizableDivider, SearchInput,
+    Button, ButtonKind, ButtonSize, Icon, IconButton, ResizableDivider, SearchInput,
     SegmentOption, SegmentedControl, ShellRenderer, TextEntry, Toast, ToastHost, ToastKind,
     WorkspaceSlots,
 };
@@ -1557,88 +1557,51 @@ impl ReqWorkspace {
 
     fn render_create_dialog(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let form = self.create_dialog.as_ref()?;
-        let tokens = self.theme.tokens();
-        let weak_close = cx.entity().downgrade();
-        let mut content = div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(
-                div()
-                    .text_size(px(15.))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(rgb(tokens.text))
-                    .child("新建工作项"),
-            )
-            .child(form.title.clone())
-            .child(form.item_type.clone())
-            .child(form.description.clone());
-        if let Some(err) = &form.error {
-            content = content.child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(rgb(tokens.danger))
-                    .child(err.clone()),
-            );
-        }
-        content = content.child(
-            div()
-                .flex()
-                .justify_end()
-                .gap_2()
-                .child(
-                    Button::new("取消")
-                        .kind(ButtonKind::Glass)
-                        .size(ButtonSize::Small)
-                        .theme(self.theme)
-                        .render()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.create_dialog = None;
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    Button::new("创建")
-                        .kind(ButtonKind::Primary)
-                        .size(ButtonSize::Small)
-                        .theme(self.theme)
-                        .render()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let Some(form) = this.create_dialog.as_mut() else {
-                                return;
-                            };
-                            let title = form.title.read(cx).value().trim().to_owned();
-                            if title.is_empty() {
-                                form.error = Some("标题不能为空".into());
-                                cx.notify();
-                                return;
-                            }
-                            let description = form.description.read(cx).value().trim().to_owned();
-                            let item_type = form.item_type.read(cx).value().trim().to_owned();
-                            let priority_level = form.priority;
-                            this.create_dialog = None;
-                            this.trigger_mutate(
-                                MutateRequest::Create {
-                                    title,
-                                    description,
-                                    item_type,
-                                    priority_level,
-                                    parent_id: None,
-                                },
-                                "已创建工作项",
-                                cx,
-                            );
-                        })),
-                ),
-        );
+        let weak_cancel = cx.entity().downgrade();
+        let weak_submit = cx.entity().downgrade();
         Some(
-            Dialog::new("req-create-dialog", content)
+            gpui_glint::components::FormDialog::new("req-create-dialog", "新建工作项")
                 .width(460.)
                 .theme(self.theme)
-                .on_close(move |_, _, cx| {
-                    let _ = weak_close.update(cx, |this, cx| {
+                .cancel_kind(ButtonKind::Glass)
+                .button_size(ButtonSize::Small)
+                .submit_label("创建")
+                .error(form.error.clone())
+                .child(form.title.clone())
+                .child(form.item_type.clone())
+                .child(form.description.clone())
+                .on_cancel(move |_, cx| {
+                    let _ = weak_cancel.update(cx, |this, cx| {
                         this.create_dialog = None;
                         cx.notify();
+                    });
+                })
+                .on_submit(move |_, cx| {
+                    let _ = weak_submit.update(cx, |this, cx| {
+                        let Some(form) = this.create_dialog.as_mut() else {
+                            return;
+                        };
+                        let title = form.title.read(cx).value().trim().to_owned();
+                        if title.is_empty() {
+                            form.error = Some("标题不能为空".into());
+                            cx.notify();
+                            return;
+                        }
+                        let description = form.description.read(cx).value().trim().to_owned();
+                        let item_type = form.item_type.read(cx).value().trim().to_owned();
+                        let priority_level = form.priority;
+                        this.create_dialog = None;
+                        this.trigger_mutate(
+                            MutateRequest::Create {
+                                title,
+                                description,
+                                item_type,
+                                priority_level,
+                                parent_id: None,
+                            },
+                            "已创建工作项",
+                            cx,
+                        );
                     });
                 })
                 .render(),

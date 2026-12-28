@@ -265,22 +265,28 @@ impl Workbench {
             .versions
             .iter()
             .find(|r| r.id == pending.version_id)?;
-        let form = div()
-            .debug_selector(|| "duplicate-version-dialog".into())
-            .track_focus(&pending.focus)
-            .flex()
-            .flex_col()
-            .gap_3()
+        let weak_cancel = cx.entity().downgrade();
+        let weak_submit = cx.entity().downgrade();
+        Some(
+            gpui_glint::components::FormDialog::new(
+                "duplicate-version-modal",
+                "已存在相同参数的版本",
+            )
+            .content_debug_selector("duplicate-version-dialog")
+            .width(440.)
+            .theme(self.theme)
+            .focus_handles([pending.focus.clone()])
+            .submit_label("切换到历史版本")
+            .cancel_debug_selector("cancel-duplicate-version")
+            .submit_debug_selector("confirm-duplicate-version")
             .child(
                 div()
-                    .text_size(px(16.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("已存在相同参数的版本"),
+                    .track_focus(&pending.focus)
+                    .child(format!(
+                        "当前请求与 {} 的参数一致，可直接切换到该历史版本。",
+                        record.label
+                    )),
             )
-            .child(format!(
-                "当前请求与 {} 的参数一致，可直接切换到该历史版本。",
-                record.label
-            ))
             .child(
                 div()
                     .font_family("Menlo")
@@ -290,45 +296,20 @@ impl Workbench {
                         record.label, pending.fingerprint.hash, record.time
                     )),
             )
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap_2()
-                    .child(
-                        Button::new("取消")
-                            .kind(ButtonKind::Plain)
-                            .theme(self.theme)
-                            .render()
-                            .debug_selector(|| "cancel-duplicate-version".into())
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.duplicate_version = None;
-                                window.focus(&this.focus, cx);
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new("切换到历史版本")
-                            .theme(self.theme)
-                            .render()
-                            .debug_selector(|| "confirm-duplicate-version".into())
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.confirm_duplicate_version(cx);
-                                window.focus(&this.focus, cx);
-                            })),
-                    ),
-            );
-        Some(
-            Dialog::new("duplicate-version-modal", form)
-                .focus_handles([pending.focus.clone()])
-                .theme(self.theme)
-                .width(440.)
-                .on_close(cx.listener(|this, _, window, cx| {
+            .on_cancel(move |window, cx| {
+                let _ = weak_cancel.update(cx, |this, cx| {
                     this.duplicate_version = None;
                     window.focus(&this.focus, cx);
                     cx.notify();
-                }))
-                .render(),
+                });
+            })
+            .on_submit(move |window, cx| {
+                let _ = weak_submit.update(cx, |this, cx| {
+                    this.confirm_duplicate_version(cx);
+                    window.focus(&this.focus, cx);
+                });
+            })
+            .render(),
         )
     }
 }

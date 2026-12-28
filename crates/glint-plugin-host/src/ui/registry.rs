@@ -2,11 +2,11 @@ use super::PluginWorkspace;
 use crate::registry_store;
 use glint_plugin_registry::{Client as RegistryClient, Release, Source};
 use gpui::{
-    AnyElement, Context, Entity, Focusable, FontWeight, Subscription, Task, div, prelude::*, px,
+    AnyElement, Context, Entity, Focusable, Subscription, Task, div, prelude::*, px,
     rgb,
 };
 use gpui_glint::components::{
-    Button, ButtonKind, ButtonSize, CountBadge, CountBadgeKind, Dialog, Icon, TagBadge,
+    Button, ButtonKind, ButtonSize, CountBadge, CountBadgeKind, Icon, TagBadge,
     TagBadgeKind, TextEntry,
 };
 
@@ -388,31 +388,36 @@ impl PluginWorkspace {
         }
         let p = self.theme.palette();
         let busy = self.registry.adding_source;
-        let mut form = div()
-            .id("registry-source-dialog")
-            .debug_selector(|| "registry-source-dialog".into())
-            .flex()
-            .flex_col()
-            .gap_4()
-            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
-                div()
-                    .text_size(px(16.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .child("添加插件源"),
+        let weak_cancel = cx.entity().downgrade();
+        let weak_submit = cx.entity().downgrade();
+        let error = self
+            .registry
+            .message
+            .as_ref()
+            .filter(|m| m.starts_with("插件源操作失败"))
+            .cloned();
+        let mut dialog = gpui_glint::components::FormDialog::new("registry_ui-modal", "添加插件源")
+            .subtitle("填写源地址和可信公钥，验证签名后添加。")
+            .content_debug_selector("registry-source-dialog")
+            .width(480.)
+            .priority(110)
+            .theme(self.theme)
+            .dismissible(!busy)
+            .button_size(ButtonSize::Small)
+            .submit_label(if busy { "验证中…" } else { "验证并添加" })
+            .cancel_debug_selector("cancel-registry-dialog")
+            .submit_debug_selector("submit-registry-dialog")
+            .focus_handles(
+                [&self.registry.name, &self.registry.url, &self.registry.key]
+                    .map(|e| e.read(cx).focus_handle(cx)),
             )
-            .child(
-                div()
-                    .text_size(px(11.))
-                    .text_color(rgb(p.text_muted))
-                    .child("填写源地址和可信公钥，验证签名后添加。"),
-            );
+            .error(error);
         for (label, entry) in [
             ("名称", &self.registry.name),
             ("地址", &self.registry.url),
             ("公钥", &self.registry.key),
         ] {
-            form = form.child(
+            dialog = dialog.child(
                 div()
                     .flex()
                     .flex_col()
@@ -421,56 +426,25 @@ impl PluginWorkspace {
                     .child(entry.clone()),
             );
         }
-        form = form.child(
+        dialog = dialog.child(
             div()
                 .text_size(px(11.))
                 .text_color(rgb(p.text_muted))
                 .child("公钥请向插件源管理员确认。发布令牌仅供 CLI 使用，无需填写。"),
         );
-        if let Some(message) = self
-            .registry
-            .message
-            .as_ref()
-            .filter(|m| m.starts_with("插件源操作失败"))
-        {
-            form = form.child(
-                div()
-                    .text_size(px(11.))
-                    .text_color(rgb(p.text_muted))
-                    .child(message.clone()),
-            );
-        }
-        form = form.child(
-            div()
-                .flex()
-                .justify_end()
-                .gap_2()
-                .child(
-                    Button::new("取消")
-                        .kind(ButtonKind::Plain)
-                        .size(ButtonSize::Small)
-                        .theme(self.theme)
-                        .render()
-                        .debug_selector(|| "cancel-registry-dialog".into())
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            if !this.registry.adding_source {
-                                this.registry.show_dialog = false;
-                                window.focus(&this.focus, cx);
-                                cx.notify();
-                            }
-                        })),
-                )
-                .child(
-                    Button::new(if busy {
-                        "验证中…"
-                    } else {
-                        "验证并添加"
-                    })
-                    .size(ButtonSize::Small)
-                    .theme(self.theme)
-                    .render()
-                    .debug_selector(|| "submit-registry-dialog".into())
-                    .on_click(cx.listener(|this, _, _, cx| {
+        Some(
+            dialog
+                .on_cancel(move |window, cx| {
+                    let _ = weak_cancel.update(cx, |this, cx| {
+                        if !this.registry.adding_source {
+                            this.registry.show_dialog = false;
+                            window.focus(&this.focus, cx);
+                            cx.notify();
+                        }
+                    });
+                })
+                .on_submit(move |_, cx| {
+                    let _ = weak_submit.update(cx, |this, cx| {
                         if this.registry.task.is_some() {
                             return;
                         }
@@ -511,24 +485,8 @@ impl PluginWorkspace {
                             false,
                             cx,
                         );
-                    })),
-                ),
-        );
-        Some(
-            Dialog::new("registry_ui-modal", form)
-                .focus_handles(
-                    [&self.registry.name, &self.registry.url, &self.registry.key]
-                        .map(|e| e.read(cx).focus_handle(cx)),
-                )
-                .theme(self.theme)
-                .width(480.)
-                .priority(110)
-                .dismissible(!self.registry.adding_source)
-                .on_close(cx.listener(|this, _, window, cx| {
-                    this.registry.show_dialog = false;
-                    window.focus(&this.focus, cx);
-                    cx.notify();
-                }))
+                    });
+                })
                 .render(),
         )
     }

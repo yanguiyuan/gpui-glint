@@ -526,29 +526,13 @@ impl DbWorkspace {
         let p = self.theme.palette();
         let islands = self.theme.uses_floating_islands();
         if self.active_connection.is_none() {
-            return div()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap_3()
-                .child(Icon::Database.render(36.).text_color(rgb(p.text_muted)))
-                .child(
-                    div()
-                        .text_size(px(14.))
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .child("数据库管理"),
-                )
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(rgb(p.text_muted))
-                        .child("支持 SQLite、MySQL 与 PostgreSQL 连接、表浏览与 SQL 查询"),
-                )
-                .child(
+            return gpui_glint::components::EmptyState::new("数据库管理")
+                .icon(Icon::Database)
+                .icon_size(36.)
+                .icon_color(p.text_muted)
+                .description("支持 SQLite、MySQL 与 PostgreSQL 连接、表浏览与 SQL 查询")
+                .theme(self.theme)
+                .action(
                     Button::new("新建数据库连接")
                         .kind(ButtonKind::Primary)
                         .size(ButtonSize::Small)
@@ -557,7 +541,10 @@ impl DbWorkspace {
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.open_new_connection(DbKind::Sqlite, cx);
                         })),
-                );
+                )
+                .render_div()
+                .flex_1()
+                .min_w_0();
         }
 
         let header_border = if islands {
@@ -568,23 +555,13 @@ impl DbWorkspace {
 
         let weak_tab = cx.entity().downgrade();
         let body: gpui::AnyElement = if self.open_tabs.is_empty() && self.tab != WorkspaceTab::Query {
-            div()
-                .debug_selector(|| "db-empty-state".into())
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap_2p5()
-                .child(Icon::Table.render(28.).text_color(rgb(p.text_muted)))
-                .child(
-                    div()
-                        .text_size(px(12.5))
-                        .text_color(rgb(p.text_muted))
-                        .child("从左侧选择一张表，或点击右上角新建 SQL 查询"),
-                )
-                .child(
+            gpui_glint::components::EmptyState::new("从左侧选择一张表，或点击右上角新建 SQL 查询")
+                .icon(Icon::Table)
+                .icon_size(28.)
+                .icon_color(p.text_muted)
+                .debug_selector("db-empty-state")
+                .theme(self.theme)
+                .action(
                     Button::new("新建 SQL 查询")
                         .icon(Icon::Sql)
                         .kind(ButtonKind::Glass)
@@ -595,6 +572,9 @@ impl DbWorkspace {
                             this.open_new_sql_tab(cx);
                         })),
                 )
+                .render_div()
+                .flex_1()
+                .min_h_0()
                 .into_any_element()
         } else {
             match self.tab {

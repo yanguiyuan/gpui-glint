@@ -562,18 +562,15 @@ impl gpui::Render for SkillsView {
             };
             detail = detail.child(body);
         } else {
-            detail = detail
-                .items_center()
-                .justify_center()
-                .gap_3()
-                .p_6()
-                .child(Icon::Workflow.render(28.).text_color(rgb(p.text_muted)))
-                .child(div().font_weight(FontWeight::MEDIUM).child("选择一个技能"))
-                .child(
-                    div()
-                        .text_color(rgb(p.text_muted))
-                        .child("在左侧选择技能，在这里查看完整指令和启用状态。"),
-                );
+            detail = detail.child(
+                gpui_glint::components::EmptyState::new("选择一个技能")
+                    .icon(Icon::Workflow)
+                    .icon_size(28.)
+                    .icon_color(p.text_muted)
+                    .description("在左侧选择技能，在这里查看完整指令和启用状态。")
+                    .theme(self.theme)
+                    .render(),
+            );
         }
         div()
             .size_full()

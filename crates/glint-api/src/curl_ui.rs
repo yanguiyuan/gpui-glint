@@ -103,27 +103,37 @@ impl Workbench {
                 }
             })
             .unwrap_or("导入的请求（新建集合）".into());
-        let form = div().id("curl-import-dialog").debug_selector(|| "curl-import-dialog".into()).flex().flex_col().gap_3()
-            .on_mouse_down(gpui::MouseButton::Left,|_,_,cx| cx.stop_propagation())
-            .child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child("从 cURL 导入请求"))
-            .child(div().text_color(rgb(p.text_muted)).child(format!("导入到 {destination}")))
-            .child(div().text_size(px(11.)).text_color(rgb(p.text_muted)).child("粘贴 Bash / POSIX 格式的 cURL 命令，支持多行、请求头、鉴权、Cookie 和正文。不支持的参数会自动忽略。导入后可编辑，不会自动发送。"))
-            .child(div().h(px(280.)).min_h_0().child(self.curl.input.clone()))
-            .when_some(self.curl.error.clone(),|s,error| s.child(div().text_size(px(11.)).text_color(rgb(self.theme.color(0xd9342b))).child(error)))
-            .child(div().flex().justify_end().gap_2()
-                .child(Button::new("取消").kind(ButtonKind::Plain).theme(self.theme).render().debug_selector(|| "cancel-curl-import".into()).on_click(cx.listener(|this,_,window,cx| { this.curl.show_import=false; window.focus(&this.focus,cx); cx.notify(); })))
-                .child(Button::new("导入请求").theme(self.theme).render().debug_selector(|| "submit-curl-import".into()).on_click(cx.listener(|this,_,window,cx| this.import_curl(window,cx)))));
+        let weak_cancel = cx.entity().downgrade();
+        let weak_submit = cx.entity().downgrade();
         Some(
-            Dialog::new("curl_ui-modal", form)
-                .focus_handles([self.curl.input.read(cx).focus_handle(cx)])
-                .theme(self.theme)
+            gpui_glint::components::FormDialog::new("curl_ui-modal", "从 cURL 导入请求")
+                .subtitle(format!("导入到 {destination}"))
+                .content_debug_selector("curl-import-dialog")
                 .width(680.)
                 .priority(110)
-                .on_close(cx.listener(|this, _, window, cx| {
-                    this.curl.show_import = false;
-                    window.focus(&this.focus, cx);
-                    cx.notify();
-                }))
+                .theme(self.theme)
+                .focus_handles([self.curl.input.read(cx).focus_handle(cx)])
+                .submit_label("导入请求")
+                .cancel_debug_selector("cancel-curl-import")
+                .submit_debug_selector("submit-curl-import")
+                .error(self.curl.error.clone())
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(rgb(p.text_muted))
+                        .child("粘贴 Bash / POSIX 格式的 cURL 命令，支持多行、请求头、鉴权、Cookie 和正文。不支持的参数会自动忽略。导入后可编辑，不会自动发送。"),
+                )
+                .child(div().h(px(280.)).min_h_0().child(self.curl.input.clone()))
+                .on_cancel(move |window, cx| {
+                    let _ = weak_cancel.update(cx, |this, cx| {
+                        this.curl.show_import = false;
+                        window.focus(&this.focus, cx);
+                        cx.notify();
+                    });
+                })
+                .on_submit(move |window, cx| {
+                    let _ = weak_submit.update(cx, |this, cx| this.import_curl(window, cx));
+                })
                 .render(),
         )
     }

@@ -141,28 +141,17 @@ impl DbWorkspace {
             });
         }
 
-        let mut cancel = Button::new("取消").theme(self.theme);
-        let mut save = Button::new(if editor.saving {
-            "保存中…"
-        } else {
-            "保存"
-        })
-        .kind(ButtonKind::Primary)
-        .theme(self.theme);
-        if editor.saving {
-            cancel = cancel.disabled();
-            save = save.disabled();
-        }
-
-        let content = div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(
-                div()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child("编辑单元格"),
-            )
+        let weak_cancel = cx.entity().downgrade();
+        let weak_submit = cx.entity().downgrade();
+        let mut dialog = gpui_glint::components::FormDialog::new("db-edit-cell-dialog", "编辑单元格")
+            .theme(self.theme)
+            .width(520.)
+            .dismissible(!editor.saving)
+            .submit_label(if editor.saving { "保存中…" } else { "保存" })
+            .submit_disabled(editor.saving)
+            .cancel_disabled(editor.saving)
+            .submit_debug_selector("db-save-cell")
+            .error(editor.error.clone())
             .child(
                 div()
                     .text_size(px(12.))
@@ -177,49 +166,20 @@ impl DbWorkspace {
                     .rounded(px(6.))
                     .when(editor.set_null, |d| d.opacity(0.5))
                     .child(editor.input.clone()),
-            )
-            .when(editor.update.column.nullable, |d| {
-                d.child(null_checkbox.render())
-            })
-            .when_some(editor.error.clone(), |d, error| {
-                d.child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(rgb(0xc24141))
-                        .child(error),
-                )
-            })
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap_2()
-                    .child(cancel.render().on_click(cx.listener(|this, _, _, cx| {
-                        this.close_cell_editor();
-                        cx.notify();
-                    })))
-                    .child(
-                        div()
-                            .id("db-save-cell")
-                            .debug_selector(|| "db-save-cell".into())
-                            .child(
-                                save.render()
-                                    .on_click(cx.listener(|this, _, _, cx| this.save_cell(cx))),
-                            ),
-                    ),
             );
-
-        let weak = cx.entity().downgrade();
+        if editor.update.column.nullable {
+            dialog = dialog.child(null_checkbox.render());
+        }
         Some(
-            Dialog::new("db-edit-cell-dialog", content)
-                .theme(self.theme)
-                .width(520.)
-                .dismissible(!editor.saving)
-                .on_close(move |_, _, cx| {
-                    let _ = weak.update(cx, |this, cx| {
+            dialog
+                .on_cancel(move |_, cx| {
+                    let _ = weak_cancel.update(cx, |this, cx| {
                         this.close_cell_editor();
                         cx.notify();
                     });
+                })
+                .on_submit(move |_, cx| {
+                    let _ = weak_submit.update(cx, |this, cx| this.save_cell(cx));
                 })
                 .render(),
         )

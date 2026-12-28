@@ -1,5 +1,5 @@
 use super::*;
-use gpui_glint::components::{ButtonSize, Dialog, InputField};
+use gpui_glint::components::{ButtonSize, InputField};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Metadata {
@@ -383,76 +383,124 @@ impl AgentWorkspace {
             );
         }
         let automatic = self.project_grouping.automatic;
-        let body =
-            div()
-                .flex()
-                .flex_col()
-                .gap_4()
-                .child(div().text_size(px(18.)).font_weight(FontWeight::SEMIBOLD).child("设置项目分组"))
-                .child(div().p_3().rounded(px(8.)).bg(rgb(self.theme.palette().surface_subtle)).flex().flex_col().gap_1()
-                    .child(div().flex().items_center().gap_2().child(project_icon(&self.history, path).render(16.)).child(project_label(&self.history, path)))
-                    .child(div().text_size(px(11.)).text_color(rgb(self.theme.palette().text_muted)).truncate()
-                        .child(gpui_glint::paths::display_path(path))))
-                .child(div().flex().gap_2().children([
-                    ("自动跟随分支", true), ("手动设置", false),
-                ].into_iter().map(|(label, mode)| Button::new(label)
-                    .kind(if automatic == mode { ButtonKind::Tinted } else { ButtonKind::Plain }).theme(self.theme).render()
-                    .debug_selector(move || if mode { "project-group-auto".into() } else { "project-group-manual".into() })
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.project_grouping.automatic = mode;
-                        window.focus(&if mode { this.focus.clone() } else { this.project_grouping.name.focus_handle(cx) }, cx);
-                        cx.notify();
-                    })))))
-                .when(automatic, |body| body.child(div().text_size(px(12.)).text_color(rgb(self.theme.palette().text_muted))
-                    .child("根据 worktree 分支自动分组；普通项目保持不分组。分支变化后会自动更新。")))
-                .when(!automatic, |body| body.child(
-                    InputField::new("组名")
-                        .label("组名（留空不分组）")
-                        .control(self.project_grouping.name.clone())
-                        .theme(self.theme)
-                        .render().w_full(),
-                ).when(has_names, |body| body.child(div().text_size(px(11.)).text_color(rgb(self.theme.palette().text_muted)).child("已有分组 · 点击选择")).child(choices)))
-                .child(
-                    div()
-                        .flex()
-                        .justify_end()
-                        .pt_3()
-                        .border_t_1()
-                        .border_color(rgb(self.theme.palette().border))
-                        .gap_2()
-                        .child(
-                            Button::new("取消")
-                                .kind(ButtonKind::Plain)
-                                .theme(self.theme)
-                                .render()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.project_grouping.editing = None;
-                                    cx.notify();
-                                })),
-                        )
-                        .child(Button::new("保存").theme(self.theme).render().debug_selector(|| "save-project-group".into()).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                let name = this.project_grouping.name.read(cx).value().to_string();
-                                this.set_project_group(if this.project_grouping.automatic { None } else { Some(name) }, cx);
-                            }),
-                        )),
-                );
-        let weak = cx.entity().downgrade();
-        Dialog::new("project-group-dialog", body)
+        let weak_cancel = cx.entity().downgrade();
+        let weak_submit = cx.entity().downgrade();
+        let mut dialog = gpui_glint::components::FormDialog::new("project-group-dialog", "设置项目分组")
             .width(520.)
             .theme(self.theme)
+            .footer_divider(true)
+            .submit_debug_selector("save-project-group")
             .focus_handles(if automatic {
                 vec![]
             } else {
                 vec![self.project_grouping.name.focus_handle(cx)]
             })
-            .on_close(move |_, _, cx| {
-                let _ = weak.update(cx, |this, cx| {
+            .child(
+                div()
+                    .p_3()
+                    .rounded(px(8.))
+                    .bg(rgb(self.theme.palette().surface_subtle))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(project_icon(&self.history, path).render(16.))
+                            .child(project_label(&self.history, path)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(rgb(self.theme.palette().text_muted))
+                            .truncate()
+                            .child(gpui_glint::paths::display_path(path)),
+                    ),
+            )
+            .child(
+                div().flex().gap_2().children(
+                    [("自动跟随分支", true), ("手动设置", false)]
+                        .into_iter()
+                        .map(|(label, mode)| {
+                            Button::new(label)
+                                .kind(if automatic == mode {
+                                    ButtonKind::Tinted
+                                } else {
+                                    ButtonKind::Plain
+                                })
+                                .theme(self.theme)
+                                .render()
+                                .debug_selector(move || {
+                                    if mode {
+                                        "project-group-auto".into()
+                                    } else {
+                                        "project-group-manual".into()
+                                    }
+                                })
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.project_grouping.automatic = mode;
+                                    window.focus(
+                                        &if mode {
+                                            this.focus.clone()
+                                        } else {
+                                            this.project_grouping.name.focus_handle(cx)
+                                        },
+                                        cx,
+                                    );
+                                    cx.notify();
+                                }))
+                        }),
+                ),
+            );
+        if automatic {
+            dialog = dialog.child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(rgb(self.theme.palette().text_muted))
+                    .child("根据 worktree 分支自动分组；普通项目保持不分组。分支变化后会自动更新。"),
+            );
+        } else {
+            dialog = dialog.child(
+                InputField::new("组名")
+                    .label("组名（留空不分组）")
+                    .control(self.project_grouping.name.clone())
+                    .theme(self.theme)
+                    .render()
+                    .w_full(),
+            );
+            if has_names {
+                dialog = dialog
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(rgb(self.theme.palette().text_muted))
+                            .child("已有分组 · 点击选择"),
+                    )
+                    .child(choices);
+            }
+        }
+        dialog
+            .on_cancel(move |_, cx| {
+                let _ = weak_cancel.update(cx, |this, cx| {
                     this.project_grouping.editing = None;
                     cx.notify();
                 });
             })
+            .on_submit(move |_, cx| {
+                let _ = weak_submit.update(cx, |this, cx| {
+                    let name = this.project_grouping.name.read(cx).value().to_string();
+                    this.set_project_group(
+                        if this.project_grouping.automatic {
+                            None
+                        } else {
+                            Some(name)
+                        },
+                        cx,
+                    );
+                });
+            })
             .render()
-            .into_any_element()
     }
 }

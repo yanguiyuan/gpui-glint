@@ -1217,30 +1217,22 @@ impl Render for VaultPage {
                     );
                 }
                 let details = if !self.editing {
-                    div()
-                        .id("vault-empty")
-                        .size_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_3()
-                                .items_center()
-                                .child(Icon::Key.render(28.).text_color(rgb(p.text_muted)))
-                                .child("选择一个条目，或添加第一个密码")
-                                .child(
-                                    Button::new("添加密码")
-                                        .theme(self.theme)
-                                        .render()
-                                        .debug_selector(|| "vault-add-empty".into())
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.select(None, false, cx)
-                                        })),
-                                ),
+                    gpui_glint::components::EmptyState::new("选择一个条目，或添加第一个密码")
+                        .icon(Icon::Key)
+                        .icon_size(28.)
+                        .icon_color(p.text_muted)
+                        .theme(self.theme)
+                        .action(
+                            Button::new("添加密码")
+                                .theme(self.theme)
+                                .render()
+                                .debug_selector(|| "vault-add-empty".into())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.select(None, false, cx)
+                                })),
                         )
+                        .render_div()
+                        .id("vault-empty")
                         .into_any_element()
                 } else {
                     let weak = cx.entity().downgrade();

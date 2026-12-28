@@ -1360,17 +1360,10 @@ impl Workbench {
     pub(super) fn environment_workspace(&self, cx: &mut Context<Self>) -> gpui::Div {
         let p = self.theme.palette();
         if self.workspace.environments.len() <= 1 && self.workspace.collections.is_empty() {
-            return div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap_3()
-                .debug_selector(|| "environment-empty".into())
-                .text_color(rgb(p.text_muted))
-                .child("暂无环境")
-                .child(
+            return gpui_glint::components::EmptyState::new("暂无环境")
+                .debug_selector("environment-empty")
+                .theme(self.theme)
+                .action(
                     Button::new("创建环境")
                         .theme(self.theme)
                         .render()
@@ -1378,20 +1371,19 @@ impl Workbench {
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.begin_create_environment(window, cx)
                         })),
-                );
+                )
+                .render_div();
         }
         if self.variables.editing_environment == 0 && self.variables.editing_collection.is_none() {
-            return div()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_color(rgb(p.text_muted))
-                .child(if self.workspace.environments.len() <= 1 {
+            return gpui_glint::components::EmptyState::new(
+                if self.workspace.environments.len() <= 1 {
                     "选择任意集合来管理其变量，或创建请求环境。"
                 } else {
                     "请选择环境来管理全局变量；集合变量可单独设置。"
-                });
+                },
+            )
+            .theme(self.theme)
+            .render_div();
         }
         let index = self.variables.editing_environment;
         let applied = self.selected_environment(cx) == index;

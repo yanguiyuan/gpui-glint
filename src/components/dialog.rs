@@ -397,6 +397,285 @@ impl ConfirmDialog {
     }
 }
 
+/// Standardized form modal built on [`Dialog`]: title, optional subtitle, form field children,
+/// optional inline error banner, and right-aligned Cancel / Submit action buttons.
+pub struct FormDialog {
+    id: ElementId,
+    title: gpui::SharedString,
+    subtitle: Option<gpui::SharedString>,
+    content_debug_selector: Option<gpui::SharedString>,
+    children: Vec<AnyElement>,
+    error: Option<gpui::SharedString>,
+    submit_label: gpui::SharedString,
+    cancel_label: gpui::SharedString,
+    submit_kind: super::ButtonKind,
+    cancel_kind: super::ButtonKind,
+    submit_disabled: bool,
+    cancel_disabled: bool,
+    button_size: super::ButtonSize,
+    submit_debug_selector: Option<gpui::SharedString>,
+    cancel_debug_selector: Option<gpui::SharedString>,
+    footer_leading: Option<AnyElement>,
+    footer_divider: bool,
+    width: f32,
+    theme: ThemePreset,
+    dismissible: bool,
+    priority: usize,
+    focus_handles: Vec<FocusHandle>,
+    on_submit: Option<ConfirmActionHandler>,
+    on_cancel: Option<ConfirmActionHandler>,
+}
+
+impl FormDialog {
+    pub fn new(id: impl Into<ElementId>, title: impl Into<gpui::SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            subtitle: None,
+            content_debug_selector: None,
+            children: Vec::new(),
+            error: None,
+            submit_label: "保存".into(),
+            cancel_label: "取消".into(),
+            submit_kind: super::ButtonKind::Primary,
+            cancel_kind: super::ButtonKind::Plain,
+            submit_disabled: false,
+            cancel_disabled: false,
+            button_size: super::ButtonSize::Regular,
+            submit_debug_selector: None,
+            cancel_debug_selector: None,
+            footer_leading: None,
+            footer_divider: false,
+            width: 480.,
+            theme: ThemePreset::default(),
+            dismissible: true,
+            priority: 110,
+            focus_handles: Vec::new(),
+            on_submit: None,
+            on_cancel: None,
+        }
+    }
+
+    pub fn subtitle(mut self, subtitle: impl Into<gpui::SharedString>) -> Self {
+        self.subtitle = Some(subtitle.into());
+        self
+    }
+
+    pub fn content_debug_selector(mut self, selector: impl Into<gpui::SharedString>) -> Self {
+        self.content_debug_selector = Some(selector.into());
+        self
+    }
+
+    pub fn child(mut self, child: impl IntoElement) -> Self {
+        self.children.push(child.into_any_element());
+        self
+    }
+
+    pub fn children(mut self, children: impl IntoIterator<Item = impl IntoElement>) -> Self {
+        self.children
+            .extend(children.into_iter().map(IntoElement::into_any_element));
+        self
+    }
+
+    pub fn error(mut self, error: Option<impl Into<gpui::SharedString>>) -> Self {
+        self.error = error.map(Into::into);
+        self
+    }
+
+    pub fn submit_label(mut self, label: impl Into<gpui::SharedString>) -> Self {
+        self.submit_label = label.into();
+        self
+    }
+
+    pub fn cancel_label(mut self, label: impl Into<gpui::SharedString>) -> Self {
+        self.cancel_label = label.into();
+        self
+    }
+
+    pub fn submit_kind(mut self, kind: super::ButtonKind) -> Self {
+        self.submit_kind = kind;
+        self
+    }
+
+    pub fn cancel_kind(mut self, kind: super::ButtonKind) -> Self {
+        self.cancel_kind = kind;
+        self
+    }
+
+    pub fn footer_leading(mut self, leading: impl IntoElement) -> Self {
+        self.footer_leading = Some(leading.into_any_element());
+        self
+    }
+
+    pub fn submit_disabled(mut self, disabled: bool) -> Self {
+        self.submit_disabled = disabled;
+        self
+    }
+
+    pub fn cancel_disabled(mut self, disabled: bool) -> Self {
+        self.cancel_disabled = disabled;
+        self
+    }
+
+    pub fn button_size(mut self, size: super::ButtonSize) -> Self {
+        self.button_size = size;
+        self
+    }
+
+    pub fn submit_debug_selector(mut self, selector: impl Into<gpui::SharedString>) -> Self {
+        self.submit_debug_selector = Some(selector.into());
+        self
+    }
+
+    pub fn cancel_debug_selector(mut self, selector: impl Into<gpui::SharedString>) -> Self {
+        self.cancel_debug_selector = Some(selector.into());
+        self
+    }
+
+    pub fn footer_divider(mut self, divider: bool) -> Self {
+        self.footer_divider = divider;
+        self
+    }
+
+    pub fn width(mut self, width: f32) -> Self {
+        self.width = width;
+        self
+    }
+
+    pub fn theme(mut self, theme: ThemePreset) -> Self {
+        self.theme = theme;
+        self
+    }
+
+    pub fn dismissible(mut self, dismissible: bool) -> Self {
+        self.dismissible = dismissible;
+        self
+    }
+
+    pub fn priority(mut self, priority: usize) -> Self {
+        self.priority = priority;
+        self
+    }
+
+    pub fn focus_handles(mut self, handles: impl IntoIterator<Item = FocusHandle>) -> Self {
+        self.focus_handles = handles.into_iter().collect();
+        self
+    }
+
+    pub fn on_submit(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_submit = Some(Rc::new(handler));
+        self
+    }
+
+    pub fn on_cancel(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_cancel = Some(Rc::new(handler));
+        self
+    }
+
+    pub fn render(self) -> AnyElement {
+        let tokens = self.theme.tokens();
+        let on_cancel_btn = self.on_cancel.clone();
+        let on_cancel_close = self.on_cancel;
+        let on_submit_btn = self.on_submit;
+
+        let mut cancel_btn = super::Button::new(self.cancel_label)
+            .kind(self.cancel_kind)
+            .size(self.button_size)
+            .when(self.cancel_disabled, |b| b.disabled())
+            .theme(self.theme)
+            .render();
+        if let Some(sel) = self.cancel_debug_selector {
+            cancel_btn = cancel_btn.debug_selector(move || sel.to_string());
+        }
+        if let Some(handler) = on_cancel_btn
+            && !self.cancel_disabled
+        {
+            cancel_btn = cancel_btn.on_click(move |_, window, cx| handler(window, cx));
+        }
+
+        let mut submit_btn = super::Button::new(self.submit_label)
+            .kind(self.submit_kind)
+            .size(self.button_size)
+            .when(self.submit_disabled, |b| b.disabled())
+            .theme(self.theme)
+            .render();
+        if let Some(sel) = self.submit_debug_selector {
+            submit_btn = submit_btn.debug_selector(move || sel.to_string());
+        }
+        if let Some(handler) = on_submit_btn
+            && !self.submit_disabled
+        {
+            submit_btn = submit_btn.on_click(move |_, window, cx| handler(window, cx));
+        }
+
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .text_size(px(16.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(tokens.text))
+                    .child(self.title),
+            )
+            .when_some(self.subtitle, |col, sub| {
+                col.child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(rgb(tokens.text_muted))
+                        .child(sub),
+                )
+            })
+            .children(self.children)
+            .when_some(self.error, |col, err| {
+                col.child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(rgb(tokens.danger))
+                        .child(err),
+                )
+            })
+            .child({
+                let actions = div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(cancel_btn)
+                    .child(submit_btn);
+                let footer = div()
+                    .pt_2()
+                    .when(self.footer_divider, |row| {
+                        row.pt_3().border_t_1().border_color(rgb(tokens.border))
+                    })
+                    .flex()
+                    .items_center();
+                if let Some(leading) = self.footer_leading {
+                    footer.justify_between().child(leading).child(actions)
+                } else {
+                    footer.justify_end().child(actions)
+                }
+            });
+
+        if let Some(sel) = self.content_debug_selector {
+            body = body.debug_selector(move || sel.to_string());
+        }
+
+        let mut dialog = Dialog::new(self.id, body)
+            .width(self.width)
+            .theme(self.theme)
+            .dismissible(self.dismissible)
+            .priority(self.priority);
+        if !self.focus_handles.is_empty() {
+            dialog = dialog.focus_handles(self.focus_handles);
+        }
+        if let Some(handler) = on_cancel_close {
+            dialog = dialog.on_close(move |_, window, cx| handler(window, cx));
+        }
+        dialog.render()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -588,6 +867,99 @@ mod tests {
         host.read_with(window, |host, _| {
             assert!(!host.open);
             assert_eq!(host.confirmed, 1);
+            assert_eq!(host.cancelled, 1);
+        });
+    }
+
+    #[gpui::test]
+    fn form_dialog_dispatches_submit_cancel_and_respects_disabled(cx: &mut gpui::TestAppContext) {
+        struct FormHost {
+            open: bool,
+            saving: bool,
+            submitted: usize,
+            cancelled: usize,
+        }
+        impl Render for FormHost {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let weak_submit = cx.entity().downgrade();
+                let weak_cancel = cx.entity().downgrade();
+                div().relative().size_full().when(self.open, |root| {
+                    root.child(
+                        FormDialog::new("test-form", "编辑配置")
+                            .subtitle("修改后点击保存")
+                            .submit_label("保存")
+                            .submit_disabled(self.saving)
+                            .cancel_disabled(self.saving)
+                            .submit_debug_selector("test-form-submit")
+                            .cancel_debug_selector("test-form-cancel")
+                            .child(div().child("字段内容"))
+                            .on_submit(move |_, cx| {
+                                let _ = weak_submit.update(cx, |this, cx| {
+                                    this.submitted += 1;
+                                    this.open = false;
+                                    cx.notify();
+                                });
+                            })
+                            .on_cancel(move |_, cx| {
+                                let _ = weak_cancel.update(cx, |this, cx| {
+                                    this.cancelled += 1;
+                                    this.open = false;
+                                    cx.notify();
+                                });
+                            })
+                            .render(),
+                    )
+                })
+            }
+        }
+
+        let (host, window) = cx.add_window_view(|_, _| FormHost {
+            open: true,
+            saving: true,
+            submitted: 0,
+            cancelled: 0,
+        });
+        window.run_until_parked();
+
+        // While disabled, clicks do not dispatch submit or cancel.
+        let submit_btn = window
+            .debug_bounds("test-form-submit")
+            .expect("submit button should render");
+        window.simulate_click(submit_btn.center(), gpui::Modifiers::default());
+        window.run_until_parked();
+        host.read_with(window, |host, _| {
+            assert!(host.open);
+            assert_eq!(host.submitted, 0);
+        });
+
+        // Re-enable and verify submit + cancel dispatch.
+        host.update(window, |host, cx| {
+            host.saving = false;
+            cx.notify();
+        });
+        window.run_until_parked();
+
+        let submit_btn = window.debug_bounds("test-form-submit").unwrap();
+        window.simulate_click(submit_btn.center(), gpui::Modifiers::default());
+        window.run_until_parked();
+        host.read_with(window, |host, _| {
+            assert!(!host.open);
+            assert_eq!(host.submitted, 1);
+            assert_eq!(host.cancelled, 0);
+        });
+
+        host.update(window, |host, cx| {
+            host.open = true;
+            cx.notify();
+        });
+        window.run_until_parked();
+
+        let cancel_btn = window.debug_bounds("test-form-cancel").unwrap();
+        window.simulate_click(cancel_btn.center(), gpui::Modifiers::default());
+        window.run_until_parked();
+        host.read_with(window, |host, _| {
+            assert!(!host.open);
+            assert_eq!(host.submitted, 1);
             assert_eq!(host.cancelled, 1);
         });
     }

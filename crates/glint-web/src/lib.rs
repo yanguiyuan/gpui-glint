@@ -7,7 +7,7 @@ use gpui::{
     AppContext, Context, Entity, SharedString, Task, Window, div, prelude::*, px, rgb,
 };
 use gpui_glint::components::{
-    Button, ButtonKind, ButtonSize, Dialog, Icon, IconButton, ResizableDivider, ShellRenderer,
+    Button, ButtonKind, ButtonSize, Icon, IconButton, ResizableDivider, ShellRenderer,
     Switch, TextEntry, Toast, ToastHost, ToastKind, WorkspaceSlots, WorkspaceStatusBar,
 };
 use gpui_glint::theme::ThemePreset;
@@ -1688,142 +1688,102 @@ impl WebWorkspace {
         let tokens = self.theme.tokens();
         let weak_close = cx.entity().downgrade();
         let weak_toggle = cx.entity().downgrade();
+        let weak_submit = cx.entity().downgrade();
         let isolated = form.isolated_profile;
 
-        let mut body = div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(
-                div()
-                    .text_size(px(15.))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(rgb(tokens.text))
-                    .child("添加 Web 应用"),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(rgb(tokens.text_muted))
-                            .child("名称"),
-                    )
-                    .child(form.name.clone()),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(rgb(tokens.text_muted))
-                            .child("网址"),
-                    )
-                    .child(form.url.clone()),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(rgb(tokens.text_muted))
-                            .child("代理（可选）"),
-                    )
-                    .child(form.proxy.clone()),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .text_size(px(12.5))
-                                    .text_color(rgb(tokens.text))
-                                    .child("独立登录配置目录"),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .text_color(rgb(tokens.text_muted))
-                                    .child("开启后 Cookie 与默认站点隔离，适合多账号场景"),
-                            ),
-                    )
-                    .child(
-                        Switch::new("")
-                            .checked(isolated)
-                            .theme(self.theme)
-                            .on_change(move |checked, _, cx| {
-                                let _ = weak_toggle.update(cx, |this, cx| {
-                                    if let Some(f) = this.add_dialog.as_mut() {
-                                        f.isolated_profile = checked;
-                                    }
-                                    cx.notify();
-                                });
-                            })
-                            .render(),
-                    ),
-            );
-
-        if let Some(err) = &form.error {
-            body = body.child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(rgb(tokens.danger))
-                    .child(SharedString::from(err.clone())),
-            );
-        }
-
-        body = body.child(
-            div()
-                .pt_2()
-                .flex()
-                .justify_end()
-                .gap_2()
-                .child(
-                    Button::new("取消")
-                        .kind(ButtonKind::Plain)
-                        .theme(self.theme)
-                        .render()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.close_add_dialog(cx);
-                        })),
-                )
-                .child(
-                    Button::new("添加")
-                        .kind(ButtonKind::Primary)
-                        .theme(self.theme)
-                        .render()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.submit_add_dialog(cx);
-                        })),
-                ),
-        );
-
         Some(
-            Dialog::new("web-add-app-dialog", body)
+            gpui_glint::components::FormDialog::new("web-add-app-dialog", "添加 Web 应用")
                 .width(440.)
                 .theme(self.theme)
-                .on_close(move |_, _, cx| {
+                .submit_label("添加")
+                .error(form.error.clone())
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(rgb(tokens.text_muted))
+                                .child("名称"),
+                        )
+                        .child(form.name.clone()),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(rgb(tokens.text_muted))
+                                .child("网址"),
+                        )
+                        .child(form.url.clone()),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(rgb(tokens.text_muted))
+                                .child("代理（可选）"),
+                        )
+                        .child(form.proxy.clone()),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    div()
+                                        .text_size(px(12.5))
+                                        .text_color(rgb(tokens.text))
+                                        .child("独立登录配置目录"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(rgb(tokens.text_muted))
+                                        .child("开启后 Cookie 与默认站点隔离，适合多账号场景"),
+                                ),
+                        )
+                        .child(
+                            Switch::new("")
+                                .checked(isolated)
+                                .theme(self.theme)
+                                .on_change(move |checked, _, cx| {
+                                    let _ = weak_toggle.update(cx, |this, cx| {
+                                        if let Some(f) = this.add_dialog.as_mut() {
+                                            f.isolated_profile = checked;
+                                        }
+                                        cx.notify();
+                                    });
+                                })
+                                .render(),
+                        ),
+                )
+                .on_cancel(move |_, cx| {
                     let _ = weak_close.update(cx, |this, cx| {
                         this.close_add_dialog(cx);
                     });
                 })
-                .render()
-                .into_any_element(),
+                .on_submit(move |_, cx| {
+                    let _ = weak_submit.update(cx, |this, cx| {
+                        this.submit_add_dialog(cx);
+                    });
+                })
+                .render(),
         )
     }
 
