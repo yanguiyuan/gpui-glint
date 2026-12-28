@@ -15,9 +15,9 @@ impl Workbench {
                 let parent = args.get("parent").and_then(Value::as_str);
                 let selected = self.selected_environment(cx);
                 self.workspace.create_environment_with_parent(&title, parent)?;
-                self.variables.rows.push(vec![]);
-                self.add_proxy_input(cx);
-                self.sync_parent_binding_options(cx);
+                let snapshot = self.environment_snapshot(cx);
+                self.variables
+                    .update(cx, |view, cx| view.sync_snapshot(snapshot, cx));
                 self.mcp_environment_options(selected, cx);
                 json!({"environment":title,"parent":parent})
             }
@@ -65,7 +65,7 @@ impl Workbench {
                         json!({"source": source, "name": var.name, "value": var.value, "secret": var.secret, "expires_at": var.expires_at})
                     })
                     .collect();
-                json!({"name":self.workspace.environments[i].name,"parent":self.workspace.environments[i].variables.parent,"collection":scope,"variables":variables.variables,"inherited_variables":inherited,"proxy_id":self.workspace.environments[i].variables.proxy_id,"proxy":self.effective_proxy(i),"available_proxies":self.workspace.proxies,"editor":if self.variables.editing_collection.as_deref()==scope { self.mcp_environment_editor(i,cx) } else { Value::Null }})
+                json!({"name":self.workspace.environments[i].name,"parent":self.workspace.environments[i].variables.parent,"collection":scope,"variables":variables.variables,"inherited_variables":inherited,"proxy_id":self.workspace.environments[i].variables.proxy_id,"proxy":self.effective_proxy(i),"available_proxies":self.workspace.proxies,"editor":if self.variables.read(cx).editing_collection()==scope { self.mcp_environment_editor(i,cx) } else { Value::Null }})
             }
             "environment_select" => {
                 let i = self.mcp_environment(&args)?;
@@ -84,34 +84,24 @@ impl Workbench {
                 if operation.ends_with("rename") {
                     let title = name(text(&args, "name")?)?;
                     self.workspace.rename_environment(i, &title)?;
-                    for (idx, input) in self.variables.parent_inputs.iter_mut().enumerate() {
-                        input.parent = self.workspace.environments[idx].variables.parent.clone();
-                    }
-                    self.sync_parent_binding_options(cx);
+                    let environments = self.workspace.environments.clone();
+                    self.variables.update(cx, |view, cx| {
+                        view.sync_parent_binding_options(environments, true, cx)
+                    });
                     self.mcp_environment_options(selected, cx);
                 } else {
                     // Running HTTP post-actions capture environment indices.
                     self.mcp_idle()?;
                     self.workspace.delete_environment(i)?;
-                    self.variables.rows.remove(i);
-                    self.variables.proxy_inputs.remove(i);
-                    if i < self.variables.parent_inputs.len() {
-                        self.variables.parent_inputs.remove(i);
-                    }
-                    for (idx, input) in self.variables.parent_inputs.iter_mut().enumerate() {
-                        input.parent = self.workspace.environments[idx].variables.parent.clone();
-                    }
-                    self.sync_parent_binding_options(cx);
-                    self.variables.editing_environment = 0;
-                    self.mcp_environment_options(
-                        if selected == i {
-                            0
-                        } else {
-                            selected - usize::from(selected > i)
-                        },
-                        cx,
-                    );
-                    self.sync_variable_table(cx);
+                    let next_selected = if selected == i {
+                        0
+                    } else {
+                        selected - usize::from(selected > i)
+                    };
+                    self.mcp_environment_options(next_selected, cx);
+                    let snapshot = self.environment_snapshot(cx);
+                    self.variables
+                        .update(cx, |view, cx| view.remove_environment(i, snapshot, cx));
                 }
                 json!({"updated":true})
             }
@@ -137,10 +127,12 @@ impl Workbench {
                 if operation == "environment_draft" {
                     self.set_variable_scope(scope.clone(), cx)?;
                     if text(&args, "action")? == "save" {
-                        self.variables.editing_environment = i;
+                        self.variables.update(cx, |view, cx| {
+                            view.select_editing_environment(i, false, cx);
+                        });
                         self.save_environment_variables(cx);
-                        if let Some(error) = &self.variables.error {
-                            return Err(error.clone());
+                        if let Some(error) = self.variables.read(cx).error.clone() {
+                            return Err(error);
                         }
                     } else {
                         self.reset_environment_rows(i, cx);
@@ -268,7 +260,7 @@ impl Workbench {
                             }
                         }
                     }
-                    if self.variables.editing_collection == scope {
+                    if self.variables.read(cx).editing_collection() == scope.as_deref() {
                         self.reset_environment_rows(i, cx);
                     }
                 }
@@ -503,30 +495,29 @@ impl Workbench {
                 self.check_for_updates(false, cx);
                 json!({"started":true})
             }
-            "update_status" => self.mcp_update_status(),
+            "update_status" => self.mcp_update_status(cx),
             "update_download" => {
-                let update = match &self.update.state {
-                    update_ui::UpdateState::Available(update) => update.clone(),
-                    _ => return Err("没有可下载的更新".into()),
+                let Some(update) = self.update.read(cx).available_update() else {
+                    return Err("没有可下载的更新".into());
                 };
                 if !updater::can_install() {
                     return Err("此构建不支持应用内安装更新".into());
                 }
                 self.download_update(update, cx);
-                self.mcp_update_status()
+                self.mcp_update_status(cx)
             }
             "update_cancel" => {
-                self.update.task = None;
-                self.update.state = update_ui::UpdateState::Idle;
+                self.update
+                    .update(cx, |panel, cx| panel.cancel_download(false, cx));
                 json!({"cancelled":true})
             }
             "update_install" => {
-                if !matches!(self.update.state, update_ui::UpdateState::Ready { .. }) {
+                if !self.update.read(cx).is_ready() {
                     return Err("更新尚未下载完成".into());
                 }
                 self.install_update(cx);
-                if let Some(error) = &self.update.error {
-                    return Err(error.clone());
+                if let Some(error) = self.update.read(cx).error() {
+                    return Err(error.to_owned());
                 }
                 json!({"restarting":true})
             }

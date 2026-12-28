@@ -284,7 +284,7 @@ mod tests {
                     .variables
                     .is_empty()
             );
-            assert!(host.variables.rows[1].is_empty());
+            assert!(host.variables.read(cx).rows[1].is_empty());
             assert!(
                 !host.workspace.entries[0]
                     .traces

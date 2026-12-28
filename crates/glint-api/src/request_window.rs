@@ -1087,4 +1087,100 @@ impl Workbench {
             });
         }
     }
+
+    pub(super) fn request_window_snapshot(
+        &self,
+        index: usize,
+        cx: &App,
+    ) -> Option<request_preview_ui::Snapshot> {
+        if let Some(editor) = self.shared_request_editor(index) {
+            return editor.read(cx).request_window_snapshot(0, cx);
+        }
+        let record = self.workspace.record(index)?;
+        let request = &record.request;
+        let active = index == self.active;
+        let mut draft = if active {
+            self.snapshot(cx)
+        } else {
+            request.draft.clone()
+        };
+        if let Some(groups) = self
+            .workspace
+            .collections
+            .iter()
+            .find(|g| g.collection == request.collection)
+        {
+            let _ = groups.resolve_auth(&request.group, &mut draft);
+        }
+        let events = (draft.method == "WS").then(|| {
+            let log = if active {
+                Some(&self.ws.log)
+            } else {
+                self.background_tasks
+                    .ws_background
+                    .get(&request.id)
+                    .map(|state| &state.log)
+            };
+            log.map(|log| {
+                log.iter()
+                    .map(|event| event.log_text())
+                    .collect::<Vec<_>>()
+                    .join("\n\n")
+            })
+            .unwrap_or_default()
+        });
+        Some(request_preview_ui::Snapshot {
+            name: request.name.clone(),
+            resolver: self.request_reference_resolver(&draft, Some(&request.collection), cx),
+            draft,
+            response: if active {
+                self.response_data.clone()
+            } else {
+                record.response.clone()
+            },
+            sent_request: record.sent_request.clone(),
+            events,
+            error: if active {
+                self.error.clone()
+            } else {
+                self.background_tasks
+                    .ws_background
+                    .get(&request.id)
+                    .and_then(|state| state.error.clone())
+            },
+        })
+    }
+
+    pub(super) fn open_request_preview(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.tab_menu = None;
+        cx.notify();
+        let Some(snapshot) = self.request_window_snapshot(index, cx) else {
+            return;
+        };
+        let theme = self.theme;
+        let title = format!("{} · 只读预览 — Glint API", snapshot.name);
+        let display_id = window.display(cx).map(|display| display.id());
+        let bounds = Bounds::centered(display_id, size(px(960.), px(800.)), cx);
+        if let Err(error) = cx.open_window(
+            WindowOptions {
+                display_id,
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(640.), px(480.))),
+                titlebar: Some(TitlebarOptions {
+                    title: Some(title.into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            move |_, cx| cx.new(|cx| request_preview_ui::RequestPreview::new(snapshot, theme, cx)),
+        ) {
+            self.notice = format!("无法打开请求预览窗口：{error}");
+            cx.notify();
+        }
+    }
 }

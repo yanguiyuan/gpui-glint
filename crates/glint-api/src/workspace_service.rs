@@ -267,74 +267,17 @@ impl ApiWorkspace {
 
     /// Ancestor chain ordered from top-most parent down to `index`, guarded against cycles.
     pub fn environment_chain(&self, index: usize) -> Vec<usize> {
-        if index == 0 || index >= self.environments.len() {
-            return vec![index.min(self.environments.len().saturating_sub(1))];
-        }
-        let mut chain = Vec::new();
-        let mut visited = std::collections::HashSet::new();
-        let mut current = Some(index);
-        while let Some(i) = current {
-            if i == 0 || !visited.insert(i) {
-                break;
-            }
-            chain.push(i);
-            current = self
-                .environments
-                .get(i)
-                .and_then(|entry| entry.variables.parent.as_deref())
-                .and_then(|name| self.environment_index_by_name(name));
-        }
-        chain.reverse();
-        chain
+        environment_chain(&self.environments, index)
     }
 
     pub fn is_environment_ancestor(&self, ancestor: usize, candidate: usize) -> bool {
-        if ancestor == 0 || candidate == 0 || ancestor == candidate {
-            return false;
-        }
-        let chain = self.environment_chain(candidate);
-        chain.len() > 1 && chain[..chain.len() - 1].contains(&ancestor)
+        is_environment_ancestor(&self.environments, ancestor, candidate)
     }
 
     /// Depth-first ordering of user-defined environments (excluding index 0) as `(index, depth)`.
+    #[cfg(test)]
     pub fn environment_tree_order(&self) -> Vec<(usize, usize)> {
-        let mut order = Vec::new();
-        let mut visited = std::collections::HashSet::new();
-        fn visit(
-            environments: &[EnvironmentEntry],
-            index: usize,
-            depth: usize,
-            visited: &mut std::collections::HashSet<usize>,
-            order: &mut Vec<(usize, usize)>,
-        ) {
-            if !visited.insert(index) {
-                return;
-            }
-            order.push((index, depth));
-            let name = environments[index].name.as_str();
-            for child in 1..environments.len() {
-                if environments[child].variables.parent.as_deref() == Some(name) {
-                    visit(environments, child, depth + 1, visited, order);
-                }
-            }
-        }
-        for index in 1..self.environments.len() {
-            let has_valid_parent = self.environments[index]
-                .variables
-                .parent
-                .as_deref()
-                .and_then(|name| self.environment_index_by_name(name))
-                .is_some_and(|parent| parent != 0 && parent != index);
-            if !has_valid_parent {
-                visit(&self.environments, index, 0, &mut visited, &mut order);
-            }
-        }
-        for index in 1..self.environments.len() {
-            if !visited.contains(&index) {
-                visit(&self.environments, index, 0, &mut visited, &mut order);
-            }
-        }
-        order
+        environment_tree_order(&self.environments)
     }
 
     pub fn effective_environment_values(
@@ -342,22 +285,7 @@ impl ApiWorkspace {
         index: usize,
         collection: Option<&str>,
     ) -> environment::EnvironmentValues {
-        let mut values = environment::EnvironmentValues::new(std::collections::BTreeMap::new());
-        let chain = self.environment_chain(index);
-        for &env_idx in &chain {
-            values.0.extend(self.environments[env_idx].variables.values().0);
-        }
-        if let Some(collection) = collection.and_then(|name| {
-            self.collections.iter().find(|c| c.collection == name)
-        }) {
-            for &env_idx in &chain {
-                if let Some(local) = collection.environments.get(&self.environments[env_idx].name) {
-                    values.0.extend(local.values().0);
-                }
-            }
-            values.1 = collection.file_variables.clone();
-        }
-        values
+        effective_environment_values(&self.environments, &self.collections, index, collection)
     }
 
     /// Merged variables visible as fallback to triggers (all ancestor + current globals,
@@ -405,32 +333,7 @@ impl ApiWorkspace {
         index: usize,
         collection: Option<&str>,
     ) -> Vec<(String, environment::Variable)> {
-        let chain = self.environment_chain(index);
-        if chain.len() <= 1 {
-            return Vec::new();
-        }
-        let ancestors = &chain[..chain.len() - 1];
-        let mut map: IndexMap<String, (String, environment::Variable)> = IndexMap::new();
-        if let Some(collection) = collection.and_then(|name| {
-            self.collections.iter().find(|c| c.collection == name)
-        }) {
-            for &env_idx in ancestors {
-                let source = self.environments[env_idx].name.clone();
-                if let Some(local) = collection.environments.get(&source) {
-                    for var in &local.variables {
-                        map.insert(var.name.clone(), (source.clone(), var.clone()));
-                    }
-                }
-            }
-        } else {
-            for &env_idx in ancestors {
-                let source = self.environments[env_idx].name.clone();
-                for var in &self.environments[env_idx].variables.variables {
-                    map.insert(var.name.clone(), (source.clone(), var.clone()));
-                }
-            }
-        }
-        map.into_values().collect()
+        inherited_environment_variables(&self.environments, &self.collections, index, collection)
     }
 
     pub fn is_variable_secret_in_chain(&self, index: usize, name: &str) -> bool {
@@ -986,6 +889,144 @@ pub struct CallMetadata {
     pub rpc_id: String,
     pub started_at_ms: i64,
     pub started: std::time::Instant,
+}
+
+pub(crate) fn environment_index_by_name(
+    environments: &[EnvironmentEntry],
+    name: &str,
+) -> Option<usize> {
+    environments.iter().position(|entry| entry.name == name)
+}
+
+pub(crate) fn environment_chain(environments: &[EnvironmentEntry], index: usize) -> Vec<usize> {
+    if index == 0 || index >= environments.len() {
+        return vec![index.min(environments.len().saturating_sub(1))];
+    }
+    let mut chain = Vec::new();
+    let mut visited = std::collections::HashSet::new();
+    let mut current = Some(index);
+    while let Some(i) = current {
+        if i == 0 || !visited.insert(i) {
+            break;
+        }
+        chain.push(i);
+        current = environments
+            .get(i)
+            .and_then(|entry| entry.variables.parent.as_deref())
+            .and_then(|name| environment_index_by_name(environments, name));
+    }
+    chain.reverse();
+    chain
+}
+
+pub(crate) fn is_environment_ancestor(
+    environments: &[EnvironmentEntry],
+    ancestor: usize,
+    candidate: usize,
+) -> bool {
+    if ancestor == 0 || candidate == 0 || ancestor == candidate {
+        return false;
+    }
+    let chain = environment_chain(environments, candidate);
+    chain.len() > 1 && chain[..chain.len() - 1].contains(&ancestor)
+}
+
+pub(crate) fn environment_tree_order(environments: &[EnvironmentEntry]) -> Vec<(usize, usize)> {
+    let mut order = Vec::new();
+    let mut visited = std::collections::HashSet::new();
+    fn visit(
+        environments: &[EnvironmentEntry],
+        index: usize,
+        depth: usize,
+        visited: &mut std::collections::HashSet<usize>,
+        order: &mut Vec<(usize, usize)>,
+    ) {
+        if !visited.insert(index) {
+            return;
+        }
+        order.push((index, depth));
+        let name = environments[index].name.as_str();
+        for child in 1..environments.len() {
+            if environments[child].variables.parent.as_deref() == Some(name) {
+                visit(environments, child, depth + 1, visited, order);
+            }
+        }
+    }
+    for index in 1..environments.len() {
+        let has_valid_parent = environments[index]
+            .variables
+            .parent
+            .as_deref()
+            .and_then(|name| environment_index_by_name(environments, name))
+            .is_some_and(|parent| parent != 0 && parent != index);
+        if !has_valid_parent {
+            visit(environments, index, 0, &mut visited, &mut order);
+        }
+    }
+    for index in 1..environments.len() {
+        if !visited.contains(&index) {
+            visit(environments, index, 0, &mut visited, &mut order);
+        }
+    }
+    order
+}
+
+pub(crate) fn effective_environment_values(
+    environments: &[EnvironmentEntry],
+    collections: &[RequestGroups],
+    index: usize,
+    collection: Option<&str>,
+) -> environment::EnvironmentValues {
+    let mut values = environment::EnvironmentValues::new(std::collections::BTreeMap::new());
+    let chain = environment_chain(environments, index);
+    for &env_idx in &chain {
+        values.0.extend(environments[env_idx].variables.values().0);
+    }
+    if let Some(collection) = collection.and_then(|name| {
+        collections.iter().find(|c| c.collection == name)
+    }) {
+        for &env_idx in &chain {
+            if let Some(local) = collection.environments.get(&environments[env_idx].name) {
+                values.0.extend(local.values().0);
+            }
+        }
+        values.1 = collection.file_variables.clone();
+    }
+    values
+}
+
+pub(crate) fn inherited_environment_variables(
+    environments: &[EnvironmentEntry],
+    collections: &[RequestGroups],
+    index: usize,
+    collection: Option<&str>,
+) -> Vec<(String, environment::Variable)> {
+    let chain = environment_chain(environments, index);
+    if chain.len() <= 1 {
+        return Vec::new();
+    }
+    let ancestors = &chain[..chain.len() - 1];
+    let mut map: IndexMap<String, (String, environment::Variable)> = IndexMap::new();
+    if let Some(collection) = collection.and_then(|name| {
+        collections.iter().find(|c| c.collection == name)
+    }) {
+        for &env_idx in ancestors {
+            let source = environments[env_idx].name.clone();
+            if let Some(local) = collection.environments.get(&source) {
+                for var in &local.variables {
+                    map.insert(var.name.clone(), (source.clone(), var.clone()));
+                }
+            }
+        }
+    } else {
+        for &env_idx in ancestors {
+            let source = environments[env_idx].name.clone();
+            for var in &environments[env_idx].variables.variables {
+                map.insert(var.name.clone(), (source.clone(), var.clone()));
+            }
+        }
+    }
+    map.into_values().collect()
 }
 
 #[cfg(test)]

@@ -286,24 +286,8 @@ impl Workbench {
         }
         Ok(result)
     }
-    fn mcp_update_status(&self) -> Value {
-        use update_ui::UpdateState;
-        let state = match &self.update.state {
-            UpdateState::Idle => json!({"state":"idle"}),
-            UpdateState::Checking => json!({"state":"checking"}),
-            UpdateState::Current => json!({"state":"current"}),
-            UpdateState::Available(update) => {
-                json!({"state":"available","version":update.version.to_string(),"url":update.release_url()})
-            }
-            UpdateState::Downloading { received, total } => {
-                json!({"state":"downloading","received":received,"total":total})
-            }
-            UpdateState::Ready { update, .. } => {
-                json!({"state":"ready","version":update.version.to_string()})
-            }
-            UpdateState::Failed(error) => json!({"state":"failed","error":error}),
-        };
-        json!({"current_version":updater::VERSION,"update":state,"error":self.update.error})
+    fn mcp_update_status(&self, cx: &App) -> Value {
+        self.update.read(cx).mcp_status_json()
     }
 }
 

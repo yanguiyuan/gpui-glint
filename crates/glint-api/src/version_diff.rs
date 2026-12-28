@@ -2,12 +2,12 @@ use super::*;
 use gpui_glint::components::DiffCard;
 
 // Owned snapshots keep this window independent of tab edits and workspace changes.
-struct VersionSnapshot {
-    label: String,
-    draft: Draft,
+pub(super) struct VersionSnapshot {
+    pub(super) label: String,
+    pub(super) draft: Draft,
 }
 
-struct VersionDiff {
+pub(super) struct VersionDiff {
     name: String,
     versions: Vec<VersionSnapshot>,
     base: usize,
@@ -20,57 +20,8 @@ struct VersionDiff {
     _subscriptions: Vec<Subscription>,
 }
 
-impl Workbench {
-    pub(super) fn open_version_diff(
-        &mut self,
-        index: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(request) = self.workspace.request(self.active) else {
-            return;
-        };
-        if index >= request.versions.len() {
-            return;
-        }
-        let name = request.name.clone();
-        let mut versions = vec![VersionSnapshot {
-            label: "当前请求（打开时快照）".into(),
-            draft: self.snapshot(cx),
-        }];
-        versions.extend(request.versions.iter().map(|record| VersionSnapshot {
-            label: if record.tag.is_empty() {
-                record.label.clone()
-            } else {
-                format!("{} · {}", record.label, record.tag)
-            },
-            draft: record.draft.clone(),
-        }));
-        let title = format!("{name} · 版本对比 — Glint API");
-        let theme = self.theme;
-        let display_id = window.display(cx).map(|display| display.id());
-        let bounds = Bounds::centered(display_id, size(px(1040.), px(800.)), cx);
-        if let Err(error) = cx.open_window(
-            WindowOptions {
-                display_id,
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(720.), px(480.))),
-                titlebar: Some(TitlebarOptions {
-                    title: Some(title.into()),
-                    ..Default::default()
-                }),
-                ..Default::default()
-            },
-            move |_, cx| cx.new(|cx| VersionDiff::new(name, versions, index + 1, theme, cx)),
-        ) {
-            self.notice = format!("无法打开版本对比窗口：{error}");
-            cx.notify();
-        }
-    }
-}
-
 impl VersionDiff {
-    fn new(
+    pub(super) fn new(
         name: String,
         versions: Vec<VersionSnapshot>,
         base: usize,

@@ -1,23 +1,59 @@
-use crate::*;
+use super::*;
+use crate::workspace_service;
 
-impl Workbench {
-    pub(crate) fn environment_proxy_binding(&self, _: &mut Context<Self>) -> gpui::Div {
-        self.request_setting_row(
+impl EnvironmentView {
+    fn setting_row(
+        &self,
+        title: &'static str,
+        description: &'static str,
+        control: impl IntoElement,
+    ) -> gpui::Div {
+        let p = self.theme.palette();
+        gpui_glint::components::SettingRow::new(
+            title,
+            div()
+                .w(px(180.))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_end()
+                .child(control),
+        )
+        .description(description)
+        .theme(self.theme)
+        .render()
+        .gap_5()
+        .py_3()
+        .border_b_1()
+        .border_color(rgb(p.border))
+    }
+
+    fn environment_proxy_binding(&self) -> gpui::Div {
+        self.setting_row(
             "绑定代理",
             "代理在左侧代理管理中配置，可由多个环境共用；保存环境后生效。",
             div()
                 .id("environment-proxy-binding")
                 .debug_selector(|| "environment-proxy-binding".into())
-                .child(
-                    self.variables.proxy_inputs[self.variables.editing_environment]
-                        .select
-                        .clone(),
-                ),
+                .child(self.proxy_inputs[self.editing_environment].select.clone()),
         )
     }
-    pub(crate) fn environment_workspace(&self, cx: &mut Context<Self>) -> gpui::Div {
+
+    fn environment_parent_binding(&self, index: usize) -> Option<gpui::Div> {
+        let input = self.parent_inputs.get(index)?;
+        Some(self.setting_row(
+            "父环境",
+            "子环境会继承父环境的全部变量，同名变量由当前环境覆盖；保存环境后生效。",
+            div()
+                .id("environment-parent-binding")
+                .debug_selector(|| "environment-parent-binding".into())
+                .child(input.select.clone()),
+        ))
+    }
+
+    pub(super) fn render_workspace(&self, cx: &mut Context<Self>) -> gpui::Div {
         let p = self.theme.palette();
-        if self.workspace.environments.len() <= 1 && self.workspace.collections.is_empty() {
+        if self.snapshot.environments.len() <= 1 && self.snapshot.collections.is_empty() {
             return gpui_glint::components::EmptyState::new("暂无环境")
                 .debug_selector("environment-empty")
                 .theme(self.theme)
@@ -26,15 +62,15 @@ impl Workbench {
                         .theme(self.theme)
                         .render()
                         .debug_selector(|| "empty-create-environment".into())
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.begin_create_environment(window, cx)
+                        .on_click(cx.listener(|_, _, _, cx| {
+                            cx.emit(EnvironmentEvent::RequestCreateEnvironment);
                         })),
                 )
                 .render_div();
         }
-        if self.variables.editing_environment == 0 && self.variables.editing_collection.is_none() {
+        if self.editing_environment == 0 && self.editing_collection.is_none() {
             return gpui_glint::components::EmptyState::new(
-                if self.workspace.environments.len() <= 1 {
+                if self.snapshot.environments.len() <= 1 {
                     "选择任意集合来管理其变量，或创建请求环境。"
                 } else {
                     "请选择环境来管理全局变量；集合变量可单独设置。"
@@ -43,9 +79,9 @@ impl Workbench {
             .theme(self.theme)
             .render_div();
         }
-        let index = self.variables.editing_environment;
-        let applied = self.selected_environment(cx) == index;
-        let dirty = self.environment_dirty(cx);
+        let index = self.editing_environment;
+        let applied = self.snapshot.selected_environment == index;
+        let dirty = self.is_current_dirty(cx);
         let mut body = div()
             .flex()
             .flex_col()
@@ -63,9 +99,8 @@ impl Workbench {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(format!(
                                 "{} · {}",
-                                self.environment_name(index),
-                                self.variables
-                                    .editing_collection
+                                self.snapshot.environment_name(index),
+                                self.editing_collection
                                     .as_ref()
                                     .map(|name| format!("集合 {name}"))
                                     .unwrap_or_else(|| "全局".into())
@@ -87,10 +122,8 @@ impl Workbench {
                                 .theme(self.theme)
                                 .render()
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.environment.update(cx, |select, cx| {
-                                        select.set_selected(Some(index.to_string().into()), cx)
-                                    });
-                                    this.sync_reference_inputs(cx);
+                                    this.snapshot.selected_environment = index;
+                                    cx.emit(EnvironmentEvent::SelectGlobalEnvironment(index));
                                     cx.notify();
                                 })),
                         )
@@ -112,17 +145,17 @@ impl Workbench {
                             .flex_1()
                             .text_size(px(10.))
                             .text_color(rgb(p.text_muted))
-                            .child(self.variables.rows[index].len().to_string()),
+                            .child(self.rows[index].len().to_string()),
                     )
                     .child(
                         SearchInput::new("搜索变量名称…")
-                            .control(self.variables.search.clone())
+                            .control(self.search.clone())
                             .width(190.)
                             .theme(self.theme)
                             .render(),
                     ),
             )
-            .child(self.variables.table.clone());
+            .child(self.table.clone());
         body = body
             .child(
                 div()
@@ -133,34 +166,57 @@ impl Workbench {
             .when_some(self.environment_inherited_section(index, cx), |body, section| {
                 body.child(section)
             })
-            .when(self.variables.editing_collection.is_some(), |body| {
-                body.child(div().flex().flex_col().gap_2()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("集合文件变量"))
-                    .child(self.variables.file_table.clone())
-                    .child(div().text_size(px(10.)).text_color(rgb(p.text_muted))
-                        .child("点击文件路径可替换。大小和校验值为选择时的快照，发送时重新读取本地文件。")))
+            .when(self.editing_collection.is_some(), |body| {
+                body.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child("集合文件变量"))
+                        .child(self.file_table.clone())
+                        .child(
+                            div()
+                                .text_size(px(10.))
+                                .text_color(rgb(p.text_muted))
+                                .child("点击文件路径可替换。大小和校验值为选择时的快照，发送时重新读取本地文件。"),
+                        ),
+                )
             })
             .child(
-                div().flex().flex_col().gap_2()
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
                     .child(div().text_size(px(11.)).child("模板方法 · 点击复制引用"))
                     .child(div().flex().flex_wrap().gap_2().children(
-                        super::template::METHOD_EXAMPLES.iter().map(|(expression, label)| {
+                        template::METHOD_EXAMPLES.iter().map(|(expression, label)| {
                             let expression = expression.to_string();
-                            Button::new(*label).kind(ButtonKind::Gray).size(ButtonSize::Mini)
-                                .theme(self.theme).render()
-                                .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(expression.clone())))
-                        })
+                            Button::new(*label)
+                                .kind(ButtonKind::Gray)
+                                .size(ButtonSize::Mini)
+                                .theme(self.theme)
+                                .render()
+                                .on_click(move |_, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        expression.clone(),
+                                    ))
+                                })
+                        }),
                     ))
-                    .child(div().text_size(px(10.)).text_color(rgb(p.text_muted))
-                        .child("用于 URL、参数、请求头、Cookie、认证和请求体；同次发送复用相同表达式，时间为 UTC。"))
+                    .child(
+                        div()
+                            .text_size(px(10.))
+                            .text_color(rgb(p.text_muted))
+                            .child("用于 URL、参数、请求头、Cookie、认证和请求体；同次发送复用相同表达式，时间为 UTC。"),
+                    ),
             )
-            .when(self.variables.editing_collection.is_none() && index != 0, |body| {
+            .when(self.editing_collection.is_none() && index != 0, |body| {
                 body.when_some(self.environment_parent_binding(index), |body, row| {
                     body.child(row)
                 })
-                .child(self.environment_proxy_binding(cx))
+                .child(self.environment_proxy_binding())
             })
-            .when_some(self.variables.error.clone(), |el, error| {
+            .when_some(self.error.clone(), |el, error| {
                 el.child(
                     div()
                         .text_size(px(11.))
@@ -192,8 +248,8 @@ impl Workbench {
                                 .theme(self.theme)
                                 .render()
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.reset_environment_rows(index, cx);
-                                    cx.notify();
+                                    let snapshot = this.snapshot.clone();
+                                    this.reset_environment(index, snapshot, cx);
                                 })),
                         )
                     })
@@ -204,8 +260,8 @@ impl Workbench {
                             .render()
                             .opacity(if dirty { 1. } else { 0.45 })
                             .on_click(cx.listener(|this, _, _, cx| {
-                                if this.environment_dirty(cx) {
-                                    this.save_environment_variables(cx);
+                                if this.is_current_dirty(cx) {
+                                    cx.emit(EnvironmentEvent::SaveCurrent);
                                 }
                             })),
                     ),
@@ -240,11 +296,9 @@ impl Workbench {
                             .theme(self.theme)
                             .render()
                             .on_click(cx.listener(|this, _, _, cx| {
-                                if this.page == crate::Page::Environments {
-                                    this.page = crate::Page::Requests;
-                                }
-                                this.variables.revealed.clear();
-                                this.variables.delete = None;
+                                this.revealed.clear();
+                                this.delete = None;
+                                cx.emit(EnvironmentEvent::BackToRequests);
                                 cx.notify();
                             })),
                     ),
@@ -269,40 +323,29 @@ impl Workbench {
             )
     }
 
-    pub(super) fn environment_parent_binding(&self, index: usize) -> Option<gpui::Div> {
-        let input = self.variables.parent_inputs.get(index)?;
-        Some(self.request_setting_row(
-            "父环境",
-            "子环境会继承父环境的全部变量，同名变量由当前环境覆盖；保存环境后生效。",
-            div()
-                .id("environment-parent-binding")
-                .debug_selector(|| "environment-parent-binding".into())
-                .child(input.select.clone()),
-        ))
-    }
-
-    pub(super) fn environment_inherited_section(
+    fn environment_inherited_section(
         &self,
         index: usize,
         cx: &mut Context<Self>,
     ) -> Option<gpui::Div> {
-        let inherited = self
-            .workspace
-            .inherited_environment_variables(index, self.variables.editing_collection.as_deref());
+        let inherited = workspace_service::inherited_environment_variables(
+            &self.snapshot.environments,
+            &self.snapshot.collections,
+            index,
+            self.editing_collection.as_deref(),
+        );
         if inherited.is_empty() {
             return None;
         }
         let p = self.theme.palette();
-        let own_names: HashSet<String> = self.variables.rows[index]
+        let own_names: HashSet<String> = self.rows[index]
             .iter()
             .map(|row| row.name.read(cx).value().trim().to_owned())
             .collect();
-        let filter = self.variables.search.read(cx).value().to_lowercase();
+        let filter = self.search.read(cx).value().to_lowercase();
         let items: Vec<_> = inherited
             .into_iter()
-            .filter(|(_, var)| {
-                filter.is_empty() || var.name.to_lowercase().contains(&filter)
-            })
+            .filter(|(_, var)| filter.is_empty() || var.name.to_lowercase().contains(&filter))
             .collect();
         let count = items.len();
         let theme = self.theme;
@@ -424,7 +467,7 @@ impl Workbench {
                                                 var_secret,
                                                 cx,
                                             );
-                                            this.variables.rows[index].push(row);
+                                            this.rows[index].push(row);
                                             this.sync_variable_table(cx);
                                             cx.notify();
                                         }))
@@ -435,10 +478,10 @@ impl Workbench {
         )
     }
 
-    pub(crate) fn environment_sidebar(&self, cx: &mut Context<Self>) -> gpui::Div {
+    pub(super) fn render_sidebar(&self, cx: &mut Context<Self>) -> gpui::Div {
         let p = self.theme.palette();
-        let applied = self.selected_environment(cx);
-        let env_count = self.workspace.environments.len().saturating_sub(1);
+        let applied = self.snapshot.selected_environment;
+        let env_count = self.snapshot.environments.len().saturating_sub(1);
         let mut list = div().flex().flex_col().gap_2().px_2().pb_3();
         if env_count == 0 {
             list = list.child(
@@ -449,13 +492,20 @@ impl Workbench {
                     .child("暂无环境，点击右上角 + 创建"),
             );
         }
-        for (index, depth) in self.workspace.environment_tree_order() {
-            let env_entry = &self.workspace.environments[index];
+        for (index, depth) in
+            workspace_service::environment_tree_order(&self.snapshot.environments)
+        {
+            let env_entry = &self.snapshot.environments[index];
             let name = &env_entry.name;
             let parent_name = env_entry.variables.parent.as_deref();
-            let selected = self.variables.editing_environment == index;
+            let selected = self.editing_environment == index;
             let scoped = self.editor_environment(index);
-            let effective = self.environment_values(index, self.variables.editing_collection.as_deref());
+            let effective = workspace_service::effective_environment_values(
+                &self.snapshot.environments,
+                &self.snapshot.collections,
+                index,
+                self.editing_collection.as_deref(),
+            );
             let base = effective
                 .0
                 .get("base_url")
@@ -465,15 +515,19 @@ impl Workbench {
                 .ok()
                 .and_then(|url| url.host_str().map(str::to_owned))
                 .unwrap_or_else(|| "未配置服务地址".into());
-            let inherited_count = self
-                .workspace
-                .inherited_environment_variables(
-                    index,
-                    self.variables.editing_collection.as_deref(),
-                )
-                .len();
+            let inherited_count = workspace_service::inherited_environment_variables(
+                &self.snapshot.environments,
+                &self.snapshot.collections,
+                index,
+                self.editing_collection.as_deref(),
+            )
+            .len();
             let caption = if inherited_count > 0 {
-                format!("{} 个变量 · 继承 {} 个", scoped.variables.len(), inherited_count)
+                format!(
+                    "{} 个变量 · 继承 {} 个",
+                    scoped.variables.len(),
+                    inherited_count
+                )
             } else {
                 format!("{} 个变量", scoped.variables.len())
             };
@@ -558,13 +612,11 @@ impl Workbench {
                             .child(caption),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.variables.editing_environment = index;
-                        this.variables.revealed.clear();
-                        this.variables.delete = None;
-                        this.variables.error = None;
-                        this.variables
-                            .search
-                            .update(cx, |entry, cx| entry.set_value("", cx));
+                        this.editing_environment = index;
+                        this.revealed.clear();
+                        this.delete = None;
+                        this.error = None;
+                        this.search.update(cx, |entry, cx| entry.set_value("", cx));
                         cx.notify();
                     })),
             );
@@ -591,16 +643,16 @@ impl Workbench {
                     )
                     .child(div().flex_1())
                     .when(
-                        self.workspace.environments.len() > 1
-                            || !self.workspace.collections.is_empty(),
+                        self.snapshot.environments.len() > 1
+                            || !self.snapshot.collections.is_empty(),
                         |header| {
                             header.child(
                                 IconButton::new(Icon::Plus, "创建环境")
                                     .theme(self.theme)
                                     .render()
                                     .debug_selector(|| "sidebar-create-environment".into())
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.begin_create_environment(window, cx);
+                                    .on_click(cx.listener(|_, _, _, cx| {
+                                        cx.emit(EnvironmentEvent::RequestCreateEnvironment);
                                     })),
                             )
                         },

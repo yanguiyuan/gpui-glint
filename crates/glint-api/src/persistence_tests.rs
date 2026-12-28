@@ -1233,11 +1233,9 @@ fn edits_and_environment_save_survive_workbench_restart(cx: &mut gpui::TestAppCo
             .update(cx, |e, cx| e.set_value("My environment", cx));
         host.save_group(cx);
         host.add_variable(cx);
-        host.variables.rows[1][0]
-            .name
-            .update(cx, |e, cx| e.set_value("base_url", cx));
-        host.variables.rows[1][0]
-            .value
+        let row = host.variables.read(cx).rows[1][0].clone();
+        row.name.update(cx, |e, cx| e.set_value("base_url", cx));
+        row.value
             .update(cx, |e, cx| e.set_value("https://example.test", cx));
         host.persist(cx);
         assert!(

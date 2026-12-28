@@ -1,12 +1,15 @@
-use crate::*;
+use super::*;
 
-impl Workbench {
+impl EnvironmentView {
     pub(crate) fn sync_variable_table(&mut self, cx: &mut Context<Self>) {
         let theme = self.theme;
         let p = theme.palette();
-        let environment = self.variables.editing_environment;
-        let query = self.variables.search.read(cx).value().trim().to_lowercase();
-        let rows = self.variables.rows[environment]
+        let environment = self.editing_environment;
+        if environment >= self.rows.len() {
+            return;
+        }
+        let query = self.search.read(cx).value().trim().to_lowercase();
+        let rows = self.rows[environment]
             .iter()
             .filter(|row| row.name.read(cx).value().to_lowercase().contains(&query))
             .map(|row| {
@@ -51,7 +54,7 @@ impl Workbench {
                     .read(cx)
                     .value()
                     .is_some_and(|value| value.as_ref() == "secret");
-                let revealed = self.variables.revealed.contains(&(environment, id));
+                let revealed = self.revealed.contains(&(environment, id));
                 let owner = cx.entity().downgrade();
                 let value_cell = TableCell::custom(move || {
                     let mut cell = div()
@@ -93,8 +96,8 @@ impl Workbench {
                             .on_click(move |_, _, cx| {
                                 cx.stop_propagation();
                                 let _ = owner.update(cx, |this, cx| {
-                                    if !this.variables.revealed.remove(&(environment, id)) {
-                                        this.variables.revealed.insert((environment, id));
+                                    if !this.revealed.remove(&(environment, id)) {
+                                        this.revealed.insert((environment, id));
                                     }
                                     this.sync_variable_table(cx);
                                     cx.notify();
@@ -108,7 +111,7 @@ impl Workbench {
                 let type_cell = TableCell::custom(move || div().w_full().child(kind.clone()));
                 let name = row.name.clone();
                 let label = name.read(cx).value().to_owned();
-                let open = self.variables.delete == Some((environment, id));
+                let open = self.delete == Some((environment, id));
                 let owner = cx.entity().downgrade();
                 let actions = TableCell::custom(move || {
                     let copy_owner = owner.clone();
@@ -148,7 +151,7 @@ impl Workbench {
                                         .on_click(move |_, _, cx| {
                                             cx.stop_propagation();
                                             let _ = cancel_owner.update(cx, |this, cx| {
-                                                this.variables.delete = None;
+                                                this.delete = None;
                                                 this.sync_variable_table(cx);
                                                 cx.notify();
                                             });
@@ -163,9 +166,9 @@ impl Workbench {
                                         .on_click(move |_, _, cx| {
                                             cx.stop_propagation();
                                             let _ = confirm_owner.update(cx, |this, cx| {
-                                                this.variables.rows[environment]
+                                                this.rows[environment]
                                                     .retain(|row| row.id != id);
-                                                this.variables.delete = None;
+                                                this.delete = None;
                                                 this.sync_variable_table(cx);
                                                 cx.notify();
                                             });
@@ -187,7 +190,7 @@ impl Workbench {
                     .open(open)
                     .on_open_change(move |open, _, cx| {
                         let _ = toggle_owner.update(cx, |this, cx| {
-                            this.variables.delete = open.then_some((environment, id));
+                            this.delete = open.then_some((environment, id));
                             this.sync_variable_table(cx);
                             cx.notify();
                         });
@@ -205,14 +208,15 @@ impl Workbench {
                                 .size(px(22.))
                                 .on_click(move |_, _, cx| {
                                     cx.stop_propagation();
-                                    let _ = copy_owner.update(cx, |this, cx| {
+                                    let _ = copy_owner.update(cx, |_, cx| {
                                         let reference =
                                             format!("{{{{{}}}}}", name.read(cx).value());
                                         cx.write_to_clipboard(ClipboardItem::new_string(
                                             reference.clone(),
                                         ));
-                                        this.notice = format!("已复制 {reference}");
-                                        cx.notify();
+                                        cx.emit(EnvironmentEvent::Notice(format!(
+                                            "已复制 {reference}"
+                                        )));
                                     });
                                 }),
                         )
@@ -225,18 +229,19 @@ impl Workbench {
                 .focus_handle(row.name.read(cx).focus_handle(cx))
             })
             .collect::<Vec<_>>();
-        self.variables.table.update(cx, |table, cx| {
+        self.table.update(cx, |table, cx| {
             table.set_theme(theme, cx);
             table.set_rows(rows, cx);
         });
         self.sync_file_variable_table(cx);
     }
+
     pub(super) fn variable_scope_tabs(&self, cx: &mut Context<Self>) -> gpui::Div {
         let mut scopes = Vec::new();
-        if self.workspace.environments.len() > 1 {
+        if self.snapshot.environments.len() > 1 {
             scopes.push((None, SegmentOption::new("全局变量")));
         }
-        scopes.extend(self.workspace.collections.iter().map(|collection| {
+        scopes.extend(self.snapshot.collections.iter().map(|collection| {
             (
                 Some(collection.collection.clone()),
                 SegmentOption::new(format!("集合变量 · {}", collection.collection)),
@@ -244,7 +249,7 @@ impl Workbench {
         }));
         let selected = scopes
             .iter()
-            .position(|(scope, _)| *scope == self.variables.editing_collection)
+            .position(|(scope, _)| *scope == self.editing_collection)
             .unwrap_or(usize::MAX);
         let options = scopes
             .iter()
@@ -271,8 +276,8 @@ impl Workbench {
                                     return;
                                 };
                                 let _ = owner.update(cx, |this, cx| {
-                                    if let Err(error) = this.set_variable_scope(scope.clone(), cx) {
-                                        this.variables.error = Some(error);
+                                    if let Err(error) = this.set_scope(scope.clone(), cx) {
+                                        this.error = Some(error);
                                     }
                                     cx.notify();
                                 });
@@ -283,7 +288,7 @@ impl Workbench {
                     ),
             )
             .when(
-                self.workspace.environments.len() > 1 && !self.workspace.collections.is_empty(),
+                self.snapshot.environments.len() > 1 && !self.snapshot.collections.is_empty(),
                 |tabs| {
                     tabs.child(
                         div()
@@ -297,15 +302,15 @@ impl Workbench {
     }
 
     pub(crate) fn add_file_variable(&mut self, cx: &mut Context<Self>) {
-        let Some(collection) = self.variables.editing_collection.as_ref().and_then(|name| {
-            self.workspace
+        let Some(collection) = self.editing_collection.as_ref().and_then(|name| {
+            self.snapshot
                 .collections
                 .iter()
                 .find(|c| &c.collection == name)
         }) else {
             return;
         };
-        if self.variables.pending_file.as_ref() == Some(&collection.id) {
+        if self.pending_file.as_ref() == Some(&collection.id) {
             return;
         }
         let mut name = "upload".to_owned();
@@ -314,9 +319,8 @@ impl Workbench {
             name = format!("upload_{number}");
             number += 1;
         }
-        self.variables.pending_file = Some(collection.id.clone());
-        self.variables
-            .file_name
+        self.pending_file = Some(collection.id.clone());
+        self.file_name
             .update(cx, |input, cx| input.set_value(name, cx));
         self.sync_file_variable_table(cx);
         cx.notify();
@@ -326,14 +330,14 @@ impl Workbench {
         let theme = self.theme;
         let owner = cx.entity().downgrade();
         let mut rows = Vec::new();
-        let collection = self.variables.editing_collection.as_ref().and_then(|name| {
-            self.workspace
+        let collection = self.editing_collection.as_ref().and_then(|name| {
+            self.snapshot
                 .collections
                 .iter()
                 .find(|c| &c.collection == name)
         });
         if let Some(collection) = collection {
-            let workspace_id = self.workspace.storage.workspace_id.clone();
+            let workspace_id = self.snapshot.workspace_id.clone();
             for (name, file) in &collection.file_variables {
                 let (label, size, hash) = match file {
                     model::FileVariable::Local { path, size, sha256 } => (
@@ -380,11 +384,11 @@ impl Workbench {
                                     cx,
                                     model::FileVariable::select,
                                     move |this, result, cx| {
-                                        this.update_collection_file(
-                                            &scope.0,
-                                            &scope.1,
-                                            &name,
-                                            Some(&previous),
+                                        this.finish_file_pick(
+                                            scope.0,
+                                            scope.1,
+                                            name,
+                                            Some(previous),
                                             result,
                                             cx,
                                         );
@@ -427,11 +431,11 @@ impl Workbench {
                                 .size(px(22.))
                                 .on_click(move |_, _, cx| {
                                     let _ = owner.update(cx, |this, cx| {
-                                        this.update_collection_file(
-                                            &scope.0,
-                                            &scope.1,
-                                            &name,
-                                            Some(&previous),
+                                        this.finish_file_pick(
+                                            scope.0.clone(),
+                                            scope.1.clone(),
+                                            name.clone(),
+                                            Some(previous.clone()),
                                             Ok(None),
                                             cx,
                                         );
@@ -450,8 +454,8 @@ impl Workbench {
                     ],
                 ));
             }
-            if self.variables.pending_file.as_ref() == Some(&collection.id) {
-                let name = self.variables.file_name.clone();
+            if self.pending_file.as_ref() == Some(&collection.id) {
+                let name = self.file_name.clone();
                 let scope = (workspace_id, collection.id.clone());
                 let pick_owner = owner.clone();
                 let value = TableCell::custom(move || {
@@ -466,12 +470,11 @@ impl Workbench {
                         .on_click(move |_, _, cx| {
                             let scope = scope.clone();
                             let _ = owner.update(cx, |this, cx| {
-                                let name =
-                                    this.variables.file_name.read(cx).value().trim().to_owned();
+                                let name = this.file_name.read(cx).value().trim().to_owned();
                                 if let Err(error) =
                                     EnvironmentVariables::default().save(None, &name, "", false)
                                 {
-                                    this.variables.error = Some(error);
+                                    this.error = Some(error);
                                     cx.notify();
                                     return;
                                 }
@@ -479,8 +482,8 @@ impl Workbench {
                                     cx,
                                     model::FileVariable::select,
                                     move |this, result, cx| {
-                                        this.update_collection_file(
-                                            &scope.0, &scope.1, &name, None, result, cx,
+                                        this.finish_file_pick(
+                                            scope.0, scope.1, name, None, result, cx,
                                         );
                                     },
                                 );
@@ -497,7 +500,7 @@ impl Workbench {
                             .size(px(22.))
                             .on_click(move |_, _, cx| {
                                 let _ = owner.update(cx, |this, cx| {
-                                    this.variables.pending_file = None;
+                                    this.pending_file = None;
                                     this.sync_file_variable_table(cx);
                                     cx.notify();
                                 });
@@ -516,59 +519,35 @@ impl Workbench {
                 ));
             }
         }
-        self.variables.file_table.update(cx, |table, cx| {
+        self.file_table.update(cx, |table, cx| {
             table.set_theme(theme, cx);
             table.set_rows(rows, cx);
         });
     }
 
-    pub(super) fn update_collection_file(
+    fn finish_file_pick(
         &mut self,
-        workspace_id: &str,
-        collection_id: &str,
-        name: &str,
-        previous_file: Option<&model::FileVariable>,
+        workspace_id: String,
+        collection_id: String,
+        name: String,
+        previous: Option<model::FileVariable>,
         result: Result<Option<model::FileVariable>, String>,
         cx: &mut Context<Self>,
     ) {
-        if self.workspace.storage.workspace_id != workspace_id {
-            return;
-        }
-        let Some(collection) = self
-            .workspace
-            .collections
-            .iter_mut()
-            .find(|c| c.id == collection_id)
-        else {
-            return;
-        };
-        if collection.file_variables.get(name) != previous_file {
-            self.variables.error = Some(format!("文件变量 {name} 已发生变化，请重试"));
-            cx.notify();
-            return;
-        }
         match result {
-            Ok(Some(file)) => {
-                collection.file_variables.insert(name.into(), file);
-            }
-            Ok(None) => {
-                collection.file_variables.remove(name);
+            Ok(next) => {
+                cx.emit(EnvironmentEvent::UpdateCollectionFile {
+                    workspace_id,
+                    collection_id,
+                    name,
+                    previous,
+                    next,
+                });
             }
             Err(error) => {
-                self.variables.error = Some(error);
+                self.error = Some(error);
                 cx.notify();
-                return;
             }
         }
-        if previous_file.is_none() {
-            self.variables.pending_file = None;
-        }
-        self.variables.error = None;
-        self.workspace.storage_dirty = true;
-        self.sync_file_variable_table(cx);
-        self.sync_reference_inputs(cx);
-        self.sync_request_preview(cx);
-        self.persist(cx);
-        cx.notify();
     }
 }

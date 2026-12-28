@@ -93,7 +93,7 @@ impl Workbench {
                 })
             }
             "workspace_get" => {
-                json!({"version":updater::VERSION,"workspace_id":self.workspace.storage.workspace_id,"workspace_name":self.workspace_label(),"active_request_id":self.workspace.request(self.active).map(|r| &r.id),
+                json!({"version":updater::VERSION,"workspace_id":self.workspace.storage.workspace_id,"workspace_name":self.workspace_label(cx),"active_request_id":self.workspace.request(self.active).map(|r| &r.id),
                 "selected_environment":self.environment_name(self.selected_environment(cx)),"environments":self.workspace.environment_names(),
                 "collections":self.workspace.collections.iter().map(|c| json!({"name":c.collection,"directories":c.names})).collect::<Vec<_>>(),
                 "requests":self.workspace.requests_iter().map(|r| json!({"id":r.id,"name":r.name,"collection":r.collection,"path":r.group,"method":r.draft.method,"url":r.draft.url})).collect::<Vec<_>>(),
@@ -123,7 +123,6 @@ impl Workbench {
                 self.ws.connected = false;
                 let selected_environment = workspace.selected_environment;
                 self.workspace.replace_from_stored(workspace);
-                self.variables.editing_collection = None;
                 self.reset_proxy_profiles(cx);
                 self.active = 0;
                 self.current_collection = 0;
@@ -142,14 +141,10 @@ impl Workbench {
                 self.version_tag_edit = None;
                 self.history_delete = None;
                 self.collapsed_directories.clear();
-                self.variables.rows = (0..self.workspace.environments.len())
-                    .map(|_| vec![])
-                    .collect();
-                self.variables.proxy_inputs.clear();
-                self.variables.parent_inputs.clear();
-                self.variables.editing_environment = 0;
-                self.reset_variable_rows(cx);
                 self.mcp_environment_options(selected_environment, cx);
+                let snapshot = self.environment_snapshot(cx);
+                self.variables
+                    .update(cx, |view, cx| view.reset_all(snapshot, true, true, cx));
                 let draft = self
                     .workspace
                     .request(0)
@@ -175,9 +170,9 @@ impl Workbench {
                 let old = self.workspace.collections[index].collection.clone();
                 let next = text(&args, "name")?.trim().to_owned();
                 self.workspace.rename_collection(index, &next)?;
-                if self.variables.editing_collection.as_deref() == Some(&old) {
-                    self.variables.editing_collection = Some(next.clone());
-                }
+                self.variables.update(cx, |view, cx| {
+                    view.rename_editing_collection(&old, &next, cx);
+                });
                 self.directory_settings = None;
                 self.sync_commands(cx);
                 json!({"collection":next})
@@ -199,9 +194,10 @@ impl Workbench {
                     self.delete_request(i, cx);
                 }
                 self.workspace.collections.remove(index);
-                if self.variables.editing_collection.as_deref() == Some(&old) {
-                    self.variables.editing_collection = None;
-                    self.reset_variable_rows(cx);
+                if self.variables.read(cx).editing_collection() == Some(old.as_str()) {
+                    let snapshot = self.environment_snapshot(cx);
+                    self.variables
+                        .update(cx, |view, cx| view.reset_all(snapshot, true, false, cx));
                 }
                 self.directory_settings = None;
                 self.collapsed_directories.clear();

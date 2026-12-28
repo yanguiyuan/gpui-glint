@@ -39,8 +39,11 @@ pub struct Workbench {
     pub(super) version_tag_edit: Option<(usize, String)>,
     pub(super) version_tag_input: Entity<TextEntry>,
     pub(super) toasts: Entity<ToastHost>,
-    pub(super) update: update_ui::State,
-    pub(super) workspaces: workspace_ui::State,
+    pub(super) update: Entity<update_ui::UpdatePanel>,
+    pub(super) workspaces: Entity<workspace_ui::WorkspaceDialog>,
+    pub(super) workspace_transfer: Entity<workspace_transfer_ui::WorkspaceTransferDialog>,
+    pub(super) workspace_transfer_task: Option<Task<()>>,
+    pub(super) pending_focus_root: bool,
     pub(super) autosave_task: Option<Task<()>>,
     pub(super) focus: FocusHandle,
     pub(super) theme: ThemePreset,
@@ -82,7 +85,8 @@ pub struct Workbench {
     pub(super) trace_started: Option<Instant>,
     pub(super) activity: usize,
     pub(super) show_activity: bool,
-    pub(super) variables: environment_ui::State,
+    pub(super) variables: Entity<environment_ui::EnvironmentView>,
+    pub(super) environment_sidebar: Entity<environment_ui::EnvironmentSidebar>,
     pub(super) proxy: Entity<proxy_ui::ProxyView>,
     pub(super) proxy_sidebar: Entity<proxy_ui::ProxySidebar>,
     pub(super) history_filter: usize,
@@ -268,16 +272,8 @@ impl Workbench {
         this.start_mcp(cx);
         let report = updater::take_report();
         if let Some(report) = report {
-            this.update.show_details = true;
-            this.update.state = if report.success && report.version == updater::VERSION {
-                update_ui::UpdateState::Current
-            } else {
-                update_ui::UpdateState::Failed(if report.success {
-                    "安装后版本与目标版本不符".into()
-                } else {
-                    report.message
-                })
-            };
+            this.update
+                .update(cx, |panel, cx| panel.apply_startup_report(report, cx));
         } else if cfg!(target_os = "windows") && !cfg!(debug_assertions) {
             this.check_for_updates(false, cx);
         }
@@ -351,9 +347,10 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> Self {
         let migrated_proxies = data.migrate_proxies();
-        let update = update_ui::State::new(data.update_source.as_ref(), cx);
+        let update = cx.new(|cx| {
+            update_ui::UpdatePanel::new(data.update_source.as_ref(), ThemePreset::Moonstone, cx)
+        });
         let selected_environment = data.selected_environment;
-        let environment_count = data.environments.len();
         let group_name = Self::entry("", "名称", cx);
         let request_name = Self::entry("", "请求名称", cx);
         let initial = data
@@ -428,9 +425,8 @@ impl Workbench {
                 cx,
             )
         });
-        let (variables, variable_subs) = environment_ui::State::new(environment_count, cx);
         let response_search = Self::entry("", "搜索响应体…", cx);
-        let mut subscriptions = variable_subs;
+        let mut subscriptions = Vec::new();
         subscriptions.push(cx.observe(&response_search, |this: &mut Self, _, cx| {
             this.sync_response_search(false, cx);
         }));
@@ -697,6 +693,22 @@ impl Workbench {
             proxy_ui::ProxyView::new(&workspace.storage, ThemePreset::Moonstone, cx)
         });
         let proxy_sidebar = cx.new(|cx| proxy_ui::ProxySidebar::new(proxy.clone(), cx));
+        let initial_env_snapshot = environment_ui::EnvironmentSnapshot {
+            workspace_id: workspace.storage.workspace_id.clone(),
+            selected_environment,
+            environments: workspace.environments.clone(),
+            collections: workspace.collections.clone(),
+            proxies: workspace.proxies.clone(),
+        };
+        let variables = cx.new(|cx| {
+            environment_ui::EnvironmentView::new(
+                initial_env_snapshot,
+                ThemePreset::Moonstone,
+                cx,
+            )
+        });
+        let environment_sidebar =
+            cx.new(|cx| environment_ui::EnvironmentSidebar::new(variables.clone(), cx));
         let host_owns_vault = vault.is_some();
         let vault = vault.unwrap_or_else(|| {
             cx.new(|cx| glint_vault::VaultPage::new(glint_vault::default_path(), ThemePreset::Moonstone, cx))
@@ -723,6 +735,18 @@ impl Workbench {
         };
         let mcp_history_sidebar =
             cx.new(|cx| mcp_history_ui::McpHistorySidebar::new(mcp_history.clone(), cx));
+        let current_workspace_id = workspace.storage.workspace_id.clone();
+        let workspaces = cx.new(|cx| {
+            workspace_ui::WorkspaceDialog::new(
+                current_workspace_id,
+                workspace_list,
+                ThemePreset::Moonstone,
+                cx,
+            )
+        });
+        let workspace_transfer = cx.new(|cx| {
+            workspace_transfer_ui::WorkspaceTransferDialog::new(ThemePreset::Moonstone, cx)
+        });
         let mut this = Self {
             workspace,
             request_editors: Default::default(),
@@ -733,7 +757,10 @@ impl Workbench {
             plugin_workspace,
             page: crate::Page::Requests,
             update,
-            workspaces: workspace_ui::State::new(workspace_list, cx),
+            workspaces,
+            workspace_transfer,
+            workspace_transfer_task: None,
+            pending_focus_root: false,
             autosave_task: None,
             focus: cx.focus_handle(),
             theme: ThemePreset::Moonstone,
@@ -779,6 +806,7 @@ impl Workbench {
             activity: 0,
             show_activity: false,
             variables,
+            environment_sidebar,
             proxy,
             proxy_sidebar,
             history_filter: 0,
@@ -914,11 +942,8 @@ impl Workbench {
                             env.variables.proxy_id = None;
                         }
                     }
-                    for input in &mut this.variables.proxy_inputs {
-                        if input.binding.as_ref() == Some(id) {
-                            input.binding = None;
-                        }
-                    }
+                    this.variables
+                        .update(cx, |view, cx| view.clear_proxy_binding(id, cx));
                     this.sync_proxy_binding_options(cx);
                     this.sync_proxy_bound_environments(cx);
                     this.workspace.storage_dirty = true;
@@ -936,6 +961,125 @@ impl Workbench {
                 }
             },
         ));
+        let variables_entity = this.variables.clone();
+        this.subscriptions
+            .push(cx.observe(&variables_entity, |this, _, cx| {
+                if this.page == crate::Page::Environments {
+                    cx.notify();
+                }
+            }));
+        this.subscriptions.push(cx.subscribe(
+            &variables_entity,
+            |this, _, event: &environment_ui::EnvironmentEvent, cx| match event {
+                environment_ui::EnvironmentEvent::SaveCurrent => {
+                    this.save_environment_variables(cx);
+                }
+                environment_ui::EnvironmentEvent::SelectGlobalEnvironment(index) => {
+                    this.environment.update(cx, |select, cx| {
+                        select.set_selected(Some(index.to_string().into()), cx)
+                    });
+                    this.sync_reference_inputs(cx);
+                    cx.notify();
+                }
+                environment_ui::EnvironmentEvent::RequestCreateEnvironment => {
+                    this.group_name
+                        .update(cx, |entry, cx| entry.set_value("", cx));
+                    this.group_edit = Some(GroupEdit::CreateEnvironment);
+                    this.group_error = None;
+                    cx.notify();
+                }
+                environment_ui::EnvironmentEvent::BackToRequests => {
+                    if this.page == crate::Page::Environments {
+                        this.page = crate::Page::Requests;
+                        cx.notify();
+                    }
+                }
+                environment_ui::EnvironmentEvent::UpdateCollectionFile {
+                    workspace_id,
+                    collection_id,
+                    name,
+                    previous,
+                    next,
+                } => {
+                    this.update_collection_file_from_view(
+                        workspace_id,
+                        collection_id,
+                        name,
+                        previous.as_ref(),
+                        next.clone(),
+                        cx,
+                    );
+                }
+                environment_ui::EnvironmentEvent::Notice(msg) => {
+                    this.notice = msg.clone();
+                    cx.notify();
+                }
+            },
+        ));
+        let workspaces_entity = this.workspaces.clone();
+        this.subscriptions
+            .push(cx.observe(&workspaces_entity, |_, _, cx| cx.notify()));
+        this.subscriptions.push(cx.subscribe(
+            &workspaces_entity,
+            |this, _, event: &workspace_ui::WorkspaceDialogEvent, cx| match event {
+                workspace_ui::WorkspaceDialogEvent::Switch(id) => {
+                    let err = this.switch_workspace(id, cx).err();
+                    if err.is_some() {
+                        this.workspaces
+                            .update(cx, |dialog, cx| dialog.set_error(err, cx));
+                    }
+                    cx.notify();
+                }
+                workspace_ui::WorkspaceDialogEvent::Submit { name, edit } => {
+                    this.submit_workspace(name.clone(), edit.clone(), cx);
+                }
+                workspace_ui::WorkspaceDialogEvent::ConfirmDelete(id) => {
+                    let result = this.confirm_workspace_deletion(id, cx);
+                    this.workspaces
+                        .update(cx, |dialog, cx| dialog.set_error(result.err(), cx));
+                    cx.notify();
+                }
+                workspace_ui::WorkspaceDialogEvent::OpenTransfer(mode) => {
+                    this.prepare_workspace_transfer(*mode, cx);
+                }
+                workspace_ui::WorkspaceDialogEvent::Close => {
+                    this.pending_focus_root = true;
+                    cx.notify();
+                }
+            },
+        ));
+        let transfer_entity = this.workspace_transfer.clone();
+        this.subscriptions
+            .push(cx.observe(&transfer_entity, |_, _, cx| cx.notify()));
+        this.subscriptions.push(cx.subscribe(
+            &transfer_entity,
+            |this, _, event: &workspace_transfer_ui::WorkspaceTransferEvent, cx| match event {
+                workspace_transfer_ui::WorkspaceTransferEvent::ChooseArchive => {
+                    this.choose_workspace_archive(cx);
+                }
+                workspace_transfer_ui::WorkspaceTransferEvent::Export { selected } => {
+                    this.export_workspace_archive(selected.clone(), cx);
+                }
+                workspace_transfer_ui::WorkspaceTransferEvent::Import {
+                    archive,
+                    selected,
+                    name,
+                } => {
+                    this.import_workspace_archive(
+                        archive.clone(),
+                        selected.clone(),
+                        name.clone(),
+                        cx,
+                    );
+                }
+                workspace_transfer_ui::WorkspaceTransferEvent::Close => {
+                    this.pending_focus_root = true;
+                    cx.notify();
+                }
+            },
+        ));
+        let update_entity = this.update.clone();
+        this.subscribe_update_panel(&update_entity, cx);
         this.reload_tool_sources(cx);
         this.reset_proxy_profiles(cx);
         this.workspace.storage_dirty |= migrated_proxies;
@@ -1011,5 +1155,107 @@ impl Workbench {
 
     pub(super) fn has_unsaved_proxies(&self, cx: &App) -> bool {
         self.proxy.read(cx).has_unsaved_proxies(cx)
+    }
+
+    pub(super) fn subscribe_update_panel(
+        &mut self,
+        panel: &Entity<update_ui::UpdatePanel>,
+        cx: &mut Context<Self>,
+    ) {
+        self.subscriptions
+            .push(cx.observe(panel, |_, _, cx| cx.notify()));
+        self.subscriptions.push(cx.subscribe(
+            panel,
+            |this, _, event: &update_ui::UpdateEvent, cx| match event {
+                update_ui::UpdateEvent::SourceChanged(source) => {
+                    let previous = this.workspace.update_source.clone();
+                    this.workspace.update_source = source.clone();
+                    this.workspace.storage_dirty = true;
+                    this.persist(cx);
+                    if let Some(error) = this.workspace.storage_error.clone() {
+                        this.workspace.update_source = previous.clone();
+                        this.workspace.storage_dirty = true;
+                        this.update.update(cx, |panel, cx| {
+                            panel.revert_source(previous, format!("保存更新源失败：{error}"), cx)
+                        });
+                    }
+                    cx.notify();
+                }
+                update_ui::UpdateEvent::SequenceUpdated(sequence) => {
+                    if let Some(source) = &mut this.workspace.update_source {
+                        source.minimum_sequence = *sequence;
+                        this.workspace.storage_dirty = true;
+                        this.persist(cx);
+                    }
+                }
+                update_ui::UpdateEvent::RequestDownload(update) => {
+                    this.download_update(update.clone(), cx);
+                }
+                update_ui::UpdateEvent::RequestInstall => {
+                    this.install_update(cx);
+                }
+            },
+        ));
+    }
+
+    pub(super) fn attach_update_panel(
+        &mut self,
+        panel: Entity<update_ui::UpdatePanel>,
+        cx: &mut Context<Self>,
+    ) {
+        self.update = panel.clone();
+        self.subscribe_update_panel(&panel, cx);
+    }
+
+    pub(super) fn update_can_restart(&mut self, cx: &mut Context<Self>) -> bool {
+        self.flush_request_editors(cx);
+        let reason = if self.sending.is_some()
+            || self.request_editors.values().any(|shared| shared.running)
+        {
+            Some("请求正在执行，请完成或取消请求后更新")
+        } else if self.has_unsaved_environment(cx) {
+            Some("环境设置有未保存修改，请保存或放弃修改后更新")
+        } else if self.group_edit.is_some() || self.editing_request_name {
+            Some("请完成名称编辑后更新")
+        } else {
+            self.persist(cx);
+            self.workspace
+                .storage_error
+                .as_ref()
+                .map(|_| "工作区尚未保存成功，请处理保存错误后更新")
+        };
+        let ok = reason.is_none();
+        self.update
+            .update(cx, |panel, cx| panel.set_error(reason.map(str::to_owned), cx));
+        ok
+    }
+
+    pub(super) fn check_for_updates(&mut self, manual: bool, cx: &mut Context<Self>) {
+        if self.host_shell.is_some() {
+            return;
+        }
+        self.update
+            .update(cx, |panel, cx| panel.check_for_updates(manual, cx));
+    }
+
+    pub(super) fn download_update(&mut self, update: updater::Update, cx: &mut Context<Self>) {
+        if !updater::can_install() {
+            cx.open_url(&update.release_url());
+            return;
+        }
+        if !self.update_can_restart(cx) {
+            cx.notify();
+            return;
+        }
+        self.update
+            .update(cx, |panel, cx| panel.start_download(update, cx));
+    }
+
+    pub(super) fn install_update(&mut self, cx: &mut Context<Self>) {
+        if !self.update_can_restart(cx) {
+            return;
+        }
+        self.update
+            .update(cx, |panel, cx| panel.launch_ready_installer(cx));
     }
 }

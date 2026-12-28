@@ -413,12 +413,17 @@ impl Workbench {
                 let name = self.workspace.collections[collection].collection.clone();
                 match self.set_variable_scope(Some(name), cx) {
                     Ok(()) => {
-                        self.variables.editing_environment = self.selected_environment(cx)
+                        let selected = self.selected_environment(cx);
+                        self.variables.update(cx, |view, cx| {
+                            view.select_editing_environment(selected, false, cx);
+                        });
                     }
-                    Err(error) => self.variables.error = Some(error),
+                    Err(error) => {
+                        self.variables
+                            .update(cx, |view, cx| view.set_error(Some(error), cx));
+                    }
                 }
                 self.page = crate::Page::Environments;
-                self.sync_variable_table(cx);
                 cx.notify();
             }
             4 => {

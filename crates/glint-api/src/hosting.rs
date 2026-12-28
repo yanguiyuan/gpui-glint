@@ -125,10 +125,8 @@ mod tests {
         let workspace_id = host.update(window, |host, _| {
             host.workspace.storage.create_workspace("Second").unwrap()
         });
-        window.update(|window, cx| {
-            host.update(cx, |host, cx| {
-                host.switch_workspace(&workspace_id, window, cx).unwrap()
-            })
+        host.update(window, |host, cx| {
+            host.switch_workspace(&workspace_id, cx).unwrap()
         });
         window.run_until_parked();
         assert!(window.debug_bounds("host-navigation").is_some());
@@ -234,6 +232,8 @@ impl Workbench {
             cx,
         );
         this.host_shell = Some(shell);
+        this.update
+            .update(cx, |panel, cx| panel.set_hosted(true, cx));
         this.start_mcp(cx);
         this
     }
@@ -250,13 +250,10 @@ impl Workbench {
         self.directory_settings = None;
         match page {
             Page::Environments => {
-                self.variables.editing_environment = self.selected_environment(cx);
-                self.variables.revealed.clear();
-                self.variables.delete = None;
-                self.variables.error = None;
-                self.variables
-                    .search
-                    .update(cx, |entry, cx| entry.set_value("", cx));
+                let selected = self.selected_environment(cx);
+                self.variables.update(cx, |view, cx| {
+                    view.select_editing_environment(selected, true, cx);
+                });
             }
             Page::Plugins => self.open_plugin_manager(cx),
             Page::Mcp => self.open_mcp_history(cx),

@@ -22,7 +22,7 @@ pub(super) struct DirectorySettings {
     endpoint: Entity<SelectField>,
     authentication: Entity<SelectField>,
     oauth: Option<oauth::Config>,
-    oauth_source: Option<oauth::Config>,
+    pub(super) oauth_source: Option<oauth::Config>,
     auth_profiles: Vec<ProfileInput>,
     inherited_profiles: Vec<model::AuthProfile>,
     auth_error: Option<String>,
@@ -43,9 +43,9 @@ pub(super) struct DirectorySettings {
     completions: Vec<TextCompletion>,
 }
 pub(super) struct SaveDefaults {
-    collection: usize,
-    path: String,
-    defaults: DirectoryDefaults,
+    pub(super) collection: usize,
+    pub(super) path: String,
+    pub(super) defaults: DirectoryDefaults,
 }
 impl gpui::EventEmitter<SaveDefaults> for DirectorySettings {}
 impl DirectorySettings {
@@ -65,7 +65,7 @@ impl DirectorySettings {
             expires_in: entry(&pair.expires_in, "有效期 JSONPath（秒）"),
         }
     }
-    fn new(
+    pub(super) fn new(
         collection: usize,
         path: String,
         groups: &RequestGroups,
@@ -1017,61 +1017,6 @@ impl Render for DirectorySettings {
                     .overflow_y_scroll()
                     .child(panel),
             )
-    }
-}
-impl Workbench {
-    pub(super) fn open_directory_settings(
-        &mut self,
-        collection: usize,
-        path: String,
-        cx: &mut Context<Self>,
-    ) {
-        self.capture_draft(cx);
-        self.cancel_request_name(cx);
-        self.tree_menu = None;
-        self.tree_delete = None;
-        self.current_collection = collection;
-        self.current_directory = path.clone();
-        if matches!(self.page, crate::Page::Plugins | crate::Page::Environments) {
-            self.page = crate::Page::Requests;
-        }
-        let groups = self.workspace.collections[collection].clone();
-        let catalog = self.plugin_host.read(cx).catalog().to_vec();
-        let theme = self.theme;
-        let completions = self.environment_completions_for(cx, Some(&groups.collection));
-        let oauth_source = self.snapshot(cx).oauth;
-        let presets = plugins::oauth_presets(&self.enabled_plugin_catalog(cx));
-        let editor = cx.new(|cx| {
-            let mut editor =
-                DirectorySettings::new(collection, path, &groups, &catalog, theme, completions, cx);
-            editor.oauth_source = oauth_source;
-            editor.set_auth_presets(presets, cx);
-            editor
-        });
-        self.directory_subscription =
-            Some(cx.subscribe(&editor, |this, _, event: &SaveDefaults, cx| {
-                if let Some(groups) = this
-                    .workspace
-                    .collections
-                    .get_mut(event.collection)
-                    .filter(|g| g.contains(&event.path))
-                {
-                    groups
-                        .defaults
-                        .insert(event.path.clone(), event.defaults.clone());
-                    this.workspace.storage_dirty = true;
-                    this.persist(cx);
-                    let toast = match &this.workspace.storage_error {
-                        Some(error) => Toast::new("目录默认配置保存失败")
-                            .description(error.clone())
-                            .kind(ToastKind::Error),
-                        None => Toast::new("目录默认配置已保存").kind(ToastKind::Success),
-                    };
-                    this.toasts.update(cx, |host, cx| host.push(toast, cx));
-                }
-            }));
-        self.directory_settings = Some(editor);
-        cx.notify();
     }
 }
 

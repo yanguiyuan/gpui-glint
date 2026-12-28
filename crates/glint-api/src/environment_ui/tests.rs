@@ -22,8 +22,6 @@ mod scope_tests {
                     name: "Dev".into(),
                     variables: Default::default(),
                 });
-            host.variables.rows.push(vec![]);
-            host.add_proxy_input(cx);
             host.workspace.environments[1]
                 .variables
                 .save(None, "host", "https://global.test", false)
@@ -42,19 +40,19 @@ mod scope_tests {
                 .unwrap();
             host.reset_variable_rows(cx);
             host.page = crate::Page::Environments;
-            host.variables.editing_environment = 1;
+            host.variables
+                .update(cx, |v, cx| v.select_editing_environment(1, false, cx));
             host
         });
         host.update(window, |host, cx| {
             host.set_variable_scope(Some("B".into()), cx).unwrap();
             assert_eq!(host.current_collection, 0);
-            assert_eq!(host.variables.editing_collection.as_deref(), Some("B"));
+            assert_eq!(host.variables.read(cx).editing_collection(), Some("B"));
             host.set_variable_scope(Some("A".into()), cx).unwrap();
-            assert_eq!(host.variables.editing_collection.as_deref(), Some("A"));
-            assert_eq!(host.editor_environment(1).variables.len(), 2);
-            host.variables.rows[1][0]
-                .value
-                .update(cx, |entry, cx| entry.set_value("https://unsaved.test", cx));
+            assert_eq!(host.variables.read(cx).editing_collection(), Some("A"));
+            assert_eq!(host.variables.read(cx).rows[1].len(), 2);
+            let row_value = host.variables.read(cx).rows[1][0].value.clone();
+            row_value.update(cx, |entry, cx| entry.set_value("https://unsaved.test", cx));
             assert_eq!(
                 host.environment_values(1, Some("A")).0["host"],
                 "https://a.test"

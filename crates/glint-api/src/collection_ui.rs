@@ -34,7 +34,7 @@ impl Workbench {
                 }),
             );
         if self.page == crate::Page::Environments {
-            return self.environment_sidebar(cx);
+            return div().size_full().child(self.environment_sidebar.clone());
         }
         let list = model::tree_list(
             &self.workspace.collections,
@@ -465,15 +465,15 @@ impl Workbench {
                     Err("请输入环境名称".into())
                 } else {
                     self.workspace.create_environment(name).map(|index| {
-                        self.variables.rows.push(vec![]);
-                        self.add_proxy_input(cx);
-                        self.sync_parent_binding_options(cx);
-                        self.variables.editing_environment = index;
+                        let snapshot = self.environment_snapshot(cx);
+                        self.variables.update(cx, |view, cx| {
+                            view.sync_snapshot(snapshot, cx);
+                            view.select_editing_environment(index, false, cx);
+                        });
                         let options = self.environment_select_options();
                         self.environment.update(cx, |select, cx| {
                             select.set_options(options, cx);
                         });
-                        self.sync_variable_table(cx);
                     })
                 }
             }
@@ -492,9 +492,9 @@ impl Workbench {
                 .ok_or("集合不存在或已重命名，请重新选择".to_owned())
                 .and_then(|index| self.workspace.rename_collection(index, &name))
                 .map(|_| {
-                    if self.variables.editing_collection.as_deref() == Some(old) {
-                        self.variables.editing_collection = Some(name.trim().into());
-                    }
+                    self.variables.update(cx, |view, cx| {
+                        view.rename_editing_collection(old, name.trim(), cx);
+                    });
                     self.notice = format!("已重命名集合为 {}", name.trim());
                 }),
             Some(GroupEdit::Create(parent)) => self
@@ -834,6 +834,69 @@ impl Workbench {
                 })
                 .render(),
         )
+    }
+
+    pub(super) fn open_directory_settings(
+        &mut self,
+        collection: usize,
+        path: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.capture_draft(cx);
+        self.cancel_request_name(cx);
+        self.tree_menu = None;
+        self.tree_delete = None;
+        self.current_collection = collection;
+        self.current_directory = path.clone();
+        if matches!(self.page, crate::Page::Plugins | crate::Page::Environments) {
+            self.page = crate::Page::Requests;
+        }
+        let groups = self.workspace.collections[collection].clone();
+        let catalog = self.plugin_host.read(cx).catalog().to_vec();
+        let theme = self.theme;
+        let completions = self.environment_completions_for(cx, Some(&groups.collection));
+        let oauth_source = self.snapshot(cx).oauth;
+        let presets = plugins::oauth_presets(&self.enabled_plugin_catalog(cx));
+        let editor = cx.new(|cx| {
+            let mut editor = directory_ui::DirectorySettings::new(
+                collection,
+                path,
+                &groups,
+                &catalog,
+                theme,
+                completions,
+                cx,
+            );
+            editor.oauth_source = oauth_source;
+            editor.set_auth_presets(presets, cx);
+            editor
+        });
+        self.directory_subscription = Some(cx.subscribe(
+            &editor,
+            |this, _, event: &directory_ui::SaveDefaults, cx| {
+                if let Some(groups) = this
+                    .workspace
+                    .collections
+                    .get_mut(event.collection)
+                    .filter(|g| g.contains(&event.path))
+                {
+                    groups
+                        .defaults
+                        .insert(event.path.clone(), event.defaults.clone());
+                    this.workspace.storage_dirty = true;
+                    this.persist(cx);
+                    let toast = match &this.workspace.storage_error {
+                        Some(error) => Toast::new("目录默认配置保存失败")
+                            .description(error.clone())
+                            .kind(ToastKind::Error),
+                        None => Toast::new("目录默认配置已保存").kind(ToastKind::Success),
+                    };
+                    this.toasts.update(cx, |host, cx| host.push(toast, cx));
+                }
+            },
+        ));
+        self.directory_settings = Some(editor);
+        cx.notify();
     }
 }
 

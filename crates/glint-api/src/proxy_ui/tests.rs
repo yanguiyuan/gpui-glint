@@ -276,8 +276,11 @@ fn shared_proxy_binding_save_discard_restart_and_delete(cx: &mut gpui::TestAppCo
     host.update(window, |host, cx| {
         let id = host.workspace.proxies[0].id.clone();
         for index in [1, 2] {
-            host.variables.editing_environment = index;
-            host.variables.proxy_inputs[index].binding = Some(id.clone());
+            host.variables.update(cx, |v, cx| {
+                v.editing_environment = index;
+                v.proxy_inputs[index].binding = Some(id.clone());
+                cx.notify();
+            });
             assert!(host.environment_dirty(cx));
             host.save_environment_variables(cx);
             assert!(!host.environment_dirty(cx));
@@ -294,14 +297,20 @@ fn shared_proxy_binding_save_discard_restart_and_delete(cx: &mut gpui::TestAppCo
             host.workspace.environments[1].variables.proxy_id,
             host.workspace.environments[2].variables.proxy_id
         );
-        host.variables.proxy_inputs[2].binding = None;
+        host.variables.update(cx, |v, _| {
+            v.proxy_inputs[2].binding = None;
+        });
         host.reset_environment_rows(2, cx);
-        assert_eq!(host.variables.proxy_inputs[2].binding.as_ref(), Some(&id));
+        assert_eq!(
+            host.variables.read(cx).proxy_inputs[2].binding.as_ref(),
+            Some(&id)
+        );
         host.persist(cx);
     });
     host.update(window, |host, cx| {
         host.page = crate::Page::Environments;
-        host.variables.editing_environment = 2;
+        host.variables
+            .update(cx, |v, cx| v.select_editing_environment(2, false, cx));
         cx.notify();
     });
     let bounds = window.debug_bounds("environment-proxy-binding").unwrap();
@@ -309,7 +318,7 @@ fn shared_proxy_binding_save_discard_restart_and_delete(cx: &mut gpui::TestAppCo
     window.simulate_keystrokes("home");
     window.simulate_keystrokes("enter");
     host.update(window, |host, cx| {
-        assert!(host.variables.proxy_inputs[2].binding.is_none());
+        assert!(host.variables.read(cx).proxy_inputs[2].binding.is_none());
         assert!(host.workspace.environments[2].variables.proxy_id.is_some());
         host.reset_environment_rows(2, cx);
     });
@@ -897,10 +906,8 @@ fn proxy_listener_starts_on_configured_port_captures_and_stops_on_workspace_swit
             .create_workspace("另一工作区")
             .unwrap()
     });
-    window.update(|window, cx| {
-        host.update(cx, |host, cx| {
-            host.switch_workspace(&other, window, cx).unwrap()
-        })
+    host.update(window, |host, cx| {
+        host.switch_workspace(&other, cx).unwrap()
     });
     host.read_with(window, |host, cx| {
         assert!(host.proxy.read(cx).services.is_empty())

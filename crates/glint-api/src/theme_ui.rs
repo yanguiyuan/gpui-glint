@@ -17,6 +17,8 @@ impl Workbench {
     pub(super) fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
         self.mcp_history
             .update(cx, |view, cx| view.set_theme(theme, cx));
+        self.update
+            .update(cx, |panel, cx| panel.set_theme(theme, cx));
         self.ws
             .decoder_select
             .update(cx, |select, cx| select.set_theme(theme, cx));
@@ -54,33 +56,16 @@ impl Workbench {
             &self.group_name,
             &self.request_name,
             &self.version_tag_input,
-            &self.workspaces.name_input,
-            &self.workspaces.transfer_name,
-            &self.variables.file_name,
         ] {
             entry.update(cx, |e, cx| e.set_theme(theme, cx));
         }
+        self.workspaces
+            .update(cx, |dialog, cx| dialog.set_theme(theme, cx));
+        self.workspace_transfer
+            .update(cx, |dialog, cx| dialog.set_theme(theme, cx));
         self.variables
-            .search
-            .update(cx, |entry, cx| entry.set_theme(theme, cx));
-        for row in self.variables.rows.iter().flatten() {
-            row.name.update(cx, |entry, cx| entry.set_theme(theme, cx));
-            row.value.update(cx, |entry, cx| entry.set_theme(theme, cx));
-            row.kind
-                .update(cx, |select, cx| select.set_theme(theme, cx));
-        }
-        for input in &self.variables.proxy_inputs {
-            input
-                .select
-                .update(cx, |select, cx| select.set_theme(theme, cx));
-        }
-        for input in &self.variables.parent_inputs {
-            input
-                .select
-                .update(cx, |select, cx| select.set_theme(theme, cx));
-        }
+            .update(cx, |view, cx| view.set_theme(theme, cx));
         self.proxy.update(cx, |view, cx| view.set_theme(theme, cx));
-        self.sync_variable_table(cx);
         for row in self
             .params
             .iter()

@@ -1,243 +1,156 @@
-use super::*;
+//! Standalone L2 workspace management dialog (`WorkspaceDialog`).
+//!
+//! Renders the workspace list, create/rename form, delete confirmation, and
+//! transfer entry buttons without referencing `Workbench`. All host lifecycle
+//! mutations (switching, creating, renaming, deleting, opening transfer) are
+//! emitted up via `WorkspaceDialogEvent`.
 
-pub(super) struct State {
-    pub(super) list: Vec<storage::WorkspaceInfo>,
-    pub(super) show: bool,
-    pub(super) name_input: Entity<TextEntry>,
-    pub(super) edit: Option<String>,
-    pub(super) delete: Option<String>,
-    pub(super) error: Option<String>,
-    pub(super) transfer: Option<workspace_transfer_ui::TransferDialog>,
-    pub(super) transfer_task: Option<Task<()>>,
-    pub(super) transfer_name: Entity<TextEntry>,
+use super::*;
+use gpui::EventEmitter;
+
+pub(crate) enum WorkspaceDialogEvent {
+    Switch(String),
+    Submit { name: String, edit: Option<String> },
+    ConfirmDelete(String),
+    OpenTransfer(workspace_transfer_ui::Mode),
+    Close,
 }
 
-impl State {
-    pub(super) fn new(list: Vec<storage::WorkspaceInfo>, cx: &mut Context<Workbench>) -> Self {
+pub(crate) struct WorkspaceDialog {
+    theme: ThemePreset,
+    current_id: String,
+    pub(crate) list: Vec<storage::WorkspaceInfo>,
+    pub(crate) show: bool,
+    pub(crate) name_input: Entity<TextEntry>,
+    pub(crate) edit: Option<String>,
+    pub(crate) delete: Option<String>,
+    pub(crate) error: Option<String>,
+    pending_focus_input: bool,
+}
+
+impl EventEmitter<WorkspaceDialogEvent> for WorkspaceDialog {}
+
+impl WorkspaceDialog {
+    pub(crate) fn new(
+        current_id: String,
+        list: Vec<storage::WorkspaceInfo>,
+        theme: ThemePreset,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let name_input = cx.new(|cx| {
+            TextEntry::new(cx, "工作区名称".to_owned(), String::new())
+                .font_size(12.)
+                .theme(theme)
+        });
         Self {
+            theme,
+            current_id,
             list,
             show: false,
-            name_input: Workbench::entry("", "工作区名称", cx),
+            name_input,
             edit: None,
             delete: None,
             error: None,
-            transfer: None,
-            transfer_task: None,
-            transfer_name: Workbench::entry("", "导入后的工作区名称", cx),
+            pending_focus_input: false,
         }
     }
-}
 
-impl Workbench {
-    pub(super) fn workspace_label(&self) -> String {
-        self.workspaces
-            .list
+    pub(crate) fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
+        self.theme = theme;
+        self.name_input
+            .update(cx, |entry, cx| entry.set_theme(theme, cx));
+        cx.notify();
+    }
+
+    pub(crate) fn is_open(&self) -> bool {
+        self.show
+    }
+
+    pub(crate) fn current_label(&self) -> String {
+        self.list
             .iter()
-            .find(|w| w.id == self.workspace.storage.workspace_id)
+            .find(|w| w.id == self.current_id)
             .map(|w| w.name.clone())
             .unwrap_or_else(|| "工作区".into())
     }
-    pub(super) fn workspace_trigger(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
-        div()
-            .id("workspace-switcher")
-            .debug_selector(|| "workspace-switcher".into())
-            .flex()
-            .items_center()
-            .gap_2()
-            .px_2()
-            .py_1()
-            .rounded(px(6.))
-            .max_w(px(180.))
-            .flex_shrink_0()
-            .overflow_hidden()
-            .cursor_pointer()
-            .hover(|s| s.bg(rgb(self.theme.palette().accent_tint)))
-            .child(div().min_w_0().truncate().child(self.workspace_label()))
-            .child(Icon::disclosure(12., self.workspaces.show).flex_shrink_0())
-            .on_click(cx.listener(|this, _, window, cx| {
-                match this.workspace.storage.workspaces() {
-                    Ok(list) => {
-                        this.workspaces.list = list;
-                        this.workspaces.error = None;
-                    }
-                    Err(error) => this.workspaces.error = Some(error),
-                }
-                this.workspaces.show = true;
-                this.workspaces.edit = None;
-                this.workspaces.delete = None;
-                this.workspaces
-                    .name_input
-                    .update(cx, |e, cx| e.set_value("", cx));
-                window.focus(&this.workspaces.name_input.read(cx).focus_handle(cx), cx);
-                cx.notify();
-            }))
-    }
-    pub(super) fn workspace_switch_ready(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
-        if self.workspaces.transfer_task.is_some() {
-            return Err("工作区导入或导出完成后可切换工作区".into());
-        }
-        self.flush_request_editors(cx);
-        if self.request_editors.values().any(|shared| shared.running) {
-            return Err("请先结束独立窗口中的请求或 WebSocket 连接，再切换工作区".into());
-        }
-        if self
-            .background_tasks
-            .ws_background
-            .values()
-            .any(|state| state.active || state.connected)
-            || self.sending.is_some()
-            || self.ws.active
-            || self.ws.connected
-            || self.oauth.is_busy()
-        {
-            return Err("请先结束当前请求、WebSocket 连接或授权，再切换工作区".into());
-        }
-        if self.plugin_workspace.read(cx).is_registry_running() {
-            return Err("插件操作完成后可切换工作区".into());
-        }
-        if self.proxy.read(cx).certificate_busy() {
-            return Err("代理证书操作完成后可切换工作区".into());
-        }
-        if self.directory_settings.is_some()
-            || self.group_edit.is_some()
-            || self.editing_request_name
-        {
-            return Err("请先完成或关闭当前编辑，再切换工作区".into());
-        }
-        let proxies = self.proxy_drafts(cx)?;
-        if self.has_unsaved_environment(cx) {
-            self.save_workspace_environment_drafts(cx)?;
-        }
-        if self.workspace.proxies != proxies {
-            self.workspace.proxies = proxies;
-            self.workspace.storage_dirty = true;
-        }
-        self.persist(cx);
-        if let Some(error) = &self.workspace.storage_error {
-            return Err(format!("当前工作区保存失败：{error}"));
-        }
-        Ok(())
-    }
-    pub(super) fn switch_workspace(
+
+    pub(crate) fn open(
         &mut self,
-        id: &str,
-        window: &mut Window,
+        current_id: String,
+        list: Result<Vec<storage::WorkspaceInfo>, String>,
         cx: &mut Context<Self>,
-    ) -> Result<(), String> {
-        self.switch_workspace_with_settings(id, false, window, cx)
-    }
-    pub(super) fn switch_workspace_with_settings(
-        &mut self,
-        id: &str,
-        restore_settings: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Result<(), String> {
-        if id == self.workspace.storage.workspace_id {
-            self.workspaces.show = false;
-            window.focus(&self.focus, cx);
-            cx.notify();
-            return Ok(());
+    ) {
+        self.current_id = current_id;
+        match list {
+            Ok(list) => {
+                self.list = list;
+                self.error = None;
+            }
+            Err(error) => self.error = Some(error),
         }
-        self.workspace_switch_ready(cx)?;
-        let (store, data) = self.workspace.storage.prepare_workspace(id)?;
-        store.select_workspace()?;
-        let mut next = Self::with_workspace_vault(store, data, Some(self.vault.clone()), cx);
-        // Keep application-level services alive; request/editor entities belong to the workspace.
-        next.host_shell = self.host_shell.clone();
-        next.host_owns_vault = self.host_owns_vault;
-        next.mcp_server.server = self.mcp_server.server.take();
-        next.mcp_server.task = self.mcp_server.task.take();
-        next.mcp_server.server_error = self.mcp_server.server_error.take();
-        let status = mcp_history_ui::HostStatus {
-            connected: next.mcp_server.server.is_some(),
-            server_error: next.mcp_server.server_error.clone(),
-        };
-        next.mcp_history
-            .update(cx, |view, cx| view.set_host_status(status, cx));
-        next.update.task = self.update.task.take();
-        next.update.state = std::mem::replace(&mut self.update.state, update_ui::UpdateState::Idle);
-        next.update.show_details = self.update.show_details;
-        next.update.error = self.update.error.take();
-        if restore_settings {
-            next.update.state = update_ui::UpdateState::Idle;
-            next.update.error = None;
-        } else {
-            next.workspace.update_source = self.workspace.update_source.clone();
-            next.update.source_url.update(cx, |e, cx| {
-                e.set_value(self.update.source_url.read(cx).value().to_owned(), cx)
-            });
-            next.update.source_key.update(cx, |e, cx| {
-                e.set_value(self.update.source_key.read(cx).value().to_owned(), cx)
-            });
-        }
-        next.sidebar_width = self.sidebar_width;
-        next.show_activity = self.show_activity;
-        next.set_theme(self.theme, cx);
-        next.workspace.storage_dirty = true;
-        self.proxy.update(cx, |view, cx| view.stop_all_services(cx));
-        *self = next;
-        self.persist(cx);
-        window.focus(&self.focus, cx);
+        self.show = true;
+        self.edit = None;
+        self.delete = None;
+        self.name_input
+            .update(cx, |entry, cx| entry.set_value("", cx));
+        self.pending_focus_input = true;
         cx.notify();
-        Ok(())
-    }
-    pub(super) fn submit_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let name = self.workspaces.name_input.read(cx).value().to_owned();
-        let result = if let Some(id) = self.workspaces.edit.clone() {
-            self.workspace
-                .storage
-                .rename_workspace(&id, &name)
-                .and_then(|_| {
-                    self.workspaces.list = self.workspace.storage.workspaces()?;
-                    self.workspaces.edit = None;
-                    self.workspaces
-                        .name_input
-                        .update(cx, |e, cx| e.set_value("", cx));
-                    Ok(())
-                })
-        } else {
-            self.workspace_switch_ready(cx)
-                .and_then(|_| self.workspace.storage.create_workspace(&name))
-                .and_then(|id| self.switch_workspace(&id, window, cx))
-        };
-        self.workspaces.error = result.err();
-        cx.notify();
-    }
-    fn confirm_workspace_deletion(
-        &mut self,
-        id: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Result<(), String> {
-        let list = self.workspace.storage.workspaces()?;
-        if list.len() <= 1 {
-            return Err("至少保留一个工作区，无法删除最后一个工作区".into());
-        }
-        if !list.iter().any(|w| w.id == id) {
-            return Err("工作区不存在".into());
-        }
-        if id == self.workspace.storage.workspace_id {
-            let next = list.iter().find(|w| w.id != id).unwrap();
-            self.switch_workspace(&next.id, window, cx)?;
-            self.workspaces.show = true;
-        }
-        self.workspace.storage.delete_workspace(id)?;
-        self.workspaces.list = self.workspace.storage.workspaces()?;
-        self.workspaces.delete = None;
-        if self.workspaces.edit.as_deref() == Some(id) {
-            self.workspaces.edit = None;
-            self.workspaces
-                .name_input
-                .update(cx, |e, cx| e.set_value("", cx));
-        }
-        self.notice = "已删除工作区".into();
-        Ok(())
     }
 
-    pub(super) fn workspace_dialog(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        if !self.workspaces.show {
-            return None;
+    pub(crate) fn close(&mut self, cx: &mut Context<Self>) {
+        self.show = false;
+        self.pending_focus_input = false;
+        cx.notify();
+    }
+
+    pub(crate) fn sync_list(
+        &mut self,
+        current_id: String,
+        list: Vec<storage::WorkspaceInfo>,
+        clear_edit: bool,
+        clear_delete: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.current_id = current_id;
+        self.list = list;
+        if clear_edit {
+            self.edit = None;
+            self.name_input
+                .update(cx, |entry, cx| entry.set_value("", cx));
+        }
+        if clear_delete {
+            self.delete = None;
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn set_error(&mut self, error: Option<String>, cx: &mut Context<Self>) {
+        self.error = error;
+        cx.notify();
+    }
+
+    pub(crate) fn is_name_focused(&self, window: &Window, cx: &App) -> bool {
+        self.name_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window)
+    }
+
+    pub(crate) fn trigger_submit(&mut self, cx: &mut Context<Self>) {
+        let name = self.name_input.read(cx).value().to_owned();
+        let edit = self.edit.clone();
+        cx.emit(WorkspaceDialogEvent::Submit { name, edit });
+    }
+}
+
+impl Render for WorkspaceDialog {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.show {
+            return div().into_any_element();
+        }
+        if self.pending_focus_input {
+            self.pending_focus_input = false;
+            window.focus(&self.name_input.read(cx).focus_handle(cx), cx);
         }
         let p = self.theme.palette();
         let mut list = div()
@@ -247,12 +160,12 @@ impl Workbench {
             .flex()
             .flex_col()
             .gap_2();
-        for workspace in &self.workspaces.list {
+        for workspace in &self.list {
             let id = workspace.id.clone();
             let edit_id = id.clone();
             let delete_id = id.clone();
             let name = workspace.name.clone();
-            let selected = id == self.workspace.storage.workspace_id;
+            let selected = id == self.current_id;
             let mut row = div()
                 .id(format!("workspace-row-{id}"))
                 .flex()
@@ -286,9 +199,8 @@ impl Workbench {
                                     }),
                             )
                         })
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.workspaces.error = this.switch_workspace(&id, window, cx).err();
-                            cx.notify();
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(WorkspaceDialogEvent::Switch(id.clone()));
                         })),
                 )
                 .child(
@@ -302,38 +214,35 @@ impl Workbench {
                             move || format!("rename-workspace-{id}")
                         })
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.workspaces.edit = Some(edit_id.clone());
-                            this.workspaces.delete = None;
-                            this.workspaces.error = None;
-                            this.workspaces
-                                .name_input
+                            this.edit = Some(edit_id.clone());
+                            this.delete = None;
+                            this.error = None;
+                            this.name_input
                                 .update(cx, |e, cx| e.set_value(name.clone(), cx));
-                            window.focus(&this.workspaces.name_input.read(cx).focus_handle(cx), cx);
+                            window.focus(&this.name_input.read(cx).focus_handle(cx), cx);
                             cx.notify();
                         })),
                 );
-            {
-                row = row.child(
-                    Button::new("删除")
-                        .kind(ButtonKind::Plain)
-                        .size(ButtonSize::Small)
-                        .theme(self.theme)
-                        .when(self.workspaces.list.len() <= 1, |button| button.disabled())
-                        .render()
-                        .debug_selector({
-                            let id = delete_id.clone();
-                            move || format!("delete-workspace-{id}")
-                        })
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if this.workspaces.list.len() <= 1 {
-                                return;
-                            }
-                            this.workspaces.delete = Some(delete_id.clone());
-                            this.workspaces.error = None;
-                            cx.notify();
-                        })),
-                );
-            }
+            row = row.child(
+                Button::new("删除")
+                    .kind(ButtonKind::Plain)
+                    .size(ButtonSize::Small)
+                    .theme(self.theme)
+                    .when(self.list.len() <= 1, |button| button.disabled())
+                    .render()
+                    .debug_selector({
+                        let id = delete_id.clone();
+                        move || format!("delete-workspace-{id}")
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if this.list.len() <= 1 {
+                            return;
+                        }
+                        this.delete = Some(delete_id.clone());
+                        this.error = None;
+                        cx.notify();
+                    })),
+            );
             list = list.child(row);
         }
         let mut form = div()
@@ -360,9 +269,9 @@ impl Workbench {
                             .size(ButtonSize::Small)
                             .theme(self.theme)
                             .render()
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.workspaces.show = false;
-                                window.focus(&this.focus, cx);
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.show = false;
+                                cx.emit(WorkspaceDialogEvent::Close);
                                 cx.notify();
                             })),
                     ),
@@ -385,12 +294,10 @@ impl Workbench {
                         .theme(self.theme)
                         .render()
                         .debug_selector(|| "open-workspace-import".into())
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_workspace_transfer(
+                        .on_click(cx.listener(|_, _, _, cx| {
+                            cx.emit(WorkspaceDialogEvent::OpenTransfer(
                                 workspace_transfer_ui::Mode::Import,
-                                window,
-                                cx,
-                            )
+                            ));
                         })),
                 )
                 .child(
@@ -400,18 +307,15 @@ impl Workbench {
                         .theme(self.theme)
                         .render()
                         .debug_selector(|| "open-workspace-export".into())
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_workspace_transfer(
+                        .on_click(cx.listener(|_, _, _, cx| {
+                            cx.emit(WorkspaceDialogEvent::OpenTransfer(
                                 workspace_transfer_ui::Mode::Export,
-                                window,
-                                cx,
-                            )
+                            ));
                         })),
                 ),
         );
-        if let Some(id) = self.workspaces.delete.clone() {
+        if let Some(id) = self.delete.clone() {
             let name = self
-                .workspaces
                 .list
                 .iter()
                 .find(|w| w.id == id)
@@ -438,11 +342,8 @@ impl Workbench {
                                     .theme(self.theme)
                                     .render()
                                     .debug_selector(|| "confirm-delete-workspace".into())
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        let result =
-                                            this.confirm_workspace_deletion(&id, window, cx);
-                                        this.workspaces.error = result.err();
-                                        cx.notify();
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        cx.emit(WorkspaceDialogEvent::ConfirmDelete(id.clone()));
                                     })),
                             )
                             .child(
@@ -453,7 +354,7 @@ impl Workbench {
                                     .render()
                                     .debug_selector(|| "cancel-delete-workspace".into())
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.workspaces.delete = None;
+                                        this.delete = None;
                                         cx.notify();
                                     })),
                             ),
@@ -464,14 +365,14 @@ impl Workbench {
             .child(
                 div()
                     .text_size(px(12.))
-                    .child(if self.workspaces.edit.is_some() {
+                    .child(if self.edit.is_some() {
                         "重命名工作区"
                     } else {
                         "新建工作区"
                     }),
             )
-            .child(self.workspaces.name_input.clone());
-        if let Some(error) = &self.workspaces.error {
+            .child(self.name_input.clone());
+        if let Some(error) = &self.error {
             form = form.child(
                 div()
                     .text_size(px(11.))
@@ -484,7 +385,7 @@ impl Workbench {
                 .flex()
                 .justify_end()
                 .gap_2()
-                .when(self.workspaces.edit.is_some(), |row| {
+                .when(self.edit.is_some(), |row| {
                     row.child(
                         Button::new("取消重命名")
                             .kind(ButtonKind::Plain)
@@ -492,16 +393,15 @@ impl Workbench {
                             .theme(self.theme)
                             .render()
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.workspaces.edit = None;
-                                this.workspaces
-                                    .name_input
+                                this.edit = None;
+                                this.name_input
                                     .update(cx, |e, cx| e.set_value("", cx));
                                 cx.notify();
                             })),
                     )
                 })
                 .child(
-                    Button::new(if self.workspaces.edit.is_some() {
+                    Button::new(if self.edit.is_some() {
                         "保存名称"
                     } else {
                         "创建并切换"
@@ -510,22 +410,20 @@ impl Workbench {
                     .theme(self.theme)
                     .render()
                     .debug_selector(|| "submit-workspace".into())
-                    .on_click(cx.listener(|this, _, window, cx| this.submit_workspace(window, cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.trigger_submit(cx))),
                 ),
         );
-        Some(
-            Dialog::new("workspace_ui-modal", form)
-                .focus_handles([self.workspaces.name_input.read(cx).focus_handle(cx)])
-                .theme(self.theme)
-                .width(520.)
-                .priority(120)
-                .on_close(cx.listener(|this, _, window, cx| {
-                    this.workspaces.show = false;
-                    window.focus(&this.focus, cx);
-                    cx.notify();
-                }))
-                .render(),
-        )
+        Dialog::new("workspace_ui-modal", form)
+            .focus_handles([self.name_input.read(cx).focus_handle(cx)])
+            .theme(self.theme)
+            .width(520.)
+            .priority(120)
+            .on_close(cx.listener(|this, _, _, cx| {
+                this.show = false;
+                cx.emit(WorkspaceDialogEvent::Close);
+                cx.notify();
+            }))
+            .render()
     }
 }
 
@@ -554,9 +452,8 @@ mod tests {
         window.simulate_click(trigger.center(), gpui::Modifiers::default());
         assert!(window.debug_bounds("workspace-dialog").is_some());
         host.update(window, |host, cx| {
-            host.workspaces
-                .name_input
-                .update(cx, |e, cx| e.set_value("项目 B", cx))
+            let input = host.workspaces.read(cx).name_input.clone();
+            input.update(cx, |e, cx| e.set_value("项目 B", cx));
         });
         let submit = window.debug_bounds("submit-workspace").unwrap();
         window.simulate_click(submit.center(), gpui::Modifiers::default());
@@ -565,7 +462,7 @@ mod tests {
             assert!(host.workspace.is_empty());
             assert!(host.workspace.collections.is_empty());
             assert_eq!(host.workspace.environment_names(), ["不使用环境"]);
-            assert_eq!(host.workspace_label(), "项目 B");
+            assert_eq!(host.workspace_label(cx), "项目 B");
             host.group_edit = Some(GroupEdit::CreateCollection);
             host.group_name
                 .update(cx, |e, cx| e.set_value("另一个项目", cx));
@@ -595,10 +492,17 @@ mod tests {
             .debug_bounds(Box::leak(format!("switch-{second_id}").into_boxed_str()))
             .unwrap();
         window.simulate_click(second.center(), gpui::Modifiers::default());
-        host.update(window, |host, _| {
+        host.update(window, |host, cx| {
             assert_eq!(host.workspace.storage.workspace_id, "default");
-            assert!(host.workspaces.error.as_ref().unwrap().contains("先结束"));
-            assert!(host.workspaces.show);
+            assert!(
+                host.workspaces
+                    .read(cx)
+                    .error
+                    .as_ref()
+                    .unwrap()
+                    .contains("先结束")
+            );
+            assert!(host.workspaces.read(cx).show);
             host.ws.active = false;
         });
         let second = window
@@ -632,29 +536,21 @@ mod tests {
                         name: name.into(),
                         variables,
                     });
-                host.variables.rows.push(vec![]);
-                host.add_proxy_input(cx);
             }
             host.reset_variable_rows(cx);
-            host.variables.rows[1][0]
-                .value
-                .update(cx, |e, cx| e.set_value("edited A", cx));
-            host.variables.rows[2][0]
-                .name
-                .update(cx, |e, cx| e.set_value("", cx));
-            host.variables.rows[2][0]
-                .value
-                .update(cx, |e, cx| e.set_value("edited B", cx));
+            let row1 = host.variables.read(cx).rows[1][0].clone();
+            let row2 = host.variables.read(cx).rows[2][0].clone();
+            row1.value.update(cx, |e, cx| e.set_value("edited A", cx));
+            row2.name.update(cx, |e, cx| e.set_value("", cx));
+            row2.value.update(cx, |e, cx| e.set_value("edited B", cx));
             assert!(host.page != crate::Page::Environments);
             assert!(host.save_workspace_environment_drafts(cx).is_err());
-            assert_eq!(host.variables.editing_environment, 0);
+            assert_eq!(host.variables.read(cx).editing_environment_index(), 0);
             assert_eq!(
                 host.workspace.environments[1].variables.variables[0].value,
                 "original"
             );
-            host.variables.rows[2][0]
-                .name
-                .update(cx, |e, cx| e.set_value("host", cx));
+            row2.name.update(cx, |e, cx| e.set_value("host", cx));
             host.save_workspace_environment_drafts(cx).unwrap();
             assert!(!host.has_unsaved_environment(cx));
             assert_eq!(
@@ -694,24 +590,28 @@ mod tests {
                     name: "unsaved".into(),
                     variables: EnvironmentVariables::default(),
                 });
-            host.variables.rows.push(vec![]);
-            host.add_proxy_input(cx);
             host.reset_variable_rows(cx);
             host.workspace.storage_dirty=true;
         });
         let trigger = window.debug_bounds("workspace-switcher").unwrap();
         window.simulate_click(trigger.center(), gpui::Modifiers::default());
         host.update(window, |host, cx| {
-            host.workspaces
-                .name_input
-                .update(cx, |e, cx| e.set_value("B", cx))
+            let input = host.workspaces.read(cx).name_input.clone();
+            input.update(cx, |e, cx| e.set_value("B", cx));
         });
         let submit = window.debug_bounds("submit-workspace").unwrap();
         window.simulate_click(submit.center(), gpui::Modifiers::default());
-        host.update(window, |host, _| {
+        host.update(window, |host, cx| {
             assert_eq!(host.workspace.storage.workspace_id, "default");
             assert_eq!(host.workspace.storage.workspaces().unwrap().len(), 1);
-            assert!(host.workspaces.error.as_ref().unwrap().contains("保存失败"));
+            assert!(
+                host.workspaces
+                    .read(cx)
+                    .error
+                    .as_ref()
+                    .unwrap()
+                    .contains("保存失败")
+            );
             assert!(host.workspace.storage_dirty);
         });
     }
@@ -719,23 +619,21 @@ mod tests {
     #[gpui::test]
     fn workspace_management_renames_and_confirms_deletion(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("test.sqlite3");
-        let mut store = storage::Store::open(&path).unwrap();
-        let other_id = store.create_workspace("B").unwrap();
+        let mut store = storage::Store::open(&dir.path().join("test.sqlite3")).unwrap();
+        let other_id = store.create_workspace("临时工作区").unwrap();
         let (host, window) = cx.add_window_view(|_, cx| Workbench::with_store(store, cx));
         let trigger = window.debug_bounds("workspace-switcher").unwrap();
         window.simulate_click(trigger.center(), gpui::Modifiers::default());
         let rename = window.debug_bounds("rename-workspace-default").unwrap();
         window.simulate_click(rename.center(), gpui::Modifiers::default());
         host.update(window, |host, cx| {
-            host.workspaces
-                .name_input
-                .update(cx, |e, cx| e.set_value("我的项目", cx))
+            let input = host.workspaces.read(cx).name_input.clone();
+            input.update(cx, |e, cx| e.set_value("我的项目", cx));
         });
         let submit = window.debug_bounds("submit-workspace").unwrap();
         window.simulate_click(submit.center(), gpui::Modifiers::default());
-        host.update(window, |host, _| {
-            assert_eq!(host.workspace_label(), "我的项目")
+        host.update(window, |host, cx| {
+            assert_eq!(host.workspace_label(cx), "我的项目")
         });
         let rename = window
             .debug_bounds(Box::leak(
@@ -749,17 +647,21 @@ mod tests {
             ))
             .unwrap();
         window.simulate_click(delete.center(), gpui::Modifiers::default());
-        host.update(window, |host, _| {
+        host.update(window, |host, cx| {
             assert_eq!(host.workspace.storage.workspaces().unwrap().len(), 2);
-            assert_eq!(host.workspaces.delete.as_deref(), Some(other_id.as_str()));
+            assert_eq!(
+                host.workspaces.read(cx).delete.as_deref(),
+                Some(other_id.as_str())
+            );
         });
         let confirm = window.debug_bounds("confirm-delete-workspace").unwrap();
         window.simulate_click(confirm.center(), gpui::Modifiers::default());
-        host.update(window, |host, _| {
+        host.update(window, |host, cx| {
             assert_eq!(host.workspace.storage.workspaces().unwrap().len(), 1);
-            assert!(host.workspaces.edit.is_none());
-            assert!(host.workspaces.delete.is_none());
-            assert!(host.workspaces.error.is_none());
+            let dialog = host.workspaces.read(cx);
+            assert!(dialog.edit.is_none());
+            assert!(dialog.delete.is_none());
+            assert!(dialog.error.is_none());
         });
     }
 
@@ -790,28 +692,32 @@ mod tests {
                 .unwrap();
             window.simulate_click(action.center(), gpui::Modifiers::default());
         }
-        host.update(window, |h, _| {
+        host.update(window, |h, cx| {
             assert_eq!(h.workspace.storage.workspace_id, other_id);
-            assert_eq!(h.workspaces.list.len(), 1);
-            assert!(h.workspaces.error.is_none());
-            assert!(h.workspaces.delete.is_none());
+            let dialog = h.workspaces.read(cx);
+            assert_eq!(dialog.list.len(), 1);
+            assert!(dialog.error.is_none());
+            assert!(dialog.delete.is_none());
         });
         let selector: &'static str =
             Box::leak(format!("delete-workspace-{other_id}").into_boxed_str());
         let delete = window.debug_bounds(selector).unwrap();
         window.simulate_click(delete.center(), gpui::Modifiers::default());
         host.update(window, |h, cx| {
-            assert!(h.workspaces.delete.is_none());
+            assert!(h.workspaces.read(cx).delete.is_none());
             // Also reject a stale confirmation and a direct storage call.
             assert!(h.workspace.storage.delete_workspace(&other_id).is_err());
-            h.workspaces.delete = Some(other_id.clone());
-            cx.notify();
+            h.workspaces.update(cx, |d, cx| {
+                d.delete = Some(other_id.clone());
+                cx.notify();
+            });
         });
         let confirm = window.debug_bounds("confirm-delete-workspace").unwrap();
         window.simulate_click(confirm.center(), gpui::Modifiers::default());
-        host.update(window, |h, _| {
+        host.update(window, |h, cx| {
             assert!(
                 h.workspaces
+                    .read(cx)
                     .error
                     .as_deref()
                     .unwrap()
@@ -844,10 +750,10 @@ mod tests {
         window.simulate_click(trigger.center(), gpui::Modifiers::default());
         let submit = window.debug_bounds("submit-workspace").unwrap();
         window.simulate_click(submit.center(), gpui::Modifiers::default());
-        host.update(window, |host, _| {
+        host.update(window, |host, cx| {
             assert_eq!(host.workspace.storage.workspace_id, "default");
-            assert!(host.workspaces.error.is_some());
-            assert_eq!(host.workspaces.list.len(), 1);
+            assert!(host.workspaces.read(cx).error.is_some());
+            assert_eq!(host.workspaces.read(cx).list.len(), 1);
         });
         window.simulate_keystrokes("escape");
         assert!(window.debug_bounds("workspace-dialog").is_none());
