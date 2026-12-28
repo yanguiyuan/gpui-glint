@@ -653,8 +653,12 @@ impl WebWorkspace {
                 match build_result {
                     Ok(native) => {
                         let webview = cx.new(|cx| {
-                            gpui_glint::components::WebView::from_native(native, cx)
-                                .with_corner_radius(9.)
+                            gpui_glint::components::WebView::from_native_in_window(
+                                native,
+                                raw_handle,
+                                cx,
+                            )
+                            .with_corner_radius(9.)
                         });
                         let weak_ipc = cx.entity().downgrade();
                         let app_id_for_task = app.id.clone();
@@ -1909,6 +1913,27 @@ impl WebWorkspace {
                 .render()
                 .into_any_element(),
         )
+    }
+
+    /// Reparent all live native WebView sessions to `raw_handle` (used when detaching
+    /// into a popout window or rescuing child HWNDs back to the main window before the
+    /// popout window is destroyed).
+    #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
+    pub fn reparent_sessions_to_window(
+        &mut self,
+        raw_handle: gpui_glint::components::wry::raw_window_handle::RawWindowHandle,
+        hide: bool,
+        cx: &mut Context<Self>,
+    ) {
+        for session in &self.sessions {
+            session.webview.update(cx, |v, cx| {
+                if hide {
+                    let _ = v.set_visible(false, cx);
+                }
+                let _ = v.reparent_to_raw_handle(raw_handle);
+            });
+        }
+        cx.notify();
     }
 
     fn render_content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {

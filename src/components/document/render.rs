@@ -782,6 +782,8 @@ impl DocumentEditor {
         let current_toc_style = self.toc_style;
         let width_open = active_submenu == Some(PreviewSubmenu::ContentWidth);
         let toc_open = active_submenu == Some(PreviewSubmenu::TocStyle);
+        let submenu_mouse_down: Rc<Cell<Option<gpui::Bounds<gpui::Pixels>>>> =
+            Rc::new(Cell::new(None));
 
         let width_row = div()
             .id("document-context-width-trigger")
@@ -869,7 +871,7 @@ impl DocumentEditor {
             .child("目录形态")
             .child(Icon::ChevronRight.render(12.));
 
-        let submenu = match active_submenu {
+        let mut submenu = match active_submenu {
             Some(PreviewSubmenu::ContentWidth) => {
                 let mut panel = crate::components::context_menu_surface_with_preferences(
                     "document-context-width-submenu",
@@ -914,7 +916,7 @@ impl DocumentEditor {
                             })),
                     );
                 }
-                Some(div().mt(px(72.)).child(panel))
+                Some(panel)
             }
             Some(PreviewSubmenu::TocStyle) => {
                 let mut panel = crate::components::context_menu_surface_with_preferences(
@@ -960,7 +962,7 @@ impl DocumentEditor {
                             })),
                     );
                 }
-                Some(div().mt(px(104.)).child(panel))
+                Some(panel)
             }
             None => None,
         };
@@ -1165,20 +1167,56 @@ impl DocumentEditor {
             )
         })
         .child(crate::components::menu_separator(self.theme))
-        .child(width_row)
-        .child(toc_row);
+        .child(
+            div()
+                .relative()
+                .w_full()
+                .child(width_row)
+                .children(if width_open {
+                    submenu.take().map(|panel| {
+                        crate::components::menu_submenu_panel(
+                            panel,
+                            "preview-submenu:width",
+                            cx.reduce_motion(),
+                            submenu_mouse_down.clone(),
+                        )
+                    })
+                } else {
+                    None
+                }),
+        )
+        .child(
+            div()
+                .relative()
+                .w_full()
+                .child(toc_row)
+                .children(if toc_open {
+                    submenu.take().map(|panel| {
+                        crate::components::menu_submenu_panel(
+                            panel,
+                            "preview-submenu:toc",
+                            cx.reduce_motion(),
+                            submenu_mouse_down.clone(),
+                        )
+                    })
+                } else {
+                    None
+                }),
+        );
 
         let container = div()
-            .flex()
-            .items_start()
-            .gap(px(4.))
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+            .on_mouse_down_out(cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                if submenu_mouse_down
+                    .get()
+                    .is_some_and(|bounds| bounds.contains(&event.position))
+                {
+                    return;
+                }
                 if this.context_menu.take().is_some() {
                     cx.notify();
                 }
             }))
-            .child(menu)
-            .children(submenu);
+            .child(menu);
 
         Some(
             gpui::deferred(
@@ -1610,6 +1648,7 @@ impl DocumentEditor {
                 } else {
                     Some(id)
                 };
+                this.block_menu_submenu = None;
                 this.slash = None;
                 cx.notify();
             }))
@@ -1712,7 +1751,11 @@ impl DocumentEditor {
                         .absolute()
                         .top(px(30.))
                         .left_0()
-                        .child(gpui::anchored().child(popup_el)),
+                        .child(
+                            gpui::anchored()
+                                .snap_to_window_with_margin(px(8.))
+                                .child(popup_el),
+                        ),
                 )
                 .with_priority(30),
             );

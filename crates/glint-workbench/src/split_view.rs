@@ -416,6 +416,15 @@ impl Workbench {
         if let Some(handle) =
             popout::open_popout_window(module, content, self.theme, weak_self, cx)
         {
+            #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
+            if module == ModuleKind::Web
+                && let Some(raw_handle) = handle.raw_handle
+                && let Some(web) = self.web.clone()
+            {
+                web.update(cx, |w, cx| {
+                    w.reparent_sessions_to_window(raw_handle, false, cx);
+                });
+            }
             self.popouts.insert(module, handle);
             self.sync_shell_modes(cx);
             self.persist_layout_state();
@@ -440,6 +449,17 @@ impl Workbench {
         _window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
+        #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
+        if module == ModuleKind::Web
+            && let Some(raw_handle) = self.main_window_handle
+            && let Some(web) = self.web.clone()
+        {
+            // Rescue child WebView HWNDs back to the main window BEFORE closing the
+            // popout window so Win32 DestroyWindow does not destroy live sessions.
+            web.update(cx, |w, cx| {
+                w.reparent_sessions_to_window(raw_handle, true, cx);
+            });
+        }
         if let Some(handle) = self.popouts.remove(&module) {
             let _ = handle.window.update(cx, |_, window, _| {
                 window.remove_window();
@@ -451,6 +471,15 @@ impl Workbench {
     }
 
     pub(crate) fn on_popout_closed(&mut self, module: ModuleKind, cx: &mut Context<Self>) {
+        #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
+        if module == ModuleKind::Web
+            && let Some(raw_handle) = self.main_window_handle
+            && let Some(web) = self.web.clone()
+        {
+            web.update(cx, |w, cx| {
+                w.reparent_sessions_to_window(raw_handle, true, cx);
+            });
+        }
         if self.popouts.remove(&module).is_some() {
             self.sync_shell_modes(cx);
             self.sync_navigation(cx);

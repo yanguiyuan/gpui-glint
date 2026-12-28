@@ -62,6 +62,8 @@ impl Render for PopoutWindowView {
 pub struct PopoutHandle {
     pub window: WindowHandle<PopoutWindowView>,
     pub view: Entity<PopoutWindowView>,
+    #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
+    pub raw_handle: Option<gpui_glint::components::wry::raw_window_handle::RawWindowHandle>,
 }
 
 pub fn open_popout_window(
@@ -74,6 +76,10 @@ pub fn open_popout_window(
     let title = format!("Glint Workbench · {}", module.label());
     let bounds = Bounds::centered(None, size(px(1160.), px(780.)), cx);
     let mut created_view: Option<Entity<PopoutWindowView>> = None;
+    #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
+    let mut created_raw_handle: Option<
+        gpui_glint::components::wry::raw_window_handle::RawWindowHandle,
+    > = None;
     let result = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -86,6 +92,15 @@ pub fn open_popout_window(
             ..Default::default()
         },
         |window, cx| {
+            #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
+            {
+                created_raw_handle =
+                    gpui_glint::components::wry::raw_window_handle::HasWindowHandle::window_handle(
+                        &*window,
+                    )
+                    .ok()
+                    .map(|h| h.as_raw());
+            }
             let view = cx.new(|_| PopoutWindowView { content, theme });
             created_view = Some(view.clone());
             let weak_wb = workbench.clone();
@@ -99,7 +114,12 @@ pub fn open_popout_window(
         },
     );
     match (result, created_view) {
-        (Ok(window), Some(view)) => Some(PopoutHandle { window, view }),
+        (Ok(window), Some(view)) => Some(PopoutHandle {
+            window,
+            view,
+            #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
+            raw_handle: created_raw_handle,
+        }),
         (Err(err), _) => {
             tracing::warn!(module = ?module, error = %err, "failed to open popout window");
             None

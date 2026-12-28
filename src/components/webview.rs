@@ -15,6 +15,7 @@ pub struct WebView {
     visible: bool,
     corner_radius: Rc<RefCell<f32>>,
     bounds: Rc<RefCell<Option<gpui::Bounds<gpui::Pixels>>>>,
+    attached_raw_handle: Rc<RefCell<Option<wry::raw_window_handle::RawWindowHandle>>>,
     error: Rc<RefCell<Option<String>>>,
 }
 impl WebView {
@@ -26,22 +27,53 @@ impl WebView {
         cx: &mut Context<Self>,
     ) -> Result<Self, String> {
         let handle = window.window_handle().map_err(|e| e.to_string())?;
+        let raw_handle = handle.as_raw();
         let native = builder
             .with_visible(false)
             .build_as_child(&handle)
             .map_err(|e| e.to_string())?;
-        Ok(Self::from_native(native, cx))
+        Ok(Self::from_native_in_window(native, raw_handle, cx))
     }
     /// Wrap a Wry child view already created for this window on the UI thread.
     pub fn from_native(native: wry::WebView, cx: &mut Context<Self>) -> Self {
+        Self::from_native_inner(native, None, cx)
+    }
+    /// Wrap a Wry child view already created for `raw_handle` on the UI thread.
+    pub fn from_native_in_window(
+        native: wry::WebView,
+        raw_handle: wry::raw_window_handle::RawWindowHandle,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::from_native_inner(native, Some(raw_handle), cx)
+    }
+    fn from_native_inner(
+        native: wry::WebView,
+        raw_handle: Option<wry::raw_window_handle::RawWindowHandle>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         Self {
             native: Rc::new(native),
             focus: cx.focus_handle(),
             visible: true,
             corner_radius: Rc::new(RefCell::new(0.0)),
             bounds: Rc::new(RefCell::new(None)),
+            attached_raw_handle: Rc::new(RefCell::new(raw_handle)),
             error: Rc::new(RefCell::new(None)),
         }
+    }
+    /// Reparent the underlying native child view to another live GPUI window.
+    /// Safe to call repeatedly; no-ops if already attached to `raw_handle`.
+    pub fn reparent_to_raw_handle(
+        &self,
+        raw_handle: wry::raw_window_handle::RawWindowHandle,
+    ) -> Result<(), String> {
+        if self.attached_raw_handle.borrow().as_ref() == Some(&raw_handle) {
+            return Ok(());
+        }
+        reparent_native(&self.native, raw_handle).map_err(|e| e.to_string())?;
+        *self.attached_raw_handle.borrow_mut() = Some(raw_handle);
+        *self.bounds.borrow_mut() = None;
+        Ok(())
     }
     pub fn with_corner_radius(self, radius: f32) -> Self {
         *self.corner_radius.borrow_mut() = radius.max(0.0);
@@ -168,6 +200,7 @@ impl Render for WebView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let native = self.native.clone();
         let bounds = self.bounds.clone();
+        let attached_raw_handle = self.attached_raw_handle.clone();
         let corner_radius = self.corner_radius.clone();
         let error = self.error.clone();
         let visible = self.visible;
@@ -176,6 +209,26 @@ impl Render for WebView {
             move |area, window, cx| {
                 if !visible {
                     return;
+                }
+                if let Ok(handle) = window.window_handle() {
+                    let current_raw = handle.as_raw();
+                    if attached_raw_handle.borrow().as_ref() != Some(&current_raw) {
+                        match reparent_native(&native, current_raw) {
+                            Ok(()) => {
+                                *attached_raw_handle.borrow_mut() = Some(current_raw);
+                                *bounds.borrow_mut() = None;
+                            }
+                            Err(problem) => {
+                                let _ = native.set_visible(false);
+                                let message = problem.to_string();
+                                if error.borrow().as_ref() != Some(&message) {
+                                    *error.borrow_mut() = Some(message);
+                                    cx.notify(owner.entity_id());
+                                }
+                                return;
+                            }
+                        }
+                    }
                 }
                 let clipped = area.intersect(&window.content_mask().bounds);
                 let result = if clipped.size.width <= px(0.) || clipped.size.height <= px(0.) {
@@ -257,6 +310,53 @@ impl Render for WebView {
             })
             .when(problem.is_none(), |el| el.child(layout))
     }
+}
+
+#[cfg(target_os = "windows")]
+fn reparent_native(
+    native: &wry::WebView,
+    raw: wry::raw_window_handle::RawWindowHandle,
+) -> wry::Result<()> {
+    use wry::WebViewExtWindows;
+
+    if let wry::raw_window_handle::RawWindowHandle::Win32(win32) = raw {
+        native.reparent(win32.hwnd.get())?;
+        unsafe {
+            let _ = native.controller().NotifyParentWindowPositionChanged();
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn reparent_native(
+    native: &wry::WebView,
+    raw: wry::raw_window_handle::RawWindowHandle,
+) -> wry::Result<()> {
+    use wry::WebViewExtMacOS;
+
+    if let wry::raw_window_handle::RawWindowHandle::AppKit(appkit) = raw {
+        let ns_view: *mut std::ffi::c_void = appkit.ns_view.as_ptr();
+        if !ns_view.is_null() {
+            // SAFETY: `ns_view` comes from GPUI's live `Window::window_handle()`.
+            // `-[NSView window]` returns the owning `NSWindow*` (or null if detached).
+            unsafe {
+                let ns_view_ref: &objc2_app_kit::NSView = &*(ns_view as *const objc2_app_kit::NSView);
+                if let Some(ns_window) = ns_view_ref.window() {
+                    native.reparent(objc2::rc::Retained::as_ptr(&ns_window) as *mut _)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+fn reparent_native(
+    _native: &wry::WebView,
+    _raw: wry::raw_window_handle::RawWindowHandle,
+) -> wry::Result<()> {
+    Ok(())
 }
 
 #[cfg(target_os = "windows")]

@@ -110,6 +110,8 @@ pub(crate) struct Workbench {
     task_menu_slot: ShellTasksSlot,
     shell_modes: popout::ShellModeMap,
     popouts: HashMap<ModuleKind, popout::PopoutHandle>,
+    #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
+    main_window_handle: Option<gpui_glint::components::wry::raw_window_handle::RawWindowHandle>,
     switcher: Entity<CommandPalette>,
     route: Route,
     secondary_route: Option<Route>,
@@ -166,6 +168,11 @@ impl Workbench {
         let task_menu = ShellTasksSlot::default();
         let route_slot = ShellRouteSlot::default();
         let shell_modes: popout::ShellModeMap = Default::default();
+        #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
+        let main_window_handle =
+            gpui_glint::components::wry::raw_window_handle::HasWindowHandle::window_handle(&*window)
+                .ok()
+                .map(|h| h.as_raw());
         let wb_weak = cx.entity().downgrade();
 
         let make_shell = |kind: ModuleKind| {
@@ -412,6 +419,8 @@ impl Workbench {
             task_menu_slot: task_menu,
             shell_modes,
             popouts: HashMap::new(),
+            #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "windows")))]
+            main_window_handle,
             switcher,
             route: Route::Agent(glint_agent::Page::Chat),
             secondary_route: None,

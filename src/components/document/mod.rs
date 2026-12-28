@@ -129,7 +129,16 @@ enum PreviewSubmenu {
     ContentWidth,
     TocStyle,
 }
-#[derive(Clone, Copy)]
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BlockMenuSubmenu {
+    Paragraph,
+    Convert,
+    Cards,
+    Insert,
+    Table,
+}
+#[derive(Clone, Copy, Debug)]
 enum Command {
     Paragraph,
     H1,
@@ -197,6 +206,51 @@ impl Command {
         #[cfg(feature = "mermaid")]
         Self::Mermaid,
         Self::Table,
+        Self::Divider,
+    ];
+    const CORE_CONVERT: &'static [Self] = &[
+        Self::Quote,
+        Self::Callout,
+        Self::Bullet,
+        Self::Ordered,
+        Self::Task,
+        Self::Code,
+        #[cfg(feature = "mermaid")]
+        Self::Mermaid,
+        Self::Table,
+        Self::Divider,
+    ];
+    const CARD_CONVERT: &'static [Self] = &[
+        Self::Metric,
+        Self::Chart,
+        Self::Timeline,
+        Self::Tabs,
+        Self::FileTree,
+        Self::Steps,
+        Self::Kv,
+        Self::Http,
+        Self::Compare,
+        Self::Review,
+        Self::Heatmap,
+        Self::Funnel,
+        Self::Log,
+        Self::Schema,
+        Self::Calc,
+        Self::Form,
+        Self::Kanban,
+        Self::BeforeAfter,
+    ];
+    const QUICK_INSERT: &'static [Self] = &[
+        Self::Paragraph,
+        Self::Code,
+        Self::Table,
+        Self::Callout,
+        Self::Quote,
+        Self::Bullet,
+        Self::Ordered,
+        Self::Task,
+        #[cfg(feature = "mermaid")]
+        Self::Mermaid,
         Self::Divider,
     ];
     fn label(self) -> &'static str {
@@ -676,6 +730,7 @@ pub struct DocumentEditor {
     active: Option<u64>,
     hovered: Option<u64>,
     menu: Option<u64>,
+    block_menu_submenu: Option<BlockMenuSubmenu>,
     slash: Option<u64>,
     slash_index: usize,
     pending_focus: Option<u64>,
@@ -820,6 +875,7 @@ impl DocumentEditor {
             active: None,
             hovered: None,
             menu: None,
+            block_menu_submenu: None,
             slash: None,
             slash_index: 0,
             pending_focus: None,
@@ -1954,10 +2010,50 @@ impl DocumentEditor {
             self.source_mode = None;
             self.slash = None;
             self.menu = None;
+            self.block_menu_submenu = None;
             self.ensure_views(cx);
             self.activate(id, cx);
             self.changed(cx);
         }
+    }
+
+    fn convert_heading_level(&mut self, id: u64, level: u8, cx: &mut Context<Self>) {
+        if let Some(i) = self.index(id) {
+            self.remember();
+            let source = self.blocks[i].markdown.trim();
+            let plain = if source.starts_with('/') {
+                ""
+            } else {
+                source
+                    .trim_start_matches('#')
+                    .trim_start_matches('>')
+                    .trim()
+            };
+            self.blocks[i].markdown = if level == 0 {
+                plain.to_owned()
+            } else {
+                let hashes = "#".repeat(level.clamp(1, 6) as usize);
+                format!("{hashes} {}", if plain.is_empty() { "标题" } else { plain })
+            };
+            self.views.remove(&id);
+            self.source_mode = None;
+            self.slash = None;
+            self.menu = None;
+            self.block_menu_submenu = None;
+            self.ensure_views(cx);
+            self.activate(id, cx);
+            self.changed(cx);
+        }
+    }
+
+    fn insert_block_command(&mut self, after_id: u64, command: Command, cx: &mut Context<Self>) {
+        let sample = match command {
+            Command::Paragraph => "",
+            _ => command.sample(),
+        };
+        self.menu = None;
+        self.block_menu_submenu = None;
+        self.insert_after(after_id, sample, cx);
     }
     pub fn move_block(&mut self, id: u64, before: Option<u64>, cx: &mut Context<Self>) {
         let Some(from) = self.index(id) else { return };

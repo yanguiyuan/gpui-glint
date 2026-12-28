@@ -274,7 +274,7 @@ pub use plugin_page::{PluginPage, PluginPageEvent};
 mod menu;
 pub use menu::{
     DropdownMenu, MenuItem, context_menu_surface, context_menu_surface_with_preferences,
-    menu_separator,
+    menu_check_item, menu_separator, menu_submenu_panel, menu_submenu_trigger,
 };
 mod popup_menu;
 pub use popup_menu::{PopupMenuAction, PopupMenuEntry, open_context_popup};

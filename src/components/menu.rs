@@ -103,6 +103,166 @@ pub fn menu_separator(theme: ThemePreset) -> gpui::Div {
         .bg(rgb(p.border).opacity(0.65))
 }
 
+/// Compact submenu trigger row matching native glass menu style (accent fill when active + right chevron).
+pub fn menu_submenu_trigger(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    icon: Option<Icon>,
+    open: bool,
+    theme: ThemePreset,
+) -> gpui::Stateful<gpui::Div> {
+    let p = theme.palette();
+    let fg = if open { 0xffffff } else { p.text };
+    let chevron_fg = if open { 0xffffff } else { p.text_muted };
+    div()
+        .id(id)
+        .h(px(30.))
+        .w_full()
+        .px(px(10.))
+        .rounded(px(6.))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .text_size(px(12.))
+        .text_color(rgb(fg))
+        .cursor_pointer()
+        .when(open, |el| el.bg(rgb(p.accent)))
+        .when(!open, |el| el.hover(move |s| s.bg(rgb(p.surface_subtle))))
+        .child(
+            div()
+                .min_w_0()
+                .flex_1()
+                .flex()
+                .items_center()
+                .gap_2()
+                .when_some(icon, |row, ic| {
+                    row.child(ic.render(14.).text_color(rgb(fg)).flex_shrink_0())
+                })
+                .child(div().min_w_0().truncate().child(label.into())),
+        )
+        .child(
+            div()
+                .flex_shrink_0()
+                .text_color(rgb(chevron_fg))
+                .child(Icon::ChevronRight.render(12.)),
+        )
+}
+
+/// Checkable submenu item with fixed left checkmark gutter and optional right-aligned shortcut.
+pub fn menu_check_item(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    shortcut: Option<SharedString>,
+    checked: bool,
+    disabled: bool,
+    theme: ThemePreset,
+) -> gpui::Stateful<gpui::Div> {
+    let p = theme.palette();
+    div()
+        .id(id)
+        .h(px(28.))
+        .w_full()
+        .px(px(8.))
+        .rounded(px(6.))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .text_size(px(12.))
+        .text_color(rgb(if disabled { p.text_muted } else { p.text }))
+        .when(!disabled, |el| {
+            el.cursor_pointer()
+                .hover(move |s| s.bg(rgb(p.surface_subtle)))
+        })
+        .child(
+            div()
+                .min_w_0()
+                .flex_1()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .w(px(14.))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .when(checked, |slot| {
+                            slot.child(Icon::Check.render(12.).text_color(rgb(p.accent)))
+                        }),
+                )
+                .child(div().min_w_0().truncate().child(label.into())),
+        )
+        .when_some(shortcut, |el, key| {
+            el.child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(11.))
+                    .text_color(rgb(p.text_muted))
+                    .child(key),
+            )
+        })
+}
+
+/// Independently anchored submenu panel attached to the right edge of a trigger row.
+///
+/// Uses its own `gpui::anchored().snap_to_window_with_margin(px(8.))` so tall submenus
+/// clamp to the viewport edges independently **without ever shifting the primary menu**
+/// (preventing hover-target oscillation near the bottom of the window).
+///
+/// Records the post-clamp window-space bounds of the submenu into `submenu_bounds` so
+/// the primary menu's `on_mouse_down_out` handler can ignore clicks that land inside
+/// the submenu.
+pub fn menu_submenu_panel(
+    panel: impl IntoElement,
+    anim_id: impl Into<SharedString>,
+    reduce_motion: bool,
+    submenu_bounds: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
+) -> gpui::AnyElement {
+    use gpui::AnimationExt as _;
+
+    let bounds_slot = submenu_bounds.clone();
+    let tracker = gpui::canvas(
+        move |bounds, _, _| {
+            bounds_slot.set(Some(bounds));
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0();
+    let bridged = div()
+        .relative()
+        .pl(px(4.))
+        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(gpui::MouseButton::Right, |_, _, cx| cx.stop_propagation())
+        .child(tracker)
+        .child(panel);
+    let animated: gpui::AnyElement = if reduce_motion {
+        bridged.into_any_element()
+    } else {
+        bridged
+            .with_animation(
+                anim_id.into(),
+                gpui::Animation::new(std::time::Duration::from_millis(120))
+                    .with_easing(|delta| 1. - (1. - delta).powi(3)),
+                |el, delta| el.opacity(delta).ml(px((1. - delta) * -4.)),
+            )
+            .into_any_element()
+    };
+    div()
+        .absolute()
+        .top(px(-6.))
+        .left_full()
+        .child(
+            gpui::anchored()
+                .snap_to_window_with_margin(px(8.))
+                .child(animated),
+        )
+        .into_any_element()
+}
+
 /// Floating context menu container matching the theme's popover surface.
 pub fn context_menu_surface(
     id: impl Into<ElementId>,

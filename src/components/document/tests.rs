@@ -381,11 +381,14 @@
         let (document, window) = cx.add_window_view(|_, cx| DocumentEditor::new(cx, &markdown));
         document.update(window, |editor, cx| {
             editor.menu = Some(editor.blocks[0].id);
+            editor.block_menu_submenu = Some(BlockMenuSubmenu::Cards);
             cx.notify();
         });
         window.run_until_parked();
-        let popup = window.debug_bounds("document-block-popup").unwrap();
-        let before = window.debug_bounds("document-block-action-edit").unwrap();
+        let popup = window
+            .debug_bounds("document-block-submenu-cards-panel")
+            .unwrap();
+        let before = window.debug_bounds("document-block-card-metric").unwrap();
         let parent_offset = document.update(window, |editor, _| {
             assert!(editor.scroll.max_offset().y > px(0.));
             editor.scroll.offset()
@@ -401,7 +404,7 @@
                 assert_eq!(editor.scroll.offset(), parent_offset)
             });
             if delta == -80. {
-                let after = window.debug_bounds("document-block-action-edit").unwrap();
+                let after = window.debug_bounds("document-block-card-metric").unwrap();
                 assert!(
                     after.top() < before.top(),
                     "menu must scroll: {before:?} -> {after:?}"
@@ -1647,5 +1650,92 @@
             assert_eq!(editor.blocks[2].markdown, "---");
             assert_eq!(editor.blocks.len(), 4);
             assert_eq!(editor.blocks[3].kind(), DocumentBlockKind::Paragraph);
+        });
+    }
+
+    #[gpui::test]
+    fn block_action_menu_converges_conversions_and_insert_into_submenus(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (doc, window) =
+            cx.add_window_view(|_, cx| super::DocumentEditor::new(cx, "Hello paragraph"));
+        window.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(800.)));
+        window.run_until_parked();
+
+        let block_id = doc.read_with(window, |doc, _| doc.blocks[0].id);
+
+        // 1. Open block action menu -> Paragraph submenu -> H3.
+        doc.update(window, |editor, cx| {
+            editor.menu = Some(block_id);
+            editor.block_menu_submenu = None;
+            cx.notify();
+        });
+        window.run_until_parked();
+
+        let paragraph_trigger = window
+            .debug_bounds("document-block-submenu-paragraph")
+            .expect("paragraph submenu trigger should render");
+        window.simulate_click(paragraph_trigger.center(), gpui::Modifiers::default());
+        window.run_until_parked();
+
+        let h3_item = window
+            .debug_bounds("document-block-heading-3")
+            .expect("H3 item should render in paragraph submenu");
+        window.simulate_click(h3_item.center(), gpui::Modifiers::default());
+        window.run_until_parked();
+
+        doc.read_with(window, |doc, _| {
+            assert_eq!(doc.blocks[0].kind(), super::DocumentBlockKind::Heading(3));
+            assert_eq!(doc.blocks[0].markdown, "### Hello paragraph");
+            assert!(doc.menu.is_none());
+        });
+
+        // 2. Open block action menu -> Convert submenu -> Quote.
+        doc.update(window, |editor, cx| {
+            editor.menu = Some(block_id);
+            editor.block_menu_submenu = None;
+            cx.notify();
+        });
+        window.run_until_parked();
+
+        let convert_trigger = window
+            .debug_bounds("document-block-submenu-convert")
+            .expect("convert submenu trigger should render");
+        window.simulate_click(convert_trigger.center(), gpui::Modifiers::default());
+        window.run_until_parked();
+
+        let quote_item = window
+            .debug_bounds("document-block-convert-quote")
+            .expect("quote item should render in convert submenu");
+        window.simulate_click(quote_item.center(), gpui::Modifiers::default());
+        window.run_until_parked();
+
+        doc.read_with(window, |doc, _| {
+            assert_eq!(doc.blocks[0].kind(), super::DocumentBlockKind::Quote);
+        });
+
+        // 3. Open block action menu -> Insert submenu -> Code block.
+        doc.update(window, |editor, cx| {
+            editor.menu = Some(block_id);
+            editor.block_menu_submenu = None;
+            cx.notify();
+        });
+        window.run_until_parked();
+
+        let insert_trigger = window
+            .debug_bounds("document-block-submenu-insert")
+            .expect("insert submenu trigger should render");
+        window.simulate_click(insert_trigger.center(), gpui::Modifiers::default());
+        window.run_until_parked();
+
+        let insert_code = window
+            .debug_bounds("document-block-insert-code")
+            .expect("code item should render in insert submenu");
+        window.simulate_click(insert_code.center(), gpui::Modifiers::default());
+        window.run_until_parked();
+
+        doc.read_with(window, |doc, _| {
+            assert_eq!(doc.blocks.len(), 2);
+            assert_eq!(doc.blocks[1].kind(), super::DocumentBlockKind::Code);
         });
     }
