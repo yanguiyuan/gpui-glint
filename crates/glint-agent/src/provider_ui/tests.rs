@@ -64,6 +64,9 @@ mod context_tests {
         window.run_until_parked();
         assert!(window.debug_bounds("provider-response-timeout").is_some());
         window.simulate_click(trigger.center(), gpui::Modifiers::default());
+        window
+            .background_executor
+            .advance_clock(std::time::Duration::from_millis(300));
         window.run_until_parked();
         assert!(window.debug_bounds("provider-response-timeout").is_none());
         window.simulate_click(trigger.center(), gpui::Modifiers::default());
@@ -476,7 +479,7 @@ mod context_tests {
             h.provider_settings.section = Section::Appearance;
             h
         });
-        window.simulate_resize(size(px(1440.), px(1200.)));
+        window.simulate_resize(size(px(1440.), px(1600.)));
         window.run_until_parked();
 
         for (selector, expected) in [

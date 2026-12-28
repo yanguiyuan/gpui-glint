@@ -527,6 +527,10 @@ fn terminal_ai_options(catalog: &provider_catalog::ProviderCatalog) -> Vec<Selec
 }
 
 mod actions;
+mod appearance;
+mod overview;
 mod render;
+mod shortcuts;
+mod sidebar;
 #[cfg(test)]
 mod tests;
