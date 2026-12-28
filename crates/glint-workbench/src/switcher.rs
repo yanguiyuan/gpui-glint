@@ -343,38 +343,33 @@ pub fn render_rail_context_menu(
             })
     };
 
-    let menu = div()
-        .id("rail-context-menu")
-        .w(px(236.))
-        .p(px(5.))
-        .rounded(px(10.))
-        .border_1()
+    let weak_dismiss = cx.entity().downgrade();
+    let header = div()
+        .px(px(10.))
+        .py(px(5.))
+        .border_b_1()
         .border_color(rgb(p.border))
-        .bg(rgb(p.surface))
-        .shadow_lg()
+        .mb(px(2.))
         .flex()
-        .flex_col()
-        .gap(px(2.))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .items_center()
+        .gap_2()
+        .child(entry.icon.render(12.).text_color(rgb(p.text_muted)))
         .child(
             div()
-                .px(px(10.))
-                .py(px(5.))
-                .border_b_1()
-                .border_color(rgb(p.border))
-                .mb(px(2.))
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(entry.icon.render(12.).text_color(rgb(p.text_muted)))
-                .child(
-                    div()
-                        .text_size(px(11.))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(rgb(p.text_muted))
-                        .child(entry.title),
-                ),
-        )
+                .text_size(px(11.))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(rgb(p.text_muted))
+                .child(entry.title),
+        );
+
+    let mut menu = gpui_glint::components::ContextMenu::new("rail-context-menu", position)
+        .width(236.)
+        .theme(theme)
+        .priority(96)
+        .on_dismiss(move |_, cx| {
+            let _ = weak_dismiss.update(cx, |this, cx| this.close_rail_menu(cx));
+        })
+        .child(header)
         .child(
             menu_item("rail-ctx-open", Icon::ArrowLeft, "在主窗口打开", None).on_click(
                 cx.listener(move |this, _, window, cx| {
@@ -398,19 +393,20 @@ pub fn render_rail_context_menu(
                 this.close_rail_menu(cx);
                 this.open_in_split(route, window, cx);
             })),
-        )
-        .when(!is_popped, |col| {
-            col.child(
-                menu_item("rail-ctx-popout", Icon::External, "在新窗口中打开", None).on_click(
-                    cx.listener(move |this, _, window, cx| {
-                        this.close_rail_menu(cx);
-                        this.popout_route(route, window, cx);
-                    }),
-                ),
-            )
-        })
-        .when(is_popped, |col| {
-            col.child(
+        );
+
+    if !is_popped {
+        menu = menu.child(
+            menu_item("rail-ctx-popout", Icon::External, "在新窗口中打开", None).on_click(
+                cx.listener(move |this, _, window, cx| {
+                    this.close_rail_menu(cx);
+                    this.popout_route(route, window, cx);
+                }),
+            ),
+        );
+    } else {
+        menu = menu
+            .child(
                 menu_item("rail-ctx-focus-popout", Icon::External, "置前独立窗口", None).on_click(
                     cx.listener(move |this, _, _, cx| {
                         this.close_rail_menu(cx);
@@ -425,39 +421,10 @@ pub fn render_rail_context_menu(
                         this.recall_popout(route.module(), Some(window), cx);
                     }),
                 ),
-            )
-        });
+            );
+    }
 
-    deferred(
-        div()
-            .absolute()
-            .inset_0()
-            .size_full()
-            .bg(rgba(0x00000008))
-            .occlude()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.close_rail_menu(cx);
-                }),
-            )
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(|this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.close_rail_menu(cx);
-                }),
-            )
-            .child(
-                gpui::anchored()
-                    .position(position)
-                    .snap_to_window_with_margin(px(8.))
-                    .child(menu),
-            ),
-    )
-    .with_priority(96)
-    .into_any_element()
+    menu.render(cx)
 }
 
 pub fn render_rail_customizer(

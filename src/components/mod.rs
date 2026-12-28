@@ -134,7 +134,7 @@ pub use badge::{
 };
 pub use button::{Button, ButtonKind, ButtonShadow, ButtonSize};
 pub use closable_tabs::{ClosableTab, ClosableTabs, ClosableTabsVariant};
-pub use dialog::{Dialog, DialogDismiss};
+pub use dialog::{ConfirmDialog, Dialog, DialogDismiss};
 pub use dropdown::{DropdownGroup, DropdownItem, GroupedDropdown};
 pub use icon::{DisclosureChevron, GlintAssets, Icon, IconButton, IconSvg};
 pub use inputs::{
@@ -273,8 +273,9 @@ pub use plugin_page::{PluginPage, PluginPageEvent};
 
 mod menu;
 pub use menu::{
-    DropdownMenu, MenuItem, context_menu_surface, context_menu_surface_with_preferences,
-    menu_check_item, menu_separator, menu_submenu_panel, menu_submenu_trigger,
+    ContextMenu, DropdownMenu, MenuItem, TabContextAction, TabContextMenu, context_menu_surface,
+    context_menu_surface_with_preferences, menu_check_item, menu_separator, menu_submenu_panel,
+    menu_submenu_trigger,
 };
 mod popup_menu;
 pub use popup_menu::{PopupMenuAction, PopupMenuEntry, open_context_popup};

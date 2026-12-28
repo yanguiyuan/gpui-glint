@@ -166,6 +166,170 @@ impl Dialog {
     }
 }
 
+type ConfirmActionHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// Standardized confirmation dialog built on [`Dialog`]: title, optional detail block,
+/// muted description, and right-aligned Cancel / Confirm action buttons.
+pub struct ConfirmDialog {
+    id: ElementId,
+    title: gpui::SharedString,
+    description: Option<gpui::SharedString>,
+    detail: Option<AnyElement>,
+    confirm_label: gpui::SharedString,
+    cancel_label: gpui::SharedString,
+    confirm_kind: super::ButtonKind,
+    width: f32,
+    theme: ThemePreset,
+    dismissible: bool,
+    priority: usize,
+    on_confirm: Option<ConfirmActionHandler>,
+    on_cancel: Option<ConfirmActionHandler>,
+}
+
+impl ConfirmDialog {
+    pub fn new(id: impl Into<ElementId>, title: impl Into<gpui::SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            description: None,
+            detail: None,
+            confirm_label: "确认".into(),
+            cancel_label: "取消".into(),
+            confirm_kind: super::ButtonKind::Primary,
+            width: 420.,
+            theme: ThemePreset::default(),
+            dismissible: true,
+            priority: 110,
+            on_confirm: None,
+            on_cancel: None,
+        }
+    }
+
+    pub fn description(mut self, description: impl Into<gpui::SharedString>) -> Self {
+        self.description = Some(description.into());
+        self
+    }
+
+    pub fn detail(mut self, detail: impl IntoElement) -> Self {
+        self.detail = Some(detail.into_any_element());
+        self
+    }
+
+    pub fn confirm_label(mut self, label: impl Into<gpui::SharedString>) -> Self {
+        self.confirm_label = label.into();
+        self
+    }
+
+    pub fn cancel_label(mut self, label: impl Into<gpui::SharedString>) -> Self {
+        self.cancel_label = label.into();
+        self
+    }
+
+    pub fn danger(mut self, danger: bool) -> Self {
+        self.confirm_kind = if danger {
+            super::ButtonKind::Danger
+        } else {
+            super::ButtonKind::Primary
+        };
+        self
+    }
+
+    pub fn confirm_kind(mut self, kind: super::ButtonKind) -> Self {
+        self.confirm_kind = kind;
+        self
+    }
+
+    pub fn width(mut self, width: f32) -> Self {
+        self.width = width;
+        self
+    }
+
+    pub fn theme(mut self, theme: ThemePreset) -> Self {
+        self.theme = theme;
+        self
+    }
+
+    pub fn dismissible(mut self, dismissible: bool) -> Self {
+        self.dismissible = dismissible;
+        self
+    }
+
+    pub fn priority(mut self, priority: usize) -> Self {
+        self.priority = priority;
+        self
+    }
+
+    pub fn on_confirm(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_confirm = Some(Rc::new(handler));
+        self
+    }
+
+    pub fn on_cancel(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_cancel = Some(Rc::new(handler));
+        self
+    }
+
+    pub fn render(self) -> AnyElement {
+        let tokens = self.theme.tokens();
+        let on_cancel_btn = self.on_cancel.clone();
+        let on_cancel_close = self.on_cancel;
+        let on_confirm_btn = self.on_confirm;
+
+        let mut cancel_btn = super::Button::new(self.cancel_label)
+            .kind(super::ButtonKind::Plain)
+            .theme(self.theme)
+            .render()
+            .debug_selector(|| "confirm-dialog-cancel".into());
+        if let Some(handler) = on_cancel_btn {
+            cancel_btn = cancel_btn.on_click(move |_, window, cx| handler(window, cx));
+        }
+
+        let mut confirm_btn = super::Button::new(self.confirm_label)
+            .kind(self.confirm_kind)
+            .theme(self.theme)
+            .render()
+            .debug_selector(|| "confirm-dialog-confirm".into());
+        if let Some(handler) = on_confirm_btn {
+            confirm_btn = confirm_btn.on_click(move |_, window, cx| handler(window, cx));
+        }
+
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .text_size(px(12.5))
+            .text_color(rgb(tokens.text_muted))
+            .child(
+                div()
+                    .text_size(px(15.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(tokens.text))
+                    .child(self.title),
+            )
+            .children(self.detail)
+            .when_some(self.description, |col, desc| col.child(desc))
+            .child(
+                div()
+                    .pt_1()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(cancel_btn)
+                    .child(confirm_btn),
+            );
+
+        let mut dialog = Dialog::new(self.id, body)
+            .width(self.width)
+            .theme(self.theme)
+            .dismissible(self.dismissible)
+            .priority(self.priority);
+        if let Some(handler) = on_cancel_close {
+            dialog = dialog.on_close(move |_, window, cx| handler(window, cx));
+        }
+        dialog.render()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -285,6 +449,79 @@ mod tests {
         host.update(window, |host, _| {
             assert!(host.open);
             assert_eq!(host.background_clicks, 0);
+        });
+    }
+
+    #[gpui::test]
+    fn confirm_dialog_dispatches_confirm_and_cancel_callbacks(cx: &mut gpui::TestAppContext) {
+        struct ConfirmHost {
+            open: bool,
+            confirmed: usize,
+            cancelled: usize,
+        }
+        impl Render for ConfirmHost {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let weak_confirm = cx.entity().downgrade();
+                let weak_cancel = cx.entity().downgrade();
+                div().relative().size_full().when(self.open, |root| {
+                    root.child(
+                        ConfirmDialog::new("test-confirm", "确认删除")
+                            .description("删除后无法撤销。")
+                            .confirm_label("删除")
+                            .danger(true)
+                            .on_confirm(move |_, cx| {
+                                let _ = weak_confirm.update(cx, |this, cx| {
+                                    this.confirmed += 1;
+                                    this.open = false;
+                                    cx.notify();
+                                });
+                            })
+                            .on_cancel(move |_, cx| {
+                                let _ = weak_cancel.update(cx, |this, cx| {
+                                    this.cancelled += 1;
+                                    this.open = false;
+                                    cx.notify();
+                                });
+                            })
+                            .render(),
+                    )
+                })
+            }
+        }
+
+        let (host, window) = cx.add_window_view(|_, _| ConfirmHost {
+            open: true,
+            confirmed: 0,
+            cancelled: 0,
+        });
+        window.run_until_parked();
+
+        let confirm_btn = window
+            .debug_bounds("confirm-dialog-confirm")
+            .expect("confirm button should render");
+        window.simulate_click(confirm_btn.center(), gpui::Modifiers::default());
+        window.run_until_parked();
+        host.read_with(window, |host, _| {
+            assert!(!host.open);
+            assert_eq!(host.confirmed, 1);
+            assert_eq!(host.cancelled, 0);
+        });
+
+        host.update(window, |host, cx| {
+            host.open = true;
+            cx.notify();
+        });
+        window.run_until_parked();
+
+        let cancel_btn = window
+            .debug_bounds("confirm-dialog-cancel")
+            .expect("cancel button should render");
+        window.simulate_click(cancel_btn.center(), gpui::Modifiers::default());
+        window.run_until_parked();
+        host.read_with(window, |host, _| {
+            assert!(!host.open);
+            assert_eq!(host.confirmed, 1);
+            assert_eq!(host.cancelled, 1);
         });
     }
 }

@@ -1833,85 +1833,53 @@ impl WebWorkspace {
         let tokens = self.theme.tokens();
         let weak_close = cx.entity().downgrade();
 
-        let body = div()
+        let weak_confirm = cx.entity().downgrade();
+        let detail = div()
+            .px_3()
+            .py_2()
+            .rounded(px(8.))
+            .border_1()
+            .border_color(rgb(tokens.border_subtle))
+            .bg(rgb(tokens.surface_subtle))
             .flex()
             .flex_col()
-            .gap_3()
-            .text_size(px(12.5))
-            .text_color(rgb(tokens.text_muted))
+            .gap_1()
             .child(
                 div()
-                    .text_size(px(15.))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_size(px(13.))
+                    .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(rgb(tokens.text))
-                    .child("确认删除站点"),
+                    .child(SharedString::from(app.name.clone())),
             )
-            .child(
-                div()
-                    .px_3()
-                    .py_2()
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(rgb(tokens.border_subtle))
-                    .bg(rgb(tokens.surface_subtle))
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(rgb(tokens.text))
-                            .child(SharedString::from(app.name.clone())),
-                    )
-                    .when(!app.url.is_empty(), |card| {
-                        card.child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(rgb(tokens.text_muted))
-                                .truncate()
-                                .child(SharedString::from(app.url.clone())),
-                        )
-                    }),
-            )
-            .child("将从 AI 网页侧边栏中移除该站点配置，后续可随时重新添加。")
-            .child(
-                div()
-                    .pt_1()
-                    .flex()
-                    .justify_end()
-                    .gap_2()
-                    .child(
-                        Button::new("取消")
-                            .kind(ButtonKind::Plain)
-                            .theme(self.theme)
-                            .render()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.close_remove_dialog(cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("删除")
-                            .kind(ButtonKind::Danger)
-                            .theme(self.theme)
-                            .render()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.confirm_remove_dialog(cx);
-                            })),
-                    ),
-            );
+            .when(!app.url.is_empty(), |card| {
+                card.child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(rgb(tokens.text_muted))
+                        .truncate()
+                        .child(SharedString::from(app.url.clone())),
+                )
+            });
 
         Some(
-            Dialog::new("web-remove-app-dialog", body)
+            gpui_glint::components::ConfirmDialog::new("web-remove-app-dialog", "确认删除站点")
+                .detail(detail)
+                .description("将从 AI 网页侧边栏中移除该站点配置，后续可随时重新添加。")
+                .confirm_label("删除")
+                .danger(true)
                 .width(420.)
                 .theme(self.theme)
-                .on_close(move |_, _, cx| {
+                .on_cancel(move |_, cx| {
                     let _ = weak_close.update(cx, |this, cx| {
                         this.close_remove_dialog(cx);
                     });
                 })
-                .render()
-                .into_any_element(),
+                .on_confirm(move |_, cx| {
+                    let _ = weak_confirm.update(cx, |this, cx| {
+                        this.confirm_remove_dialog(cx);
+                    });
+                })
+                .render(),
         )
     }
 

@@ -2,8 +2,8 @@ use super::{Icon, Popover};
 use crate::theme::ThemePreset;
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    App, ColorExt, ElementId, InteractiveElement, IntoElement, ParentElement, SharedString, Styled,
-    Window, div, px, rgb,
+    App, ColorExt, ElementId, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, px, rgb,
 };
 
 /// A compact action row shared by application dropdown menus.
@@ -333,5 +333,256 @@ impl DropdownMenu {
     }
     pub fn render(self) -> gpui::Stateful<gpui::Div> {
         self.popup.render()
+    }
+}
+
+/// Anchored floating context menu container with glass surface, viewport clamping,
+/// optional submenu bounds guard (preventing outside-click dismissal when clicking
+/// inside an independently anchored submenu), and deferred overlay priority.
+pub struct ContextMenu {
+    id: ElementId,
+    position: gpui::Point<gpui::Pixels>,
+    width: f32,
+    theme: ThemePreset,
+    priority: usize,
+    debug_selector: Option<SharedString>,
+    submenu_bounds: Option<std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>>,
+    on_dismiss: Option<std::rc::Rc<dyn Fn(&mut Window, &mut App)>>,
+    children: Vec<gpui::AnyElement>,
+}
+
+impl ContextMenu {
+    pub fn new(id: impl Into<ElementId>, position: gpui::Point<gpui::Pixels>) -> Self {
+        Self {
+            id: id.into(),
+            position,
+            width: 196.,
+            theme: ThemePreset::default(),
+            priority: 80,
+            debug_selector: None,
+            submenu_bounds: None,
+            on_dismiss: None,
+            children: Vec::new(),
+        }
+    }
+
+    pub fn width(mut self, width: f32) -> Self {
+        self.width = width;
+        self
+    }
+
+    pub fn theme(mut self, theme: ThemePreset) -> Self {
+        self.theme = theme;
+        self
+    }
+
+    pub fn priority(mut self, priority: usize) -> Self {
+        self.priority = priority;
+        self
+    }
+
+    pub fn debug_selector(mut self, selector: impl Into<SharedString>) -> Self {
+        self.debug_selector = Some(selector.into());
+        self
+    }
+
+    pub fn submenu_bounds(
+        mut self,
+        bounds: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
+    ) -> Self {
+        self.submenu_bounds = Some(bounds);
+        self
+    }
+
+    pub fn on_dismiss(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_dismiss = Some(std::rc::Rc::new(handler));
+        self
+    }
+
+    pub fn child(mut self, child: impl IntoElement) -> Self {
+        self.children.push(child.into_any_element());
+        self
+    }
+
+    pub fn children(mut self, children: impl IntoIterator<Item = impl IntoElement>) -> Self {
+        self.children
+            .extend(children.into_iter().map(IntoElement::into_any_element));
+        self
+    }
+
+    pub fn render(self, cx: &App) -> gpui::AnyElement {
+        let mut surface =
+            context_menu_surface_with_preferences(self.id, self.theme, self.width, cx)
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation());
+
+        if let Some(selector) = self.debug_selector {
+            surface = surface.debug_selector(move || selector.to_string());
+        }
+
+        if let Some(on_dismiss) = self.on_dismiss {
+            let submenu_bounds = self.submenu_bounds;
+            surface = surface.on_mouse_down_out(move |event: &gpui::MouseDownEvent, window, cx| {
+                if let Some(slot) = &submenu_bounds
+                    && slot
+                        .get()
+                        .is_some_and(|bounds| bounds.contains(&event.position))
+                {
+                    return;
+                }
+                on_dismiss(window, cx);
+            });
+        }
+
+        surface = surface.children(self.children);
+
+        gpui::deferred(
+            gpui::anchored()
+                .position(self.position)
+                .snap_to_window_with_margin(px(8.))
+                .child(surface),
+        )
+        .with_priority(self.priority)
+        .into_any_element()
+    }
+}
+
+/// Standard tab-strip context menu actions shared across tabbed workspaces.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TabContextAction {
+    CloseCurrent,
+    CloseLeft,
+    CloseRight,
+    CloseOthers,
+}
+
+/// Reusable tab-strip context menu (Close Current / Close Left / Close Right / Close Others).
+pub struct TabContextMenu {
+    id: ElementId,
+    position: gpui::Point<gpui::Pixels>,
+    theme: ThemePreset,
+    has_left: bool,
+    has_right: bool,
+    has_others: bool,
+    priority: usize,
+    debug_selector: Option<SharedString>,
+    on_action: Option<std::rc::Rc<dyn Fn(TabContextAction, &mut Window, &mut App)>>,
+    on_dismiss: Option<std::rc::Rc<dyn Fn(&mut Window, &mut App)>>,
+}
+
+impl TabContextMenu {
+    pub fn new(id: impl Into<ElementId>, position: gpui::Point<gpui::Pixels>) -> Self {
+        Self {
+            id: id.into(),
+            position,
+            theme: ThemePreset::default(),
+            has_left: false,
+            has_right: false,
+            has_others: false,
+            priority: 80,
+            debug_selector: None,
+            on_action: None,
+            on_dismiss: None,
+        }
+    }
+
+    pub fn theme(mut self, theme: ThemePreset) -> Self {
+        self.theme = theme;
+        self
+    }
+
+    pub fn availability(mut self, has_left: bool, has_right: bool, has_others: bool) -> Self {
+        self.has_left = has_left;
+        self.has_right = has_right;
+        self.has_others = has_others;
+        self
+    }
+
+    pub fn priority(mut self, priority: usize) -> Self {
+        self.priority = priority;
+        self
+    }
+
+    pub fn debug_selector(mut self, selector: impl Into<SharedString>) -> Self {
+        self.debug_selector = Some(selector.into());
+        self
+    }
+
+    pub fn on_action(
+        mut self,
+        handler: impl Fn(TabContextAction, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_action = Some(std::rc::Rc::new(handler));
+        self
+    }
+
+    pub fn on_dismiss(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_dismiss = Some(std::rc::Rc::new(handler));
+        self
+    }
+
+    pub fn render(self, cx: &App) -> gpui::AnyElement {
+        let on_action = self.on_action;
+        let theme = self.theme;
+        let build_item = |id: &'static str,
+                          label: &'static str,
+                          icon: Icon,
+                          enabled: bool,
+                          action: TabContextAction| {
+            let mut row = MenuItem::new(id, label)
+                .icon(icon)
+                .disabled(!enabled)
+                .theme(theme)
+                .render()
+                .debug_selector(move || id.into());
+            if enabled && let Some(handler) = on_action.clone() {
+                row = row.on_click(move |_, window, cx| handler(action, window, cx));
+            }
+            row
+        };
+
+        let mut menu = ContextMenu::new(self.id, self.position)
+            .width(168.)
+            .theme(theme)
+            .priority(self.priority)
+            .child(build_item(
+                "tab-menu-close",
+                "关闭当前",
+                Icon::Close,
+                true,
+                TabContextAction::CloseCurrent,
+            ))
+            .child(menu_separator(theme))
+            .child(build_item(
+                "tab-menu-close-left",
+                "关闭左侧",
+                Icon::ArrowLeft,
+                self.has_left,
+                TabContextAction::CloseLeft,
+            ))
+            .child(build_item(
+                "tab-menu-close-right",
+                "关闭右侧",
+                Icon::ChevronRight,
+                self.has_right,
+                TabContextAction::CloseRight,
+            ))
+            .child(build_item(
+                "tab-menu-close-others",
+                "关闭其他",
+                Icon::Close,
+                self.has_others,
+                TabContextAction::CloseOthers,
+            ));
+
+        if let Some(selector) = self.debug_selector {
+            menu = menu.debug_selector(selector);
+        }
+        if let Some(on_dismiss) = self.on_dismiss {
+            menu = menu.on_dismiss(move |window, cx| on_dismiss(window, cx));
+        }
+        menu.render(cx)
     }
 }

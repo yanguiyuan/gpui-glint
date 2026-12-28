@@ -1479,76 +1479,39 @@ impl MarkdownWorkspace {
         let has_left = anchor_index > 0;
         let has_right = anchor_index + 1 < self.documents.len();
         let has_others = self.documents.len() > 1;
-        let menu = context_menu_surface_with_preferences("markdown-tab-menu", self.theme, 168., cx)
-            .debug_selector(|| "markdown-tab-menu".into())
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.tab_menu = None;
-                cx.notify();
-            }))
-            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
-                MenuItem::new("tab-menu-close", "关闭当前")
-                    .icon(Icon::Close)
-                    .theme(self.theme)
-                    .render()
-                    .debug_selector(|| "tab-menu-close".into())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.tab_menu = None;
-                        this.close_document(anchor_id, cx);
-                    })),
-            )
-            .child(menu_separator(self.theme))
-            .child(
-                MenuItem::new("tab-menu-close-left", "关闭左侧")
-                    .icon(Icon::ArrowLeft)
-                    .disabled(!has_left)
-                    .theme(self.theme)
-                    .render()
-                    .debug_selector(|| "tab-menu-close-left".into())
-                    .when(has_left, |item| {
-                        item.on_click(cx.listener(move |this, _, _, cx| {
-                            this.tab_menu = None;
-                            this.close_documents_to_left(anchor_id, cx);
-                        }))
-                    }),
-            )
-            .child(
-                MenuItem::new("tab-menu-close-right", "关闭右侧")
-                    .icon(Icon::ChevronRight)
-                    .disabled(!has_right)
-                    .theme(self.theme)
-                    .render()
-                    .debug_selector(|| "tab-menu-close-right".into())
-                    .when(has_right, |item| {
-                        item.on_click(cx.listener(move |this, _, _, cx| {
-                            this.tab_menu = None;
-                            this.close_documents_to_right(anchor_id, cx);
-                        }))
-                    }),
-            )
-            .child(
-                MenuItem::new("tab-menu-close-others", "关闭其他")
-                    .icon(Icon::Close)
-                    .disabled(!has_others)
-                    .theme(self.theme)
-                    .render()
-                    .debug_selector(|| "tab-menu-close-others".into())
-                    .when(has_others, |item| {
-                        item.on_click(cx.listener(move |this, _, _, cx| {
-                            this.tab_menu = None;
-                            this.close_other_documents(anchor_id, cx);
-                        }))
-                    }),
-            );
+        let weak_dismiss = cx.entity().downgrade();
+        let weak_action = cx.entity().downgrade();
         Some(
-            gpui::deferred(
-                gpui::anchored()
-                    .position(state.position)
-                    .snap_to_window_with_margin(px(8.))
-                    .child(menu),
-            )
-            .with_priority(80)
-            .into_any_element(),
+            gpui_glint::components::TabContextMenu::new("markdown-tab-menu", state.position)
+                .theme(self.theme)
+                .availability(has_left, has_right, has_others)
+                .debug_selector("markdown-tab-menu")
+                .on_dismiss(move |_, cx| {
+                    let _ = weak_dismiss.update(cx, |this, cx| {
+                        this.tab_menu = None;
+                        cx.notify();
+                    });
+                })
+                .on_action(move |action, _, cx| {
+                    let _ = weak_action.update(cx, |this, cx| {
+                        this.tab_menu = None;
+                        match action {
+                            gpui_glint::components::TabContextAction::CloseCurrent => {
+                                this.close_document(anchor_id, cx);
+                            }
+                            gpui_glint::components::TabContextAction::CloseLeft => {
+                                this.close_documents_to_left(anchor_id, cx);
+                            }
+                            gpui_glint::components::TabContextAction::CloseRight => {
+                                this.close_documents_to_right(anchor_id, cx);
+                            }
+                            gpui_glint::components::TabContextAction::CloseOthers => {
+                                this.close_other_documents(anchor_id, cx);
+                            }
+                        }
+                    });
+                })
+                .render(cx),
         )
     }
 
