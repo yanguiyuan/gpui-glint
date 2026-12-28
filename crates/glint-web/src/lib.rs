@@ -83,6 +83,9 @@ pub struct WebWorkspace {
     occluded: bool,
     actions_menu_window: Option<gpui::WindowHandle<ActionsMenuPopup>>,
     add_dialog: Option<AddAppForm>,
+    pending_remove_app_id: Option<String>,
+    url_copied: bool,
+    _url_copy_reset_task: Option<Task<()>>,
     send_to_agent: Option<SendToAgentHandler>,
     open_plugins: Option<OpenPluginsHandler>,
     pending_prompt: Option<(String, String)>,
@@ -151,6 +154,9 @@ impl WebWorkspace {
             occluded: false,
             actions_menu_window: None,
             add_dialog: None,
+            pending_remove_app_id: None,
+            url_copied: false,
+            _url_copy_reset_task: None,
             send_to_agent: None,
             open_plugins: None,
             pending_prompt: None,
@@ -431,7 +437,7 @@ impl WebWorkspace {
     }
 
     fn has_overlay(&self) -> bool {
-        self.occluded || self.add_dialog.is_some()
+        self.occluded || self.add_dialog.is_some() || self.pending_remove_app_id.is_some()
     }
 
     fn sync_native_visibility(&mut self, cx: &mut Context<Self>) {
@@ -842,6 +848,48 @@ impl WebWorkspace {
         }
     }
 
+    fn copy_url(&mut self, url: String, cx: &mut Context<Self>) {
+        if url.is_empty() {
+            return;
+        }
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(url));
+        self.url_copied = true;
+        self._url_copy_reset_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(1500))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.url_copied = false;
+                this._url_copy_reset_task = None;
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn open_remove_dialog(&mut self, app_id: String, cx: &mut Context<Self>) {
+        if !self.apps.iter().any(|a| a.id == app_id) {
+            return;
+        }
+        self.close_actions_menu(cx);
+        self.pending_remove_app_id = Some(app_id);
+        self.sync_native_visibility(cx);
+        cx.notify();
+    }
+
+    fn close_remove_dialog(&mut self, cx: &mut Context<Self>) {
+        self.pending_remove_app_id = None;
+        self.sync_native_visibility(cx);
+        cx.notify();
+    }
+
+    fn confirm_remove_dialog(&mut self, cx: &mut Context<Self>) {
+        let Some(app_id) = self.pending_remove_app_id.take() else {
+            return;
+        };
+        self.remove_app(&app_id, cx);
+    }
+
     fn remove_app(&mut self, app_id: &str, cx: &mut Context<Self>) {
         let Some(pos) = self.apps.iter().position(|a| a.id == app_id) else {
             return;
@@ -1233,12 +1281,17 @@ impl WebWorkspace {
                         let _ = (this, cx);
                     })),
             )
-            .child(
+            .child({
+                let can_copy_url = !current_url.is_empty() && current_url != "本机服务";
+                let copy_url_value = current_url.clone();
+                let url_copied = self.url_copied;
                 div()
+                    .id("web-topbar-url")
                     .flex_1()
                     .min_w_0()
                     .h(px(26.))
-                    .px_2p5()
+                    .pl_2p5()
+                    .pr_1p5()
                     .rounded(px(6.))
                     .bg(rgb(tokens.surface_subtle))
                     .border_1()
@@ -1247,6 +1300,16 @@ impl WebWorkspace {
                     .items_center()
                     .gap_1p5()
                     .overflow_hidden()
+                    .when(can_copy_url, |el| {
+                        el.cursor_pointer()
+                            .hover(|s| {
+                                s.bg(rgb(tokens.surface_hover))
+                                    .border_color(rgb(tokens.border))
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.copy_url(copy_url_value.clone(), cx);
+                            }))
+                    })
                     .child(
                         Icon::Globe
                             .render(12.)
@@ -1260,8 +1323,36 @@ impl WebWorkspace {
                             .text_size(px(11.5))
                             .text_color(rgb(tokens.text_muted))
                             .child(SharedString::from(current_url.clone())),
-                    ),
-            );
+                    )
+                    .when(can_copy_url, |el| {
+                        el.child(
+                            div()
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .px_1()
+                                .py_0p5()
+                                .rounded(px(4.))
+                                .text_size(px(11.))
+                                .text_color(rgb(if url_copied {
+                                    tokens.success
+                                } else {
+                                    tokens.text_muted
+                                }))
+                                .child(
+                                    (if url_copied { Icon::Check } else { Icon::Copy })
+                                        .render(12.)
+                                        .text_color(rgb(if url_copied {
+                                            tokens.success
+                                        } else {
+                                            tokens.text_muted
+                                        })),
+                                )
+                                .when(url_copied, |badge| badge.child("已复制")),
+                        )
+                    })
+            });
 
         // Collapse plugin toolbar actions, send-to-agent, and tweak policy into one dropdown
         // so the topbar stays compact regardless of how many plugins are installed.
@@ -1513,7 +1604,7 @@ impl WebWorkspace {
                         .hover(|s| s.bg(rgb(tokens.border_subtle)))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
-                            this.remove_app(&remove_id, cx);
+                            this.open_remove_dialog(remove_id.clone(), cx);
                         }))
                         .child(
                             Icon::Trash
@@ -1725,6 +1816,94 @@ impl WebWorkspace {
                 .on_close(move |_, _, cx| {
                     let _ = weak_close.update(cx, |this, cx| {
                         this.close_add_dialog(cx);
+                    });
+                })
+                .render()
+                .into_any_element(),
+        )
+    }
+
+    fn render_remove_dialog(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let app_id = self.pending_remove_app_id.as_deref()?;
+        let app = self.apps.iter().find(|a| a.id == app_id)?;
+        let tokens = self.theme.tokens();
+        let weak_close = cx.entity().downgrade();
+
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .text_size(px(12.5))
+            .text_color(rgb(tokens.text_muted))
+            .child(
+                div()
+                    .text_size(px(15.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(tokens.text))
+                    .child("确认删除站点"),
+            )
+            .child(
+                div()
+                    .px_3()
+                    .py_2()
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(rgb(tokens.border_subtle))
+                    .bg(rgb(tokens.surface_subtle))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(rgb(tokens.text))
+                            .child(SharedString::from(app.name.clone())),
+                    )
+                    .when(!app.url.is_empty(), |card| {
+                        card.child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(rgb(tokens.text_muted))
+                                .truncate()
+                                .child(SharedString::from(app.url.clone())),
+                        )
+                    }),
+            )
+            .child("将从 AI 网页侧边栏中移除该站点配置，后续可随时重新添加。")
+            .child(
+                div()
+                    .pt_1()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        Button::new("取消")
+                            .kind(ButtonKind::Plain)
+                            .theme(self.theme)
+                            .render()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.close_remove_dialog(cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("删除")
+                            .kind(ButtonKind::Danger)
+                            .theme(self.theme)
+                            .render()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.confirm_remove_dialog(cx);
+                            })),
+                    ),
+            );
+
+        Some(
+            Dialog::new("web-remove-app-dialog", body)
+                .width(420.)
+                .theme(self.theme)
+                .on_close(move |_, _, cx| {
+                    let _ = weak_close.update(cx, |this, cx| {
+                        this.close_remove_dialog(cx);
                     });
                 })
                 .render()
@@ -1993,6 +2172,7 @@ impl Render for WebWorkspace {
         };
 
         let dialog = self.render_add_dialog(cx);
+        let remove_dialog = self.render_remove_dialog(cx);
         div()
             .size_full()
             .relative()
@@ -2021,6 +2201,7 @@ impl Render for WebWorkspace {
             )
             .child(root)
             .when_some(dialog, |el, dialog| el.child(dialog))
+            .when_some(remove_dialog, |el, dialog| el.child(dialog))
             .child(self.toasts.clone())
     }
 }
