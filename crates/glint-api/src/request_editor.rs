@@ -404,8 +404,8 @@ impl Workbench {
     pub(super) fn choose(&mut self, index: usize, cx: &mut Context<Self>) {
         self.request_menu = None;
         self.duplicate_version = None;
-        self.history_delete = None;
-        self.version_tag_edit = None;
+        self.activity_panel
+            .update(cx, |panel, _| panel.clear_popovers());
         self.tab_menu = None;
         self.directory_settings = None;
         self.tree_delete = None;
@@ -476,8 +476,9 @@ impl Workbench {
         if self.curl.read(cx).is_open() {
             return;
         }
-        if self.version_tag_edit.is_some() {
-            self.save_version_tag(cx);
+        if self.activity_panel.read(cx).has_version_tag_edit() {
+            self.activity_panel
+                .update(cx, |panel, cx| panel.commit_version_tag(cx));
             return;
         }
         if let Some(editor) = self.directory_settings.clone() {
@@ -551,8 +552,8 @@ impl Workbench {
             }
         }
         self.duplicate_version = None;
-        self.history_delete = None;
-        self.version_tag_edit = None;
+        self.activity_panel
+            .update(cx, |panel, _| panel.clear_popovers());
         self.tree_delete = None;
         if index >= self.workspace.len() {
             return;

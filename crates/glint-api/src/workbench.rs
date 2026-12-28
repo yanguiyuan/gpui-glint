@@ -36,8 +36,7 @@ pub struct Workbench {
     pub(super) request_binding: Option<request_window::Binding>,
     pub(super) directory_settings: Option<Entity<directory_ui::DirectorySettings>>,
     pub(super) directory_subscription: Option<Subscription>,
-    pub(super) version_tag_edit: Option<(usize, String)>,
-    pub(super) version_tag_input: Entity<TextEntry>,
+    pub(super) activity_panel: Entity<activity_ui::ActivityPanel>,
     pub(super) toasts: Entity<ToastHost>,
     pub(super) update: Entity<update_ui::UpdatePanel>,
     pub(super) workspaces: Entity<workspace_ui::WorkspaceDialog>,
@@ -88,13 +87,10 @@ pub struct Workbench {
     pub(super) environment_sidebar: Entity<environment_ui::EnvironmentSidebar>,
     pub(super) proxy: Entity<proxy_ui::ProxyView>,
     pub(super) proxy_sidebar: Entity<proxy_ui::ProxySidebar>,
-    pub(super) history_filter: usize,
     pub(super) selected_history: Option<(usize, usize)>,
-    pub(super) history_delete: Option<(usize, usize)>,
     pub(super) current_versions: Vec<usize>,
     pub(super) duplicate_version: Option<version_history::DuplicateVersion>,
     pub(super) filter: Entity<TextEntry>,
-    pub(super) history_search: Entity<TextEntry>,
     pub(super) authentication: Entity<SelectField>,
     pub(super) oauth: oauth_ui::Inputs,
     pub(super) oauth_namespace: String,
@@ -108,6 +104,7 @@ pub struct Workbench {
     pub(super) headers: Vec<PairInput>,
     pub(super) cookies: Vec<PairInput>,
     pub(super) extractors: Vec<PairInput>,
+    pub(super) extractor_cells: Vec<Entity<json_picker_ui::ExtractorCell>>,
     pub(super) extractors_table: Entity<DataTable>,
     pub(super) trigger_rows: Vec<PairInput>,
     pub(super) trigger_requests: Option<Vec<model::Request>>,
@@ -131,10 +128,10 @@ pub struct Workbench {
     pub(super) response_search_count: usize,
     pub(super) commands: Entity<CommandPalette>,
     pub(super) response_json: Option<serde_json::Value>,
-    pub(super) json_nodes: Vec<json_picker::JsonNode>,
+    pub(super) json_nodes: Vec<json_path::JsonNode>,
     pub(super) json_pick: Option<usize>,
     pub(super) json_hover: Option<usize>,
-    pub(super) json_menu: Option<(json_picker::JsonNode, gpui::Point<gpui::Pixels>)>,
+    pub(super) json_menu: Option<(json_path::JsonNode, gpui::Point<gpui::Pixels>)>,
     /// Response header context menu: the header row index and the right-click position.
     pub(super) response_header_menu: Option<(usize, gpui::Point<gpui::Pixels>)>,
     /// One plugin header action at a time; dropping the task cancels its worker.
@@ -380,7 +377,6 @@ impl Workbench {
             .select_width(112., cx)
         });
         let filter = Self::entry("", "筛选集合、目录或请求…", cx);
-        let history_search = Self::entry("", "搜索历史路径…", cx);
         let endpoint = cx.new(|cx| {
             SelectField::new(
                 [
@@ -431,7 +427,7 @@ impl Workbench {
             this.sync_groups(cx);
             cx.notify();
         }));
-        for entry in [&history_search, &group_name, &request_name] {
+        for entry in [&group_name, &request_name] {
             subscriptions.push(cx.observe(entry, |_, _, cx| cx.notify()));
         }
         subscriptions.push(cx.observe(&body, |_, _, cx| cx.notify()));
@@ -747,8 +743,7 @@ impl Workbench {
             show_collection_menu: false,
             directory_settings: None,
             directory_subscription: None,
-            version_tag_edit: None,
-            version_tag_input: Self::entry("", "例如：联调通过、上线基线", cx),
+            activity_panel: cx.new(activity_ui::ActivityPanel::new),
             current_directory: String::new(),
             sidebar_width: 220.,
             sidebar_resize_start: None,
@@ -783,13 +778,10 @@ impl Workbench {
             environment_sidebar,
             proxy,
             proxy_sidebar,
-            history_filter: 0,
             selected_history: None,
-            history_delete: None,
             current_versions,
             duplicate_version: None,
             filter,
-            history_search,
             authentication,
             oauth,
             oauth_namespace,
@@ -803,6 +795,7 @@ impl Workbench {
             headers: vec![],
             cookies: vec![],
             extractors: vec![],
+            extractor_cells: vec![],
             extractors_table,
             trigger_rows: vec![],
             trigger_requests: None,
@@ -1054,6 +1047,49 @@ impl Workbench {
         ));
         let update_entity = this.update.clone();
         this.subscribe_update_panel(&update_entity, cx);
+        let activity_entity = this.activity_panel.clone();
+        this.subscriptions.push(cx.subscribe(
+            &activity_entity,
+            |this, _, event: &activity_ui::ActivityPanelEvent, cx| match event {
+                activity_ui::ActivityPanelEvent::SwitchTab(tab) => {
+                    this.page = if *tab == 1 {
+                        crate::Page::History
+                    } else {
+                        crate::Page::Requests
+                    };
+                    this.activity = *tab;
+                    cx.notify();
+                }
+                activity_ui::ActivityPanelEvent::Close => {
+                    this.page = crate::Page::Requests;
+                    this.show_activity = false;
+                    cx.notify();
+                }
+                activity_ui::ActivityPanelEvent::RestoreVersion(index) => {
+                    this.restore_version(*index, cx);
+                }
+                activity_ui::ActivityPanelEvent::OpenVersionDiff { index, display_id } => {
+                    this.open_version_diff_on_display(*index, *display_id, cx);
+                }
+                activity_ui::ActivityPanelEvent::SaveVersionTag {
+                    request,
+                    label,
+                    tag,
+                } => {
+                    this.save_version_tag_value(*request, label, tag.clone(), cx);
+                }
+                activity_ui::ActivityPanelEvent::SelectHistory { request, index } => {
+                    this.select_history_record(*request, *index, cx);
+                }
+                activity_ui::ActivityPanelEvent::DeleteHistory { request, index } => {
+                    this.delete_history_record(*request, *index, cx);
+                }
+                activity_ui::ActivityPanelEvent::FocusRoot => {
+                    this.pending_focus_root = true;
+                    cx.notify();
+                }
+            },
+        ));
         this.reload_tool_sources(cx);
         this.reset_proxy_profiles(cx);
         this.workspace.storage_dirty |= migrated_proxies;

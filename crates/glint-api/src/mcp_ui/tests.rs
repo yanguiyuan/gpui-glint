@@ -319,16 +319,18 @@ fn mcp_saves_inactive_requests_and_explicit_saves_do_not_change_editors(
         assert_eq!(h.snapshot(cx), active_draft);
         assert_eq!(h.workspace.entries[0].request.versions[0].draft.body, "inactive draft");
         h.curl.update(cx, |d, cx| d.open("API".into(), cx));
-        h.version_tag_edit = Some((1,"v1".into()));
+        h.activity_panel
+            .update(cx, |p, _| p.set_version_tag_edit(Some((1, "v1".into()))));
         let saved = call(h, "version_save", json!({"request_id":first["request_id"]}), cx);
         assert_eq!(saved["duplicate"], true);
         assert_eq!(saved["confirmation_required"], false);
         assert_eq!(h.active, 1);
         assert!(h.curl.read(cx).is_open());
-        assert!(h.version_tag_edit.is_some());
+        assert!(h.activity_panel.read(cx).has_version_tag_edit());
         assert!(h.duplicate_version.is_none());
         h.curl.update(cx, |d, cx| d.close(cx));
-        h.version_tag_edit = None;
+        h.activity_panel
+            .update(cx, |p, _| p.set_version_tag_edit(None));
         let saved = call(h, "version_save", json!({"request_id":h.workspace.entries[1].request.id,"tag":"explicit save"}), cx);
         assert_eq!(saved["source"], "mcp");
         assert_eq!(saved["version_created"], true);

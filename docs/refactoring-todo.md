@@ -20,7 +20,7 @@
 | --- | ---: | ---: | --- | --- | ---: | --- |
 | `gpui-glint` | 103,078 | 192 | 127（内部/覆盖）/ 0 | 5 个 >1,500 行大文件；2 个返回 `Stateful<Div>` 的 `IntoElement`（`Button` / `IconButton`） | 0 | P4 |
 | `glint-agent` | 106,965 | 168 | **0 / 0（已迁移）** | `AgentWorkspace`（85 字段，64 个 `impl` 文件共 41,770 行） | 36 | P2 / P3 |
-| `glint-api` | 60,849 | 94 | **0 / 0（已迁移）** | `Workbench`（131 字段，29 个 `impl` 文件共 19,267 行） | 13 | P2 / P3 |
+| `glint-api` | 60,849 | 93 | **0 / 0（已迁移）** | `Workbench`（零 `WeakEntity<Workbench>`；已抽出 `ActivityPanel` 与 `ExtractorCell`） | 11 | P2-API-1 后续波次 |
 | `glint-ide` | 27,214 | 64 | **0 / 0（已迁移）** | `ProjectFiles`（92 字段，17 个 `impl` 文件共 10,465 行） | 23 | P2 / P3 |
 | `glint-app` | 11,647 | 21 | **0 / 0（已迁移）** | `Applications`（9 个 `impl` 文件） | 9 | P2 |
 | `glint-db` | 7,981 | 21 | **0 / 0（已迁移）** | `DbWorkbench`（薄 L1 协调器，零 `park/restore`，独立 `TableTabView`/`SqlTabView`/`SchemaSidebar`/Dialog 实体） | **0（标杆完成）** | 完成 |
@@ -88,15 +88,16 @@
 - [x] **P2-DB-3 Tab 实体化**：抽出 `TableTabView`（`table_tab_ui/{mod,views}.rs`）与 `SqlTabView`（`sql_tab_ui.rs`），彻底删除 `park_active_tab` / `restore_tab` / `OpenTableState` / `OpenSqlState`，实现多 SQL Tab 并发查询（含新增单测 `multiple_sql_tabs_maintain_independent_state_and_results`）。
 - [x] **P2-DB-4 侧边栏与宿主瘦身**：抽出 `SchemaSidebar`（`sidebar_ui.rs`），将 `DbWorkspace` 收敛为薄协调器 `DbWorkbench`（`workbench.rs` + `shell_ui.rs`，保留 `pub use workbench::DbWorkbench as DbWorkspace;` 兼容 `glint-workbench`）。
 
-### 4.2 `crates/glint-api`（`Workbench` 131 字段，29 个 `impl` 文件共 19,267 行）
+### 4.2 `crates/glint-api`（P2-API-2 已完成；P2-API-1 第一波 `ActivityPanel` 已完成）
 
-- [ ] **P2-API-1 独立大页迁移为 `Entity + EventEmitter`**（参照标杆：`proxy_ui/`、`environment_ui/`、`mcp_history_ui/`、`curl_ui.rs`）：
-  - `oauth_ui.rs`（1,846 行）→ `OAuthView` + `OAuthSidebar`
-  - `websocket_ui.rs`（1,797 行）→ `WebSocketView`
-  - `collection_ui.rs` + `collection_tree_ui.rs`（1,538 行）→ `CollectionView` / `CollectionTreeSidebar`
-  - `request_editor.rs` + `request_config_ui.rs` + `response_ui.rs` + `request_window.rs` → `RequestWorkspaceView` / `ResponsePanel`
-  - `mcp_ui/`、`history_ui.rs`、`activity_ui.rs`、`background_tasks_ui.rs`、`plugin_ui/`
-- [ ] **P2-API-2 清理反向耦合与补齐事件协议**：移除 `json_picker.rs` 中 2 处 `WeakEntity<Workbench>`；为 `directory_ui.rs`、`proxy_capture_ui.rs`、`request_preview_ui.rs`、`tool_history_sidebar.rs`、`version_diff.rs` 补齐 `EventEmitter` 单向通信。
+- [ ] **P2-API-1 独立大页迁移为 `Entity + EventEmitter`**（参照标杆：`proxy_ui/`、`environment_ui/`、`mcp_history_ui/`、`curl_ui.rs`、`activity_ui.rs`）：
+  - [x] **第一波**：`activity_ui.rs` + `history_ui.rs` + `version_tags.rs` → 独立 `ActivityPanel` + `ActivityPanelEvent`（删除 2 个分散文件与 5 个宿主字段）
+  - [ ] `oauth_ui.rs`（1,853 行）→ `OAuthView` + `OAuthSidebar`
+  - [ ] `websocket_ui.rs`（1,796 行）→ `WebSocketView`
+  - [ ] `collection_ui.rs` + `collection_tree_ui.rs`（1,532 行）→ `CollectionView` / `CollectionTreeSidebar`
+  - [ ] `request_editor.rs` + `request_config_ui.rs` + `response_ui.rs` + `request_window.rs` → `RequestWorkspaceView` / `ResponsePanel`
+  - [ ] `mcp_ui/`、`background_tasks_ui.rs`、`plugin_ui/`
+- [x] **P2-API-2 清理反向耦合与补齐事件协议**：已将 `json_picker.rs` 拆分为纯 L3 `json_path.rs`（零 `use gpui`）与单向 L2 `json_picker_ui.rs`（`ExtractorCell` + `ExtractorCellEvent`），实现全 crate **0 处 `WeakEntity<Workbench>`**；并已确认 `directory_ui.rs`、`proxy_capture_ui.rs`、`request_preview_ui.rs`、`tool_history_sidebar.rs`、`version_diff.rs` 均为无反向引用的独立实体。
 
 ### 4.3 `crates/glint-agent`（`AgentWorkspace` 85 字段，64 个 `impl` 文件共 41,770 行）
 
@@ -153,7 +154,7 @@
 
 - [ ] **P3-5 按 crate 批量重命名缺失 `_ui` 后缀的视图文件**：
   - [x] **`glint-db`**：已完成全部旧文件清理（`panels.rs`、`cell_editing.rs`、`connection_dialog.rs`、`links.rs`、`tabs.rs`、`connections.rs`、`render.rs`），所有 L2 视图文件统一为 `*_ui` 后缀
-  - **`glint-api`**：`json_picker.rs`、`mcp_result_view.rs`、`request_editor.rs`、`request_window.rs`、`tool_history_sidebar.rs`、`version_diff.rs`、`version_history.rs`、`version_tags.rs`、`ui_helpers.rs`
+  - **`glint-api`**：`mcp_result_view.rs`、`request_editor.rs`、`request_window.rs`、`tool_history_sidebar.rs`、`version_diff.rs`、`version_history.rs`、`ui_helpers.rs`（已清理 `json_picker.rs`、`history_ui.rs`、`version_tags.rs`）
   - **`glint-agent`**：`conversation_view.rs`、`file_preview.rs`、`trajectory.rs`、`project_actions.rs`、`workspace_chrome.rs`、`side_chat.rs`、`system_feed.rs`、`message_retry.rs`、`history_rows.rs`、`command_output.rs`、`commit_message.rs`、`outline.rs`、`quick_replies.rs`、`project_context.rs`、`project_grouping.rs`、`channels/ui.rs`
   - **`glint-ide`**：`conflict_view.rs`、`workspace/` 下各视图文件
   - **`glint-app`**：`detail.rs`、`doctor.rs`、`jobs.rs`、`list_view.rs`、`row_view.rs`、`sidebar.rs`、`sources.rs`

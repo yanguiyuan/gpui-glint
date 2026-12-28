@@ -208,7 +208,8 @@ impl Workbench {
         self.trace_started = None;
         self.duplicate_version = None;
         self.selected_history = None;
-        self.history_delete = None;
+        self.activity_panel
+            .update(cx, |panel, _| panel.clear_history_delete());
         self.current_versions[self.active] = index;
         self.load(&record.draft, cx);
         self.notice = format!("已恢复 {} 的请求配置", record.label);
@@ -313,10 +314,10 @@ impl Workbench {
         )
     }
 
-    pub(super) fn open_version_diff(
+    pub(super) fn open_version_diff_on_display(
         &mut self,
         index: usize,
-        window: &mut Window,
+        display_id: Option<gpui::DisplayId>,
         cx: &mut Context<Self>,
     ) {
         let Some(request) = self.workspace.request(self.active) else {
@@ -341,7 +342,6 @@ impl Workbench {
             }
         }));
         let title = format!("{name} · 版本对比 — Glint API");
-        let display_id = window.display(cx).map(|display| display.id());
         let bounds = Bounds::centered(display_id, size(px(1040.), px(800.)), cx);
         if let Err(error) = cx.open_window(
             WindowOptions {

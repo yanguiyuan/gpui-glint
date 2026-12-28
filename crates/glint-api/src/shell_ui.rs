@@ -724,7 +724,12 @@ impl Render for Workbench {
                     && self.page != crate::Page::Plugins
                     && self.page != crate::Page::Mcp
                     && self.directory_settings.is_none(),
-                |s| s.child(self.activity_panel(cx)),
+                |s| {
+                    let snapshot = self.activity_snapshot();
+                    self.activity_panel
+                        .update(cx, |panel, _| panel.sync_snapshot(snapshot));
+                    s.child(self.activity_panel.clone())
+                },
             );
         let content = div()
             .size_full()
@@ -996,10 +1001,12 @@ impl Render for Workbench {
                     cx.notify();
                     return;
                 }
-                if event.keystroke.key == "escape" && this.history_delete.is_some() {
-                    this.history_delete = None;
+                if event.keystroke.key == "escape"
+                    && this
+                        .activity_panel
+                        .update(cx, |panel, cx| panel.dismiss_history_delete(cx))
+                {
                     cx.stop_propagation();
-                    cx.notify();
                     return;
                 }
                 if event.keystroke.key == "escape"

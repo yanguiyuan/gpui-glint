@@ -313,6 +313,7 @@ impl Workbench {
             body.set_reference_resolver(Some(resolver.clone()), cx);
             body.set_completions(completions.clone(), cx);
         });
+        self.sync_extractor_cells(cx);
         if let Some(editor) = &self.directory_settings {
             let collection = self
                 .workspace

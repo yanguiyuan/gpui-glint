@@ -120,6 +120,7 @@ impl Workbench {
         } else {
             window.focus(&self.focus, cx);
         }
+        self.sync_extractor_cells(cx);
         self.sync_response_search(true, cx);
     }
 
@@ -188,7 +189,7 @@ impl Workbench {
             .set_offset(point(px(0.), px(0.)));
         let content = self.response_content();
         self.json_nodes = if self.response_json.is_some() {
-            json_picker::index(&content)
+            json_path::index(&content)
         } else {
             vec![]
         };
@@ -204,6 +205,7 @@ impl Workbench {
             editor.set_language(language, cx);
             editor.set_content(content, cx);
         });
+        self.sync_extractor_cells(cx);
         self.sync_response_search(true, cx);
     }
 
@@ -394,7 +396,8 @@ impl Workbench {
             {
                 self.html_preview = true;
                 self.show_response_search = false;
-                self.sync_response_search(true, cx);
+                self.sync_extractor_cells(cx);
+        self.sync_response_search(true, cx);
                 cx.notify();
                 return;
             }
@@ -438,7 +441,8 @@ impl Workbench {
         }
         if self.html_preview {
             self.show_response_search = false;
-            self.sync_response_search(true, cx);
+            self.sync_extractor_cells(cx);
+        self.sync_response_search(true, cx);
         }
         cx.notify();
     }

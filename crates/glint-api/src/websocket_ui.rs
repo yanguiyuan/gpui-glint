@@ -714,6 +714,7 @@ impl Workbench {
                     traces: vec![],
                 }),
             },
+            cx,
         );
         self.ws.history = Some((request_id, record_id, Instant::now()));
         self.workspace.storage_dirty = true;

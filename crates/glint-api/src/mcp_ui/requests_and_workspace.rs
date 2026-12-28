@@ -138,8 +138,8 @@ impl Workbench {
                 self.group_edit = None;
                 self.tree_menu = None;
                 self.tree_delete = None;
-                self.version_tag_edit = None;
-                self.history_delete = None;
+                self.activity_panel
+                    .update(cx, |panel, _| panel.clear_popovers());
                 self.collapsed_directories.clear();
                 self.mcp_environment_options(selected_environment, cx);
                 let snapshot = self.environment_snapshot(cx);

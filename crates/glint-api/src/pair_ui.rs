@@ -94,7 +94,11 @@ impl Workbench {
                 self.pair_delete = None;
             }
         }
+        let response_json = self.response_json.clone().map(std::sync::Arc::new);
+        let secret_names = self.extractor_secret_names(cx);
+        self.extractor_cells.clear();
         for kind in [0, 1, 2, 3, 4, 5] {
+            let mut new_extractor_cells = Vec::new();
             let rows = match kind {
                 1 => &self.headers,
                 2 => &self.cookies,
@@ -183,9 +187,20 @@ impl Workbench {
                     } else {
                         None
                     };
-                    let workbench = cx.entity().downgrade();
-                    let extractor_cell = (kind == 3)
-                        .then(|| cx.new(|cx| json_picker::ExtractorCell::new(workbench, i, cx)));
+                    let extractor_cell = (kind == 3).then(|| {
+                        let cell = cx.new(|cx| {
+                            json_picker_ui::ExtractorCell::new(
+                                i,
+                                row.key.clone(),
+                                row.value.clone(),
+                                response_json.clone(),
+                                secret_names.clone(),
+                                cx,
+                            )
+                        });
+                        new_extractor_cells.push(cell.clone());
+                        cell
+                    });
                     let owner = cx.entity().downgrade();
                     let row_id = row.key.entity_id();
                     let open = self.pair_delete == Some((kind, row_id));
@@ -284,6 +299,17 @@ impl Workbench {
             table.update(cx, |table, cx| {
                 table.set_rows(rows, cx);
             });
+            for cell in new_extractor_cells {
+                let sub = cx.subscribe(
+                    &cell,
+                    |this: &mut Self, _, event: &json_picker_ui::ExtractorCellEvent, cx| {
+                        let json_picker_ui::ExtractorCellEvent::PickJsonPath(row) = event;
+                        this.start_json_pick(*row, cx);
+                    },
+                );
+                self.row_subscriptions.push(sub);
+                self.extractor_cells.push(cell);
+            }
         }
         self.sync_reference_inputs(cx);
     }

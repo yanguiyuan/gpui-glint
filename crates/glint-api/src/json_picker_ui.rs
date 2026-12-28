@@ -1,273 +1,76 @@
+use super::json_path::{self, JsonNode};
 use super::*;
-use gpui::{MouseButton, MouseDownEvent, MouseMoveEvent, WeakEntity};
-use serde_json::Value;
-use serde_json_path::JsonPath;
-use std::ops::Range;
+use gpui::{EventEmitter, MouseButton, MouseDownEvent, MouseMoveEvent};
+use std::sync::Arc;
 
-#[derive(Clone, Debug)]
-pub(super) struct JsonNode {
-    pub path: String,
-    pub name: String,
-    pub range: Range<usize>,
-}
-
-/// Index the actual source bytes, keeping escapes, whitespace and array indices intact.
-pub(super) fn index(text: &str) -> Vec<JsonNode> {
-    struct Parser<'a> {
-        text: &'a str,
-        offset: usize,
-        nodes: Vec<JsonNode>,
-    }
-    impl Parser<'_> {
-        fn whitespace(&mut self) {
-            while self
-                .text
-                .as_bytes()
-                .get(self.offset)
-                .is_some_and(u8::is_ascii_whitespace)
-            {
-                self.offset += 1;
-            }
-        }
-        fn string(&mut self) -> Option<String> {
-            let start = self.offset;
-            self.offset += 1;
-            while let Some(&byte) = self.text.as_bytes().get(self.offset) {
-                self.offset += 1;
-                if byte == b'\\' {
-                    self.offset += 1;
-                } else if byte == b'"' {
-                    return serde_json::from_str(&self.text[start..self.offset]).ok();
-                }
-            }
-            None
-        }
-        fn value(
-            &mut self,
-            path: String,
-            name: String,
-            key_start: Option<usize>,
-            depth: usize,
-        ) -> Option<()> {
-            if depth > 128 || self.nodes.len() >= 50_000 {
-                return None;
-            }
-            self.whitespace();
-            let start = key_start.unwrap_or(self.offset);
-            match *self.text.as_bytes().get(self.offset)? {
-                b'{' => {
-                    self.offset += 1;
-                    self.whitespace();
-                    while *self.text.as_bytes().get(self.offset)? != b'}' {
-                        let key_start = self.offset;
-                        let key = self.string()?;
-                        self.whitespace();
-                        if *self.text.as_bytes().get(self.offset)? != b':' {
-                            return None;
-                        }
-                        self.offset += 1;
-                        let simple = key
-                            .chars()
-                            .next()
-                            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-                            && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-                        let child = if simple {
-                            format!("{path}.{key}")
-                        } else {
-                            format!("{path}[{}]", serde_json::to_string(&key).ok()?)
-                        };
-                        self.value(child, key, Some(key_start), depth + 1)?;
-                        self.whitespace();
-                        if self.text.as_bytes().get(self.offset) == Some(&b',') {
-                            self.offset += 1;
-                            self.whitespace();
-                        } else {
-                            break;
-                        }
-                    }
-                    if self.text.as_bytes().get(self.offset) != Some(&b'}') {
-                        return None;
-                    }
-                    self.offset += 1;
-                }
-                b'[' => {
-                    self.offset += 1;
-                    self.whitespace();
-                    let mut i = 0;
-                    while *self.text.as_bytes().get(self.offset)? != b']' {
-                        self.value(format!("{path}[{i}]"), name.clone(), None, depth + 1)?;
-                        i += 1;
-                        self.whitespace();
-                        if self.text.as_bytes().get(self.offset) == Some(&b',') {
-                            self.offset += 1;
-                            self.whitespace();
-                        } else {
-                            break;
-                        }
-                    }
-                    if self.text.as_bytes().get(self.offset) != Some(&b']') {
-                        return None;
-                    }
-                    self.offset += 1;
-                }
-                b'"' => {
-                    self.string()?;
-                }
-                _ => {
-                    let value_start = self.offset;
-                    while self
-                        .text
-                        .as_bytes()
-                        .get(self.offset)
-                        .is_some_and(|b| !b.is_ascii_whitespace() && !b",]}".contains(b))
-                    {
-                        self.offset += 1;
-                    }
-                    serde_json::from_str::<Value>(&self.text[value_start..self.offset]).ok()?;
-                }
-            }
-            self.nodes.push(JsonNode {
-                path,
-                name,
-                range: start..self.offset,
-            });
-            Some(())
-        }
-    }
-    let mut parser = Parser {
-        text,
-        offset: 0,
-        nodes: vec![],
-    };
-    if parser
-        .value("$".into(), "response".into(), None, 0)
-        .is_none()
-    {
-        return vec![];
-    }
-    parser.whitespace();
-    if parser.offset != text.len() {
-        return vec![];
-    }
-    parser.nodes
-}
-
-fn suggested_name(key: &str) -> String {
-    let mut name: String = key
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '_' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    if name.is_empty() || name.chars().all(|c| c == '_') {
-        name = "value".into();
-    }
-    if name.starts_with(|c: char| c.is_ascii_digit()) {
-        name = format!("var_{name}");
-    }
-    name
-}
-
-fn preview(json: Option<&Value>, path: &str, sensitive: bool) -> String {
-    if path.trim().is_empty() {
-        return "填写 JSONPath 或从响应选取".into();
-    }
-    let Some(json) = json else {
-        return "发送请求获得 JSON 响应后可预览".into();
-    };
-    let Ok(path) = JsonPath::parse(path) else {
-        return "JSONPath 格式无效".into();
-    };
-    let nodes = path.query(json).all();
-    let Some(first) = nodes.first() else {
-        return "0 个匹配".into();
-    };
-    let summary = if sensitive {
-        "••••••".into()
-    } else {
-        match first {
-            Value::Object(object) => format!("对象 · {} 个字段", object.len()),
-            Value::Array(array) => format!("数组 · {} 项", array.len()),
-            _ => {
-                let raw = first.to_string();
-                let short: String = raw.chars().take(64).collect();
-                if short.len() < raw.len() {
-                    format!("{short}…")
-                } else {
-                    short
-                }
-            }
-        }
-    };
-    format!("{} 个匹配 · {summary}", nodes.len())
+pub(super) enum ExtractorCellEvent {
+    PickJsonPath(usize),
 }
 
 pub(super) struct ExtractorCell {
-    owner: WeakEntity<Workbench>,
     row: usize,
-    _subscription: Subscription,
+    key: Entity<TextEntry>,
+    value: Entity<TextEntry>,
+    response_json: Option<Arc<serde_json::Value>>,
+    secret_names: Arc<HashSet<String>>,
+    _subscriptions: Vec<Subscription>,
 }
+
+impl EventEmitter<ExtractorCellEvent> for ExtractorCell {}
+
 impl ExtractorCell {
-    pub fn new(owner: WeakEntity<Workbench>, row: usize, cx: &mut Context<Self>) -> Self {
-        let subscription = cx.observe(&owner.upgrade().unwrap(), |_, _, cx| cx.notify());
+    pub fn new(
+        row: usize,
+        key: Entity<TextEntry>,
+        value: Entity<TextEntry>,
+        response_json: Option<Arc<serde_json::Value>>,
+        secret_names: Arc<HashSet<String>>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let subscriptions = vec![
+            cx.observe(&key, |_, _, cx| cx.notify()),
+            cx.observe(&value, |_, _, cx| cx.notify()),
+        ];
         Self {
-            owner,
             row,
-            _subscription: subscription,
+            key,
+            value,
+            response_json,
+            secret_names,
+            _subscriptions: subscriptions,
         }
     }
+
+    pub fn set_context(
+        &mut self,
+        response_json: Option<Arc<serde_json::Value>>,
+        secret_names: Arc<HashSet<String>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.response_json = response_json;
+        self.secret_names = secret_names;
+        cx.notify();
+    }
 }
+
 impl Render for ExtractorCell {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(owner) = self.owner.upgrade() else {
-            return div();
-        };
-        let host = owner.read(cx);
-        let Some(row) = host.extractors.get(self.row) else {
-            return div();
-        };
-        let path = row.value.read(cx).value();
-        let name = row.key.read(cx).value();
-        let selected_env = host.selected_environment(cx);
-        let sensitive = ["token", "secret", "password", "authorization", "cookie"]
-            .iter()
-            .any(|word| format!("{name} {path}").to_lowercase().contains(word))
-            || host.workspace.is_variable_secret_in_chain(selected_env, name)
-            || host
-                .workspace
-                .request(host.active)
-                .and_then(|r| {
-                    host.workspace
-                        .collections
-                        .iter()
-                        .find(|c| c.collection == r.collection)
-                })
-                .is_some_and(|c| {
-                    host.workspace
-                        .environment_chain(selected_env)
-                        .into_iter()
-                        .filter_map(|i| c.environments.get(host.environment_name(i)))
-                        .flat_map(|env| env.variables.iter())
-                        .any(|v| v.secret && v.name == name)
-                });
-        let description = preview(host.response_json.as_ref(), path, sensitive);
-        let theme = host.theme(cx);
+        let path = self.value.read(cx).value();
+        let name = self.key.read(cx).value();
+        let sensitive = json_path::is_sensitive_name(name, path) || self.secret_names.contains(name);
+        let description = json_path::preview(self.response_json.as_deref(), path, sensitive);
+        let theme = gpui_glint::theme::active_theme(cx);
         let row_index = self.row;
-        let owner = self.owner.clone();
         div()
             .group("extractor-path")
-            .debug_selector(move || format!("extractor-jsonpath-{row_index}").into())
+            .debug_selector(move || format!("extractor-jsonpath-{row_index}"))
             .w_full()
             .min_w_0()
             .h(px(26.))
             .flex()
             .items_center()
             .gap_2()
-            .child(div().flex_1().min_w_0().h_full().child(row.value.clone()))
+            .child(div().flex_1().min_w_0().h_full().child(self.value.clone()))
             .child(
                 div()
                     .max_w(px(140.))
@@ -284,18 +87,64 @@ impl Render for ExtractorCell {
                     .render()
                     .size(px(22.))
                     .flex_shrink_0()
-                    .debug_selector(move || format!("pick-jsonpath-{row_index}").into())
-                    .on_click(move |_, window, cx| {
-                        let _ = owner.update(cx, |host, cx| {
-                            cx.stop_propagation();
-                            host.start_json_pick(row_index, window, cx)
-                        });
-                    }),
+                    .debug_selector(move || format!("pick-jsonpath-{row_index}"))
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.stop_propagation();
+                        cx.emit(ExtractorCellEvent::PickJsonPath(row_index));
+                    })),
             )
     }
 }
 
 impl Workbench {
+    pub(super) fn extractor_secret_names(&self, cx: &App) -> Arc<HashSet<String>> {
+        let selected_env = self.selected_environment(cx);
+        let mut names = HashSet::new();
+        for env_idx in self.workspace.environment_chain(selected_env) {
+            if let Some(env) = self.workspace.environments.get(env_idx) {
+                for var in &env.variables.variables {
+                    if var.secret {
+                        names.insert(var.name.clone());
+                    }
+                }
+            }
+        }
+        if let Some(collection) = self
+            .workspace
+            .request(self.active)
+            .and_then(|r| {
+                self.workspace
+                    .collections
+                    .iter()
+                    .find(|c| c.collection == r.collection)
+            })
+        {
+            for env_idx in self.workspace.environment_chain(selected_env) {
+                if let Some(env) = collection.environments.get(self.environment_name(env_idx)) {
+                    for var in &env.variables {
+                        if var.secret {
+                            names.insert(var.name.clone());
+                        }
+                    }
+                }
+            }
+        }
+        Arc::new(names)
+    }
+
+    pub(super) fn sync_extractor_cells(&self, cx: &mut Context<Self>) {
+        if self.extractor_cells.is_empty() {
+            return;
+        }
+        let response_json = self.response_json.clone().map(Arc::new);
+        let secret_names = self.extractor_secret_names(cx);
+        for cell in &self.extractor_cells {
+            let json = response_json.clone();
+            let secrets = secret_names.clone();
+            cell.update(cx, |cell, cx| cell.set_context(json, secrets, cx));
+        }
+    }
+
     pub(super) fn extractor_input(&mut self, pair: &Pair, cx: &mut Context<Self>) -> PairInput {
         let input = self.pair(pair, cx);
         input
@@ -307,6 +156,7 @@ impl Workbench {
         });
         input
     }
+
     pub(super) fn cancel_json_pick(&mut self, cx: &mut Context<Self>) {
         self.json_pick = None;
         self.json_hover = None;
@@ -316,7 +166,8 @@ impl Workbench {
             editor.set_json_folding(folding, cx);
         });
     }
-    fn start_json_pick(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
+
+    pub(super) fn start_json_pick(&mut self, row: usize, cx: &mut Context<Self>) {
         if row >= self.extractors.len() {
             return;
         }
@@ -350,9 +201,10 @@ impl Workbench {
         self.response
             .update(cx, |editor, cx| editor.set_json_folding(false, cx));
         self.json_pick = Some(row);
-        window.focus(&self.focus, cx);
+        self.pending_focus_root = true;
         cx.notify();
     }
+
     fn json_node_at(&self, position: gpui::Point<gpui::Pixels>, cx: &App) -> Option<usize> {
         let offset = self.response.read(cx).source_offset_at(position)?;
         self.json_nodes
@@ -362,6 +214,7 @@ impl Workbench {
             .min_by_key(|(_, node)| node.range.len())
             .map(|(index, _)| index)
     }
+
     fn assign_json_node(
         &mut self,
         node: &JsonNode,
@@ -393,7 +246,7 @@ impl Workbench {
         let row = &self.extractors[index];
         if row.key.read(cx).value().trim().is_empty() {
             row.key.update(cx, |entry, cx| {
-                entry.set_value(suggested_name(&node.name), cx)
+                entry.set_value(json_path::suggested_name(&node.name), cx)
             });
         }
         row.value
@@ -407,6 +260,7 @@ impl Workbench {
         window.focus(&focus, cx);
         cx.notify();
     }
+
     pub(super) fn json_response_view(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let mut view = div()
             .id("json-response-source")
@@ -500,51 +354,6 @@ impl Workbench {
 mod tests {
     use super::*;
     use serde_json::json;
-
-    #[test]
-    fn paths_preserve_unicode_arrays_and_escaped_property_names() {
-        let value = json!({"user.name": {"a'b\\c\"": [ {"id": 17}, "中文" ]}, "normal_key": true});
-        for text in [
-            serde_json::to_string(&value).unwrap(),
-            serde_json::to_string_pretty(&value).unwrap(),
-        ] {
-            let nodes = index(&text);
-            assert_eq!(nodes.len(), 7);
-            for node in &nodes {
-                assert!(
-                    text.is_char_boundary(node.range.start)
-                        && text.is_char_boundary(node.range.end)
-                );
-                let result = JsonPath::parse(&node.path)
-                    .unwrap()
-                    .query(&value)
-                    .exactly_one()
-                    .unwrap();
-                if node.name == "id" {
-                    assert_eq!(result, &json!(17));
-                    assert!(node.path.ends_with("[0].id"));
-                }
-                if node.name == "normal_key" {
-                    assert_eq!(node.path, "$.normal_key");
-                }
-            }
-        }
-        assert_eq!(suggested_name("user.name"), "user_name");
-        assert_eq!(suggested_name("123-id"), "var_123_id");
-    }
-
-    #[test]
-    fn previews_report_counts_errors_and_mask_sensitive_values() {
-        let value = json!({"access_token":"private-credential", "items":[{"id":1},{"id":2}]});
-        assert_eq!(
-            preview(Some(&value), "$.access_token", true),
-            "1 个匹配 · ••••••"
-        );
-        assert!(preview(Some(&value), "$.items[*].id", false).starts_with("2 个匹配"));
-        assert_eq!(preview(Some(&value), "$.missing", false), "0 个匹配");
-        assert_eq!(preview(Some(&value), "$[", false), "JSONPath 格式无效");
-        assert!(preview(None, "$.token", false).contains("JSON 响应"));
-    }
 
     #[gpui::test]
     fn native_response_pick_context_menu_preview_and_persistence(cx: &mut gpui::TestAppContext) {

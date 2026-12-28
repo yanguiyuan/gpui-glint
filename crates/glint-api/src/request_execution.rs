@@ -168,6 +168,7 @@ impl Workbench {
         self.response_header_menu = None;
         self.json_nodes.clear();
         self.response_json = None;
+        self.sync_extractor_cells(cx);
         self.response_data = None;
         self.status = None;
         self.error = None;
@@ -601,6 +602,7 @@ impl Workbench {
                                 traces: vec![],
                             }),
                         },
+                        cx,
                     );
                     match result {
                         Ok(response) => {
