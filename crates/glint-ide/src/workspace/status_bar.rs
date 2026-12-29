@@ -80,7 +80,7 @@ impl ProjectFiles {
         let breadcrumbs = self.status_breadcrumb.clone();
 
         let lsp_enabled = crate::settings::active_feature_toggles(cx).lsp_enabled;
-        let (errs, warns) = self.lsp_ui.diagnostics.counts();
+        let (errs, warns) = self.lsp_view.read(cx).diagnostic_counts();
         let branch = (!self.branch_history.current_branch.is_empty())
             .then(|| self.branch_history.current_branch.clone());
 
@@ -99,7 +99,7 @@ impl ProjectFiles {
                     .gap_1p5()
                     .hover(|s| s.bg(rgb(t.surface_hover)))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.lsp_ui.problems_open = !this.lsp_ui.problems_open;
+                        this.lsp_view.update(cx, |view, cx| view.toggle_problems(cx));
                         cx.notify();
                     }))
                     .when(errs > 0, |el| {
@@ -285,7 +285,7 @@ impl ProjectFiles {
             format!("LSP: {} +{}", servers[0].1.label(), servers.len() - 1)
         };
 
-        let open = self.lsp_ui.servers_menu_open;
+        let open = self.lsp_host.servers_menu_open;
         let trigger = div()
             .id("status-bar-lsp-servers")
             .px_1p5()
@@ -409,7 +409,7 @@ impl ProjectFiles {
                                         cx.stop_propagation();
                                         let ext = restart_ext.clone();
                                         let _ = weak_restart.update(cx, |this, cx| {
-                                            this.lsp_ui.servers_menu_open = false;
+                                            this.lsp_host.servers_menu_open = false;
                                             this.restart_language_server(&ext, cx);
                                         });
                                     })
@@ -474,7 +474,7 @@ impl ProjectFiles {
                                     .on_click(move |_, _, cx| {
                                         cx.stop_propagation();
                                         let _ = weak_restart_all.update(cx, |this, cx| {
-                                            this.lsp_ui.servers_menu_open = false;
+                                            this.lsp_host.servers_menu_open = false;
                                             this.restart_all_language_servers(cx);
                                         });
                                     })
@@ -527,7 +527,7 @@ impl ProjectFiles {
                 .theme(self.theme)
                 .on_open_change(move |next, _window, cx| {
                     let _ = weak.update(cx, |this, cx| {
-                        this.lsp_ui.servers_menu_open = next;
+                        this.lsp_host.servers_menu_open = next;
                         cx.notify();
                     });
                 })

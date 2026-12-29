@@ -14,6 +14,7 @@
                         path: "src/main.rs".into(),
                         additions: Some(2),
                         deletions: Some(1),
+                        ..Default::default()
                     }],
                     ..Default::default()
                 },
@@ -318,6 +319,7 @@
                                 path: "main.rs".into(),
                                 additions: Some(1),
                                 deletions: Some(0),
+                                ..Default::default()
                             }],
                             ..Default::default()
                         })),
@@ -527,16 +529,19 @@
                                     path: "go.mod".into(),
                                     additions: Some(1),
                                     deletions: Some(1),
+                                    ..Default::default()
                                 },
                                 GitCommitFile {
                                     path: "internal/imlogic/app/chat_rule.go".into(),
                                     additions: Some(32),
                                     deletions: Some(0),
+                                    ..Default::default()
                                 },
                                 GitCommitFile {
                                     path: "internal/imlogic/app/model/chat_rule.go".into(),
                                     additions: Some(24),
                                     deletions: Some(0),
+                                    ..Default::default()
                                 },
                             ],
                             ..Default::default()
@@ -609,16 +614,19 @@
                             path: "crates/glint-agent/src/database.rs".into(),
                             additions: Some(5),
                             deletions: Some(3),
+                            ..Default::default()
                         },
                         GitCommitFile {
                             path: "crates/glint-agent/src/external_agent.rs".into(),
                             additions: Some(8),
                             deletions: Some(0),
+                            ..Default::default()
                         },
                         GitCommitFile {
                             path: "Cargo.toml".into(),
                             additions: Some(1),
                             deletions: Some(0),
+                            ..Default::default()
                         },
                     ],
                     ..Default::default()

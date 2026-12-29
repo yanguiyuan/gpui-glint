@@ -6,8 +6,8 @@ pub mod symbols;
 
 pub use crate::go_definition::{GoDefinitions, ProcessState, Server};
 pub use diagnostics::{
-    DiagnosticItem, DiagnosticSeverity, DiagnosticsStore, parse_publish_diagnostics,
-    to_code_diagnostics,
+    DiagnosticItem, DiagnosticSeverity, DiagnosticsStore, diagnostics_at_offset,
+    parse_publish_diagnostics, to_code_diagnostics,
 };
 pub use intelligence::{
     CodeActionEntry, CompletionEntry, HoverDocBlock, HoverInfo, HoverLink, SignatureInfo, TextEdit,

@@ -1,8 +1,8 @@
 use super::{git_path, repository, run, text};
 use crate::workspace_diff::LoadError;
 use gpui_glint::components::{
-    DiffLine, DiffLineKind, GitBranchFiles, GitCommit, GitCommitDetails, GitCommitFile,
-    GitComparison, GitGraphData, diff_lines,
+    ChangeStatus, DiffLine, DiffLineKind, GitBranchFiles, GitCommit, GitCommitDetails,
+    GitCommitFile, GitComparison, GitGraphData, diff_lines,
 };
 use std::{path::Path, process::Output};
 
@@ -295,41 +295,64 @@ pub async fn details(root: &Path, id: &str) -> Result<GitCommitDetails, String> 
         .split_whitespace()
         .map(str::to_owned)
         .collect::<Vec<_>>();
-    let output = if let Some(parent) = parents.first() {
-        run(
-            root,
-            &[
-                "diff",
-                "--no-ext-diff",
-                "--no-textconv",
-                "--no-renames",
-                "--numstat",
-                "-z",
-                parent,
-                fields[0],
-                "--",
-            ],
-        )
-        .await?
+    let (output, status_output) = if let Some(parent) = parents.first() {
+        let numstat_args = [
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            "--numstat",
+            "-z",
+            parent,
+            fields[0],
+            "--",
+        ];
+        let status_args = [
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            "--name-status",
+            "-z",
+            parent,
+            fields[0],
+            "--",
+        ];
+        tokio::try_join!(run(root, &numstat_args), run(root, &status_args))?
     } else {
-        run(
-            root,
-            &[
-                "diff-tree",
-                "--root",
-                "--no-commit-id",
-                "-r",
-                "--no-ext-diff",
-                "--no-textconv",
-                "--no-renames",
-                "--numstat",
-                "-z",
-                fields[0],
-                "--",
-            ],
-        )
-        .await?
+        let numstat_args = [
+            "diff-tree",
+            "--root",
+            "--no-commit-id",
+            "-r",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            "--numstat",
+            "-z",
+            fields[0],
+            "--",
+        ];
+        let status_args = [
+            "diff-tree",
+            "--root",
+            "--no-commit-id",
+            "-r",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            "--name-status",
+            "-z",
+            fields[0],
+            "--",
+        ];
+        tokio::try_join!(run(root, &numstat_args), run(root, &status_args))?
     };
+    let statuses = parse_name_status(status_output).unwrap_or_default();
+    let mut files = diff_stats(output)?;
+    for file in &mut files {
+        file.status = statuses.get(&file.path).copied();
+    }
     Ok(GitCommitDetails {
         id: fields[0].into(),
         parents,
@@ -338,8 +361,43 @@ pub async fn details(root: &Path, id: &str) -> Result<GitCommitDetails, String> 
         committer: fields[4].into(),
         committed_at: fields[5].into(),
         message: fields[6].trim().into(),
-        files: diff_stats(output)?,
+        files,
     })
+}
+
+pub(super) fn parse_name_status(
+    output: Output,
+) -> Result<std::collections::HashMap<String, ChangeStatus>, String> {
+    if !output.status.success() {
+        return Err(text(output).unwrap_err());
+    }
+    let raw = String::from_utf8(output.stdout).map_err(|_| "文件状态信息不是有效的 UTF-8")?;
+    let mut tokens = raw.split('\0').filter(|s| !s.is_empty());
+    let mut map = std::collections::HashMap::new();
+    while let Some(code) = tokens.next() {
+        let first = code.as_bytes().first().copied().unwrap_or_default();
+        let (status, path) = match first {
+            b'A' => (Some(ChangeStatus::Added), tokens.next()),
+            b'D' => (Some(ChangeStatus::Deleted), tokens.next()),
+            b'M' | b'T' => (Some(ChangeStatus::Modified), tokens.next()),
+            b'U' => (Some(ChangeStatus::Conflict), tokens.next()),
+            b'R' | b'C' => {
+                // Rename/copy records emit old path followed by new path.
+                let _old = tokens.next();
+                let status = if first == b'R' {
+                    ChangeStatus::Renamed
+                } else {
+                    ChangeStatus::Added
+                };
+                (Some(status), tokens.next())
+            }
+            _ => (None, tokens.next()),
+        };
+        if let (Some(status), Some(path)) = (status, path) {
+            map.insert(path.to_owned(), status);
+        }
+    }
+    Ok(map)
 }
 
 pub(super) fn diff_stats(output: Output) -> Result<Vec<GitCommitFile>, String> {
@@ -358,6 +416,7 @@ pub(super) fn diff_stats(output: Output) -> Result<Vec<GitCommitFile>, String> {
                 path,
                 additions,
                 deletions,
+                status: None,
             })
         })
         .collect()
@@ -376,16 +435,33 @@ async fn branch_files(root: &Path, base: String) -> Result<GitBranchFiles, Strin
         &base,
         "--",
     ];
-    let (tracked, others) = tokio::try_join!(
+    let status_args = [
+        "--no-optional-locks",
+        "diff",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-renames",
+        "--no-relative",
+        "--name-status",
+        "-z",
+        &base,
+        "--",
+    ];
+    let (tracked, status_output, others) = tokio::try_join!(
         run(root, &diff_args),
+        run(root, &status_args),
         run(root, &["ls-files", "--others", "--exclude-standard", "-z"]),
     )?;
     if !others.status.success() {
         return Err(text(others).unwrap_err());
     }
+    let statuses = parse_name_status(status_output).unwrap_or_default();
     let mut files: std::collections::BTreeMap<_, _> = diff_stats(tracked)?
         .into_iter()
-        .map(|file| (file.path.clone(), file))
+        .map(|mut file| {
+            file.status = statuses.get(&file.path).copied();
+            (file.path.clone(), file)
+        })
         .collect();
     let mut untracked = std::collections::BTreeSet::new();
     let others = String::from_utf8(others.stdout).map_err(|_| "未跟踪文件名不是有效的 UTF-8")?;

@@ -28,6 +28,7 @@ pub mod language_tools;
 pub mod local_history;
 pub mod lsp;
 pub mod lsp_installer;
+pub mod lsp_ui;
 pub mod merge_conflicts;
 pub mod notifications;
 pub mod preview_source;

@@ -664,7 +664,11 @@ pub(super) fn build_branch_file_tree_rows(
                     path: file.path.clone(),
                     label: file_name.clone(),
                     depth,
-                    status: untracked.then_some(crate::components::ChangeStatus::Untracked),
+                    status: if untracked {
+                        Some(crate::components::ChangeStatus::Untracked)
+                    } else {
+                        file.status
+                    },
                     staged: false,
                     additions: file.additions,
                     deletions: file.deletions,

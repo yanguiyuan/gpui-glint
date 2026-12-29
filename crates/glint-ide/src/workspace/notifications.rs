@@ -46,7 +46,8 @@ impl ProjectFiles {
         self.notifications.store.open = !self.notifications.store.open;
         if self.notifications.store.open {
             self.notifications.store.mark_all_read();
-            self.lsp_ui.problems_open = false;
+            self.lsp_view
+                .update(cx, |view, cx| view.set_problems_open(false, cx));
         }
         cx.notify();
     }
@@ -376,8 +377,8 @@ impl ProjectFiles {
                 .reported_lsp_failures
                 .remove(&(root, extension.to_owned()));
         }
-        self.lsp_ui.last_diag_revisions.remove(extension);
-        self.lsp_ui.last_server_states.remove(extension);
+        self.lsp_host.last_diag_revisions.remove(extension);
+        self.lsp_host.last_server_states.remove(extension);
 
         let target_server = removed_server.or_else(|| self.tools.server_for_extension(extension));
         if let Some(server) = target_server
@@ -426,12 +427,13 @@ impl ProjectFiles {
                 .reported_lsp_failures
                 .remove(&(root, extension.to_owned()));
         }
-        self.lsp_ui.last_diag_revisions.remove(extension);
-        self.lsp_ui.last_server_states.remove(extension);
+        self.lsp_host.last_diag_revisions.remove(extension);
+        self.lsp_host.last_server_states.remove(extension);
         if self.servers.is_empty() {
-            self.lsp_ui.servers_menu_open = false;
-            self.lsp_ui.diag_poll_task = None;
-            self.lsp_ui.diagnostics.clear();
+            self.lsp_host.servers_menu_open = false;
+            self.lsp_host.diag_poll_task = None;
+            self.lsp_view
+                .update(cx, |view, cx| view.clear_diagnostics(cx));
             self.push_diagnostics_to_active_editor(cx);
         }
         cx.notify();
@@ -454,11 +456,12 @@ impl ProjectFiles {
                 .reported_lsp_failures
                 .retain(|(r, _), _| r != &root);
         }
-        self.lsp_ui.last_diag_revisions.clear();
-        self.lsp_ui.last_server_states.clear();
-        self.lsp_ui.servers_menu_open = false;
-        self.lsp_ui.diag_poll_task = None;
-        self.lsp_ui.diagnostics.clear();
+        self.lsp_host.last_diag_revisions.clear();
+        self.lsp_host.last_server_states.clear();
+        self.lsp_host.servers_menu_open = false;
+        self.lsp_host.diag_poll_task = None;
+        self.lsp_view
+            .update(cx, |view, cx| view.clear_diagnostics(cx));
         self.push_diagnostics_to_active_editor(cx);
         cx.notify();
     }

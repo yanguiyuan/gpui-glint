@@ -649,6 +649,8 @@ impl ProjectFiles {
         }
         self.theme = theme;
         self.tree.update(cx, |view, cx| view.set_theme(theme, cx));
+        self.lsp_view
+            .update(cx, |view, cx| view.set_theme(theme, cx));
         self.status_breadcrumb
             .update(cx, |b, cx| b.set_theme(theme, cx));
         self.search
