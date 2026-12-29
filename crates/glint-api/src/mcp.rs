@@ -7,7 +7,7 @@ use std::{
     net::{Shutdown, SocketAddr, TcpListener, TcpStream},
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, RwLock,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -31,6 +31,7 @@ struct ConnectionInfo {
 pub struct Server {
     stop: Arc<AtomicBool>,
     connections: Arc<Mutex<HashMap<SocketAddr, TcpStream>>>,
+    extra_tools: Arc<RwLock<Vec<Value>>>,
     path: PathBuf,
     token: String,
 }
@@ -147,6 +148,7 @@ struct Protocol {
     client: String,
     server_name: &'static str,
     include_vault: bool,
+    extra_tools: Arc<RwLock<Vec<Value>>>,
 }
 impl Default for Protocol {
     fn default() -> Self {
@@ -156,10 +158,18 @@ impl Default for Protocol {
             client: String::new(),
             server_name: "glint-api",
             include_vault: false,
+            extra_tools: Arc::new(RwLock::new(Vec::new())),
         }
     }
 }
 impl Protocol {
+    fn combined_catalog(&self) -> Vec<Value> {
+        let mut tools = super::mcp_tools::catalog_for(self.include_vault);
+        if let Ok(extra) = self.extra_tools.read() {
+            tools.extend(extra.iter().cloned());
+        }
+        tools
+    }
     fn handle(
         &mut self,
         bytes: &[u8],
@@ -242,13 +252,13 @@ impl Protocol {
         }
         match method {
             "tools/list" => Some(success(
-                json!({"tools":super::mcp_tools::catalog_for(self.include_vault)}),
+                json!({"tools": self.combined_catalog()}),
             )),
             "tools/call" => {
                 let Some(name) = request["params"]["name"].as_str() else {
                     return Some(rpc_error(id, -32602, "Missing tool name"));
                 };
-                let catalog = super::mcp_tools::catalog_for(self.include_vault);
+                let catalog = self.combined_catalog();
                 let Some(tool) = catalog.iter().find(|tool| tool["name"] == name) else {
                     return Some(rpc_error(id, -32602, "Unknown tool"));
                 };
@@ -301,10 +311,12 @@ impl Server {
         write_info(&path, &info)?;
         let stop = Arc::new(AtomicBool::new(false));
         let connections = Arc::new(Mutex::new(HashMap::<SocketAddr, TcpStream>::new()));
+        let extra_tools = Arc::new(RwLock::new(Vec::<Value>::new()));
         let (sender, receiver) = async_channel::bounded::<Call>(32);
         let server = Self {
             stop: stop.clone(),
             connections: connections.clone(),
+            extra_tools: extra_tools.clone(),
             path,
             token: token.clone(),
         };
@@ -318,8 +330,12 @@ impl Server {
                         if let Ok(clone) = stream.try_clone() {
                             connections.lock().unwrap().insert(address, clone);
                         }
-                        let (connections, sender, token) =
-                            (connections.clone(), sender.clone(), token.clone());
+                        let (connections, sender, token, extra_tools) = (
+                            connections.clone(),
+                            sender.clone(),
+                            token.clone(),
+                            extra_tools.clone(),
+                        );
                         std::thread::spawn(move || {
                             let result = serve_connection(
                                 stream,
@@ -327,6 +343,7 @@ impl Server {
                                 &sender,
                                 server_name,
                                 hosted_workbench,
+                                extra_tools,
                             );
                             let _ = result;
                             connections.lock().unwrap().remove(&address);
@@ -341,6 +358,12 @@ impl Server {
         });
         Ok((server, receiver))
     }
+
+    pub fn extend_extra_tools(&self, tools: Vec<Value>) {
+        if let Ok(mut guard) = self.extra_tools.write() {
+            guard.extend(tools);
+        }
+    }
 }
 fn serve_connection(
     mut stream: TcpStream,
@@ -348,6 +371,7 @@ fn serve_connection(
     sender: &async_channel::Sender<Call>,
     server_name: &'static str,
     include_vault: bool,
+    extra_tools: Arc<RwLock<Vec<Value>>>,
 ) -> Result<(), String> {
     stream.set_nonblocking(false).map_err(|e| e.to_string())?;
     stream.set_nodelay(true).map_err(|e| e.to_string())?;
@@ -368,6 +392,7 @@ fn serve_connection(
     let mut protocol = Protocol {
         server_name,
         include_vault,
+        extra_tools,
         ..Default::default()
     };
     while let Some(bytes) = line(&mut reader)? {

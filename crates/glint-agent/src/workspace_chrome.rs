@@ -404,7 +404,11 @@ impl AgentWorkspace {
                         .on_click(cx.listener(|this, _, window, cx| {
                             if let Some(handler) = this.on_open_review.clone() {
                                 let root = this.active_browser_project_root(cx);
-                                handler(root, window, cx);
+                                // Defer out of `AgentWorkspace`'s active borrow so `Workbench`
+                                // can safely read/update `self.agent` during navigation.
+                                window.defer(cx, move |window, cx| {
+                                    handler(root, window, cx);
+                                });
                             }
                         }))
                         .child(

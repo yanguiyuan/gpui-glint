@@ -146,4 +146,38 @@ impl ReviewStorage {
         };
         rows.flatten().collect()
     }
+
+    /// Returns the most recent review reports for `repo_key` (newest first).
+    pub fn recent_runs(&self, repo_key: &str, limit: usize) -> Vec<ReviewReport> {
+        let Ok(mut stmt) = self.conn.prepare(
+            "SELECT run_id, repo_key, target_label, scanned_files, findings_json, ai_model_used, created_at
+             FROM review_runs
+             WHERE repo_key = ?1
+             ORDER BY created_at DESC
+             LIMIT ?2",
+        ) else {
+            return Vec::new();
+        };
+        let Ok(rows) = stmt.query_map(params![repo_key, limit as i64], |row| {
+            let findings_json: String = row.get(4)?;
+            let findings = serde_json::from_str(&findings_json).unwrap_or_default();
+            Ok(ReviewReport {
+                run_id: row.get(0)?,
+                repo_key: row.get(1)?,
+                target_label: row.get(2)?,
+                scanned_files: row.get::<_, i64>(3)?.max(0) as usize,
+                applied_pattern_rules: 0,
+                applied_ast_rules: 0,
+                applied_ai_rules: 0,
+                findings,
+                ai_model_used: row.get(5)?,
+                ai_error: None,
+                ast_notice: None,
+                created_at: row.get(6)?,
+            })
+        }) else {
+            return Vec::new();
+        };
+        rows.flatten().collect()
+    }
 }

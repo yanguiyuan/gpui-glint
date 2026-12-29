@@ -1,6 +1,8 @@
 //! L2 Feature View for `glint-review`: standalone GPUI workspace with
 //! findings triage, zero-intrusion rule management, and inline rule creation.
 
+mod render;
+
 use crate::ast_engine;
 use crate::binding::ProjectBinding;
 use crate::bridge::{NoopReviewBridge, ReviewAgentBridgeHandle, ReviewLlmRequest};
@@ -11,16 +13,17 @@ use crate::model::{
     ReviewFinding, ReviewReport, ReviewRule, ReviewTarget, RuleEngine, RuleMetrics, RuleScope,
     Severity,
 };
+use crate::pack_sync;
 use crate::rule_store::RuleStore;
+use crate::rule_wizard;
 use crate::sarif::{self, ExternalScannerPreset};
 use crate::storage::ReviewStorage;
 use gpui::{
     AppContext, Context, Entity, EventEmitter, ScrollHandle, SharedString, Subscription, Task,
-    Window, div, prelude::*, px, rgb,
+    Window,
 };
 use gpui_glint::components::{
-    Button, ButtonKind, ButtonSize, Checkbox, Icon, IconButton, ResizableDivider, RoundedCard,
-    ShellRenderer, TextEntry, Toast, ToastHost, ToastKind, WorkspaceSlots,
+    ShellRenderer, TextEntry, Toast, ToastHost, ToastKind,
 };
 use gpui_glint::theme::ThemePreset;
 use std::collections::{HashMap, HashSet};
@@ -46,6 +49,8 @@ pub enum ReviewEvent {
 }
 
 struct NewRuleDraft {
+    ai_prompt: Entity<TextEntry>,
+    ai_generating: bool,
     id: Entity<TextEntry>,
     title: Entity<TextEntry>,
     paths: Entity<TextEntry>,
@@ -53,6 +58,7 @@ struct NewRuleDraft {
     engine: RuleEngine,
     severity: Severity,
     scope_project: bool,
+    editing_source_path: Option<PathBuf>,
     error: Option<String>,
 }
 
@@ -64,14 +70,20 @@ pub struct ReviewWorkspace {
     repo_root: Option<PathBuf>,
     repo_input: Entity<TextEntry>,
     sarif_input: Entity<TextEntry>,
+    pack_url_input: Entity<TextEntry>,
+    rule_search_input: Entity<TextEntry>,
+    pack_syncing: bool,
     fingerprint: Option<RepoFingerprint>,
     binding: Option<ProjectBinding>,
     rules: Vec<ReviewRule>,
     metrics: HashMap<String, RuleMetrics>,
+    recent_runs: Vec<ReviewReport>,
     target: ReviewTarget,
     include_ai: bool,
     active_tab: ActiveTab,
     severity_filter: Option<Severity>,
+    finding_engine_filter: Option<RuleEngine>,
+    rule_engine_filter: Option<RuleEngine>,
     report: Option<ReviewReport>,
     running: bool,
     status_message: Option<String>,
@@ -82,24 +94,11 @@ pub struct ReviewWorkspace {
     main_scroll: ScrollHandle,
     toasts: Entity<ToastHost>,
     _review_task: Option<Task<()>>,
+    _aux_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl EventEmitter<ReviewEvent> for ReviewWorkspace {}
-
-fn pill_badge(label: impl Into<SharedString>, theme: ThemePreset) -> impl IntoElement {
-    let p = theme.palette();
-    div()
-        .px(px(6.))
-        .py(px(1.))
-        .rounded(px(4.))
-        .bg(rgb(p.surface_subtle))
-        .border_1()
-        .border_color(rgb(p.border))
-        .text_xs()
-        .text_color(rgb(p.text_muted))
-        .child(label.into())
-}
 
 impl ReviewWorkspace {
     pub fn hosted(shell: ShellRenderer, cx: &mut Context<Self>) -> Self {
@@ -122,6 +121,17 @@ impl ReviewWorkspace {
             e.set_theme(theme, cx);
             e
         });
+        let pack_url_input = cx.new(|cx| {
+            let mut e = TextEntry::new(cx, "团队规则包 Git URL 或本地仓库路径...", "");
+            e.set_theme(theme, cx);
+            e
+        });
+        let rule_search_input = cx.new(|cx| {
+            let mut e = TextEntry::new(cx, "搜索规则 ID、标题、路径 glob...", "");
+            e.set_theme(theme, cx);
+            e
+        });
+        let search_sub = cx.observe(&rule_search_input, |_, _, cx| cx.notify());
         let toasts = cx.new(|_| ToastHost::new().theme(theme));
         let metrics = ReviewStorage::open(&store.db_path())
             .map(|db| db.all_metrics())
@@ -135,25 +145,32 @@ impl ReviewWorkspace {
             repo_root: None,
             repo_input,
             sarif_input,
+            pack_url_input,
+            rule_search_input,
+            pack_syncing: false,
             fingerprint: None,
             binding: None,
             rules,
             metrics,
+            recent_runs: Vec::new(),
             target: ReviewTarget::WorkingTree,
             include_ai: true,
             active_tab: ActiveTab::Findings,
             severity_filter: None,
+            finding_engine_filter: None,
+            rule_engine_filter: None,
             report: None,
             running: false,
             status_message: None,
             new_rule_draft: None,
-            sidebar_width: 268.,
+            sidebar_width: 260.,
             sidebar_resize: None,
             sidebar_scroll: ScrollHandle::new(),
             main_scroll: ScrollHandle::new(),
             toasts,
             _review_task: None,
-            _subscriptions: Vec::new(),
+            _aux_task: None,
+            _subscriptions: vec![search_sub],
         }
     }
 
@@ -168,8 +185,13 @@ impl ReviewWorkspace {
         self.theme = theme;
         self.repo_input.update(cx, |e, cx| e.set_theme(theme, cx));
         self.sarif_input.update(cx, |e, cx| e.set_theme(theme, cx));
+        self.pack_url_input
+            .update(cx, |e, cx| e.set_theme(theme, cx));
+        self.rule_search_input
+            .update(cx, |e, cx| e.set_theme(theme, cx));
         self.toasts.update(cx, |t, cx| t.set_theme(theme, cx));
         if let Some(draft) = &self.new_rule_draft {
+            draft.ai_prompt.update(cx, |e, cx| e.set_theme(theme, cx));
             draft.id.update(cx, |e, cx| e.set_theme(theme, cx));
             draft.title.update(cx, |e, cx| e.set_theme(theme, cx));
             draft.paths.update(cx, |e, cx| e.set_theme(theme, cx));
@@ -214,7 +236,7 @@ impl ReviewWorkspace {
         cx.notify();
     }
 
-    fn reload_rules(&mut self, cx: &mut Context<Self>) {
+    pub fn reload_rules(&mut self, cx: &mut Context<Self>) {
         if let Some(fp) = &self.fingerprint
             && let Ok(binding) = self.store.load_binding(fp)
         {
@@ -228,6 +250,11 @@ impl ReviewWorkspace {
     fn refresh_metrics(&mut self) {
         if let Ok(db) = ReviewStorage::open(&self.store.db_path()) {
             self.metrics = db.all_metrics();
+            if let Some(fp) = &self.fingerprint {
+                self.recent_runs = db.recent_runs(&fp.key, 5);
+            } else {
+                self.recent_runs.clear();
+            }
         }
     }
 
@@ -693,6 +720,47 @@ impl ReviewWorkspace {
         cx.notify();
     }
 
+    fn dismiss_finding_and_learn(&mut self, finding: &ReviewFinding, cx: &mut Context<Self>) {
+        let Some(fp) = self.fingerprint.clone() else {
+            return;
+        };
+        if let Ok(db) = ReviewStorage::open(&self.store.db_path()) {
+            let _ = db.suppress_finding(
+                &fp.key,
+                &finding.fingerprint,
+                &finding.rule_id,
+                "用户标记误报并回写规则反例",
+            );
+        }
+        if let Some(report) = &mut self.report {
+            report.findings.retain(|f| f.id != finding.id);
+        }
+        if let Some(rule) = self.rules.iter().find(|r| r.id == finding.rule_id).cloned() {
+            let snippet = finding
+                .code_snippet
+                .as_deref()
+                .unwrap_or(finding.message.as_str());
+            let reason = format!("忽略 `{}` 中类似 `{}` 的场景", finding.file_path, snippet);
+            match self.store.append_false_positive_guard(&fp.key, &rule, &reason) {
+                Ok(_) => {
+                    self.reload_rules(cx);
+                    self.show_toast(
+                        ToastKind::Success,
+                        "已标记误报并将反例回写到项目级 AI 规则",
+                        cx,
+                    );
+                }
+                Err(err) => {
+                    self.show_toast(ToastKind::Error, format!("回写规则失败：{err}"), cx);
+                }
+            }
+        } else {
+            self.refresh_metrics();
+            self.show_toast(ToastKind::Info, "已标记误报", cx);
+        }
+        cx.notify();
+    }
+
     fn send_finding_to_agent(
         &mut self,
         finding: &ReviewFinding,
@@ -728,6 +796,15 @@ impl ReviewWorkspace {
 
     fn open_new_rule_form(&mut self, cx: &mut Context<Self>) {
         let theme = self.theme;
+        let ai_prompt = cx.new(|cx| {
+            let mut e = TextEntry::new(
+                cx,
+                "用自然语言描述规范，点击右侧「AI 生成规则」自动填充，例如：Go handler 禁止用 context.Background()",
+                "",
+            );
+            e.set_theme(theme, cx);
+            e
+        });
         let id = cx.new(|cx| {
             let mut e = TextEntry::new(cx, "规则 ID，例如 custom/no-sleep", "");
             e.set_theme(theme, cx);
@@ -753,6 +830,8 @@ impl ReviewWorkspace {
             e
         });
         self.new_rule_draft = Some(NewRuleDraft {
+            ai_prompt,
+            ai_generating: false,
             id,
             title,
             paths,
@@ -760,10 +839,281 @@ impl ReviewWorkspace {
             engine: RuleEngine::Pattern,
             severity: Severity::Warning,
             scope_project: self.fingerprint.is_some(),
+            editing_source_path: None,
             error: None,
         });
         self.active_tab = ActiveTab::Rules;
         cx.notify();
+    }
+
+    fn open_edit_rule_form(&mut self, rule: &ReviewRule, cx: &mut Context<Self>) {
+        let theme = self.theme;
+        let ai_prompt = cx.new(|cx| {
+            let mut e = TextEntry::new(cx, "可选：用自然语言让 AI 重新生成该规则内容...", "");
+            e.set_theme(theme, cx);
+            e
+        });
+        let id = cx.new(|cx| {
+            let mut e = TextEntry::new(cx, "规则 ID", &rule.id);
+            e.set_theme(theme, cx);
+            e
+        });
+        let title = cx.new(|cx| {
+            let mut e = TextEntry::new(cx, "规则标题", &rule.title);
+            e.set_theme(theme, cx);
+            e
+        });
+        let paths_val = if rule.paths.is_empty() {
+            "**/*".to_owned()
+        } else {
+            rule.paths.join(", ")
+        };
+        let paths = cx.new(|cx| {
+            let mut e = TextEntry::new(cx, "路径 glob（逗号分隔）", &paths_val);
+            e.set_theme(theme, cx);
+            e
+        });
+        let content_val = match rule.engine {
+            RuleEngine::Pattern => rule.pattern.clone().unwrap_or_default(),
+            RuleEngine::Ast => rule.ast_yaml.clone().unwrap_or_default(),
+            RuleEngine::Ai | RuleEngine::External => {
+                if rule.body.is_empty() {
+                    rule.message.clone()
+                } else {
+                    rule.body.clone()
+                }
+            }
+        };
+        let content = cx.new(|cx| {
+            let mut e = TextEntry::new(cx, "规则内容", &content_val);
+            e.set_theme(theme, cx);
+            e
+        });
+        let (scope_project, editing_source_path) = match rule.scope {
+            RuleScope::Project => (true, rule.source_path.clone()),
+            RuleScope::Global => (false, rule.source_path.clone()),
+            RuleScope::Builtin | RuleScope::Profile(_) | RuleScope::Adhoc => {
+                (self.fingerprint.is_some(), None)
+            }
+        };
+        self.new_rule_draft = Some(NewRuleDraft {
+            ai_prompt,
+            ai_generating: false,
+            id,
+            title,
+            paths,
+            content,
+            engine: rule.engine,
+            severity: rule.severity,
+            scope_project,
+            editing_source_path,
+            error: None,
+        });
+        self.active_tab = ActiveTab::Rules;
+        cx.notify();
+    }
+
+    fn delete_rule(&mut self, rule: &ReviewRule, cx: &mut Context<Self>) {
+        match self.store.delete_rule(rule) {
+            Ok(()) => {
+                self.reload_rules(cx);
+                self.show_toast(ToastKind::Info, format!("已删除规则：{}", rule.id), cx);
+            }
+            Err(err) => {
+                self.show_toast(ToastKind::Error, err, cx);
+            }
+        }
+    }
+
+    fn generate_rule_with_ai(&mut self, cx: &mut Context<Self>) {
+        let Some(draft) = &mut self.new_rule_draft else {
+            return;
+        };
+        if draft.ai_generating {
+            return;
+        }
+        let desc = draft.ai_prompt.read(cx).value().trim().to_owned();
+        if desc.is_empty() {
+            draft.error = Some("请先输入自然语言规则描述".to_owned());
+            cx.notify();
+            return;
+        }
+        let preferred = draft.engine;
+        draft.ai_generating = true;
+        draft.error = None;
+        cx.notify();
+
+        let (sys, usr) = rule_wizard::build_rule_generation_prompt(&desc, preferred);
+        let job_res = self.bridge.complete_review_prompt(
+            ReviewLlmRequest {
+                system_prompt: sys,
+                user_prompt: usr,
+            },
+            cx,
+        );
+        match job_res {
+            Ok(job) => {
+                self._aux_task = Some(cx.spawn(async move |weak, cx| {
+                    let result = job.result().await;
+                    let _ = weak.update(cx, |this, cx| {
+                        let Some(draft) = &mut this.new_rule_draft else {
+                            return;
+                        };
+                        draft.ai_generating = false;
+                        match result.and_then(|resp| {
+                            rule_wizard::parse_generated_rule_response(&resp.content, preferred)
+                        }) {
+                            Ok(generated) => {
+                                draft.id.update(cx, |e, cx| e.set_value(generated.id, cx));
+                                draft
+                                    .title
+                                    .update(cx, |e, cx| e.set_value(generated.title, cx));
+                                draft
+                                    .paths
+                                    .update(cx, |e, cx| e.set_value(generated.paths, cx));
+                                draft
+                                    .content
+                                    .update(cx, |e, cx| e.set_value(generated.content, cx));
+                                draft.engine = generated.engine;
+                                draft.severity = generated.severity;
+                                draft.error = None;
+                                this.show_toast(
+                                    ToastKind::Success,
+                                    "已生成规则草稿，确认后点击「保存规则」即可生效",
+                                    cx,
+                                );
+                            }
+                            Err(err) => {
+                                draft.error = Some(err);
+                            }
+                        }
+                        cx.notify();
+                    });
+                }));
+            }
+            Err(err) => {
+                if let Some(d) = &mut self.new_rule_draft {
+                    d.ai_generating = false;
+                    d.error = Some(err);
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    fn subscribe_pack_from_input(&mut self, cx: &mut Context<Self>) {
+        if self.pack_syncing {
+            return;
+        }
+        let Some(fp) = self.fingerprint.clone() else {
+            self.show_toast(ToastKind::Warning, "请先绑定一个本地 Git 仓库", cx);
+            return;
+        };
+        let url = self.pack_url_input.read(cx).value().trim().to_owned();
+        if url.is_empty() {
+            self.show_toast(ToastKind::Warning, "请输入规则包 Git 仓库地址或本地路径", cx);
+            return;
+        }
+        let store = self.store.clone();
+        self.pack_syncing = true;
+        cx.notify();
+
+        let work = cx
+            .background_executor()
+            .spawn(async move { pack_sync::subscribe_pack(&store, &url, None) });
+
+        self._aux_task = Some(cx.spawn(async move |weak, cx| {
+            let res = work.await;
+            let _ = weak.update(cx, |this, cx| {
+                this.pack_syncing = false;
+                match res {
+                    Ok(info) => {
+                        let mut binding = this
+                            .binding
+                            .clone()
+                            .unwrap_or_else(|| ProjectBinding::for_fingerprint(&fp));
+                        if let Err(err) = pack_sync::bind_pack_to_project(
+                            &this.store,
+                            &fp,
+                            &mut binding,
+                            &info.pack_name,
+                        ) {
+                            this.show_toast(ToastKind::Error, err, cx);
+                        } else {
+                            this.binding = Some(binding);
+                            this.pack_url_input
+                                .update(cx, |e, cx| e.set_value(String::new(), cx));
+                            this.reload_rules(cx);
+                            this.show_toast(
+                                ToastKind::Success,
+                                format!(
+                                    "已订阅规则包 `{}`（加载 {} 条规则）",
+                                    info.pack_name, info.rule_count
+                                ),
+                                cx,
+                            );
+                        }
+                    }
+                    Err(err) => {
+                        this.show_toast(ToastKind::Error, err, cx);
+                    }
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    fn sync_subscribed_pack(&mut self, pack_name: String, cx: &mut Context<Self>) {
+        if self.pack_syncing {
+            return;
+        }
+        let store = self.store.clone();
+        self.pack_syncing = true;
+        cx.notify();
+
+        let work = cx
+            .background_executor()
+            .spawn(async move { pack_sync::sync_pack(&store, &pack_name) });
+
+        self._aux_task = Some(cx.spawn(async move |weak, cx| {
+            let res = work.await;
+            let _ = weak.update(cx, |this, cx| {
+                this.pack_syncing = false;
+                match res {
+                    Ok(info) => {
+                        this.reload_rules(cx);
+                        this.show_toast(
+                            ToastKind::Success,
+                            format!(
+                                "规则包 `{}` 同步完成（共 {} 条规则）",
+                                info.pack_name, info.rule_count
+                            ),
+                            cx,
+                        );
+                    }
+                    Err(err) => this.show_toast(ToastKind::Error, err, cx),
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    fn unsubscribe_pack(&mut self, pack_name: &str, cx: &mut Context<Self>) {
+        let Some(fp) = self.fingerprint.clone() else {
+            return;
+        };
+        let mut binding = self
+            .binding
+            .clone()
+            .unwrap_or_else(|| ProjectBinding::for_fingerprint(&fp));
+        match pack_sync::unbind_pack_from_project(&self.store, &fp, &mut binding, pack_name) {
+            Ok(()) => {
+                self.binding = Some(binding);
+                self.reload_rules(cx);
+                self.show_toast(ToastKind::Info, format!("已取消订阅规则包 `{pack_name}`"), cx);
+            }
+            Err(err) => self.show_toast(ToastKind::Error, err, cx),
+        }
     }
 
     fn submit_new_rule(&mut self, cx: &mut Context<Self>) {
@@ -777,6 +1127,7 @@ impl ReviewWorkspace {
         let engine = draft.engine;
         let severity = draft.severity;
         let scope_project = draft.scope_project;
+        let editing_source_path = draft.editing_source_path.clone();
 
         if id.is_empty() || title.is_empty() || content.is_empty() {
             draft.error = Some("请完整填写规则 ID、标题与规则内容".to_owned());
@@ -868,7 +1219,7 @@ impl ReviewWorkspace {
             },
             enabled: true,
             scope,
-            source_path: None,
+            source_path: editing_source_path,
         };
 
         let repo_key = self.fingerprint.as_ref().map(|fp| fp.key.as_str());
@@ -888,900 +1239,4 @@ impl ReviewWorkspace {
         cx.notify();
     }
 
-    fn render_sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.theme.palette();
-        let finding_count = self.report.as_ref().map_or(0, |r| r.findings.len());
-        let enabled_rule_count = self.rules.iter().filter(|r| r.enabled).count();
-        let fp_badge = self
-            .fingerprint
-            .as_ref()
-            .map(|fp| format!("零侵入键：{}", fp.key))
-            .unwrap_or_else(|| "未绑定本地仓库".to_owned());
-
-        let target_btn = |id: &'static str, label: &'static str, active: bool, target: ReviewTarget| {
-            div()
-                .id(id)
-                .px_2()
-                .py_1()
-                .rounded(px(6.))
-                .cursor_pointer()
-                .text_xs()
-                .bg(if active { rgb(p.accent) } else { rgb(p.surface) })
-                .text_color(if active { rgb(0xffffff) } else { rgb(p.text) })
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.target = target.clone();
-                    cx.notify();
-                }))
-                .child(label)
-        };
-
-        let weak_ai = cx.entity().downgrade();
-        let mut run_btn = Button::new(if self.running {
-            "审查中..."
-        } else {
-            "开始代码审查"
-        })
-        .kind(ButtonKind::Primary)
-        .theme(self.theme);
-        if self.running {
-            run_btn = run_btn.disabled();
-        }
-
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .bg(rgb(p.panel))
-            .p_3()
-            .gap_3()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(Icon::Shield.render(16.).text_color(rgb(p.accent)))
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(rgb(p.text))
-                                    .child("代码审查"),
-                            ),
-                    )
-                    .child(
-                        IconButton::new(Icon::Plus, "新增规则")
-                            .theme(self.theme)
-                            .render()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.open_new_rule_form(cx);
-                            })),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(p.text_muted))
-                            .child("目标仓库（零侵入）"),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .child(div().flex_1().min_w_0().child(self.repo_input.clone()))
-                            .child(
-                                IconButton::new(Icon::Refresh, "加载仓库")
-                                    .theme(self.theme)
-                                    .render()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.apply_repo_input(cx);
-                                    })),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(p.text_muted))
-                            .truncate()
-                            .child(fp_badge),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(div().text_xs().text_color(rgb(p.text_muted)).child("审查范围"))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap_1()
-                            .child(target_btn(
-                                "review-target-wt",
-                                "工作区",
-                                self.target == ReviewTarget::WorkingTree,
-                                ReviewTarget::WorkingTree,
-                            ))
-                            .child(target_btn(
-                                "review-target-staged",
-                                "已暂存",
-                                self.target == ReviewTarget::Staged,
-                                ReviewTarget::Staged,
-                            ))
-                            .child(target_btn(
-                                "review-target-main",
-                                "对比 main",
-                                matches!(&self.target, ReviewTarget::BranchDiff { base } if base == "main"),
-                                ReviewTarget::BranchDiff {
-                                    base: "main".into(),
-                                },
-                            )),
-                    ),
-            )
-            .child(
-                Checkbox::new("启用 AI 语义规则")
-                    .checked(self.include_ai)
-                    .theme(self.theme)
-                    .on_change(move |checked, _, cx| {
-                        let _ = weak_ai.update(cx, |this, cx| {
-                            this.include_ai = checked;
-                            cx.notify();
-                        });
-                    })
-                    .render(),
-            )
-            .child(
-                run_btn
-                    .render()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.start_review(cx);
-                    })),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(p.text_muted))
-                            .child("外部扫描 / SARIF 导入（按 Diff 过滤）"),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .child(div().flex_1().min_w_0().child(self.sarif_input.clone()))
-                            .child(
-                                Button::new("导入")
-                                    .kind(ButtonKind::Gray)
-                                    .size(ButtonSize::Small)
-                                    .theme(self.theme)
-                                    .render()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.import_sarif_from_input(cx);
-                                    })),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap_1()
-                            .child(
-                                Button::new("clippy")
-                                    .kind(ButtonKind::Ghost)
-                                    .size(ButtonSize::Small)
-                                    .theme(self.theme)
-                                    .render()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.run_external_preset(
-                                            ExternalScannerPreset::CargoClippy,
-                                            cx,
-                                        );
-                                    })),
-                            )
-                            .child(
-                                Button::new("golangci-lint")
-                                    .kind(ButtonKind::Ghost)
-                                    .size(ButtonSize::Small)
-                                    .theme(self.theme)
-                                    .render()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.run_external_preset(
-                                            ExternalScannerPreset::GolangciLint,
-                                            cx,
-                                        );
-                                    })),
-                            )
-                            .child(
-                                Button::new("semgrep")
-                                    .kind(ButtonKind::Ghost)
-                                    .size(ButtonSize::Small)
-                                    .theme(self.theme)
-                                    .render()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.run_external_preset(
-                                            ExternalScannerPreset::Semgrep,
-                                            cx,
-                                        );
-                                    })),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .id("review-sidebar-nav")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.sidebar_scroll)
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .id("review-tab-findings")
-                            .px_2()
-                            .py_2()
-                            .rounded(px(6.))
-                            .cursor_pointer()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .bg(if self.active_tab == ActiveTab::Findings {
-                                rgb(p.surface)
-                            } else {
-                                rgb(p.panel)
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.active_tab = ActiveTab::Findings;
-                                cx.notify();
-                            }))
-                            .child(div().text_sm().text_color(rgb(p.text)).child("审查结果"))
-                            .child(pill_badge(finding_count.to_string(), self.theme)),
-                    )
-                    .child(
-                        div()
-                            .id("review-tab-rules")
-                            .px_2()
-                            .py_2()
-                            .rounded(px(6.))
-                            .cursor_pointer()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .bg(if self.active_tab == ActiveTab::Rules {
-                                rgb(p.surface)
-                            } else {
-                                rgb(p.panel)
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.active_tab = ActiveTab::Rules;
-                                cx.notify();
-                            }))
-                            .child(div().text_sm().text_color(rgb(p.text)).child("规则库管理"))
-                            .child(pill_badge(
-                                format!("{enabled_rule_count}/{}", self.rules.len()),
-                                self.theme,
-                            )),
-                    ),
-            )
-    }
-
-    fn render_findings_view(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.theme.palette();
-        let mut container = div().flex().flex_col().gap_3();
-
-        if let Some(status) = &self.status_message {
-            container = container.child(
-                div()
-                    .text_xs()
-                    .text_color(rgb(p.text_muted))
-                    .child(status.clone()),
-            );
-        }
-
-        let Some(report) = self.report.clone() else {
-            return container.child(
-                RoundedCard::new().theme(self.theme).child(
-                    div()
-                        .p_6()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child(
-                            div()
-                                .text_base()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(rgb(p.text))
-                                .child("点击左侧「开始代码审查」运行混合审查"),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(p.text_muted))
-                                .child("所有项目规则均外置存储在 ~/.glint/review/，不会向目标仓库写入任何文件。"),
-                        ),
-                ),
-            );
-        };
-
-        let err_count = report.count_by_severity(Severity::Error);
-        let warn_count = report.count_by_severity(Severity::Warning);
-        let info_count = report.count_by_severity(Severity::Info);
-
-        let filter_chip = |id: &'static str, label: String, target_sev: Option<Severity>| {
-            let active = self.severity_filter == target_sev;
-            div()
-                .id(id)
-                .px_2()
-                .py_1()
-                .rounded(px(6.))
-                .cursor_pointer()
-                .text_xs()
-                .bg(if active { rgb(p.accent) } else { rgb(p.surface) })
-                .text_color(if active { rgb(0xffffff) } else { rgb(p.text) })
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.severity_filter = target_sev;
-                    cx.notify();
-                }))
-                .child(label)
-        };
-
-        container = container.child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_2()
-                .child(filter_chip(
-                    "sev-all",
-                    format!("全部 ({})", report.findings.len()),
-                    None,
-                ))
-                .child(filter_chip(
-                    "sev-err",
-                    format!("Error ({err_count})"),
-                    Some(Severity::Error),
-                ))
-                .child(filter_chip(
-                    "sev-warn",
-                    format!("Warning ({warn_count})"),
-                    Some(Severity::Warning),
-                ))
-                .child(filter_chip(
-                    "sev-info",
-                    format!("Info ({info_count})"),
-                    Some(Severity::Info),
-                ))
-                .child(
-                    div()
-                        .ml_auto()
-                        .text_xs()
-                        .text_color(rgb(p.text_muted))
-                        .child(format!(
-                            "文件 {} · Pattern {} · AST {} · AI {}{}",
-                            report.scanned_files,
-                            report.applied_pattern_rules,
-                            report.applied_ast_rules,
-                            report.applied_ai_rules,
-                            report
-                                .ai_model_used
-                                .as_deref()
-                                .map(|m| format!(" · 模型 {m}"))
-                                .unwrap_or_default()
-                        )),
-                ),
-        );
-
-        if let Some(ast_notice) = &report.ast_notice {
-            container = container.child(
-                RoundedCard::new().theme(self.theme).child(
-                    div()
-                        .p_3()
-                        .text_xs()
-                        .text_color(rgb(p.text_muted))
-                        .child(format!("AST 通道提示：{ast_notice}")),
-                ),
-            );
-        }
-
-        if let Some(ai_err) = &report.ai_error {
-            container = container.child(
-                RoundedCard::new().theme(self.theme).child(
-                    div()
-                        .p_3()
-                        .text_xs()
-                        .text_color(rgb(p.text_muted))
-                        .child(format!("AI 通道提示：{ai_err}")),
-                ),
-            );
-        }
-
-        let visible: Vec<ReviewFinding> = report
-            .findings
-            .into_iter()
-            .filter(|f| self.severity_filter.is_none_or(|s| f.severity == s))
-            .collect();
-
-        if visible.is_empty() {
-            return container.child(
-                RoundedCard::new().theme(self.theme).child(
-                    div()
-                        .p_6()
-                        .text_sm()
-                        .text_color(rgb(p.text))
-                        .child("当前筛选条件下未发现代码问题。"),
-                ),
-            );
-        }
-
-        for (idx, finding) in visible.into_iter().enumerate() {
-            let f_open = finding.clone();
-            let f_open_btn = finding.clone();
-            let f_agent = finding.clone();
-            let f_dismiss = finding.clone();
-            let sev_color = match finding.severity {
-                Severity::Error => 0xe05252u32,
-                Severity::Warning => 0xd99026u32,
-                Severity::Info => p.accent,
-            };
-            let mut card_body = div()
-                .p_3()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .min_w_0()
-                                .child(
-                                    div()
-                                        .px_2()
-                                        .py(px(2.))
-                                        .rounded(px(4.))
-                                        .text_xs()
-                                        .bg(rgb(sev_color))
-                                        .text_color(rgb(0xffffff))
-                                        .child(finding.severity.label()),
-                                )
-                                .child(pill_badge(finding.engine.label(), self.theme))
-                                .child(
-                                    div()
-                                        .id(("review-finding-loc", idx))
-                                        .text_sm()
-                                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                                        .text_color(rgb(p.text))
-                                        .cursor_pointer()
-                                        .hover(|s| s.text_color(rgb(p.accent)))
-                                        .truncate()
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            if let Some(root) = this.repo_root.clone() {
-                                                cx.emit(ReviewEvent::OpenFileAtLine {
-                                                    repo_root: root,
-                                                    rel_path: f_open.file_path.clone(),
-                                                    line: f_open.line,
-                                                });
-                                            }
-                                        }))
-                                        .child(format!("{}:{}", finding.file_path, finding.line)),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(rgb(p.text_muted))
-                                        .child(finding.rule_id.clone()),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .child(
-                                    Button::new("定位代码")
-                                        .kind(ButtonKind::Ghost)
-                                        .size(ButtonSize::Small)
-                                        .theme(self.theme)
-                                        .render()
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            if let Some(root) = this.repo_root.clone() {
-                                                cx.emit(ReviewEvent::OpenFileAtLine {
-                                                    repo_root: root,
-                                                    rel_path: f_open_btn.file_path.clone(),
-                                                    line: f_open_btn.line,
-                                                });
-                                            }
-                                        })),
-                                )
-                                .child(
-                                    Button::new("交给 Agent 修复")
-                                        .kind(ButtonKind::Gray)
-                                        .size(ButtonSize::Small)
-                                        .theme(self.theme)
-                                        .render()
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.send_finding_to_agent(&f_agent, window, cx);
-                                        })),
-                                )
-                                .child(
-                                    Button::new("标记误报")
-                                        .kind(ButtonKind::Ghost)
-                                        .size(ButtonSize::Small)
-                                        .theme(self.theme)
-                                        .render()
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.dismiss_finding(&f_dismiss, cx);
-                                        })),
-                                ),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(rgb(p.text))
-                        .child(finding.message.clone()),
-                );
-
-            if let Some(snippet) = &finding.code_snippet {
-                card_body = card_body.child(
-                    div()
-                        .px_2()
-                        .py_1()
-                        .rounded(px(4.))
-                        .bg(rgb(p.canvas))
-                        .text_xs()
-                        .text_color(rgb(p.text))
-                        .child(snippet.clone()),
-                );
-            }
-            if let Some(sug) = &finding.suggestion {
-                card_body = card_body.child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(p.text_muted))
-                        .child(format!("建议：{sug}")),
-                );
-            }
-
-            container = container.child(RoundedCard::new().theme(self.theme).child(card_body));
-        }
-
-        container
-    }
-
-    fn render_rules_view(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.theme.palette();
-        let mut container = div().flex().flex_col().gap_3();
-
-        container = container.child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .child(
-                            div()
-                                .text_base()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(rgb(p.text))
-                                .child("规则库（四层零侵入优先级：项目 > Profile > 全局 > 内置）"),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(p.text_muted))
-                                .child(format!(
-                                    "存储根目录：{}",
-                                    gpui_glint::paths::display_path(self.store.root())
-                                )),
-                        ),
-                )
-                .child(
-                    Button::new("+ 新增规则")
-                        .kind(ButtonKind::Primary)
-                        .size(ButtonSize::Small)
-                        .theme(self.theme)
-                        .render()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.open_new_rule_form(cx);
-                        })),
-                ),
-        );
-
-        if let Some(draft) = &self.new_rule_draft {
-            let id_entry = draft.id.clone();
-            let title_entry = draft.title.clone();
-            let paths_entry = draft.paths.clone();
-            let content_entry = draft.content.clone();
-            let cur_engine = draft.engine;
-            let cur_sev = draft.severity;
-            let cur_proj = draft.scope_project;
-            let err_msg = draft.error.clone();
-
-            let mut form = div()
-                .p_3()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(rgb(p.text))
-                        .child("新增自定义规则（实时落盘到 ~/.glint/review/，零侵入仓库）"),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .child(div().flex_1().child(id_entry))
-                        .child(div().flex_1().child(title_entry)),
-                )
-                .child(paths_entry)
-                .child(content_entry)
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            Button::new(match cur_engine {
-                                RuleEngine::Pattern => "引擎：Pattern（正则）",
-                                RuleEngine::Ast => "引擎：AST（ast-grep YAML）",
-                                RuleEngine::Ai | RuleEngine::External => "引擎：AI（语义审查）",
-                            })
-                            .kind(ButtonKind::Gray)
-                            .size(ButtonSize::Small)
-                            .theme(self.theme)
-                            .render()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(d) = &mut this.new_rule_draft {
-                                    d.engine = match d.engine {
-                                        RuleEngine::Pattern => RuleEngine::Ast,
-                                        RuleEngine::Ast => RuleEngine::Ai,
-                                        RuleEngine::Ai | RuleEngine::External => {
-                                            RuleEngine::Pattern
-                                        }
-                                    };
-                                }
-                                cx.notify();
-                            })),
-                        )
-                        .child(
-                            Button::new(format!("严重度：{}", cur_sev.label()))
-                                .kind(ButtonKind::Gray)
-                                .size(ButtonSize::Small)
-                                .theme(self.theme)
-                                .render()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    if let Some(d) = &mut this.new_rule_draft {
-                                        d.severity = match d.severity {
-                                            Severity::Error => Severity::Warning,
-                                            Severity::Warning => Severity::Info,
-                                            Severity::Info => Severity::Error,
-                                        };
-                                    }
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            Button::new(if cur_proj {
-                                "作用域：当前项目（零侵入外置）"
-                            } else {
-                                "作用域：用户全局"
-                            })
-                            .kind(ButtonKind::Gray)
-                            .size(ButtonSize::Small)
-                            .theme(self.theme)
-                            .render()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(d) = &mut this.new_rule_draft {
-                                    d.scope_project = !d.scope_project;
-                                }
-                                cx.notify();
-                            })),
-                        )
-                        .child(
-                            div()
-                                .ml_auto()
-                                .flex()
-                                .gap_2()
-                                .child(
-                                    Button::new("取消")
-                                        .kind(ButtonKind::Ghost)
-                                        .size(ButtonSize::Small)
-                                        .theme(self.theme)
-                                        .render()
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.new_rule_draft = None;
-                                            cx.notify();
-                                        })),
-                                )
-                                .child(
-                                    Button::new("保存规则")
-                                        .kind(ButtonKind::Primary)
-                                        .size(ButtonSize::Small)
-                                        .theme(self.theme)
-                                        .render()
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.submit_new_rule(cx);
-                                        })),
-                                ),
-                        ),
-                );
-            if let Some(err) = err_msg {
-                form = form.child(div().text_xs().text_color(rgb(0xe05252)).child(err));
-            }
-            container = container.child(RoundedCard::new().theme(self.theme).child(form));
-        }
-
-        for rule in self.rules.clone() {
-            let rule_id = rule.id.clone();
-            let weak_rule = cx.entity().downgrade();
-            let metrics = self.metrics.get(&rule.id).cloned().unwrap_or_default();
-            container = container.child(
-                RoundedCard::new().theme(self.theme).child(
-                    div()
-                        .p_3()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .child(
-                                            Checkbox::new(rule.title.clone())
-                                                .checked(rule.enabled)
-                                                .theme(self.theme)
-                                                .on_change(move |checked, _, cx| {
-                                                    let _ = weak_rule.update(cx, |this, cx| {
-                                                        this.toggle_rule(&rule_id, checked, cx);
-                                                    });
-                                                })
-                                                .render(),
-                                        )
-                                        .child(pill_badge(rule.engine.label(), self.theme))
-                                        .child(pill_badge(rule.scope.label(), self.theme))
-                                        .child(pill_badge(rule.severity.label(), self.theme)),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(rgb(p.text_muted))
-                                        .child(format!(
-                                            "命中 {} · 采纳 {} · 误报 {}",
-                                            metrics.hits, metrics.accepted, metrics.dismissed
-                                        )),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(p.text_muted))
-                                .child(format!(
-                                    "ID: {} · 路径: {}",
-                                    rule.id,
-                                    if rule.paths.is_empty() {
-                                        "*".to_owned()
-                                    } else {
-                                        rule.paths.join(", ")
-                                    }
-                                )),
-                        ),
-                ),
-            );
-        }
-
-        container
-    }
-}
-
-impl Render for ReviewWorkspace {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.theme.palette();
-        let sidebar = self.render_sidebar(cx).into_any_element();
-        let resize_handle = ResizableDivider::horizontal("review-sidebar-resize")
-            .overlay(self.shell.is_some())
-            .theme(self.theme)
-            .dragging(self.sidebar_resize.is_some())
-            .on_drag_start(cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
-                this.sidebar_resize = Some((event.position.x, this.sidebar_width));
-                cx.stop_propagation();
-            }))
-            .into_any_element();
-
-        let main_body = match self.active_tab {
-            ActiveTab::Findings => self.render_findings_view(cx).into_any_element(),
-            ActiveTab::Rules => self.render_rules_view(cx).into_any_element(),
-        };
-
-        let content = div()
-            .id("review-main-scroll")
-            .relative()
-            .flex_1()
-            .size_full()
-            .min_w_0()
-            .bg(rgb(p.canvas))
-            .overflow_y_scroll()
-            .track_scroll(&self.main_scroll)
-            .p_4()
-            .child(main_body)
-            .child(self.toasts.clone())
-            .into_any_element();
-
-        let root = if let Some(shell) = self.shell.clone() {
-            shell(WorkspaceSlots {
-                topbar: div().into_any_element(),
-                sidebar,
-                content,
-                status_bar: None,
-                sidebar_width: self.sidebar_width,
-                sidebar_visible: true,
-                sidebar_resize_handle: Some(resize_handle),
-                content_manages_islands: false,
-                theme: self.theme,
-            })
-        } else {
-            div()
-                .size_full()
-                .flex()
-                .child(sidebar)
-                .child(resize_handle)
-                .child(content)
-                .into_any_element()
-        };
-
-        div()
-            .size_full()
-            .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
-                if let Some((start_x, start_w)) = this.sidebar_resize {
-                    let delta: f32 = (event.position.x - start_x).into();
-                    this.sidebar_width =
-                        (start_w + delta).clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH);
-                    cx.notify();
-                }
-            }))
-            .on_mouse_up(
-                gpui::MouseButton::Left,
-                cx.listener(|this, _, _, _| {
-                    this.sidebar_resize = None;
-                }),
-            )
-            .child(root)
-    }
 }

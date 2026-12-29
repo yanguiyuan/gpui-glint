@@ -180,6 +180,20 @@ impl RuleStore {
         Ok(path)
     }
 
+    /// Deletes a user-managed rule file under `~/.glint/review/`.
+    pub fn delete_rule(&self, rule: &ReviewRule) -> Result<(), String> {
+        if matches!(rule.scope, RuleScope::Builtin | RuleScope::Adhoc) {
+            return Err("内置规则不支持删除，可通过勾选框禁用".to_owned());
+        }
+        let Some(path) = rule.source_path.as_deref() else {
+            return Err("未找到该规则对应的本地文件".to_owned());
+        };
+        if !path.starts_with(&self.root) {
+            return Err("拒绝删除规则目录之外的文件".to_owned());
+        }
+        std::fs::remove_file(path).map_err(|e| format!("删除规则文件失败: {e}"))
+    }
+
     /// Appends a false-positive guard line to an AI Markdown rule so it stops firing on similar cases.
     pub fn append_false_positive_guard(
         &self,

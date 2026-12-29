@@ -645,6 +645,8 @@ pub struct History {
     #[serde(default)]
     pub project_group_overrides: std::collections::HashMap<std::path::PathBuf, String>,
     #[serde(default)]
+    pub pinned_git_branches: std::collections::HashMap<std::path::PathBuf, Vec<String>>,
+    #[serde(default)]
     pub group_by_project: bool,
     #[serde(default)]
     pub group_by_partner: bool,
@@ -685,6 +687,7 @@ impl Default for History {
             open_project_workspaces: vec![],
             project_metadata: Default::default(),
             project_group_overrides: Default::default(),
+            pinned_git_branches: Default::default(),
             group_by_project: true,
             group_by_partner: false,
             active: session.id,

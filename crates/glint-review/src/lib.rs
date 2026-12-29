@@ -1,5 +1,6 @@
 //! Local-first, zero-intrusion hybrid Code Review engine & workspace for Glint Workbench.
 
+pub mod agent_tools;
 pub mod ast_engine;
 pub mod binding;
 pub mod bridge;
@@ -7,9 +8,11 @@ pub mod diff_collector;
 pub mod engine;
 pub mod fingerprint;
 pub mod model;
+pub mod pack_sync;
 pub mod review_ui;
 pub mod rule_parser;
 pub mod rule_store;
+pub mod rule_wizard;
 pub mod sarif;
 pub mod storage;
 

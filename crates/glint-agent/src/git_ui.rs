@@ -117,6 +117,14 @@ impl State {
         }
     }
 }
+fn pinned_branches_key(repo: &git_project::Repository) -> PathBuf {
+    if repo.common_dir.as_os_str().is_empty() {
+        repo.worktree.clone()
+    } else {
+        repo.common_dir.clone()
+    }
+}
+
 fn compact_worktree_path(path: &str) -> String {
     let chars: Vec<_> = path.chars().collect();
     if chars.len() <= 46 {
@@ -229,6 +237,119 @@ impl AgentWorkspace {
                 cx.notify();
             });
         }));
+    }
+    fn pinned_branches_for(&self, repo: &git_project::Repository) -> &[String] {
+        self.history
+            .pinned_git_branches
+            .get(&pinned_branches_key(repo))
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+    fn toggle_pinned_git_branch(&mut self, branch: String, cx: &mut Context<Self>) {
+        if self.git_ui.switching {
+            return;
+        }
+        let Some(repo) = self.git_ui.repository.as_ref() else {
+            return;
+        };
+        let key = pinned_branches_key(repo);
+        let entry = self
+            .history
+            .pinned_git_branches
+            .entry(key.clone())
+            .or_default();
+        if let Some(index) = entry.iter().position(|item| item == &branch) {
+            entry.remove(index);
+            if entry.is_empty() {
+                self.history.pinned_git_branches.remove(&key);
+            }
+        } else {
+            entry.push(branch);
+        }
+        self.save(cx);
+        cx.notify();
+    }
+    fn render_git_branch_row(
+        &self,
+        branch: String,
+        pinned: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let t = self.theme.tokens();
+        let row_group = SharedString::from(format!("git-branch-row:{branch}"));
+        let switch_branch = branch.clone();
+        let pin_branch = branch.clone();
+        let row_debug_branch = branch.clone();
+        let pin_debug_branch = branch.clone();
+        div()
+            .id(SharedString::from(format!("switch-branch:{branch}")))
+            .debug_selector(move || {
+                if pinned {
+                    format!("pinned-branch:{row_debug_branch}")
+                } else {
+                    format!("branch-row:{row_debug_branch}")
+                }
+            })
+            .group(row_group.clone())
+            .h(px(28.))
+            .flex_shrink_0()
+            .w_full()
+            .px(px(10.))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .rounded(px(7.))
+            .text_size(px(13.))
+            .text_color(rgb(t.text))
+            .cursor_pointer()
+            .hover(move |s| s.bg(rgb(t.accent)).text_color(rgb(t.text_on_accent)))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.switch_git_branch(switch_branch.clone(), cx);
+            }))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(Icon::GitBranch.render(14.).flex_shrink_0())
+                    .child(div().min_w_0().truncate().child(branch)),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!("pin-branch:{pin_branch}")))
+                    .debug_selector(move || format!("pin-branch:{pin_debug_branch}"))
+                    .flex_shrink_0()
+                    .size(px(22.))
+                    .rounded(px(5.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .when(pinned, |btn| {
+                        btn.text_color(rgb(t.accent))
+                            .group_hover(row_group.clone(), move |s| {
+                                s.text_color(rgb(t.text_on_accent))
+                            })
+                            .hover(|s| s.bg(gpui::rgba(0xffffff2e)))
+                    })
+                    .when(!pinned, |btn| {
+                        btn.opacity(0.)
+                            .text_color(rgb(t.text_muted))
+                            .group_hover(row_group.clone(), move |s| {
+                                s.opacity(0.85).text_color(rgb(t.text_on_accent))
+                            })
+                            .hover(|s| s.opacity(1.).bg(gpui::rgba(0xffffff2e)))
+                    })
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.toggle_pinned_git_branch(pin_branch.clone(), cx);
+                    }))
+                    .child(Icon::Pin.render(12.)),
+            )
     }
     pub(crate) fn git_branch_selector(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         if self.git_ui.project != self.current_git_project() {
@@ -354,6 +475,50 @@ impl AgentWorkspace {
             .flex()
             .flex_col()
             .gap_1();
+        let pinned_order = self.pinned_branches_for(repo);
+        // Occupied branches already appear as worktree rows; avoid duplicate targets.
+        let other_branches: Vec<&String> = repo
+            .branches
+            .iter()
+            .filter(|branch| {
+                if !filter_lower.is_empty() && !branch.to_lowercase().contains(&filter_lower) {
+                    return false;
+                }
+                let reference = format!("refs/heads/{branch}");
+                !repo
+                    .worktrees
+                    .iter()
+                    .any(|tree| !tree.bare && tree.branch.as_deref() == Some(&reference))
+            })
+            .collect();
+        let mut pinned_branches: Vec<&String> = Vec::new();
+        for pinned_name in pinned_order {
+            if let Some(branch) = other_branches
+                .iter()
+                .copied()
+                .find(|branch| branch.as_str() == pinned_name.as_str())
+            {
+                pinned_branches.push(branch);
+            }
+        }
+        let unpinned_branches: Vec<&String> = other_branches
+            .into_iter()
+            .filter(|branch| !pinned_order.iter().any(|p| p == *branch))
+            .collect();
+        if !pinned_branches.is_empty() {
+            list = list.child(
+                div()
+                    .px_2()
+                    .pt_2()
+                    .pb_1()
+                    .text_size(px(10.))
+                    .text_color(rgb(p.text_muted))
+                    .child("置顶分支"),
+            );
+            for branch in pinned_branches {
+                list = list.child(self.render_git_branch_row(branch.clone(), true, cx));
+            }
+        }
         let trees: Vec<_> = repo
             .worktrees
             .iter()
@@ -391,12 +556,18 @@ impl AgentWorkspace {
             let main = repo.worktrees.first() == Some(tree);
             let removable = !current && !main && tree.locked.is_none();
             let actions_open = self.git_ui.worktree_actions.as_ref() == Some(&path);
-            let label = tree
+            let branch_name = tree
                 .branch
                 .as_deref()
                 .and_then(|branch| branch.strip_prefix("refs/heads/"))
-                .unwrap_or("分离 HEAD")
-                .to_owned();
+                .map(str::to_owned);
+            let branch_pinned = branch_name
+                .as_deref()
+                .is_some_and(|name| pinned_order.iter().any(|p| p == name));
+            let wt_group = SharedString::from(format!("worktree-row:{}", path.display()));
+            let label = branch_name
+                .clone()
+                .unwrap_or_else(|| "分离 HEAD".to_owned());
             let full_path = path.to_string_lossy().into_owned();
             let mut title = div().flex().items_center().gap_2().min_w_0().child(
                 div()
@@ -471,6 +642,39 @@ impl AgentWorkspace {
                         ),
                 )
                 .child(details);
+            if let Some(pin_branch) = branch_name {
+                let pin_debug = pin_branch.clone();
+                let pin_id = SharedString::from(format!("pin-worktree-branch:{pin_branch}"));
+                let pin_group = wt_group.clone();
+                line = line.child(
+                    div()
+                        .id(pin_id)
+                        .debug_selector(move || format!("pin-branch:{pin_debug}"))
+                        .flex_shrink_0()
+                        .size(px(22.))
+                        .rounded(px(5.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .when(branch_pinned, |btn| {
+                            btn.text_color(rgb(p.accent))
+                                .hover(|s| s.bg(rgb(p.border)))
+                        })
+                        .when(!branch_pinned, |btn| {
+                            btn.opacity(0.)
+                                .text_color(rgb(p.text_muted))
+                                .group_hover(pin_group, |s| s.opacity(1.))
+                                .hover(|s| s.bg(rgb(p.border)).text_color(rgb(p.text)))
+                        })
+                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.toggle_pinned_git_branch(pin_branch.clone(), cx);
+                        }))
+                        .child(Icon::Pin.render(12.)),
+                );
+            }
             if removable {
                 let action_path = path.clone();
                 let delete_tree = tree.clone();
@@ -537,6 +741,7 @@ impl AgentWorkspace {
                     "open-worktree:{}",
                     path.display()
                 )))
+                .group(wt_group)
                 .debug_selector(move || {
                     if current {
                         "current-worktree-row".into()
@@ -565,22 +770,7 @@ impl AgentWorkspace {
                 }));
             list = list.child(row);
         }
-        // Occupied branches already appear as worktree rows; avoid duplicate targets.
-        let branches: Vec<_> = repo
-            .branches
-            .iter()
-            .filter(|branch| {
-                if !filter_lower.is_empty() && !branch.to_lowercase().contains(&filter_lower) {
-                    return false;
-                }
-                let reference = format!("refs/heads/{branch}");
-                !repo
-                    .worktrees
-                    .iter()
-                    .any(|tree| !tree.bare && tree.branch.as_deref() == Some(&reference))
-            })
-            .collect();
-        if !branches.is_empty() {
+        if !unpinned_branches.is_empty() {
             list = list.child(
                 div()
                     .px_2()
@@ -590,23 +780,8 @@ impl AgentWorkspace {
                     .text_color(rgb(p.text_muted))
                     .child("其他本地分支"),
             );
-            for branch in branches {
-                let branch = branch.clone();
-                list =
-                    list.child(
-                        MenuItem::new(
-                            SharedString::from(format!("switch-branch:{branch}")),
-                            branch.clone(),
-                        )
-                        .icon(Icon::GitBranch)
-                        .theme(self.theme)
-                        .render()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.switch_git_branch(branch.clone(), cx)
-                        })),
-                    );
+            for branch in unpinned_branches {
+                list = list.child(self.render_git_branch_row(branch.clone(), false, cx));
             }
         }
         let content = div()
@@ -1707,5 +1882,84 @@ mod tests {
         });
         window.run_until_parked();
         assert!(window.debug_bounds("git-graph").is_none());
+    }
+    #[gpui::test]
+    fn pinning_branch_hoists_it_to_top_and_persists_per_repo(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let sessions_path = dir.path().join("sessions.json");
+        std::fs::write(
+            dir.path().join("providers.json"),
+            r#"{"providers":[],"active":null,"active_model":""}"#,
+        )
+        .unwrap();
+        let repo_root = dir.path().join("woa-im-logic");
+        let common_dir = repo_root.join(".git");
+        std::fs::create_dir_all(&common_dir).unwrap();
+        let (host, window) = cx.add_window_view(|_, cx| {
+            AgentWorkspace::with_path(sessions_path.clone(), cx)
+        });
+        window.simulate_resize(size(px(1200.), px(900.)));
+        host.update(window, |host, cx| {
+            host.history.active_mut().project = Some(repo_root.clone());
+            host.git_ui.project = Some(repo_root.clone());
+            host.git_ui.repository = Some(git_project::Repository {
+                current: "main".into(),
+                branches: vec![
+                    "main".into(),
+                    "feat/alpha".into(),
+                    "private_test".into(),
+                ],
+                worktree: repo_root.clone(),
+                common_dir: common_dir.clone(),
+                worktrees: vec![git_project::Worktree {
+                    path: repo_root.clone(),
+                    branch: Some("refs/heads/main".into()),
+                    ..Default::default()
+                }],
+            });
+            host.git_ui.refreshed = Some(Instant::now());
+            host.git_ui.picker_open = true;
+            cx.notify();
+        });
+        window.run_until_parked();
+        let worktree_before = window.debug_bounds("current-worktree-row").unwrap();
+        let unpinned_before = window.debug_bounds("branch-row:private_test").unwrap();
+        assert!(unpinned_before.origin.y > worktree_before.origin.y);
+
+        let pin_btn = window.debug_bounds("pin-branch:private_test").unwrap();
+        window.simulate_click(pin_btn.center(), Default::default());
+        window.run_until_parked();
+
+        host.read_with(window, |host, _| {
+            assert!(host.git_ui.picker_open);
+            assert_eq!(
+                host.history.pinned_git_branches.get(&common_dir),
+                Some(&vec!["private_test".to_owned()])
+            );
+        });
+        let pinned_after = window.debug_bounds("pinned-branch:private_test").unwrap();
+        let worktree_after = window.debug_bounds("current-worktree-row").unwrap();
+        let alpha_after = window.debug_bounds("branch-row:feat/alpha").unwrap();
+        assert!(pinned_after.origin.y < worktree_after.origin.y);
+        assert!(worktree_after.origin.y < alpha_after.origin.y);
+
+        let reloaded = History::load(&sessions_path).unwrap();
+        assert_eq!(
+            reloaded.pinned_git_branches.get(&common_dir),
+            Some(&vec!["private_test".to_owned()])
+        );
+
+        let unpin_btn = window.debug_bounds("pin-branch:private_test").unwrap();
+        window.simulate_click(unpin_btn.center(), Default::default());
+        window.run_until_parked();
+
+        host.read_with(window, |host, _| {
+            assert!(host.git_ui.picker_open);
+            assert!(!host.history.pinned_git_branches.contains_key(&common_dir));
+        });
+        assert!(window.debug_bounds("pinned-branch:private_test").is_none());
+        let restored = window.debug_bounds("branch-row:private_test").unwrap();
+        let worktree_final = window.debug_bounds("current-worktree-row").unwrap();
+        assert!(restored.origin.y > worktree_final.origin.y);
     }
 }

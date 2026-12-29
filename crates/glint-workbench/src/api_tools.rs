@@ -48,6 +48,7 @@ impl Invocation {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ToolTarget {
     Db,
+    Review,
     Plugin,
     Api,
 }
@@ -55,6 +56,8 @@ enum ToolTarget {
 fn route_tool(name: &str) -> ToolTarget {
     if name.starts_with("glint_db_") {
         ToolTarget::Db
+    } else if name.starts_with("glint_review_") {
+        ToolTarget::Review
     } else if name.starts_with("plugin_") {
         ToolTarget::Plugin
     } else {
@@ -115,9 +118,42 @@ impl ApiTools {
                 *snapshot = catalog;
             }
         });
+        let workbench = cx.entity().downgrade();
+        // Register `glint_review_*` on the live loopback MCP server so external MCP clients
+        // (`glint-workbench --mcp`) share the exact same tools, audit log, and live UI sync.
+        let mcp_workbench = workbench.clone();
+        api.update(cx, |api, _| {
+            api.register_extra_mcp_tools(
+                glint_review::agent_tools::tool_catalog(),
+                Arc::new(move |name, arguments, cx| {
+                    if !name.starts_with("glint_review_") {
+                        return None;
+                    }
+                    let default_repo = mcp_workbench
+                        .read_with(cx, |wb, cx| wb.agent.read(cx).active_browser_project_root(cx))
+                        .ok()
+                        .flatten();
+                    let result = glint_review::agent_tools::execute_tool(
+                        name,
+                        arguments,
+                        default_repo.as_deref(),
+                    );
+                    if result.is_ok() && glint_review::agent_tools::is_mutating_tool(name) {
+                        let wb = mcp_workbench.clone();
+                        cx.defer(move |cx| {
+                            let _ = wb.update(cx, |wb, cx| {
+                                if let Some(review) = &wb.review {
+                                    review.update(cx, |review, cx| review.reload_rules(cx));
+                                }
+                            });
+                        });
+                    }
+                    Some(result)
+                }),
+            );
+        });
         let api = api.downgrade();
         let plugin_host = plugin_host.downgrade();
-        let workbench = cx.entity().downgrade();
         let task = cx.spawn(async move |_, cx| {
             while let Ok(call) = receiver.recv().await {
                 // A cancelled model turn must not execute mutations still waiting in the queue.
@@ -140,6 +176,44 @@ impl ApiTools {
                             })
                             .unwrap_or_else(|_| Err("数据库工作区已关闭".into()));
                         spawn_prepared_job(job, call.deadline, call.reply, cx);
+                    }
+                    ToolTarget::Review => {
+                        let default_repo = workbench
+                            .read_with(cx, |workbench, cx| {
+                                workbench.agent.read(cx).active_browser_project_root(cx)
+                            })
+                            .ok()
+                            .flatten();
+                        let name = call.name;
+                        let arguments = call.arguments;
+                        let deadline = call.deadline;
+                        let reply = call.reply;
+                        let wb = workbench.clone();
+                        let mutating = glint_review::agent_tools::is_mutating_tool(&name);
+                        cx.spawn(async move |cx| {
+                            let outcome = cx
+                                .background_executor()
+                                .spawn(async move {
+                                    glint_review::agent_tools::execute_tool(
+                                        &name,
+                                        arguments,
+                                        default_repo.as_deref(),
+                                    )
+                                })
+                                .await;
+                            let should_reload = mutating && outcome.is_ok();
+                            if !reply.is_closed() && Instant::now() < deadline {
+                                let _ = reply.try_send(outcome);
+                            }
+                            if should_reload {
+                                let _ = wb.update(cx, |wb, cx| {
+                                    if let Some(review) = &wb.review {
+                                        review.update(cx, |review, cx| review.reload_rules(cx));
+                                    }
+                                });
+                            }
+                        })
+                        .detach();
                     }
                     ToolTarget::Plugin => {
                         let job = plugin_host
@@ -182,6 +256,7 @@ impl HostTools for ApiTools {
     fn catalog(&self) -> Vec<Value> {
         let mut tools = glint_api::Workbench::tool_catalog();
         tools.extend(glint_db::DbWorkspace::agent_tool_catalog());
+        tools.extend(glint_review::agent_tools::tool_catalog());
         if let Ok(plugin_catalog) = self.plugin_catalog.read() {
             tools.extend(plugin_catalog.iter().cloned());
         }
@@ -233,6 +308,7 @@ mod tests {
     #[test]
     fn route_tool_dispatches_by_namespace_prefix() {
         assert_eq!(route_tool("glint_db_query"), ToolTarget::Db);
+        assert_eq!(route_tool("glint_review_add_rule"), ToolTarget::Review);
         assert_eq!(route_tool("plugin_demo_action"), ToolTarget::Plugin);
         assert_eq!(route_tool("glint_request_send"), ToolTarget::Api);
     }
